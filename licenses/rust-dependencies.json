@@ -13227,7 +13227,7 @@
         }
       ],
       "repository": "https://github.com/Dwayne1337/velorra",
-      "source": "git+https://github.com/Dwayne1337/velorra?rev=5974c0b5f4e0df3a3632729c7c93c9886843d18c#5974c0b5f4e0df3a3632729c7c93c9886843d18c",
+      "source": "git+https://github.com/Dwayne1337/velorra?rev=b4a292ec669583d6a643e47f16d1c6d056979ee8#b4a292ec669583d6a643e47f16d1c6d056979ee8",
       "source_checksum": null,
       "version": "0.3.0"
     },

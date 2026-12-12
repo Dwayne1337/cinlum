@@ -15,7 +15,7 @@ debug-bridge = ["velorra/debug-bridge"]
 
 [dependencies]
 cinlum-core = { path = "../cinlum-core" }
-velorra = { git = "https://github.com/Dwayne1337/velorra", rev = "5974c0b5f4e0df3a3632729c7c93c9886843d18c", features = ["image-cache"] }
+velorra = { git = "https://github.com/Dwayne1337/velorra", rev = "b4a292ec669583d6a643e47f16d1c6d056979ee8", features = ["image-cache"] }
 # Zed snapshot; keep every consumer on this exact release.
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
