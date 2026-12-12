@@ -123,6 +123,9 @@ jobs:
       CINLUM_BUILD_NUMBER: ${{ needs.prepare.outputs.build }}
       CINLUM_BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
     steps:
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}

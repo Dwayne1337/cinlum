@@ -8,6 +8,20 @@ Check existing issues and pull requests. For a substantial feature, explain the 
 
 Make a branch and open a pull request targeting main. Keep changes focused, describe the resulting behavior, and include the checks you ran. All changes to main go through review. Never commit signing material, server tokens, personal databases, or private network configuration.
 
+## Start a feature branch
+
+`main` is the persistent development branch. Start each independent change from the latest main:
+
+~~~bash
+git switch main
+git pull --ff-only origin main
+git switch -c feat/my-change
+~~~
+
+Make and commit your changes on that feature branch, push it, and open a pull request with **base: main** and **compare: feat/my-change**. After the PR is merged, delete the feature branch and start the next change from the updated main.
+
+Nightly and stable are release channels identified by tags; they do not need separate development branches. Merging a PR makes its changes eligible for a nightly. A maintainer later promotes a tested nightly's exact commit to stable.
+
 ## Build and test
 
 Follow [BUILDING.md](docs/BUILDING.md). Use the pinned Rust toolchain and committed dependency locks. Run relevant unit/integration tests, format Rust, and verify versions and credits. CI runs the supported platform matrix; a passing compile is not a substitute for native app tests.
