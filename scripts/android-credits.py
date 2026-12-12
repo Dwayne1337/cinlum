@@ -4,6 +4,8 @@
 Uses Gradle to resolve the three locked classpaths without building app code.
 License declarations come from POMs (including parent POMs); embedded notices
 are copied byte-for-byte from AAR/JAR files, including their nested JARs.
+Content-addressed text paths keep extracted release archives portable; the
+inventory retains each original POM filename and embedded notice location.
 """
 
 import argparse
@@ -31,6 +33,15 @@ def sha256(data):
 
 def json_bytes(data):
     return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+
+
+def content_file(generated, category, data):
+    digest = sha256(data)
+    path = Path("licenses/android") / category / (digest + ".txt")
+    if path in generated and generated[path] != data:
+        raise ValueError(f"Conflicting Android upstream bytes for {digest}")
+    generated[path] = data
+    return {"path": path.as_posix(), "sha256": digest}
 
 
 def resolve(destination, write_locks=False):
@@ -82,18 +93,18 @@ def generate(raw):
     packages = []
     for package in sorted(raw, key=lambda p: (p["group"], p["name"], p["version"])):
         identity = ":".join(package[key] for key in ("group", "name", "version"))
-        prefix = Path("licenses/android") / package["group"] / (package["name"] + "-" + package["version"])
         declarations = []
         metadata_files = []
         homepage = None
         for index, pom_path in enumerate(package["poms"]):
-            data = Path(pom_path).read_bytes()
+            pom = Path(pom_path)
+            data = pom.read_bytes()
             tree = ET.fromstring(data)
             # Preserve exact upstream declarations as documentation, not as
             # extra build projects for GitHub's dependency-manifest scanner.
-            path = prefix / ("pom.xml.txt" if index == 0 else f"parent-{index}.pom.xml.txt")
-            generated[path] = data
-            metadata_files.append({"path": path.as_posix(), "sha256": sha256(data)})
+            # Index 0 is the primary POM; parents retain their traversal order.
+            metadata_files.append({**content_file(generated, "poms", data),
+                                   "source_filename": pom.name, "parent_index": index})
             homepage = homepage or tree.findtext("p:url", namespaces=NAMESPACE)
             if not declarations:
                 declarations = [{"name": item.findtext("p:name", namespaces=NAMESPACE) or "",
@@ -106,13 +117,12 @@ def generate(raw):
             raise ValueError(f"No declared Android license for {identity}; preserve an upstream declaration")
         notices = []
         artifacts = []
-        for filename in package["artifacts"]:
+        for filename in sorted(package["artifacts"], key=lambda value: Path(value).name):
             artifact = Path(filename)
             artifacts.append({"filename": artifact.name, "sha256": sha256(artifact.read_bytes())})
-            for name, data in embedded_notices(artifact).items():
-                path = prefix / artifact.name / name
-                generated[path] = data
-                notices.append({"path": path.as_posix(), "sha256": sha256(data)})
+            for name, data in sorted(embedded_notices(artifact).items()):
+                notices.append({**content_file(generated, "notices", data),
+                                "artifact_filename": artifact.name, "archive_entry": name})
         for declaration in declarations:
             license_id = standard_text(declaration["name"], declaration["url"])
             path = Path("licenses/standard") / (license_id + ".txt")

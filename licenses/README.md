@@ -23,11 +23,15 @@ The source bundle and rebuild process are described in `android-source-README.md
 
 `rust/` and `android/` are generated from the exact resolved package archives.
 Rust archive checksums come from `Cargo.lock`, so a registry-cache checkout and
-the corresponding vendored source archive produce the same inventory. Archived
-Android POMs retain their original bytes with a `.xml.txt` suffix: they document
-upstream attribution and are not independently buildable Maven projects. The
-actual resolved Android dependency graph remains locked in Gradle and reviewed
-by CI, including dependency-security checks.
+the corresponding vendored source archive produce the same inventory. Android
+embedded notices and archived POMs retain their original bytes in short,
+SHA-256-named `.txt` files under `android/notices/` and `android/poms/`. The
+inventory maps every notice to its package, artifact filename, and original
+archive entry, including nested JAR paths. It also retains each POM's original
+filename and primary/parent order. Identical bytes share a file without dropping
+any attribution. These POMs document upstream attribution and are not independently
+buildable Maven projects. The actual resolved Android dependency graph remains
+locked in Gradle and reviewed by CI, including dependency-security checks.
 Do not edit copied license texts. `upstream/` and `android-upstream/` preserve
 omitted upstream material with source URLs and SHA-256 hashes. A standard license
 reference is explicitly marked as such when an older upstream distribution has

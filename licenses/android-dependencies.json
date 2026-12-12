@@ -20,7 +20,9 @@
       "name": "activity",
       "notices": [
         {
-          "path": "licenses/android/androidx.activity/activity-1.11.0/activity-1.11.0.aar/META-INF/androidx/activity/activity/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/activity/activity/LICENSE.txt",
+          "artifact_filename": "activity-1.11.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -35,8 +37,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.activity/activity-1.11.0/pom.xml.txt",
-          "sha256": "a92d1319bd69ac0b088605928de544542d342f0fb4402267e27b1364ae754960"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a92d1319bd69ac0b088605928de544542d342f0fb4402267e27b1364ae754960.txt",
+          "sha256": "a92d1319bd69ac0b088605928de544542d342f0fb4402267e27b1364ae754960",
+          "source_filename": "activity-1.11.0.pom"
         }
       ],
       "version": "1.11.0"
@@ -60,7 +64,9 @@
       "name": "activity-compose",
       "notices": [
         {
-          "path": "licenses/android/androidx.activity/activity-compose-1.11.0/activity-compose-1.11.0.aar/META-INF/androidx/activity/activity-compose/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/activity/activity-compose/LICENSE.txt",
+          "artifact_filename": "activity-compose-1.11.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -75,8 +81,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.activity/activity-compose-1.11.0/pom.xml.txt",
-          "sha256": "d4156a6498962c42bd7eb389ccd3f7e0036da5f7add2c84adcfbcb594ad2670b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d4156a6498962c42bd7eb389ccd3f7e0036da5f7add2c84adcfbcb594ad2670b.txt",
+          "sha256": "d4156a6498962c42bd7eb389ccd3f7e0036da5f7add2c84adcfbcb594ad2670b",
+          "source_filename": "activity-compose-1.11.0.pom"
         }
       ],
       "version": "1.11.0"
@@ -100,7 +108,9 @@
       "name": "activity-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.activity/activity-ktx-1.11.0/activity-ktx-1.11.0.aar/META-INF/androidx/activity/activity-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/activity/activity-ktx/LICENSE.txt",
+          "artifact_filename": "activity-ktx-1.11.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -115,8 +125,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.activity/activity-ktx-1.11.0/pom.xml.txt",
-          "sha256": "e5f13e22e29adcd810b6de2fca72f6f7cc70c0bfc61db565f235249b01b0e466"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e5f13e22e29adcd810b6de2fca72f6f7cc70c0bfc61db565f235249b01b0e466.txt",
+          "sha256": "e5f13e22e29adcd810b6de2fca72f6f7cc70c0bfc61db565f235249b01b0e466",
+          "source_filename": "activity-ktx-1.11.0.pom"
         }
       ],
       "version": "1.11.0"
@@ -146,8 +158,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.annotation/annotation-1.9.1/pom.xml.txt",
-          "sha256": "c733881c2e17d5f7c8661cc02a9159cb160b7b2094a27d593916c87d3e250636"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c733881c2e17d5f7c8661cc02a9159cb160b7b2094a27d593916c87d3e250636.txt",
+          "sha256": "c733881c2e17d5f7c8661cc02a9159cb160b7b2094a27d593916c87d3e250636",
+          "source_filename": "annotation-1.9.1.pom"
         }
       ],
       "version": "1.9.1"
@@ -182,8 +196,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.annotation/annotation-experimental-1.4.1/pom.xml.txt",
-          "sha256": "fe57b228417f4d7c677903dc61fb4a7cf993d603499de26d8d8113e477cc4f1b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/fe57b228417f4d7c677903dc61fb4a7cf993d603499de26d8d8113e477cc4f1b.txt",
+          "sha256": "fe57b228417f4d7c677903dc61fb4a7cf993d603499de26d8d8113e477cc4f1b",
+          "source_filename": "annotation-experimental-1.4.1.pom"
         }
       ],
       "version": "1.4.1"
@@ -207,7 +223,9 @@
       "name": "annotation-jvm",
       "notices": [
         {
-          "path": "licenses/android/androidx.annotation/annotation-jvm-1.9.1/annotation-jvm-1.9.1.jar/META-INF/androidx/annotation/annotation/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/annotation/annotation/LICENSE.txt",
+          "artifact_filename": "annotation-jvm-1.9.1.jar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -222,8 +240,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.annotation/annotation-jvm-1.9.1/pom.xml.txt",
-          "sha256": "89b99c218d60019316b50aab79816707bc21696c896a030e1b1ae038961bcb8e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/89b99c218d60019316b50aab79816707bc21696c896a030e1b1ae038961bcb8e.txt",
+          "sha256": "89b99c218d60019316b50aab79816707bc21696c896a030e1b1ae038961bcb8e",
+          "source_filename": "annotation-jvm-1.9.1.pom"
         }
       ],
       "version": "1.9.1"
@@ -257,8 +277,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.appcompat/appcompat-resources-1.6.1/pom.xml.txt",
-          "sha256": "d9fd339b2b637051ba5934c8d87c7b9c7d368d47b5fa847d6c269da2852cfc63"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d9fd339b2b637051ba5934c8d87c7b9c7d368d47b5fa847d6c269da2852cfc63.txt",
+          "sha256": "d9fd339b2b637051ba5934c8d87c7b9c7d368d47b5fa847d6c269da2852cfc63",
+          "source_filename": "appcompat-resources-1.6.1.pom"
         }
       ],
       "version": "1.6.1"
@@ -293,8 +315,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.arch.core/core-common-2.2.0/pom.xml.txt",
-          "sha256": "1e17d4af8d6425be2a69f8af4d654a87e0456259a9eef1542869bcb023547e28"
+          "parent_index": 0,
+          "path": "licenses/android/poms/1e17d4af8d6425be2a69f8af4d654a87e0456259a9eef1542869bcb023547e28.txt",
+          "sha256": "1e17d4af8d6425be2a69f8af4d654a87e0456259a9eef1542869bcb023547e28",
+          "source_filename": "core-common-2.2.0.pom"
         }
       ],
       "version": "2.2.0"
@@ -329,8 +353,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.arch.core/core-runtime-2.2.0/pom.xml.txt",
-          "sha256": "0f953706598140d9d8735cdd5aeb1fa35933f4e2f31c0bf3eb81a053a4c8c1a5"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0f953706598140d9d8735cdd5aeb1fa35933f4e2f31c0bf3eb81a053a4c8c1a5.txt",
+          "sha256": "0f953706598140d9d8735cdd5aeb1fa35933f4e2f31c0bf3eb81a053a4c8c1a5",
+          "source_filename": "core-runtime-2.2.0.pom"
         }
       ],
       "version": "2.2.0"
@@ -365,8 +391,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.autofill/autofill-1.0.0/pom.xml.txt",
-          "sha256": "3677abead5d4e06cf76cbacb954151e051779c2274494451fb424e375aa9e450"
+          "parent_index": 0,
+          "path": "licenses/android/poms/3677abead5d4e06cf76cbacb954151e051779c2274494451fb424e375aa9e450.txt",
+          "sha256": "3677abead5d4e06cf76cbacb954151e051779c2274494451fb424e375aa9e450",
+          "source_filename": "autofill-1.0.0.pom"
         }
       ],
       "version": "1.0.0"
@@ -396,8 +424,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.collection/collection-1.5.0/pom.xml.txt",
-          "sha256": "2d65c8d0b36d4b4faadc44aff9bade23d871d7159eedf2b3f02d802b34b77a57"
+          "parent_index": 0,
+          "path": "licenses/android/poms/2d65c8d0b36d4b4faadc44aff9bade23d871d7159eedf2b3f02d802b34b77a57.txt",
+          "sha256": "2d65c8d0b36d4b4faadc44aff9bade23d871d7159eedf2b3f02d802b34b77a57",
+          "source_filename": "collection-1.5.0.pom"
         }
       ],
       "version": "1.5.0"
@@ -421,7 +451,9 @@
       "name": "collection-jvm",
       "notices": [
         {
-          "path": "licenses/android/androidx.collection/collection-jvm-1.5.0/collection-jvm-1.5.0.jar/META-INF/androidx/collection/collection/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/collection/collection/LICENSE.txt",
+          "artifact_filename": "collection-jvm-1.5.0.jar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -436,8 +468,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.collection/collection-jvm-1.5.0/pom.xml.txt",
-          "sha256": "11c415864d3402f61d426e67210158dce1b04680412526a994f1823ecd3cb388"
+          "parent_index": 0,
+          "path": "licenses/android/poms/11c415864d3402f61d426e67210158dce1b04680412526a994f1823ecd3cb388.txt",
+          "sha256": "11c415864d3402f61d426e67210158dce1b04680412526a994f1823ecd3cb388",
+          "source_filename": "collection-jvm-1.5.0.pom"
         }
       ],
       "version": "1.5.0"
@@ -461,7 +495,9 @@
       "name": "collection-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.collection/collection-ktx-1.5.0/collection-ktx-1.5.0.jar/META-INF/androidx/collection/collection-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/collection/collection-ktx/LICENSE.txt",
+          "artifact_filename": "collection-ktx-1.5.0.jar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -476,8 +512,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.collection/collection-ktx-1.5.0/pom.xml.txt",
-          "sha256": "983f8d0630d072d5bfcd166a498ac7213f3a44a98c09051004ce96429d867cea"
+          "parent_index": 0,
+          "path": "licenses/android/poms/983f8d0630d072d5bfcd166a498ac7213f3a44a98c09051004ce96429d867cea.txt",
+          "sha256": "983f8d0630d072d5bfcd166a498ac7213f3a44a98c09051004ce96429d867cea",
+          "source_filename": "collection-ktx-1.5.0.pom"
         }
       ],
       "version": "1.5.0"
@@ -507,8 +545,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose/compose-bom-2025.10.01/pom.xml.txt",
-          "sha256": "7bfbf7a73afedae434570d97f6b78aa1e13df779009a81577baea7c434ab09da"
+          "parent_index": 0,
+          "path": "licenses/android/poms/7bfbf7a73afedae434570d97f6b78aa1e13df779009a81577baea7c434ab09da.txt",
+          "sha256": "7bfbf7a73afedae434570d97f6b78aa1e13df779009a81577baea7c434ab09da",
+          "source_filename": "compose-bom-2025.10.01.pom"
         }
       ],
       "version": "2025.10.01"
@@ -537,8 +577,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-1.9.4/pom.xml.txt",
-          "sha256": "aedfa139110b87f33ea64fa1ab124593bb1a01bed395d3f82cb9286431678c9d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/aedfa139110b87f33ea64fa1ab124593bb1a01bed395d3f82cb9286431678c9d.txt",
+          "sha256": "aedfa139110b87f33ea64fa1ab124593bb1a01bed395d3f82cb9286431678c9d",
+          "source_filename": "animation-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -562,11 +604,15 @@
       "name": "animation-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-android-1.9.4/animation.aar/META-INF/androidx/compose/animation/animation/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/animation/animation/LICENSE.txt",
+          "artifact_filename": "animation.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.animation/animation-android-1.9.4/animation.aar/lint.jar/META-INF/androidx/compose/animation/animation-lint/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/animation/animation-lint/LICENSE.txt",
+          "artifact_filename": "animation.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -580,8 +626,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-android-1.9.4/pom.xml.txt",
-          "sha256": "281b9eb24b2e65cf5f31ae00ea8c47f01f004b88c2786aa9251363c51cc0bbb5"
+          "parent_index": 0,
+          "path": "licenses/android/poms/281b9eb24b2e65cf5f31ae00ea8c47f01f004b88c2786aa9251363c51cc0bbb5.txt",
+          "sha256": "281b9eb24b2e65cf5f31ae00ea8c47f01f004b88c2786aa9251363c51cc0bbb5",
+          "source_filename": "animation-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -610,8 +658,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-core-1.9.4/pom.xml.txt",
-          "sha256": "f42fc75a9821ac951326d31a00522286f2e23effc3c708bd30129ffe51728b17"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f42fc75a9821ac951326d31a00522286f2e23effc3c708bd30129ffe51728b17.txt",
+          "sha256": "f42fc75a9821ac951326d31a00522286f2e23effc3c708bd30129ffe51728b17",
+          "source_filename": "animation-core-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -635,11 +685,15 @@
       "name": "animation-core-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-core-android-1.9.4/animation-core.aar/META-INF/androidx/compose/animation/animation-core/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/animation/animation-core/LICENSE.txt",
+          "artifact_filename": "animation-core.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.animation/animation-core-android-1.9.4/animation-core.aar/lint.jar/META-INF/androidx/compose/animation/animation-core-lint/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/animation/animation-core-lint/LICENSE.txt",
+          "artifact_filename": "animation-core.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -653,8 +707,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.animation/animation-core-android-1.9.4/pom.xml.txt",
-          "sha256": "533ebbe2b1db797c291f87eb85c47fc8c664e4ab6e65975f6c820dcf2b7f492a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/533ebbe2b1db797c291f87eb85c47fc8c664e4ab6e65975f6c820dcf2b7f492a.txt",
+          "sha256": "533ebbe2b1db797c291f87eb85c47fc8c664e4ab6e65975f6c820dcf2b7f492a",
+          "source_filename": "animation-core-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -683,8 +739,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-1.9.4/pom.xml.txt",
-          "sha256": "70206fcd096f242114a19d5632a4ddd63871e7a626eae13dea7e70d6fac23405"
+          "parent_index": 0,
+          "path": "licenses/android/poms/70206fcd096f242114a19d5632a4ddd63871e7a626eae13dea7e70d6fac23405.txt",
+          "sha256": "70206fcd096f242114a19d5632a4ddd63871e7a626eae13dea7e70d6fac23405",
+          "source_filename": "foundation-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -708,11 +766,15 @@
       "name": "foundation-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-android-1.9.4/foundation-release.aar/lint.jar/META-INF/androidx/compose/foundation/foundation-lint/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/foundation/foundation/LICENSE.txt",
+          "artifact_filename": "foundation-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-android-1.9.4/foundation-release.aar/META-INF/androidx/compose/foundation/foundation/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/foundation/foundation-lint/LICENSE.txt",
+          "artifact_filename": "foundation-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -726,8 +788,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-android-1.9.4/pom.xml.txt",
-          "sha256": "a894cc82b8950dec28a887c53f3e95f267e0b9e1884c1c3edd507e2b88a79a18"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a894cc82b8950dec28a887c53f3e95f267e0b9e1884c1c3edd507e2b88a79a18.txt",
+          "sha256": "a894cc82b8950dec28a887c53f3e95f267e0b9e1884c1c3edd507e2b88a79a18",
+          "source_filename": "foundation-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -756,8 +820,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-layout-1.9.4/pom.xml.txt",
-          "sha256": "b5391b940d738f566e22c103086a1757ed82fa3fdcc3029be4d7f51955d40b10"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b5391b940d738f566e22c103086a1757ed82fa3fdcc3029be4d7f51955d40b10.txt",
+          "sha256": "b5391b940d738f566e22c103086a1757ed82fa3fdcc3029be4d7f51955d40b10",
+          "source_filename": "foundation-layout-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -781,7 +847,9 @@
       "name": "foundation-layout-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-layout-android-1.9.4/foundation-layout.aar/META-INF/androidx/compose/foundation/foundation-layout/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/foundation/foundation-layout/LICENSE.txt",
+          "artifact_filename": "foundation-layout.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -795,8 +863,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.foundation/foundation-layout-android-1.9.4/pom.xml.txt",
-          "sha256": "e871a417489d65d8543b0a9d964237ae82d528a741add523bdcda53ec3f5dd59"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e871a417489d65d8543b0a9d964237ae82d528a741add523bdcda53ec3f5dd59.txt",
+          "sha256": "e871a417489d65d8543b0a9d964237ae82d528a741add523bdcda53ec3f5dd59",
+          "source_filename": "foundation-layout-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -825,8 +895,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material/material-icons-core-1.7.8/pom.xml.txt",
-          "sha256": "eeefc6cd1c66baf21dbf4e916c46504017787784cd2327233cec23806422299a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/eeefc6cd1c66baf21dbf4e916c46504017787784cd2327233cec23806422299a.txt",
+          "sha256": "eeefc6cd1c66baf21dbf4e916c46504017787784cd2327233cec23806422299a",
+          "source_filename": "material-icons-core-1.7.8.pom"
         }
       ],
       "version": "1.7.8"
@@ -860,8 +932,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material/material-icons-core-android-1.7.8/pom.xml.txt",
-          "sha256": "df671e1144120b43f83464e1e94ff828d0ded8132b3b15b86de07f1b82d0d932"
+          "parent_index": 0,
+          "path": "licenses/android/poms/df671e1144120b43f83464e1e94ff828d0ded8132b3b15b86de07f1b82d0d932.txt",
+          "sha256": "df671e1144120b43f83464e1e94ff828d0ded8132b3b15b86de07f1b82d0d932",
+          "source_filename": "material-icons-core-android-1.7.8.pom"
         }
       ],
       "version": "1.7.8"
@@ -890,8 +964,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material/material-ripple-1.9.4/pom.xml.txt",
-          "sha256": "8c87a0b89de17db31510804372b7ac6aeaec8527bf06486817d4039ac620d1ec"
+          "parent_index": 0,
+          "path": "licenses/android/poms/8c87a0b89de17db31510804372b7ac6aeaec8527bf06486817d4039ac620d1ec.txt",
+          "sha256": "8c87a0b89de17db31510804372b7ac6aeaec8527bf06486817d4039ac620d1ec",
+          "source_filename": "material-ripple-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -915,7 +991,9 @@
       "name": "material-ripple-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.material/material-ripple-android-1.9.4/material-ripple.aar/META-INF/androidx/compose/material/material-ripple/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/material/material-ripple/LICENSE.txt",
+          "artifact_filename": "material-ripple.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -929,8 +1007,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material/material-ripple-android-1.9.4/pom.xml.txt",
-          "sha256": "8f574133f46bb1f9059d5a3d283ac2bf72cae637dd5b9a5ffd660ad3fe11a70d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/8f574133f46bb1f9059d5a3d283ac2bf72cae637dd5b9a5ffd660ad3fe11a70d.txt",
+          "sha256": "8f574133f46bb1f9059d5a3d283ac2bf72cae637dd5b9a5ffd660ad3fe11a70d",
+          "source_filename": "material-ripple-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -959,8 +1039,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material3/material3-1.4.0/pom.xml.txt",
-          "sha256": "672b431f59c8e0a8522690b2f46f1b7966710638893c60c31c5f19f8472d62cc"
+          "parent_index": 0,
+          "path": "licenses/android/poms/672b431f59c8e0a8522690b2f46f1b7966710638893c60c31c5f19f8472d62cc.txt",
+          "sha256": "672b431f59c8e0a8522690b2f46f1b7966710638893c60c31c5f19f8472d62cc",
+          "source_filename": "material3-1.4.0.pom"
         }
       ],
       "version": "1.4.0"
@@ -984,11 +1066,15 @@
       "name": "material3-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.material3/material3-android-1.4.0/material3.aar/lint.jar/META-INF/androidx/compose/material3/material3-lint/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/material3/material3/LICENSE.txt",
+          "artifact_filename": "material3.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.material3/material3-android-1.4.0/material3.aar/META-INF/androidx/compose/material3/material3/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/material3/material3-lint/LICENSE.txt",
+          "artifact_filename": "material3.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1002,8 +1088,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.material3/material3-android-1.4.0/pom.xml.txt",
-          "sha256": "cc0362653240708a010de50fee8caf884a610fbb10b6013e86694d77c43febc7"
+          "parent_index": 0,
+          "path": "licenses/android/poms/cc0362653240708a010de50fee8caf884a610fbb10b6013e86694d77c43febc7.txt",
+          "sha256": "cc0362653240708a010de50fee8caf884a610fbb10b6013e86694d77c43febc7",
+          "source_filename": "material3-android-1.4.0.pom"
         }
       ],
       "version": "1.4.0"
@@ -1033,8 +1121,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-1.9.4/pom.xml.txt",
-          "sha256": "7951a99b2945431155b6fa84c14a0987aa505c17af8fac6f3b3ff3550f71718c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/7951a99b2945431155b6fa84c14a0987aa505c17af8fac6f3b3ff3550f71718c.txt",
+          "sha256": "7951a99b2945431155b6fa84c14a0987aa505c17af8fac6f3b3ff3550f71718c",
+          "source_filename": "runtime-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1058,11 +1148,15 @@
       "name": "runtime-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-android-1.9.4/runtime.aar/META-INF/androidx/compose/runtime/runtime/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/runtime/runtime/LICENSE.txt",
+          "artifact_filename": "runtime.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-android-1.9.4/runtime.aar/lint.jar/META-INF/androidx/compose/runtime/runtime-lint/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/runtime/runtime-lint/LICENSE.txt",
+          "artifact_filename": "runtime.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1077,8 +1171,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-android-1.9.4/pom.xml.txt",
-          "sha256": "772afdf9b7174539cbcb335cdb5dde26bf14abc2b96d441f462bb4975ecdcd42"
+          "parent_index": 0,
+          "path": "licenses/android/poms/772afdf9b7174539cbcb335cdb5dde26bf14abc2b96d441f462bb4975ecdcd42.txt",
+          "sha256": "772afdf9b7174539cbcb335cdb5dde26bf14abc2b96d441f462bb4975ecdcd42",
+          "source_filename": "runtime-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1108,8 +1204,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-annotation-1.9.4/pom.xml.txt",
-          "sha256": "ceb9ac30eb2d7ca37ca9769fc82dc216c1247921cb0b778a5b6aba62e55b86a2"
+          "parent_index": 0,
+          "path": "licenses/android/poms/ceb9ac30eb2d7ca37ca9769fc82dc216c1247921cb0b778a5b6aba62e55b86a2.txt",
+          "sha256": "ceb9ac30eb2d7ca37ca9769fc82dc216c1247921cb0b778a5b6aba62e55b86a2",
+          "source_filename": "runtime-annotation-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1133,7 +1231,9 @@
       "name": "runtime-annotation-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-annotation-android-1.9.4/runtime-annotation.aar/META-INF/androidx/compose/runtime/runtime-annotation/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/runtime/runtime-annotation/LICENSE.txt",
+          "artifact_filename": "runtime-annotation.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1148,8 +1248,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-annotation-android-1.9.4/pom.xml.txt",
-          "sha256": "73cc12471857fe73908745909c103bb8d2dd339aaa7e92e67d9b27e8ff8e5c7b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/73cc12471857fe73908745909c103bb8d2dd339aaa7e92e67d9b27e8ff8e5c7b.txt",
+          "sha256": "73cc12471857fe73908745909c103bb8d2dd339aaa7e92e67d9b27e8ff8e5c7b",
+          "source_filename": "runtime-annotation-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1179,8 +1281,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-saveable-1.9.4/pom.xml.txt",
-          "sha256": "23c7dd3a81ece3be2ba8b4e6ee8b17fcd920de7469003924056d5696d6fd44ff"
+          "parent_index": 0,
+          "path": "licenses/android/poms/23c7dd3a81ece3be2ba8b4e6ee8b17fcd920de7469003924056d5696d6fd44ff.txt",
+          "sha256": "23c7dd3a81ece3be2ba8b4e6ee8b17fcd920de7469003924056d5696d6fd44ff",
+          "source_filename": "runtime-saveable-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1204,11 +1308,15 @@
       "name": "runtime-saveable-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-saveable-android-1.9.4/runtime-saveable.aar/META-INF/androidx/compose/runtime/runtime-saveable/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/runtime/runtime-saveable/LICENSE.txt",
+          "artifact_filename": "runtime-saveable.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-saveable-android-1.9.4/runtime-saveable.aar/lint.jar/META-INF/androidx/compose/runtime/runtime-saveable-lint/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/runtime/runtime-saveable-lint/LICENSE.txt",
+          "artifact_filename": "runtime-saveable.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1223,8 +1331,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.runtime/runtime-saveable-android-1.9.4/pom.xml.txt",
-          "sha256": "b78b9028d66a36f27cee199ce29ab6bcf8a01f5395185e072c15e121455b34e7"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b78b9028d66a36f27cee199ce29ab6bcf8a01f5395185e072c15e121455b34e7.txt",
+          "sha256": "b78b9028d66a36f27cee199ce29ab6bcf8a01f5395185e072c15e121455b34e7",
+          "source_filename": "runtime-saveable-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1254,8 +1364,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-1.9.4/pom.xml.txt",
-          "sha256": "20bad643a3c17b7d119eec2ae0dae01c65d1d4ba5208c73d0568650338be1515"
+          "parent_index": 0,
+          "path": "licenses/android/poms/20bad643a3c17b7d119eec2ae0dae01c65d1d4ba5208c73d0568650338be1515.txt",
+          "sha256": "20bad643a3c17b7d119eec2ae0dae01c65d1d4ba5208c73d0568650338be1515",
+          "source_filename": "ui-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1279,11 +1391,15 @@
       "name": "ui-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-android-1.9.4/ui-release.aar/lint.jar/META-INF/androidx/compose/ui/ui-lint/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui/LICENSE.txt",
+          "artifact_filename": "ui-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.ui/ui-android-1.9.4/ui-release.aar/META-INF/androidx/compose/ui/ui/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/ui/ui-lint/LICENSE.txt",
+          "artifact_filename": "ui-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1298,8 +1414,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-android-1.9.4/pom.xml.txt",
-          "sha256": "0604982ba00c088d5cd8a2189b7a41d2ae564200d2b21b524a9f87bd1a913dc9"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0604982ba00c088d5cd8a2189b7a41d2ae564200d2b21b524a9f87bd1a913dc9.txt",
+          "sha256": "0604982ba00c088d5cd8a2189b7a41d2ae564200d2b21b524a9f87bd1a913dc9",
+          "source_filename": "ui-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1329,8 +1447,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-geometry-1.9.4/pom.xml.txt",
-          "sha256": "b4fdac01f87250f5e5e0cda29a980093e52b97189634cbc3dcc3ccde2f693ab2"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b4fdac01f87250f5e5e0cda29a980093e52b97189634cbc3dcc3ccde2f693ab2.txt",
+          "sha256": "b4fdac01f87250f5e5e0cda29a980093e52b97189634cbc3dcc3ccde2f693ab2",
+          "source_filename": "ui-geometry-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1354,7 +1474,9 @@
       "name": "ui-geometry-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-geometry-android-1.9.4/ui-geometry.aar/META-INF/androidx/compose/ui/ui-geometry/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-geometry/LICENSE.txt",
+          "artifact_filename": "ui-geometry.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1369,8 +1491,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-geometry-android-1.9.4/pom.xml.txt",
-          "sha256": "c422e614551c1310b99dd538dfe0ef87a064621dcb5cb4f4a6040257a2a36617"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c422e614551c1310b99dd538dfe0ef87a064621dcb5cb4f4a6040257a2a36617.txt",
+          "sha256": "c422e614551c1310b99dd538dfe0ef87a064621dcb5cb4f4a6040257a2a36617",
+          "source_filename": "ui-geometry-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1400,8 +1524,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-graphics-1.9.4/pom.xml.txt",
-          "sha256": "ef63ecb881b7ca802c83667dce9ea8b6716ecc93442646b0f80eb0a75cdd55df"
+          "parent_index": 0,
+          "path": "licenses/android/poms/ef63ecb881b7ca802c83667dce9ea8b6716ecc93442646b0f80eb0a75cdd55df.txt",
+          "sha256": "ef63ecb881b7ca802c83667dce9ea8b6716ecc93442646b0f80eb0a75cdd55df",
+          "source_filename": "ui-graphics-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1425,11 +1551,15 @@
       "name": "ui-graphics-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-graphics-android-1.9.4/ui-graphics-release.aar/lint.jar/META-INF/androidx/compose/ui/ui-graphics-lint/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-graphics/LICENSE.txt",
+          "artifact_filename": "ui-graphics-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.ui/ui-graphics-android-1.9.4/ui-graphics-release.aar/META-INF/androidx/compose/ui/ui-graphics/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/ui/ui-graphics-lint/LICENSE.txt",
+          "artifact_filename": "ui-graphics-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1444,8 +1574,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-graphics-android-1.9.4/pom.xml.txt",
-          "sha256": "1b37453d20a78417819ee2845c7a74ea2250964e624e8a7cbf9afdd4cd7d76ee"
+          "parent_index": 0,
+          "path": "licenses/android/poms/1b37453d20a78417819ee2845c7a74ea2250964e624e8a7cbf9afdd4cd7d76ee.txt",
+          "sha256": "1b37453d20a78417819ee2845c7a74ea2250964e624e8a7cbf9afdd4cd7d76ee",
+          "source_filename": "ui-graphics-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1473,8 +1605,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-1.9.4/pom.xml.txt",
-          "sha256": "e4e43868171dcb73d92c9f0bd0a200f3114e6f8486df491eb2b2dd7198b618dc"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e4e43868171dcb73d92c9f0bd0a200f3114e6f8486df491eb2b2dd7198b618dc.txt",
+          "sha256": "e4e43868171dcb73d92c9f0bd0a200f3114e6f8486df491eb2b2dd7198b618dc",
+          "source_filename": "ui-test-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1498,7 +1632,9 @@
       "name": "ui-test-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-android-1.9.4/ui-test-release.aar/META-INF/androidx/compose/ui/ui-test/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-test/LICENSE.txt",
+          "artifact_filename": "ui-test-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1511,8 +1647,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-android-1.9.4/pom.xml.txt",
-          "sha256": "52d754398f8c085d17a52a39794085b0aa46173ee86879387914158ce31465b1"
+          "parent_index": 0,
+          "path": "licenses/android/poms/52d754398f8c085d17a52a39794085b0aa46173ee86879387914158ce31465b1.txt",
+          "sha256": "52d754398f8c085d17a52a39794085b0aa46173ee86879387914158ce31465b1",
+          "source_filename": "ui-test-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1540,8 +1678,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-junit4-1.9.4/pom.xml.txt",
-          "sha256": "655408f3b2dd09e66a9f6adf4d0534768d444c2188b48f02be3e8f905eab706a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/655408f3b2dd09e66a9f6adf4d0534768d444c2188b48f02be3e8f905eab706a.txt",
+          "sha256": "655408f3b2dd09e66a9f6adf4d0534768d444c2188b48f02be3e8f905eab706a",
+          "source_filename": "ui-test-junit4-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1565,7 +1705,9 @@
       "name": "ui-test-junit4-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-junit4-android-1.9.4/ui-test-junit4.aar/META-INF/androidx/compose/ui/ui-test-junit4/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-test-junit4/LICENSE.txt",
+          "artifact_filename": "ui-test-junit4.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1578,8 +1720,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-test-junit4-android-1.9.4/pom.xml.txt",
-          "sha256": "6eb4d4021dfa62886b24aa4a807571aeb2bc2ea303f8732f84e5fbba0c3c835d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/6eb4d4021dfa62886b24aa4a807571aeb2bc2ea303f8732f84e5fbba0c3c835d.txt",
+          "sha256": "6eb4d4021dfa62886b24aa4a807571aeb2bc2ea303f8732f84e5fbba0c3c835d",
+          "source_filename": "ui-test-junit4-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1609,8 +1753,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-text-1.9.4/pom.xml.txt",
-          "sha256": "2a5f6ea09704331fe2d747530ed33cd54592d2cdebb1e41192851ce9dcf2801b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/2a5f6ea09704331fe2d747530ed33cd54592d2cdebb1e41192851ce9dcf2801b.txt",
+          "sha256": "2a5f6ea09704331fe2d747530ed33cd54592d2cdebb1e41192851ce9dcf2801b",
+          "source_filename": "ui-text-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1634,11 +1780,15 @@
       "name": "ui-text-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-text-android-1.9.4/ui-text.aar/META-INF/androidx/compose/ui/ui-text/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-text/LICENSE.txt",
+          "artifact_filename": "ui-text.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
-          "path": "licenses/android/androidx.compose.ui/ui-text-android-1.9.4/ui-text.aar/lint.jar/META-INF/androidx/compose/ui/ui-text-lint/LICENSE.txt",
+          "archive_entry": "lint.jar/META-INF/androidx/compose/ui/ui-text-lint/LICENSE.txt",
+          "artifact_filename": "ui-text.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1653,8 +1803,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-text-android-1.9.4/pom.xml.txt",
-          "sha256": "b4602a92210cb5e3c42315ac640c8ce0b8b61cddeae82aca1d1fd749d886a094"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b4602a92210cb5e3c42315ac640c8ce0b8b61cddeae82aca1d1fd749d886a094.txt",
+          "sha256": "b4602a92210cb5e3c42315ac640c8ce0b8b61cddeae82aca1d1fd749d886a094",
+          "source_filename": "ui-text-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1684,8 +1836,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-unit-1.9.4/pom.xml.txt",
-          "sha256": "f6b633f013cf807cb660eee7af87b478cdeebe66091a275ebabed98882531c71"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f6b633f013cf807cb660eee7af87b478cdeebe66091a275ebabed98882531c71.txt",
+          "sha256": "f6b633f013cf807cb660eee7af87b478cdeebe66091a275ebabed98882531c71",
+          "source_filename": "ui-unit-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1709,7 +1863,9 @@
       "name": "ui-unit-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-unit-android-1.9.4/ui-unit.aar/META-INF/androidx/compose/ui/ui-unit/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-unit/LICENSE.txt",
+          "artifact_filename": "ui-unit.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1724,8 +1880,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-unit-android-1.9.4/pom.xml.txt",
-          "sha256": "b3a27c5dd88582245bef1c3d0d0982154decdce03cbcf1c2b403afb18c975f76"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b3a27c5dd88582245bef1c3d0d0982154decdce03cbcf1c2b403afb18c975f76.txt",
+          "sha256": "b3a27c5dd88582245bef1c3d0d0982154decdce03cbcf1c2b403afb18c975f76",
+          "source_filename": "ui-unit-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1755,8 +1913,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-util-1.9.4/pom.xml.txt",
-          "sha256": "455ab76541f4220871c6183772118ab3096c752af80c3c7f98a5dcdc52398d68"
+          "parent_index": 0,
+          "path": "licenses/android/poms/455ab76541f4220871c6183772118ab3096c752af80c3c7f98a5dcdc52398d68.txt",
+          "sha256": "455ab76541f4220871c6183772118ab3096c752af80c3c7f98a5dcdc52398d68",
+          "source_filename": "ui-util-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1780,7 +1940,9 @@
       "name": "ui-util-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-util-android-1.9.4/ui-util.aar/META-INF/androidx/compose/ui/ui-util/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/compose/ui/ui-util/LICENSE.txt",
+          "artifact_filename": "ui-util.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1795,8 +1957,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.compose.ui/ui-util-android-1.9.4/pom.xml.txt",
-          "sha256": "c0c4d6db5192ceb3fa4261f62513d08d084147ccbb9834235f78af7593194fb7"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c0c4d6db5192ceb3fa4261f62513d08d084147ccbb9834235f78af7593194fb7.txt",
+          "sha256": "c0c4d6db5192ceb3fa4261f62513d08d084147ccbb9834235f78af7593194fb7",
+          "source_filename": "ui-util-android-1.9.4.pom"
         }
       ],
       "version": "1.9.4"
@@ -1831,8 +1995,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.concurrent/concurrent-futures-1.1.0/pom.xml.txt",
-          "sha256": "748a34eb5d13d19d187adecaea82667fded5f1b0b98a655e13ed2e4a8b3d8ae6"
+          "parent_index": 0,
+          "path": "licenses/android/poms/748a34eb5d13d19d187adecaea82667fded5f1b0b98a655e13ed2e4a8b3d8ae6.txt",
+          "sha256": "748a34eb5d13d19d187adecaea82667fded5f1b0b98a655e13ed2e4a8b3d8ae6",
+          "source_filename": "concurrent-futures-1.1.0.pom"
         }
       ],
       "version": "1.1.0"
@@ -1856,7 +2022,9 @@
       "name": "concurrent-futures-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.concurrent/concurrent-futures-ktx-1.2.0/concurrent-futures-ktx-1.2.0.jar/META-INF/NOTICE.txt",
+          "archive_entry": "META-INF/NOTICE.txt",
+          "artifact_filename": "concurrent-futures-ktx-1.2.0.jar",
+          "path": "licenses/android/notices/bbc5cb91e1d3001b0ae4516809602e7698d3694afd6683b29effa8b80ec01de2.txt",
           "sha256": "bbc5cb91e1d3001b0ae4516809602e7698d3694afd6683b29effa8b80ec01de2"
         },
         {
@@ -1869,8 +2037,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.concurrent/concurrent-futures-ktx-1.2.0/pom.xml.txt",
-          "sha256": "7869d39aa7a7754a4f311771abfd9d95ccbd7ffb27e970f8cb15fdf5b5355b6d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/7869d39aa7a7754a4f311771abfd9d95ccbd7ffb27e970f8cb15fdf5b5355b6d.txt",
+          "sha256": "7869d39aa7a7754a4f311771abfd9d95ccbd7ffb27e970f8cb15fdf5b5355b6d",
+          "source_filename": "concurrent-futures-ktx-1.2.0.pom"
         }
       ],
       "version": "1.2.0"
@@ -1894,7 +2064,9 @@
       "name": "core",
       "notices": [
         {
-          "path": "licenses/android/androidx.core/core-1.15.0/core-1.15.0.aar/META-INF/androidx/core/core/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/core/core/LICENSE.txt",
+          "artifact_filename": "core-1.15.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1909,8 +2081,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.core/core-1.15.0/pom.xml.txt",
-          "sha256": "e168ae56064b8e5a40bce415ef95ffd5a813abb5456d2775f0fef426ed49e35a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e168ae56064b8e5a40bce415ef95ffd5a813abb5456d2775f0fef426ed49e35a.txt",
+          "sha256": "e168ae56064b8e5a40bce415ef95ffd5a813abb5456d2775f0fef426ed49e35a",
+          "source_filename": "core-1.15.0.pom"
         }
       ],
       "version": "1.15.0"
@@ -1934,7 +2108,9 @@
       "name": "core-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.core/core-ktx-1.15.0/core-ktx-1.15.0.aar/META-INF/androidx/core/core-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/core/core-ktx/LICENSE.txt",
+          "artifact_filename": "core-ktx-1.15.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1949,8 +2125,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.core/core-ktx-1.15.0/pom.xml.txt",
-          "sha256": "417c6aa0279ec78db02fe395d401a09bcaaa9d82d935148a3e2de90fdf38d94c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/417c6aa0279ec78db02fe395d401a09bcaaa9d82d935148a3e2de90fdf38d94c.txt",
+          "sha256": "417c6aa0279ec78db02fe395d401a09bcaaa9d82d935148a3e2de90fdf38d94c",
+          "source_filename": "core-ktx-1.15.0.pom"
         }
       ],
       "version": "1.15.0"
@@ -1974,7 +2152,9 @@
       "name": "core-viewtree",
       "notices": [
         {
-          "path": "licenses/android/androidx.core/core-viewtree-1.0.0/core-viewtree-1.0.0.aar/META-INF/androidx/core/core-viewtree/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/core/core-viewtree/LICENSE.txt",
+          "artifact_filename": "core-viewtree-1.0.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -1989,8 +2169,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.core/core-viewtree-1.0.0/pom.xml.txt",
-          "sha256": "d4f2ed1176fa8c5612b80f74c952a8799142a9ed36022a1a238fde5b140580d9"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d4f2ed1176fa8c5612b80f74c952a8799142a9ed36022a1a238fde5b140580d9.txt",
+          "sha256": "d4f2ed1176fa8c5612b80f74c952a8799142a9ed36022a1a238fde5b140580d9",
+          "source_filename": "core-viewtree-1.0.0.pom"
         }
       ],
       "version": "1.0.0"
@@ -2024,8 +2206,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.customview/customview-1.0.0/pom.xml.txt",
-          "sha256": "ce9e47b87184f5bd5e139e9becd5b26476d42d78c31bf2fdedc37acb41b9ad49"
+          "parent_index": 0,
+          "path": "licenses/android/poms/ce9e47b87184f5bd5e139e9becd5b26476d42d78c31bf2fdedc37acb41b9ad49.txt",
+          "sha256": "ce9e47b87184f5bd5e139e9becd5b26476d42d78c31bf2fdedc37acb41b9ad49",
+          "source_filename": "customview-1.0.0.pom"
         }
       ],
       "version": "1.0.0"
@@ -2060,8 +2244,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.customview/customview-poolingcontainer-1.0.0/pom.xml.txt",
-          "sha256": "9fa62196c4c4e79b6a58dbb38a8c022bef8db21989d7dae2da0f6f5b66289a9c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/9fa62196c4c4e79b6a58dbb38a8c022bef8db21989d7dae2da0f6f5b66289a9c.txt",
+          "sha256": "9fa62196c4c4e79b6a58dbb38a8c022bef8db21989d7dae2da0f6f5b66289a9c",
+          "source_filename": "customview-poolingcontainer-1.0.0.pom"
         }
       ],
       "version": "1.0.0"
@@ -2096,8 +2282,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.emoji2/emoji2-1.4.0/pom.xml.txt",
-          "sha256": "1f67221484f7d1260eb6e2b490cd4e7046bf5cb536276d79f972ad3f198b474d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/1f67221484f7d1260eb6e2b490cd4e7046bf5cb536276d79f972ad3f198b474d.txt",
+          "sha256": "1f67221484f7d1260eb6e2b490cd4e7046bf5cb536276d79f972ad3f198b474d",
+          "source_filename": "emoji2-1.4.0.pom"
         }
       ],
       "version": "1.4.0"
@@ -2131,8 +2319,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.exifinterface/exifinterface-1.3.7/pom.xml.txt",
-          "sha256": "37dbc6b87a2409cea5588d58c8f3acab9ea82cc688ee57a201a210450ff30e0e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/37dbc6b87a2409cea5588d58c8f3acab9ea82cc688ee57a201a210450ff30e0e.txt",
+          "sha256": "37dbc6b87a2409cea5588d58c8f3acab9ea82cc688ee57a201a210450ff30e0e",
+          "source_filename": "exifinterface-1.3.7.pom"
         }
       ],
       "version": "1.3.7"
@@ -2173,8 +2363,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.graphics/graphics-path-1.0.1/pom.xml.txt",
-          "sha256": "866fb357c7146f5f7678ad44e4bc6c2823d568defce1ed2805bb6c899606b228"
+          "parent_index": 0,
+          "path": "licenses/android/poms/866fb357c7146f5f7678ad44e4bc6c2823d568defce1ed2805bb6c899606b228.txt",
+          "sha256": "866fb357c7146f5f7678ad44e4bc6c2823d568defce1ed2805bb6c899606b228",
+          "source_filename": "graphics-path-1.0.1.pom"
         }
       ],
       "version": "1.0.1"
@@ -2209,8 +2401,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.interpolator/interpolator-1.0.0/pom.xml.txt",
-          "sha256": "0ddc07cc39699f48ecd9ec894b5830c0f09e22e82959294edf37217224c88b7b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0ddc07cc39699f48ecd9ec894b5830c0f09e22e82959294edf37217224c88b7b.txt",
+          "sha256": "0ddc07cc39699f48ecd9ec894b5830c0f09e22e82959294edf37217224c88b7b",
+          "source_filename": "interpolator-1.0.0.pom"
         }
       ],
       "version": "1.0.0"
@@ -2240,8 +2434,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-common-2.9.4/pom.xml.txt",
-          "sha256": "0e3a0c8798d26f49238550a3dc4d6bd465d49b82bcb759ca3c463a31600e721c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0e3a0c8798d26f49238550a3dc4d6bd465d49b82bcb759ca3c463a31600e721c.txt",
+          "sha256": "0e3a0c8798d26f49238550a3dc4d6bd465d49b82bcb759ca3c463a31600e721c",
+          "source_filename": "lifecycle-common-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2265,7 +2461,9 @@
       "name": "lifecycle-common-java8",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-common-java8-2.9.4/lifecycle-common-java8-2.9.4.jar/META-INF/androidx/lifecycle/lifecycle-common-java8/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-common-java8/LICENSE.txt",
+          "artifact_filename": "lifecycle-common-java8-2.9.4.jar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2279,8 +2477,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-common-java8-2.9.4/pom.xml.txt",
-          "sha256": "f7a0077f2b20312c30ea74c9fe77626fbe2ad09bb48922851cde20bcd1a33266"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f7a0077f2b20312c30ea74c9fe77626fbe2ad09bb48922851cde20bcd1a33266.txt",
+          "sha256": "f7a0077f2b20312c30ea74c9fe77626fbe2ad09bb48922851cde20bcd1a33266",
+          "source_filename": "lifecycle-common-java8-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2304,7 +2504,9 @@
       "name": "lifecycle-common-jvm",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-common-jvm-2.9.4/lifecycle-common-jvm-2.9.4.jar/META-INF/androidx/lifecycle/lifecycle-common/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-common/LICENSE.txt",
+          "artifact_filename": "lifecycle-common-jvm-2.9.4.jar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2319,8 +2521,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-common-jvm-2.9.4/pom.xml.txt",
-          "sha256": "31735e9953aaeeab4e07fcffa4c6ab3519f90b331c4b1da8173df911607d3906"
+          "parent_index": 0,
+          "path": "licenses/android/poms/31735e9953aaeeab4e07fcffa4c6ab3519f90b331c4b1da8173df911607d3906.txt",
+          "sha256": "31735e9953aaeeab4e07fcffa4c6ab3519f90b331c4b1da8173df911607d3906",
+          "source_filename": "lifecycle-common-jvm-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2344,7 +2548,9 @@
       "name": "lifecycle-livedata-core",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-livedata-core-2.9.4/lifecycle-livedata-core-2.9.4.aar/META-INF/androidx/lifecycle/lifecycle-livedata-core/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-livedata-core/LICENSE.txt",
+          "artifact_filename": "lifecycle-livedata-core-2.9.4.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2359,8 +2565,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-livedata-core-2.9.4/pom.xml.txt",
-          "sha256": "cec1161148e3f6c4b7d513aa989729e84a8ee9471f0c47c03478b3fb3c49ea21"
+          "parent_index": 0,
+          "path": "licenses/android/poms/cec1161148e3f6c4b7d513aa989729e84a8ee9471f0c47c03478b3fb3c49ea21.txt",
+          "sha256": "cec1161148e3f6c4b7d513aa989729e84a8ee9471f0c47c03478b3fb3c49ea21",
+          "source_filename": "lifecycle-livedata-core-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2384,7 +2592,9 @@
       "name": "lifecycle-process",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-process-2.9.4/lifecycle-process-2.9.4.aar/META-INF/androidx/lifecycle/lifecycle-process/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-process/LICENSE.txt",
+          "artifact_filename": "lifecycle-process-2.9.4.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2399,8 +2609,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-process-2.9.4/pom.xml.txt",
-          "sha256": "5eac5a0a27138477f40f0aa0e749cd07fbf5580d4a9adc6d2d59db64cac49b10"
+          "parent_index": 0,
+          "path": "licenses/android/poms/5eac5a0a27138477f40f0aa0e749cd07fbf5580d4a9adc6d2d59db64cac49b10.txt",
+          "sha256": "5eac5a0a27138477f40f0aa0e749cd07fbf5580d4a9adc6d2d59db64cac49b10",
+          "source_filename": "lifecycle-process-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2430,8 +2642,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-2.9.4/pom.xml.txt",
-          "sha256": "d617a519ddb36a308213f5b9af99163b0a3a3739ce0381b6c8d0fa6814613a08"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d617a519ddb36a308213f5b9af99163b0a3a3739ce0381b6c8d0fa6814613a08.txt",
+          "sha256": "d617a519ddb36a308213f5b9af99163b0a3a3739ce0381b6c8d0fa6814613a08",
+          "source_filename": "lifecycle-runtime-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2455,7 +2669,9 @@
       "name": "lifecycle-runtime-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-android-2.9.4/lifecycle-runtime-release.aar/META-INF/androidx/lifecycle/lifecycle-runtime/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-runtime/LICENSE.txt",
+          "artifact_filename": "lifecycle-runtime-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2470,8 +2686,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-android-2.9.4/pom.xml.txt",
-          "sha256": "271e54009fdf3a2cd5ab414e8a09e6af4251b63d484a42c530ab868974a5ea1f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/271e54009fdf3a2cd5ab414e8a09e6af4251b63d484a42c530ab868974a5ea1f.txt",
+          "sha256": "271e54009fdf3a2cd5ab414e8a09e6af4251b63d484a42c530ab868974a5ea1f",
+          "source_filename": "lifecycle-runtime-android-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2501,8 +2719,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-compose-2.9.4/pom.xml.txt",
-          "sha256": "0ef3fb28f89b80b90c78ad6ba345164d5590889ee3459b027f26695936291575"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0ef3fb28f89b80b90c78ad6ba345164d5590889ee3459b027f26695936291575.txt",
+          "sha256": "0ef3fb28f89b80b90c78ad6ba345164d5590889ee3459b027f26695936291575",
+          "source_filename": "lifecycle-runtime-compose-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2526,7 +2746,9 @@
       "name": "lifecycle-runtime-compose-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-compose-android-2.9.4/lifecycle-runtime-compose-release.aar/META-INF/androidx/lifecycle/lifecycle-runtime-compose/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-runtime-compose/LICENSE.txt",
+          "artifact_filename": "lifecycle-runtime-compose-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2541,8 +2763,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-compose-android-2.9.4/pom.xml.txt",
-          "sha256": "a7a073c7db10974627ba883f648a34fe8053f50c294d9192e183c901daea8c65"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a7a073c7db10974627ba883f648a34fe8053f50c294d9192e183c901daea8c65.txt",
+          "sha256": "a7a073c7db10974627ba883f648a34fe8053f50c294d9192e183c901daea8c65",
+          "source_filename": "lifecycle-runtime-compose-android-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2572,8 +2796,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-ktx-2.9.4/pom.xml.txt",
-          "sha256": "0af68ccd282a3f98d832f391b6655098d476f19d91f40f909d3c695814a11cab"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0af68ccd282a3f98d832f391b6655098d476f19d91f40f909d3c695814a11cab.txt",
+          "sha256": "0af68ccd282a3f98d832f391b6655098d476f19d91f40f909d3c695814a11cab",
+          "source_filename": "lifecycle-runtime-ktx-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2597,7 +2823,9 @@
       "name": "lifecycle-runtime-ktx-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-ktx-android-2.9.4/lifecycle-runtime-ktx.aar/META-INF/androidx/lifecycle/lifecycle-runtime-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-runtime-ktx/LICENSE.txt",
+          "artifact_filename": "lifecycle-runtime-ktx.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2612,8 +2840,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-runtime-ktx-android-2.9.4/pom.xml.txt",
-          "sha256": "78aace79fbced8eb8c17e0b02b2d55be9906fbdda053e6a617ee6e595fcace14"
+          "parent_index": 0,
+          "path": "licenses/android/poms/78aace79fbced8eb8c17e0b02b2d55be9906fbdda053e6a617ee6e595fcace14.txt",
+          "sha256": "78aace79fbced8eb8c17e0b02b2d55be9906fbdda053e6a617ee6e595fcace14",
+          "source_filename": "lifecycle-runtime-ktx-android-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2643,8 +2873,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-2.9.4/pom.xml.txt",
-          "sha256": "054db6f92d9230103b3aca8b0dabcc0d63de26e440ff98eb5b19a2555d3eb037"
+          "parent_index": 0,
+          "path": "licenses/android/poms/054db6f92d9230103b3aca8b0dabcc0d63de26e440ff98eb5b19a2555d3eb037.txt",
+          "sha256": "054db6f92d9230103b3aca8b0dabcc0d63de26e440ff98eb5b19a2555d3eb037",
+          "source_filename": "lifecycle-viewmodel-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2668,7 +2900,9 @@
       "name": "lifecycle-viewmodel-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-android-2.9.4/lifecycle-viewmodel-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-viewmodel/LICENSE.txt",
+          "artifact_filename": "lifecycle-viewmodel-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2683,8 +2917,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-android-2.9.4/pom.xml.txt",
-          "sha256": "9660b5a2d80ffe0f0e5b4f993b581d15972a8c14aae51784b6097bc97be0379e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/9660b5a2d80ffe0f0e5b4f993b581d15972a8c14aae51784b6097bc97be0379e.txt",
+          "sha256": "9660b5a2d80ffe0f0e5b4f993b581d15972a8c14aae51784b6097bc97be0379e",
+          "source_filename": "lifecycle-viewmodel-android-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2708,7 +2944,9 @@
       "name": "lifecycle-viewmodel-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-ktx-2.9.4/lifecycle-viewmodel-ktx-2.9.4.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-viewmodel-ktx/LICENSE.txt",
+          "artifact_filename": "lifecycle-viewmodel-ktx-2.9.4.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2723,8 +2961,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-ktx-2.9.4/pom.xml.txt",
-          "sha256": "0ccd0e9d361ad69b6a7253ab4ed2124a3bd4fbf9b338e36c1431b3c5ee7bc794"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0ccd0e9d361ad69b6a7253ab4ed2124a3bd4fbf9b338e36c1431b3c5ee7bc794.txt",
+          "sha256": "0ccd0e9d361ad69b6a7253ab4ed2124a3bd4fbf9b338e36c1431b3c5ee7bc794",
+          "source_filename": "lifecycle-viewmodel-ktx-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2754,8 +2994,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-2.9.4/pom.xml.txt",
-          "sha256": "6912b55c745c579ec6fcbeb0065d5a17d8b5f06dd0a58788037d41e40db50202"
+          "parent_index": 0,
+          "path": "licenses/android/poms/6912b55c745c579ec6fcbeb0065d5a17d8b5f06dd0a58788037d41e40db50202.txt",
+          "sha256": "6912b55c745c579ec6fcbeb0065d5a17d8b5f06dd0a58788037d41e40db50202",
+          "source_filename": "lifecycle-viewmodel-savedstate-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2779,7 +3021,9 @@
       "name": "lifecycle-viewmodel-savedstate-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/lifecycle-viewmodel-savedstate-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt",
+          "artifact_filename": "lifecycle-viewmodel-savedstate-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -2794,8 +3038,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/pom.xml.txt",
-          "sha256": "34ab8491e6b631123ce5f7f0ae06dfa238c211dcf3e71033ed61656f9d47718c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/34ab8491e6b631123ce5f7f0ae06dfa238c211dcf3e71033ed61656f9d47718c.txt",
+          "sha256": "34ab8491e6b631123ce5f7f0ae06dfa238c211dcf3e71033ed61656f9d47718c",
+          "source_filename": "lifecycle-viewmodel-savedstate-android-2.9.4.pom"
         }
       ],
       "version": "2.9.4"
@@ -2829,8 +3075,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-common-1.8.0/pom.xml.txt",
-          "sha256": "ce750d72f014571accb524eb85f964be076b0fb1baf7e9c8d7655ef8cb5620a8"
+          "parent_index": 0,
+          "path": "licenses/android/poms/ce750d72f014571accb524eb85f964be076b0fb1baf7e9c8d7655ef8cb5620a8.txt",
+          "sha256": "ce750d72f014571accb524eb85f964be076b0fb1baf7e9c8d7655ef8cb5620a8",
+          "source_filename": "media3-common-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -2864,8 +3112,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-container-1.8.0/pom.xml.txt",
-          "sha256": "a1cef1739f14f3f27876b4d32807f217c55823f5150eb349e7e9aaba9600c5ee"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a1cef1739f14f3f27876b4d32807f217c55823f5150eb349e7e9aaba9600c5ee.txt",
+          "sha256": "a1cef1739f14f3f27876b4d32807f217c55823f5150eb349e7e9aaba9600c5ee",
+          "source_filename": "media3-container-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -2899,8 +3149,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-database-1.8.0/pom.xml.txt",
-          "sha256": "6b5ae324b235756b9a6dc490982f7c70da10b9fb32ddc2fdf10ba3a0b3620bc6"
+          "parent_index": 0,
+          "path": "licenses/android/poms/6b5ae324b235756b9a6dc490982f7c70da10b9fb32ddc2fdf10ba3a0b3620bc6.txt",
+          "sha256": "6b5ae324b235756b9a6dc490982f7c70da10b9fb32ddc2fdf10ba3a0b3620bc6",
+          "source_filename": "media3-database-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -2934,8 +3186,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-datasource-1.8.0/pom.xml.txt",
-          "sha256": "bc5acf3073f49e780875d3e3e62a1b3b839dfca5a03e6804975768c48d12c1e6"
+          "parent_index": 0,
+          "path": "licenses/android/poms/bc5acf3073f49e780875d3e3e62a1b3b839dfca5a03e6804975768c48d12c1e6.txt",
+          "sha256": "bc5acf3073f49e780875d3e3e62a1b3b839dfca5a03e6804975768c48d12c1e6",
+          "source_filename": "media3-datasource-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -2969,8 +3223,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-decoder-1.8.0/pom.xml.txt",
-          "sha256": "dbf6a3d9596a97bf6c4cd88a039626af9bfc09fc17dbd648e31a0bca72b3e23f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/dbf6a3d9596a97bf6c4cd88a039626af9bfc09fc17dbd648e31a0bca72b3e23f.txt",
+          "sha256": "dbf6a3d9596a97bf6c4cd88a039626af9bfc09fc17dbd648e31a0bca72b3e23f",
+          "source_filename": "media3-decoder-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3004,8 +3260,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-exoplayer-1.8.0/pom.xml.txt",
-          "sha256": "1fb6ccabf0e6e5ff906aae5f025a26bb174bdfb035e40235e461fa8603568d57"
+          "parent_index": 0,
+          "path": "licenses/android/poms/1fb6ccabf0e6e5ff906aae5f025a26bb174bdfb035e40235e461fa8603568d57.txt",
+          "sha256": "1fb6ccabf0e6e5ff906aae5f025a26bb174bdfb035e40235e461fa8603568d57",
+          "source_filename": "media3-exoplayer-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3039,8 +3297,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-exoplayer-hls-1.8.0/pom.xml.txt",
-          "sha256": "a83d37484c8aaa9b390dac5a0682a769511bf4e93f09b751bb511c5cae3b1fef"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a83d37484c8aaa9b390dac5a0682a769511bf4e93f09b751bb511c5cae3b1fef.txt",
+          "sha256": "a83d37484c8aaa9b390dac5a0682a769511bf4e93f09b751bb511c5cae3b1fef",
+          "source_filename": "media3-exoplayer-hls-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3074,8 +3334,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-extractor-1.8.0/pom.xml.txt",
-          "sha256": "3c91f732804b0a12a6a8911435dd3c2fc7316fd203cc33d91caf64d14df9d423"
+          "parent_index": 0,
+          "path": "licenses/android/poms/3c91f732804b0a12a6a8911435dd3c2fc7316fd203cc33d91caf64d14df9d423.txt",
+          "sha256": "3c91f732804b0a12a6a8911435dd3c2fc7316fd203cc33d91caf64d14df9d423",
+          "source_filename": "media3-extractor-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3109,8 +3371,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.media3/media3-ui-1.8.0/pom.xml.txt",
-          "sha256": "74fca0f95a81eafcfa3ba1d5f7c4223839be2c9a40136669fdb0d7da758aa64f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/74fca0f95a81eafcfa3ba1d5f7c4223839be2c9a40136669fdb0d7da758aa64f.txt",
+          "sha256": "74fca0f95a81eafcfa3ba1d5f7c4223839be2c9a40136669fdb0d7da758aa64f",
+          "source_filename": "media3-ui-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3134,7 +3398,9 @@
       "name": "profileinstaller",
       "notices": [
         {
-          "path": "licenses/android/androidx.profileinstaller/profileinstaller-1.4.0/profileinstaller-1.4.0.aar/META-INF/androidx/profileinstaller/profileinstaller/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/profileinstaller/profileinstaller/LICENSE.txt",
+          "artifact_filename": "profileinstaller-1.4.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -3149,8 +3415,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.profileinstaller/profileinstaller-1.4.0/pom.xml.txt",
-          "sha256": "d5fe39981a3b4b7c39585130da0bfc93835054c834a438d3e63e065e5f78be55"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d5fe39981a3b4b7c39585130da0bfc93835054c834a438d3e63e065e5f78be55.txt",
+          "sha256": "d5fe39981a3b4b7c39585130da0bfc93835054c834a438d3e63e065e5f78be55",
+          "source_filename": "profileinstaller-1.4.0.pom"
         }
       ],
       "version": "1.4.0"
@@ -3184,8 +3452,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.recyclerview/recyclerview-1.3.0/pom.xml.txt",
-          "sha256": "234b2814e75a6aa947e1d0718b2a70dd1d3ab8a0c4b0ccecbb395df8468ed173"
+          "parent_index": 0,
+          "path": "licenses/android/poms/234b2814e75a6aa947e1d0718b2a70dd1d3ab8a0c4b0ccecbb395df8468ed173.txt",
+          "sha256": "234b2814e75a6aa947e1d0718b2a70dd1d3ab8a0c4b0ccecbb395df8468ed173",
+          "source_filename": "recyclerview-1.3.0.pom"
         }
       ],
       "version": "1.3.0"
@@ -3215,8 +3485,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-1.3.3/pom.xml.txt",
-          "sha256": "6abc531851b1d9b406f6db9774c296353e6b14dd2817ad181463eec7ffe33b64"
+          "parent_index": 0,
+          "path": "licenses/android/poms/6abc531851b1d9b406f6db9774c296353e6b14dd2817ad181463eec7ffe33b64.txt",
+          "sha256": "6abc531851b1d9b406f6db9774c296353e6b14dd2817ad181463eec7ffe33b64",
+          "source_filename": "savedstate-1.3.3.pom"
         }
       ],
       "version": "1.3.3"
@@ -3240,7 +3512,9 @@
       "name": "savedstate-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-android-1.3.3/savedstate-release.aar/META-INF/androidx/savedstate/savedstate/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/savedstate/savedstate/LICENSE.txt",
+          "artifact_filename": "savedstate-release.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -3255,8 +3529,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-android-1.3.3/pom.xml.txt",
-          "sha256": "9e189794e85c89b99a0980eca1b08dce70477786b496cea239d8ff161e50803b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/9e189794e85c89b99a0980eca1b08dce70477786b496cea239d8ff161e50803b.txt",
+          "sha256": "9e189794e85c89b99a0980eca1b08dce70477786b496cea239d8ff161e50803b",
+          "source_filename": "savedstate-android-1.3.3.pom"
         }
       ],
       "version": "1.3.3"
@@ -3286,8 +3562,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-compose-1.3.3/pom.xml.txt",
-          "sha256": "e3f64745d3fdd4a0494305f543445b5b98983a748b0e724c22e3242ad019cbe2"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e3f64745d3fdd4a0494305f543445b5b98983a748b0e724c22e3242ad019cbe2.txt",
+          "sha256": "e3f64745d3fdd4a0494305f543445b5b98983a748b0e724c22e3242ad019cbe2",
+          "source_filename": "savedstate-compose-1.3.3.pom"
         }
       ],
       "version": "1.3.3"
@@ -3311,7 +3589,9 @@
       "name": "savedstate-compose-android",
       "notices": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-compose-android-1.3.3/savedstate-compose.aar/META-INF/androidx/savedstate/savedstate-compose/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/savedstate/savedstate-compose/LICENSE.txt",
+          "artifact_filename": "savedstate-compose.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -3326,8 +3606,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-compose-android-1.3.3/pom.xml.txt",
-          "sha256": "a7a5f94c271b3c24f767f2b0d5f416dbe19f80b801aae8033d6ff492d04da0da"
+          "parent_index": 0,
+          "path": "licenses/android/poms/a7a5f94c271b3c24f767f2b0d5f416dbe19f80b801aae8033d6ff492d04da0da.txt",
+          "sha256": "a7a5f94c271b3c24f767f2b0d5f416dbe19f80b801aae8033d6ff492d04da0da",
+          "source_filename": "savedstate-compose-android-1.3.3.pom"
         }
       ],
       "version": "1.3.3"
@@ -3351,7 +3633,9 @@
       "name": "savedstate-ktx",
       "notices": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-ktx-1.3.3/savedstate-ktx-1.3.3.aar/META-INF/androidx/savedstate/savedstate-ktx/LICENSE.txt",
+          "archive_entry": "META-INF/androidx/savedstate/savedstate-ktx/LICENSE.txt",
+          "artifact_filename": "savedstate-ktx-1.3.3.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
         {
@@ -3366,8 +3650,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.savedstate/savedstate-ktx-1.3.3/pom.xml.txt",
-          "sha256": "25aeb6cc876ed5bb12ed093f3ee2719e88f2a1a062a7f8e9876f9c5c1f79c84a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/25aeb6cc876ed5bb12ed093f3ee2719e88f2a1a062a7f8e9876f9c5c1f79c84a.txt",
+          "sha256": "25aeb6cc876ed5bb12ed093f3ee2719e88f2a1a062a7f8e9876f9c5c1f79c84a",
+          "source_filename": "savedstate-ktx-1.3.3.pom"
         }
       ],
       "version": "1.3.3"
@@ -3402,8 +3688,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.startup/startup-runtime-1.1.1/pom.xml.txt",
-          "sha256": "f4114b5c6859bb1bc3caf281cb6d6f25998fa7f7292c64ceaea74a93210e746b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f4114b5c6859bb1bc3caf281cb6d6f25998fa7f7292c64ceaea74a93210e746b.txt",
+          "sha256": "f4114b5c6859bb1bc3caf281cb6d6f25998fa7f7292c64ceaea74a93210e746b",
+          "source_filename": "startup-runtime-1.1.1.pom"
         }
       ],
       "version": "1.1.1"
@@ -3436,8 +3724,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test/annotation-1.0.1/pom.xml.txt",
-          "sha256": "39e978b32726354a67ea6efe8535ab6579f4760fd579c9deaacb347b0bff0c3e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/39e978b32726354a67ea6efe8535ab6579f4760fd579c9deaacb347b0bff0c3e.txt",
+          "sha256": "39e978b32726354a67ea6efe8535ab6579f4760fd579c9deaacb347b0bff0c3e",
+          "source_filename": "annotation-1.0.1.pom"
         }
       ],
       "version": "1.0.1"
@@ -3470,8 +3760,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test/core-1.7.0/pom.xml.txt",
-          "sha256": "b97dd112cd684ad3686f5ccf581b92b106ca76565cf02ccfece060af3bc50743"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b97dd112cd684ad3686f5ccf581b92b106ca76565cf02ccfece060af3bc50743.txt",
+          "sha256": "b97dd112cd684ad3686f5ccf581b92b106ca76565cf02ccfece060af3bc50743",
+          "source_filename": "core-1.7.0.pom"
         }
       ],
       "version": "1.7.0"
@@ -3504,8 +3796,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test/monitor-1.8.0/pom.xml.txt",
-          "sha256": "681cf08c41700c73b146953867c0ac826da9c2a810bd2a4a8f878ea11c64d40c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/681cf08c41700c73b146953867c0ac826da9c2a810bd2a4a8f878ea11c64d40c.txt",
+          "sha256": "681cf08c41700c73b146953867c0ac826da9c2a810bd2a4a8f878ea11c64d40c",
+          "source_filename": "monitor-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -3538,8 +3832,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test/runner-1.7.0/pom.xml.txt",
-          "sha256": "622831c6d31666fb3438cb0d2ee1fbbbc78cabcd49717699578d92550062207f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/622831c6d31666fb3438cb0d2ee1fbbbc78cabcd49717699578d92550062207f.txt",
+          "sha256": "622831c6d31666fb3438cb0d2ee1fbbbc78cabcd49717699578d92550062207f",
+          "source_filename": "runner-1.7.0.pom"
         }
       ],
       "version": "1.7.0"
@@ -3572,8 +3868,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test.espresso/espresso-core-3.5.0/pom.xml.txt",
-          "sha256": "9e672028617979dab465678efdd1650b53c929634c399b1f5fef28252483684d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/9e672028617979dab465678efdd1650b53c929634c399b1f5fef28252483684d.txt",
+          "sha256": "9e672028617979dab465678efdd1650b53c929634c399b1f5fef28252483684d",
+          "source_filename": "espresso-core-3.5.0.pom"
         }
       ],
       "version": "3.5.0"
@@ -3606,8 +3904,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test.espresso/espresso-idling-resource-3.5.0/pom.xml.txt",
-          "sha256": "109eec25d79146122fcdaea91d27ab6e437ccd1aec54eb8e4ac23b23f4011deb"
+          "parent_index": 0,
+          "path": "licenses/android/poms/109eec25d79146122fcdaea91d27ab6e437ccd1aec54eb8e4ac23b23f4011deb.txt",
+          "sha256": "109eec25d79146122fcdaea91d27ab6e437ccd1aec54eb8e4ac23b23f4011deb",
+          "source_filename": "espresso-idling-resource-3.5.0.pom"
         }
       ],
       "version": "3.5.0"
@@ -3640,8 +3940,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test.ext/junit-1.3.0/pom.xml.txt",
-          "sha256": "92af7f253e5eabe2caec5c56f308312653d123042b22754d6ff664e1752dcf3f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/92af7f253e5eabe2caec5c56f308312653d123042b22754d6ff664e1752dcf3f.txt",
+          "sha256": "92af7f253e5eabe2caec5c56f308312653d123042b22754d6ff664e1752dcf3f",
+          "source_filename": "junit-1.3.0.pom"
         }
       ],
       "version": "1.3.0"
@@ -3674,8 +3976,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.test.services/storage-1.6.0/pom.xml.txt",
-          "sha256": "8e5d72e2bceef6ef807bc38834dbc7aa53177fd20da349f53dce5a4f2a028bbf"
+          "parent_index": 0,
+          "path": "licenses/android/poms/8e5d72e2bceef6ef807bc38834dbc7aa53177fd20da349f53dce5a4f2a028bbf.txt",
+          "sha256": "8e5d72e2bceef6ef807bc38834dbc7aa53177fd20da349f53dce5a4f2a028bbf",
+          "source_filename": "storage-1.6.0.pom"
         }
       ],
       "version": "1.6.0"
@@ -3710,8 +4014,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.tracing/tracing-1.2.0/pom.xml.txt",
-          "sha256": "f34bec4eb58871d31002901377108aaa1ebfe77fa6d882b8b86200b158e26ea1"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f34bec4eb58871d31002901377108aaa1ebfe77fa6d882b8b86200b158e26ea1.txt",
+          "sha256": "f34bec4eb58871d31002901377108aaa1ebfe77fa6d882b8b86200b158e26ea1",
+          "source_filename": "tracing-1.2.0.pom"
         }
       ],
       "version": "1.2.0"
@@ -3745,8 +4051,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.vectordrawable/vectordrawable-1.1.0/pom.xml.txt",
-          "sha256": "5b0e2d5b2179e54804785cbc21ce5f473b5e1ddd55a57da482e94dcd39492bb2"
+          "parent_index": 0,
+          "path": "licenses/android/poms/5b0e2d5b2179e54804785cbc21ce5f473b5e1ddd55a57da482e94dcd39492bb2.txt",
+          "sha256": "5b0e2d5b2179e54804785cbc21ce5f473b5e1ddd55a57da482e94dcd39492bb2",
+          "source_filename": "vectordrawable-1.1.0.pom"
         }
       ],
       "version": "1.1.0"
@@ -3780,8 +4088,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.vectordrawable/vectordrawable-animated-1.1.0/pom.xml.txt",
-          "sha256": "276a20116b705fb75b9003ee9496c56f6fd3b32375fb232472811eba60a040bd"
+          "parent_index": 0,
+          "path": "licenses/android/poms/276a20116b705fb75b9003ee9496c56f6fd3b32375fb232472811eba60a040bd.txt",
+          "sha256": "276a20116b705fb75b9003ee9496c56f6fd3b32375fb232472811eba60a040bd",
+          "source_filename": "vectordrawable-animated-1.1.0.pom"
         }
       ],
       "version": "1.1.0"
@@ -3816,8 +4126,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/androidx.versionedparcelable/versionedparcelable-1.1.1/pom.xml.txt",
-          "sha256": "5f51e65873ca612de3838fa90d2ee95b8d040efd31b9c390a19bf94d615cdb2f"
+          "parent_index": 0,
+          "path": "licenses/android/poms/5f51e65873ca612de3838fa90d2ee95b8d040efd31b9c390a19bf94d615cdb2f.txt",
+          "sha256": "5f51e65873ca612de3838fa90d2ee95b8d040efd31b9c390a19bf94d615cdb2f",
+          "source_filename": "versionedparcelable-1.1.1.pom"
         }
       ],
       "version": "1.1.1"
@@ -3851,8 +4163,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.google.accompanist/accompanist-drawablepainter-0.32.0/pom.xml.txt",
-          "sha256": "0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631"
+          "parent_index": 0,
+          "path": "licenses/android/poms/0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631.txt",
+          "sha256": "0d4ccb8dc432d7faecc302e2fb2c0a37435fce932a13c19694825074a365c631",
+          "source_filename": "accompanist-drawablepainter-0.32.0.pom"
         }
       ],
       "version": "0.32.0"
@@ -3885,8 +4199,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.google.code.findbugs/jsr305-2.0.2/pom.xml.txt",
-          "sha256": "8bc2c4f67a6396a7333dece2d1f991ca7d0aea48b29592265e2239be91972579"
+          "parent_index": 0,
+          "path": "licenses/android/poms/8bc2c4f67a6396a7333dece2d1f991ca7d0aea48b29592265e2239be91972579.txt",
+          "sha256": "8bc2c4f67a6396a7333dece2d1f991ca7d0aea48b29592265e2239be91972579",
+          "source_filename": "jsr305-2.0.2.pom"
         }
       ],
       "version": "2.0.2"
@@ -3910,7 +4226,9 @@
       "name": "failureaccess",
       "notices": [
         {
-          "path": "licenses/android/com.google.guava/failureaccess-1.0.3/failureaccess-1.0.3.jar/META-INF/LICENSE",
+          "archive_entry": "META-INF/LICENSE",
+          "artifact_filename": "failureaccess-1.0.3.jar",
+          "path": "licenses/android/notices/cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
@@ -3924,12 +4242,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.google.guava/failureaccess-1.0.3/pom.xml.txt",
-          "sha256": "c54beff37f6d42d43e14722d54a522c9ad51ef97fc5b79277e62a3ebf882f3bb"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c54beff37f6d42d43e14722d54a522c9ad51ef97fc5b79277e62a3ebf882f3bb.txt",
+          "sha256": "c54beff37f6d42d43e14722d54a522c9ad51ef97fc5b79277e62a3ebf882f3bb",
+          "source_filename": "failureaccess-1.0.3.pom"
         },
         {
-          "path": "licenses/android/com.google.guava/failureaccess-1.0.3/parent-1.pom.xml.txt",
-          "sha256": "7220ede61026596fbc720ee4b93246fa2d14f328058532b59ef053de397c7d83"
+          "parent_index": 1,
+          "path": "licenses/android/poms/7220ede61026596fbc720ee4b93246fa2d14f328058532b59ef053de397c7d83.txt",
+          "sha256": "7220ede61026596fbc720ee4b93246fa2d14f328058532b59ef053de397c7d83",
+          "source_filename": "guava-parent-33.4.0-android.pom"
         }
       ],
       "version": "1.0.3"
@@ -3953,7 +4275,9 @@
       "name": "guava",
       "notices": [
         {
-          "path": "licenses/android/com.google.guava/guava-33.7.2-android/guava-33.7.2-android.jar/META-INF/LICENSE",
+          "archive_entry": "META-INF/LICENSE",
+          "artifact_filename": "guava-33.7.2-android.jar",
+          "path": "licenses/android/notices/cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
@@ -3967,12 +4291,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.google.guava/guava-33.7.2-android/pom.xml.txt",
-          "sha256": "f7f6481d044bb0c3fd94f8be74a703c61dce54bc5d6c84bdcec9c1d9bfa27f1d"
+          "parent_index": 0,
+          "path": "licenses/android/poms/f7f6481d044bb0c3fd94f8be74a703c61dce54bc5d6c84bdcec9c1d9bfa27f1d.txt",
+          "sha256": "f7f6481d044bb0c3fd94f8be74a703c61dce54bc5d6c84bdcec9c1d9bfa27f1d",
+          "source_filename": "guava-33.7.2-android.pom"
         },
         {
-          "path": "licenses/android/com.google.guava/guava-33.7.2-android/parent-1.pom.xml.txt",
-          "sha256": "336126e77147a7bb849750b972f53870577b7427e0ff37d68aca1d1a728a6eb2"
+          "parent_index": 1,
+          "path": "licenses/android/poms/336126e77147a7bb849750b972f53870577b7427e0ff37d68aca1d1a728a6eb2.txt",
+          "sha256": "336126e77147a7bb849750b972f53870577b7427e0ff37d68aca1d1a728a6eb2",
+          "source_filename": "guava-parent-33.7.2-android.pom"
         }
       ],
       "version": "33.7.2-android"
@@ -4007,16 +4335,22 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.google.guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava/pom.xml.txt",
-          "sha256": "18d4b1db26153d4e55079ce1f76bb1fe05cdb862ef9954a88cbcc4ff38b8679b"
+          "parent_index": 0,
+          "path": "licenses/android/poms/18d4b1db26153d4e55079ce1f76bb1fe05cdb862ef9954a88cbcc4ff38b8679b.txt",
+          "sha256": "18d4b1db26153d4e55079ce1f76bb1fe05cdb862ef9954a88cbcc4ff38b8679b",
+          "source_filename": "listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.pom"
         },
         {
-          "path": "licenses/android/com.google.guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava/parent-1.pom.xml.txt",
-          "sha256": "f8698ab46ca996ce889c1afc8ca4f25eb8ac6b034dc898d4583742360016cc04"
+          "parent_index": 1,
+          "path": "licenses/android/poms/f8698ab46ca996ce889c1afc8ca4f25eb8ac6b034dc898d4583742360016cc04.txt",
+          "sha256": "f8698ab46ca996ce889c1afc8ca4f25eb8ac6b034dc898d4583742360016cc04",
+          "source_filename": "guava-parent-26.0-android.pom"
         },
         {
-          "path": "licenses/android/com.google.guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava/parent-2.pom.xml.txt",
-          "sha256": "fb40265f982548212ff82e362e59732b2187ec6f0d80182885c14ef1f982827a"
+          "parent_index": 2,
+          "path": "licenses/android/poms/fb40265f982548212ff82e362e59732b2187ec6f0d80182885c14ef1f982827a.txt",
+          "sha256": "fb40265f982548212ff82e362e59732b2187ec6f0d80182885c14ef1f982827a",
+          "source_filename": "oss-parent-9.pom"
         }
       ],
       "version": "9999.0-empty-to-avoid-conflict-with-guava"
@@ -4049,12 +4383,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.squareup/javawriter-2.1.1/pom.xml.txt",
-          "sha256": "d47fc646324c22c66f2b0e0e743c850dde9a51990c53925e7501d960f2e8df84"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d47fc646324c22c66f2b0e0e743c850dde9a51990c53925e7501d960f2e8df84.txt",
+          "sha256": "d47fc646324c22c66f2b0e0e743c850dde9a51990c53925e7501d960f2e8df84",
+          "source_filename": "javawriter-2.1.1.pom"
         },
         {
-          "path": "licenses/android/com.squareup/javawriter-2.1.1/parent-1.pom.xml.txt",
-          "sha256": "b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454"
+          "parent_index": 1,
+          "path": "licenses/android/poms/b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454.txt",
+          "sha256": "b51f8867c92b6a722499557fc3a1fdea77bdf9ef574722fe90ce436a29559454",
+          "source_filename": "oss-parent-7.pom"
         }
       ],
       "version": "2.1.1"
@@ -4078,7 +4416,9 @@
       "name": "okhttp",
       "notices": [
         {
-          "path": "licenses/android/com.squareup.okhttp3/okhttp-4.12.0/okhttp-4.12.0.jar/okhttp3/internal/publicsuffix/NOTICE",
+          "archive_entry": "okhttp3/internal/publicsuffix/NOTICE",
+          "artifact_filename": "okhttp-4.12.0.jar",
+          "path": "licenses/android/notices/8a9c58fbded5ea3474315e4a9824ca8b1486098a1a03e897e0b19419d5e1876a.txt",
           "sha256": "8a9c58fbded5ea3474315e4a9824ca8b1486098a1a03e897e0b19419d5e1876a"
         },
         {
@@ -4092,8 +4432,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.squareup.okhttp3/okhttp-4.12.0/pom.xml.txt",
-          "sha256": "7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38"
+          "parent_index": 0,
+          "path": "licenses/android/poms/7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38.txt",
+          "sha256": "7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38",
+          "source_filename": "okhttp-4.12.0.pom"
         }
       ],
       "version": "4.12.0"
@@ -4122,8 +4464,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.squareup.okio/okio-3.9.0/pom.xml.txt",
-          "sha256": "14f351da9b97b4369e3f6e8f696b0ad4036d14d21b0fd97aa5c8c6ec15be7d90"
+          "parent_index": 0,
+          "path": "licenses/android/poms/14f351da9b97b4369e3f6e8f696b0ad4036d14d21b0fd97aa5c8c6ec15be7d90.txt",
+          "sha256": "14f351da9b97b4369e3f6e8f696b0ad4036d14d21b0fd97aa5c8c6ec15be7d90",
+          "source_filename": "okio-3.9.0.pom"
         }
       ],
       "version": "3.9.0"
@@ -4157,8 +4501,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/com.squareup.okio/okio-jvm-3.9.0/pom.xml.txt",
-          "sha256": "54488d454aaccaf68f7199f3de5dcdb380816e57d4609049174e85652011387e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/54488d454aaccaf68f7199f3de5dcdb380816e57d4609049174e85652011387e.txt",
+          "sha256": "54488d454aaccaf68f7199f3de5dcdb380816e57d4609049174e85652011387e",
+          "source_filename": "okio-jvm-3.9.0.pom"
         }
       ],
       "version": "3.9.0"
@@ -4192,8 +4538,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/io.coil-kt/coil-2.7.0/pom.xml.txt",
-          "sha256": "04e28a0d211ad75618ad11a440d9849456c52b74156d5166bd5459f315848e08"
+          "parent_index": 0,
+          "path": "licenses/android/poms/04e28a0d211ad75618ad11a440d9849456c52b74156d5166bd5459f315848e08.txt",
+          "sha256": "04e28a0d211ad75618ad11a440d9849456c52b74156d5166bd5459f315848e08",
+          "source_filename": "coil-2.7.0.pom"
         }
       ],
       "version": "2.7.0"
@@ -4227,8 +4575,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/io.coil-kt/coil-base-2.7.0/pom.xml.txt",
-          "sha256": "98d9e105a35b04a70c84704f8a97a236bb637afabdea5e2051b71a142a82c3c3"
+          "parent_index": 0,
+          "path": "licenses/android/poms/98d9e105a35b04a70c84704f8a97a236bb637afabdea5e2051b71a142a82c3c3.txt",
+          "sha256": "98d9e105a35b04a70c84704f8a97a236bb637afabdea5e2051b71a142a82c3c3",
+          "source_filename": "coil-base-2.7.0.pom"
         }
       ],
       "version": "2.7.0"
@@ -4262,8 +4612,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/io.coil-kt/coil-compose-2.7.0/pom.xml.txt",
-          "sha256": "d6bf67419cde7b0393fdae88ca3e65f586312255217b59f822ce17681ffddb1a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/d6bf67419cde7b0393fdae88ca3e65f586312255217b59f822ce17681ffddb1a.txt",
+          "sha256": "d6bf67419cde7b0393fdae88ca3e65f586312255217b59f822ce17681ffddb1a",
+          "source_filename": "coil-compose-2.7.0.pom"
         }
       ],
       "version": "2.7.0"
@@ -4297,8 +4649,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/io.coil-kt/coil-compose-base-2.7.0/pom.xml.txt",
-          "sha256": "cb603c20cef848e537a97e87386ad9dc7110ff6b42c449bf25f02f87470e73f9"
+          "parent_index": 0,
+          "path": "licenses/android/poms/cb603c20cef848e537a97e87386ad9dc7110ff6b42c449bf25f02f87470e73f9.txt",
+          "sha256": "cb603c20cef848e537a97e87386ad9dc7110ff6b42c449bf25f02f87470e73f9",
+          "source_filename": "coil-compose-base-2.7.0.pom"
         }
       ],
       "version": "2.7.0"
@@ -4337,8 +4691,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/javax.inject/javax.inject-1/pom.xml.txt",
-          "sha256": "943e12b100627804638fa285805a0ab788a680266531e650921ebfe4621a8bfa"
+          "parent_index": 0,
+          "path": "licenses/android/poms/943e12b100627804638fa285805a0ab788a680266531e650921ebfe4621a8bfa.txt",
+          "sha256": "943e12b100627804638fa285805a0ab788a680266531e650921ebfe4621a8bfa",
+          "source_filename": "javax.inject-1.pom"
         }
       ],
       "version": "1"
@@ -4362,7 +4718,9 @@
       "name": "junit",
       "notices": [
         {
-          "path": "licenses/android/junit/junit-4.13.2/junit-4.13.2.jar/LICENSE-junit.txt",
+          "archive_entry": "LICENSE-junit.txt",
+          "artifact_filename": "junit-4.13.2.jar",
+          "path": "licenses/android/notices/9648bb2891b9813970bddb68d4be8a5e6ec8280d0180a53dfb29236b579c55bb.txt",
           "sha256": "9648bb2891b9813970bddb68d4be8a5e6ec8280d0180a53dfb29236b579c55bb"
         },
         {
@@ -4376,8 +4734,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/junit/junit-4.13.2/pom.xml.txt",
-          "sha256": "569b6977ee4603c965c1c46c3058fa6e969291b0160eb6964dd092cd89eadd94"
+          "parent_index": 0,
+          "path": "licenses/android/poms/569b6977ee4603c965c1c46c3058fa6e969291b0160eb6964dd092cd89eadd94.txt",
+          "sha256": "569b6977ee4603c965c1c46c3058fa6e969291b0160eb6964dd092cd89eadd94",
+          "source_filename": "junit-4.13.2.pom"
         }
       ],
       "version": "4.13.2"
@@ -4409,27 +4769,39 @@
       "name": "jna",
       "notices": [
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.jar/META-INF/AL2.0",
+          "archive_entry": "classes.jar/META-INF/AL2.0",
+          "artifact_filename": "jna-5.17.0.aar",
+          "path": "licenses/android/notices/0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
         },
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.jar/META-INF/LGPL2.1",
+          "archive_entry": "classes.jar/META-INF/LGPL2.1",
+          "artifact_filename": "jna-5.17.0.aar",
+          "path": "licenses/android/notices/eea173a556abac0370461e57e12aab266894ea6be3874c2be05fd87871f75449.txt",
           "sha256": "eea173a556abac0370461e57e12aab266894ea6be3874c2be05fd87871f75449"
         },
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.jar/META-INF/LICENSE",
+          "archive_entry": "classes.jar/META-INF/LICENSE",
+          "artifact_filename": "jna-5.17.0.aar",
+          "path": "licenses/android/notices/07c938b23950ab7d47a24ef35f9f5da3a05ae164278dc959ad6994135ed59ff1.txt",
           "sha256": "07c938b23950ab7d47a24ef35f9f5da3a05ae164278dc959ad6994135ed59ff1"
         },
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.aar/classes.jar/META-INF/AL2.0",
+          "archive_entry": "META-INF/AL2.0",
+          "artifact_filename": "jna-5.17.0.jar",
+          "path": "licenses/android/notices/0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594.txt",
           "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
         },
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.aar/classes.jar/META-INF/LGPL2.1",
+          "archive_entry": "META-INF/LGPL2.1",
+          "artifact_filename": "jna-5.17.0.jar",
+          "path": "licenses/android/notices/eea173a556abac0370461e57e12aab266894ea6be3874c2be05fd87871f75449.txt",
           "sha256": "eea173a556abac0370461e57e12aab266894ea6be3874c2be05fd87871f75449"
         },
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/jna-5.17.0.aar/classes.jar/META-INF/LICENSE",
+          "archive_entry": "META-INF/LICENSE",
+          "artifact_filename": "jna-5.17.0.jar",
+          "path": "licenses/android/notices/07c938b23950ab7d47a24ef35f9f5da3a05ae164278dc959ad6994135ed59ff1.txt",
           "sha256": "07c938b23950ab7d47a24ef35f9f5da3a05ae164278dc959ad6994135ed59ff1"
         },
         {
@@ -4452,8 +4824,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/net.java.dev.jna/jna-5.17.0/pom.xml.txt",
-          "sha256": "501a0ff05d84a4ad10f6de25be94f49398b70a31be8f3a0ed9f4c6b44fbefee4"
+          "parent_index": 0,
+          "path": "licenses/android/poms/501a0ff05d84a4ad10f6de25be94f49398b70a31be8f3a0ed9f4c6b44fbefee4.txt",
+          "sha256": "501a0ff05d84a4ad10f6de25be94f49398b70a31be8f3a0ed9f4c6b44fbefee4",
+          "source_filename": "jna-5.17.0.pom"
         }
       ],
       "version": "5.17.0"
@@ -4477,7 +4851,9 @@
       "name": "hamcrest-core",
       "notices": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-core-1.3/hamcrest-core-1.3.jar/LICENSE.txt",
+          "archive_entry": "LICENSE.txt",
+          "artifact_filename": "hamcrest-core-1.3.jar",
+          "path": "licenses/android/notices/1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666.txt",
           "sha256": "1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666"
         },
         {
@@ -4491,12 +4867,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-core-1.3/pom.xml.txt",
-          "sha256": "fde386a7905173a1b103de6ab820727584b50d0e32282e2797787c20a64ffa93"
+          "parent_index": 0,
+          "path": "licenses/android/poms/fde386a7905173a1b103de6ab820727584b50d0e32282e2797787c20a64ffa93.txt",
+          "sha256": "fde386a7905173a1b103de6ab820727584b50d0e32282e2797787c20a64ffa93",
+          "source_filename": "hamcrest-core-1.3.pom"
         },
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-core-1.3/parent-1.pom.xml.txt",
-          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b"
+          "parent_index": 1,
+          "path": "licenses/android/poms/6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b.txt",
+          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b",
+          "source_filename": "hamcrest-parent-1.3.pom"
         }
       ],
       "version": "1.3"
@@ -4520,7 +4900,9 @@
       "name": "hamcrest-integration",
       "notices": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-integration-1.3/hamcrest-integration-1.3.jar/LICENSE.txt",
+          "archive_entry": "LICENSE.txt",
+          "artifact_filename": "hamcrest-integration-1.3.jar",
+          "path": "licenses/android/notices/1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666.txt",
           "sha256": "1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666"
         },
         {
@@ -4533,12 +4915,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-integration-1.3/pom.xml.txt",
-          "sha256": "42f0be9bf98c12dacdcb99dd141d83d4dc5bb7c37a6f26684cd3ff2287667fba"
+          "parent_index": 0,
+          "path": "licenses/android/poms/42f0be9bf98c12dacdcb99dd141d83d4dc5bb7c37a6f26684cd3ff2287667fba.txt",
+          "sha256": "42f0be9bf98c12dacdcb99dd141d83d4dc5bb7c37a6f26684cd3ff2287667fba",
+          "source_filename": "hamcrest-integration-1.3.pom"
         },
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-integration-1.3/parent-1.pom.xml.txt",
-          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b"
+          "parent_index": 1,
+          "path": "licenses/android/poms/6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b.txt",
+          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b",
+          "source_filename": "hamcrest-parent-1.3.pom"
         }
       ],
       "version": "1.3"
@@ -4562,7 +4948,9 @@
       "name": "hamcrest-library",
       "notices": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-library-1.3/hamcrest-library-1.3.jar/LICENSE.txt",
+          "archive_entry": "LICENSE.txt",
+          "artifact_filename": "hamcrest-library-1.3.jar",
+          "path": "licenses/android/notices/1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666.txt",
           "sha256": "1cde867cab5c8e842929da5391cef98b4017314822270e934e8e2eef3767c666"
         },
         {
@@ -4575,12 +4963,16 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-library-1.3/pom.xml.txt",
-          "sha256": "1ceb4bfb0f098ae29b935044b2363e11323313fe3ed2055df8b79737d5056277"
+          "parent_index": 0,
+          "path": "licenses/android/poms/1ceb4bfb0f098ae29b935044b2363e11323313fe3ed2055df8b79737d5056277.txt",
+          "sha256": "1ceb4bfb0f098ae29b935044b2363e11323313fe3ed2055df8b79737d5056277",
+          "source_filename": "hamcrest-library-1.3.pom"
         },
         {
-          "path": "licenses/android/org.hamcrest/hamcrest-library-1.3/parent-1.pom.xml.txt",
-          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b"
+          "parent_index": 1,
+          "path": "licenses/android/poms/6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b.txt",
+          "sha256": "6d535f94efb663bdb682c9f27a50335394688009642ba7a9677504bc1be4129b",
+          "source_filename": "hamcrest-parent-1.3.pom"
         }
       ],
       "version": "1.3"
@@ -4615,8 +5007,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains/annotations-23.0.0/pom.xml.txt",
-          "sha256": "c9490f655132328df2cfbcfdf743f53fc3916d6c1d10437175a6ca6e3a67771c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c9490f655132328df2cfbcfdf743f53fc3916d6c1d10437175a6ca6e3a67771c.txt",
+          "sha256": "c9490f655132328df2cfbcfdf743f53fc3916d6c1d10437175a6ca6e3a67771c",
+          "source_filename": "annotations-23.0.0.pom"
         }
       ],
       "version": "23.0.0"
@@ -4645,8 +5039,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlin/kotlin-bom-1.8.0/pom.xml.txt",
-          "sha256": "681f9878548c0a149c678092fd8b1f4cc7c5c41ba1b24397101c1073a6c76dda"
+          "parent_index": 0,
+          "path": "licenses/android/poms/681f9878548c0a149c678092fd8b1f4cc7c5c41ba1b24397101c1073a6c76dda.txt",
+          "sha256": "681f9878548c0a149c678092fd8b1f4cc7c5c41ba1b24397101c1073a6c76dda",
+          "source_filename": "kotlin-bom-1.8.0.pom"
         }
       ],
       "version": "1.8.0"
@@ -4681,8 +5077,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlin/kotlin-stdlib-2.2.10/pom.xml.txt",
-          "sha256": "454ba507a3d36b4ac253df6df96f8739bd26ea19df3f332b10b13f2c5715f787"
+          "parent_index": 0,
+          "path": "licenses/android/poms/454ba507a3d36b4ac253df6df96f8739bd26ea19df3f332b10b13f2c5715f787.txt",
+          "sha256": "454ba507a3d36b4ac253df6df96f8739bd26ea19df3f332b10b13f2c5715f787",
+          "source_filename": "kotlin-stdlib-2.2.10.pom"
         }
       ],
       "version": "2.2.10"
@@ -4712,8 +5110,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlin/kotlin-stdlib-common-2.2.10/pom.xml.txt",
-          "sha256": "e199b04f736f0c7334ed5deb737899233442b36238a59310790b216b6934c067"
+          "parent_index": 0,
+          "path": "licenses/android/poms/e199b04f736f0c7334ed5deb737899233442b36238a59310790b216b6934c067.txt",
+          "sha256": "e199b04f736f0c7334ed5deb737899233442b36238a59310790b216b6934c067",
+          "source_filename": "kotlin-stdlib-common-2.2.10.pom"
         }
       ],
       "version": "2.2.10"
@@ -4747,8 +5147,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlin/kotlin-stdlib-jdk7-1.9.0/pom.xml.txt",
-          "sha256": "c11074f0c898a98b863c614471d438d3df92a1ec3382a6e37f935d7d71954b5a"
+          "parent_index": 0,
+          "path": "licenses/android/poms/c11074f0c898a98b863c614471d438d3df92a1ec3382a6e37f935d7d71954b5a.txt",
+          "sha256": "c11074f0c898a98b863c614471d438d3df92a1ec3382a6e37f935d7d71954b5a",
+          "source_filename": "kotlin-stdlib-jdk7-1.9.0.pom"
         }
       ],
       "version": "1.9.0"
@@ -4782,8 +5184,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlin/kotlin-stdlib-jdk8-1.9.0/pom.xml.txt",
-          "sha256": "64d598dd88e250466731e20304ab6f06cbbbbab7ee322b4703b6b59f881c4f92"
+          "parent_index": 0,
+          "path": "licenses/android/poms/64d598dd88e250466731e20304ab6f06cbbbbab7ee322b4703b6b59f881c4f92.txt",
+          "sha256": "64d598dd88e250466731e20304ab6f06cbbbbab7ee322b4703b6b59f881c4f92",
+          "source_filename": "kotlin-stdlib-jdk8-1.9.0.pom"
         }
       ],
       "version": "1.9.0"
@@ -4818,8 +5222,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-android-1.10.2/pom.xml.txt",
-          "sha256": "b92d3672e7f9e8f4c4e2ab187c3e31fecc506496396f4a5f27ee1c957a42b319"
+          "parent_index": 0,
+          "path": "licenses/android/poms/b92d3672e7f9e8f4c4e2ab187c3e31fecc506496396f4a5f27ee1c957a42b319.txt",
+          "sha256": "b92d3672e7f9e8f4c4e2ab187c3e31fecc506496396f4a5f27ee1c957a42b319",
+          "source_filename": "kotlinx-coroutines-android-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -4849,8 +5255,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-bom-1.10.2/pom.xml.txt",
-          "sha256": "faf0c6538e53ddc0499a63664d8e763c216580b2e18e722ccbdf1b431a6afe26"
+          "parent_index": 0,
+          "path": "licenses/android/poms/faf0c6538e53ddc0499a63664d8e763c216580b2e18e722ccbdf1b431a6afe26.txt",
+          "sha256": "faf0c6538e53ddc0499a63664d8e763c216580b2e18e722ccbdf1b431a6afe26",
+          "source_filename": "kotlinx-coroutines-bom-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -4880,8 +5288,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-core-1.10.2/pom.xml.txt",
-          "sha256": "519da5400096f3462a4dae80783ad050413d4bc81ec7ae53fae76aef0ccbed4c"
+          "parent_index": 0,
+          "path": "licenses/android/poms/519da5400096f3462a4dae80783ad050413d4bc81ec7ae53fae76aef0ccbed4c.txt",
+          "sha256": "519da5400096f3462a4dae80783ad050413d4bc81ec7ae53fae76aef0ccbed4c",
+          "source_filename": "kotlinx-coroutines-core-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -4916,8 +5326,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm-1.10.2/pom.xml.txt",
-          "sha256": "658f576b96c832e7382406adb197d64d8e2e97de10e96dfa3700decfa2a60def"
+          "parent_index": 0,
+          "path": "licenses/android/poms/658f576b96c832e7382406adb197d64d8e2e97de10e96dfa3700decfa2a60def.txt",
+          "sha256": "658f576b96c832e7382406adb197d64d8e2e97de10e96dfa3700decfa2a60def",
+          "source_filename": "kotlinx-coroutines-core-jvm-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -4945,8 +5357,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-test-1.10.2/pom.xml.txt",
-          "sha256": "bf25c8df0ec9f3eac7bbee539b601b6019b7e99f5f3f3011e2e8178b140750db"
+          "parent_index": 0,
+          "path": "licenses/android/poms/bf25c8df0ec9f3eac7bbee539b601b6019b7e99f5f3f3011e2e8178b140750db.txt",
+          "sha256": "bf25c8df0ec9f3eac7bbee539b601b6019b7e99f5f3f3011e2e8178b140750db",
+          "source_filename": "kotlinx-coroutines-test-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -4979,8 +5393,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-coroutines-test-jvm-1.10.2/pom.xml.txt",
-          "sha256": "63deb2a868abcbe2488ebcebaa75e731b2ef2104103b81738e7637fc9a25a5f3"
+          "parent_index": 0,
+          "path": "licenses/android/poms/63deb2a868abcbe2488ebcebaa75e731b2ef2104103b81738e7637fc9a25a5f3.txt",
+          "sha256": "63deb2a868abcbe2488ebcebaa75e731b2ef2104103b81738e7637fc9a25a5f3",
+          "source_filename": "kotlinx-coroutines-test-jvm-1.10.2.pom"
         }
       ],
       "version": "1.10.2"
@@ -5010,8 +5426,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-serialization-bom-1.7.3/pom.xml.txt",
-          "sha256": "4226a491c5b59ce909f73b65aa98944191c8dcac3825637c6be1069e6b589a46"
+          "parent_index": 0,
+          "path": "licenses/android/poms/4226a491c5b59ce909f73b65aa98944191c8dcac3825637c6be1069e6b589a46.txt",
+          "sha256": "4226a491c5b59ce909f73b65aa98944191c8dcac3825637c6be1069e6b589a46",
+          "source_filename": "kotlinx-serialization-bom-1.7.3.pom"
         }
       ],
       "version": "1.7.3"
@@ -5041,8 +5459,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-serialization-core-1.7.3/pom.xml.txt",
-          "sha256": "31d111776b9af777ca167103f2d61fbeeaa32dae6dd6635906b76d8278ba5730"
+          "parent_index": 0,
+          "path": "licenses/android/poms/31d111776b9af777ca167103f2d61fbeeaa32dae6dd6635906b76d8278ba5730.txt",
+          "sha256": "31d111776b9af777ca167103f2d61fbeeaa32dae6dd6635906b76d8278ba5730",
+          "source_filename": "kotlinx-serialization-core-1.7.3.pom"
         }
       ],
       "version": "1.7.3"
@@ -5077,8 +5497,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jetbrains.kotlinx/kotlinx-serialization-core-jvm-1.7.3/pom.xml.txt",
-          "sha256": "734f5f749208dd0bef3d98caa594cf9222afdf0fee5b6843347a8fe64e240427"
+          "parent_index": 0,
+          "path": "licenses/android/poms/734f5f749208dd0bef3d98caa594cf9222afdf0fee5b6843347a8fe64e240427.txt",
+          "sha256": "734f5f749208dd0bef3d98caa594cf9222afdf0fee5b6843347a8fe64e240427",
+          "source_filename": "kotlinx-serialization-core-jvm-1.7.3.pom"
         }
       ],
       "version": "1.7.3"
@@ -5113,8 +5535,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.jspecify/jspecify-1.0.1/pom.xml.txt",
-          "sha256": "55b38bf1a7b1d8ea518cf2f4f3ae9aaa236e61bbf0b6bd31ffb49753a059dd5e"
+          "parent_index": 0,
+          "path": "licenses/android/poms/55b38bf1a7b1d8ea518cf2f4f3ae9aaa236e61bbf0b6bd31ffb49753a059dd5e.txt",
+          "sha256": "55b38bf1a7b1d8ea518cf2f4f3ae9aaa236e61bbf0b6bd31ffb49753a059dd5e",
+          "source_filename": "jspecify-1.0.1.pom"
         }
       ],
       "version": "1.0.1"
@@ -5178,8 +5602,10 @@
       ],
       "source_metadata": [
         {
-          "path": "licenses/android/org.rustls/rustls-platform-verifier-0.2.0/pom.xml.txt",
-          "sha256": "78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362"
+          "parent_index": 0,
+          "path": "licenses/android/poms/78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362.txt",
+          "sha256": "78dcb69a1a20e91e72017de9a67104bba1874a7ecc8e6dcdfb2fe1a85de6b362",
+          "source_filename": "rustls-platform-verifier-0.2.0.pom"
         }
       ],
       "version": "0.2.0"

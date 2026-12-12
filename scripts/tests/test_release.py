@@ -4,12 +4,13 @@ import contextlib
 import importlib.util
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -157,6 +158,37 @@ class VersionGateTests(unittest.TestCase):
             version.sync("3.1.0", root=self.root)
             self.check()
         self.assertIn(marker, cargo.read_text(encoding="utf-8"))
+
+
+class WindowsArchiveTests(unittest.TestCase):
+    def test_complete_notice_bundle_fits_downloads_with_outer_zip_directory(self):
+        # Use the real notice bundler and the largest supported build number so
+        # a new upstream license path cannot silently break normal extraction.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "Cinlum-3.0.0-nightly.20261212.2100000000-windows-x64"
+            stage.mkdir()
+            module("credits").bundle(stage / "licenses")
+            output = root / (stage.name + ".zip")
+            release.zip_directory(stage, output)
+            expected = {path.relative_to(root).as_posix() for path in stage.rglob("*") if path.is_file()}
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(set(archive.namelist()), expected)
+                for member in archive.namelist():
+                    extracted = PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / output.stem / member
+                    self.assertLessEqual(len(str(extracted).encode("utf-16-le")) // 2 + 1, 260, member)
+
+    def test_oversized_notice_path_fails_before_creating_zip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "Cinlum-3.0.0-nightly.20261212.401-windows-x64"
+            notice = stage / "licenses/licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/lifecycle-viewmodel-savedstate-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt"
+            notice.parent.mkdir(parents=True)
+            notice.write_bytes(b"Upstream copyright and license must remain intact.\n")
+            output = root / (stage.name + ".zip")
+            with self.assertRaisesRegex(ValueError, "Windows archive path exceeds"):
+                release.zip_directory(stage, output)
+            self.assertFalse(output.exists())
 
 
 class ReleaseCompletenessTests(unittest.TestCase):

@@ -31,7 +31,9 @@ Rust is pinned in rust-toolchain.toml. Cargo uses Cargo.lock with --locked. Andr
 
 Known vulnerable dependencies fail the Rust or Android advisory audit. The Android audit sends only the exact public Maven package coordinates and versions in `licenses/android-dependencies.json` to the [OSV API](https://google.github.io/osv.dev/post-v1-querybatch/). It covers release and test dependencies. The Android build independently resolves Gradle's locked graph and rejects inventory drift, so changing a dependency requires updating its credits and security inventory together. API errors, incomplete results, and invalid responses fail the audit after bounded retries.
 
-Archived upstream POMs are stored as `.xml.txt` provenance documents with their original bytes and hashes. They are not independent build manifests; the resolved Gradle inventory supplies the versions checked for Android vulnerabilities.
+Archived upstream POMs are stored as SHA-256-named `.txt` provenance documents under `licenses/android/poms/`, with their original bytes and filenames recorded in the inventory. They are not independent build manifests; the resolved Gradle inventory supplies the versions checked for Android vulnerabilities.
+
+Windows packaging checks archive paths against extraction into Downloads with a 20-character account name and the usual outer directory named after the ZIP. A regression test packages the complete notice bundle with the maximum supported build number. Deeper custom destinations may still require an extractor with long-path support.
 
 Unmaintained Rust-package advisories remain visible separately from vulnerability failures. Changes should be reviewed upstream and tracked without silently suppressing the advisory. The security workflow also runs weekly so new advisories are checked against the existing locked dependencies.
 

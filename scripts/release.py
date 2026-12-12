@@ -6,7 +6,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import plistlib
 import re
 import shutil
@@ -95,10 +95,18 @@ def write_identity(directory: Path, data: dict) -> None:
 
 
 def zip_directory(source: Path, destination: Path) -> None:
+    # Explorer normally adds an outer directory named after the ZIP. Leave room
+    # for a 20-character account name in Downloads, without requiring long-path
+    # support in the extractor. Windows counts UTF-16 units, including the NUL.
+    extraction_root = PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / destination.stem
+    files = [(path, path.relative_to(source.parent)) for path in sorted(source.rglob("*")) if path.is_file()]
+    for _, relative in files:
+        extracted = str(extraction_root / PureWindowsPath(relative.as_posix()))
+        if len(extracted.encode("utf-16-le")) // 2 + 1 > 260:
+            raise ValueError(f"Windows archive path exceeds the Downloads extraction budget: {relative.as_posix()}")
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(source.rglob("*")):
-            if path.is_file():
-                archive.write(path, path.relative_to(source.parent))
+        for path, relative in files:
+            archive.write(path, relative)
 
 
 def start_here(platform: str) -> str:
