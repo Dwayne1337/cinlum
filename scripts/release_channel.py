@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Freeze a main snapshot for nightly, or promote a published nightly to stable.
+
+This command only reads Git/GitHub state and writes the resolved candidate. It
+does not create tags, publish releases, or change the checked-out source.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+STABLE_TAG = re.compile(r"v" + VERSION)
+NIGHTLY_TAG = re.compile(r"v" + VERSION + r"-nightly\.(20\d{6})\.([1-9]\d*)")
+SHA = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+KINDS = {"macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64", "android", "source"}
+SIX_HOURS = dt.timedelta(hours=6)
+
+
+def numeric_version(value: str) -> tuple[int, int, int]:
+    match = re.fullmatch(VERSION, value)
+    if not match or any(int(part) > 65535 for part in match.groups()):
+        raise ValueError("Version must be numeric X.Y.Z with each part at most 65535")
+    return tuple(int(part) for part in match.groups())
+
+
+def parsed_tag(tag: str, channel: str) -> tuple[int, ...] | None:
+    if not isinstance(tag, str):
+        return None
+    match = (NIGHTLY_TAG if channel == "nightly" else STABLE_TAG).fullmatch(tag)
+    if not match:
+        return None
+    base = numeric_version(".".join(match.groups()[:3]))
+    if channel == "nightly":
+        dt.datetime.strptime(match[4], "%Y%m%d")
+        return (*base, int(match[4]), int(match[5]))
+    return base
+
+
+def publication_time(release: dict) -> dt.datetime:
+    value = release.get("published_at")
+    if not isinstance(value, str):
+        raise ValueError("Published release is missing its publication time")
+    result = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.tzinfo is None:
+        raise ValueError("Release publication time must include a timezone")
+    return result
+
+
+def published(releases: list[dict], channel: str) -> list[dict]:
+    result = []
+    for release in releases:
+        if (release.get("draft") is not False or not release.get("published_at")
+                or release.get("prerelease") is not (channel == "nightly")):
+            continue
+        if parsed_tag(release.get("tag_name"), channel) is not None:
+            publication_time(release)
+            result.append(release)
+    return sorted(result, key=lambda release: parsed_tag(release["tag_name"], channel), reverse=True)
+
+
+class GitHubRepository:
+    def __init__(self, repository: str, root: Path = ROOT):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+            raise ValueError("GITHUB_REPOSITORY must be owner/repository")
+        self.repository = repository
+        self.root = root
+        self._tags: dict[str, str] = {}
+
+    def api(self, path: str, *, missing_ok: bool = False, paginate: bool = False,
+            accept: str = "application/vnd.github+json"):
+        args = ["gh", "api", "-H", "Accept: " + accept, path]
+        if paginate:
+            args += ["--paginate", "--slurp"]
+        result = subprocess.run(args, cwd=self.root, text=True, encoding="utf-8", capture_output=True)
+        if result.returncode:
+            if missing_ok and "HTTP 404" in result.stderr:
+                return None
+            raise ValueError(f"GitHub request failed for {path}; no release was selected")
+        return json.loads(result.stdout)
+
+    def releases(self) -> list[dict]:
+        pages = self.api(f"repos/{self.repository}/releases?per_page=100", paginate=True)
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise ValueError("Invalid paginated GitHub releases response")
+        releases = [release for page in pages for release in page]
+        if not all(isinstance(release, dict) for release in releases):
+            raise ValueError("Invalid GitHub release record")
+        return releases
+
+    def tag_exists(self, tag: str) -> bool:
+        return self.api(f"repos/{self.repository}/git/ref/tags/{tag}", missing_ok=True) is not None
+
+    def tag_sha(self, tag: str) -> str:
+        if tag in self._tags:
+            return self._tags[tag]
+        reference = self.api(f"repos/{self.repository}/git/ref/tags/{tag}")
+        value = reference["object"]
+        for _ in range(8):
+            sha = value.get("sha", "")
+            if not SHA.fullmatch(sha):
+                break
+            if value.get("type") == "commit":
+                self._tags[tag] = sha
+                return sha
+            if value.get("type") != "tag":
+                break
+            value = self.api(f"repos/{self.repository}/git/tags/{sha}")["object"]
+        raise ValueError(f"Release tag {tag} does not resolve to a Git commit")
+
+    def is_ancestor(self, older: str, newer: str) -> bool:
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer],
+                                cwd=self.root, capture_output=True)
+        if result.returncode not in {0, 1}:
+            raise ValueError("Cannot verify release ancestry; checkout must fetch complete main history")
+        return result.returncode == 0
+
+    def source_version(self, sha: str) -> str:
+        result = subprocess.run(["git", "show", f"{sha}:VERSION"], cwd=self.root,
+                                text=True, encoding="utf-8", capture_output=True)
+        if result.returncode:
+            raise ValueError("Selected source commit does not contain VERSION")
+        value = result.stdout.strip()
+        numeric_version(value)
+        return value
+
+    def manifest(self, release: dict) -> dict:
+        assets = [asset for asset in release.get("assets", []) if asset.get("name") == "release-manifest.json"]
+        if len(assets) != 1 or not 0 < assets[0].get("size", 0) <= 2 * 1024**2:
+            raise ValueError("Release must contain one nonempty release-manifest.json")
+        identifier = assets[0].get("id")
+        if not isinstance(identifier, int) or isinstance(identifier, bool) or identifier <= 0:
+            raise ValueError("Invalid nightly manifest asset ID")
+        return self.api(f"repos/{self.repository}/releases/assets/{identifier}", accept="application/octet-stream")
+
+
+def verify_nightly(release: dict, repository, main_sha: str) -> dict:
+    """Trust published content only when tag, manifest and complete asset set agree."""
+    tag = release["tag_name"]
+    parts = parsed_tag(tag, "nightly")
+    if parts is None:
+        raise ValueError("Select a published Cinlum nightly tag")
+    sha = repository.tag_sha(tag)
+    if not repository.is_ancestor(sha, main_sha):
+        raise ValueError("Selected nightly source is not an ancestor of main")
+    data = repository.manifest(release)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid nightly release manifest")
+    expected = {
+        "name": "Cinlum", "channel": "nightly", "tag": tag, "version": tag[1:],
+        "base_version": ".".join(str(part) for part in parts[:3]),
+        "date": str(parts[3]), "build": parts[4], "commit": sha,
+    }
+    if any(data.get(key) != value for key, value in expected.items()):
+        raise ValueError("Nightly manifest identity differs from its published tag/source")
+    if type(data["build"]) is not int or not 1 <= data["build"] <= 2_100_000_000:
+        raise ValueError("Invalid nightly build number")
+    if numeric_version(repository.source_version(sha)) > numeric_version(data["base_version"]):
+        raise ValueError("Nightly version is older than its source VERSION")
+    assets = release.get("assets", [])
+    names = [asset.get("name") for asset in assets]
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate published nightly assets")
+    actual = {asset["name"]: asset.get("size") for asset in assets}
+    expected_names = {"release-manifest.json", "SHA256SUMS"}
+    entries = data.get("artifacts")
+    if not isinstance(entries, list) or len(entries) != len(KINDS):
+        raise ValueError("Nightly manifest must cover all seven platform/source artifacts")
+    kinds = set()
+    for entry in entries:
+        kind = entry.get("kind")
+        if kind not in KINDS or kind in kinds:
+            raise ValueError("Missing or duplicate nightly platform/source artifact")
+        suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
+        filename = f"Cinlum-{data['version']}-{kind}{suffix}"
+        size = entry.get("bytes")
+        if (entry.get("file") != filename or type(size) is not int or not 0 < size < 2 * 1024**3
+                or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
+                or actual.get(filename) != size):
+            raise ValueError("Nightly asset identity, checksum or uploaded size is invalid")
+        kinds.add(kind)
+        expected_names.add(filename)
+    if set(names) != expected_names or not actual.get("SHA256SUMS", 0):
+        raise ValueError("Published nightly assets are incomplete or unexpected")
+    return data
+
+
+def previous_tag(releases: list[dict], channel: str, commit: str, repository,
+                 new_tag: str) -> str:
+    new_version = parsed_tag(new_tag, channel)
+    for release in published(releases, channel):
+        tag = release["tag_name"]
+        if parsed_tag(tag, channel) >= new_version:
+            continue
+        if repository.is_ancestor(repository.tag_sha(tag), commit):
+            return tag
+    if channel == "nightly":
+        for release in published(releases, "stable"):
+            if repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit):
+                return release["tag_name"]
+    return ""
+
+
+def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: int,
+            nightly_tag: str = "", pause_nightly: bool = False,
+            now: dt.datetime | None = None) -> dict:
+    if ref != "refs/heads/main" or event not in {"workflow_dispatch", "schedule"}:
+        raise ValueError("Releases must be manually dispatched or scheduled from main")
+    if channel not in {"nightly", "stable"} or (event == "schedule" and channel != "nightly"):
+        raise ValueError("Scheduled releases must use nightly; stable promotion is manual")
+    if not SHA.fullmatch(sha) or type(build) is not int or not 1 <= build <= 2_100_000_000:
+        raise ValueError("A full source SHA and positive Android-compatible build number are required")
+    if channel == "nightly" and nightly_tag:
+        raise ValueError("A source nightly tag is only valid for stable promotion")
+    if nightly_tag and parsed_tag(nightly_tag, "nightly") is None:
+        raise ValueError("Stable source must be a complete Cinlum nightly tag")
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("Release time must include a timezone")
+    now = now.astimezone(dt.timezone.utc)
+    date = now.strftime("%Y%m%d")
+    candidate = {
+        "name": "Cinlum", "channel": channel, "commit": sha, "build": build,
+        "date": date, "website": "https://cinlum.com", "workflow_commit": sha,
+        "base_version": "", "version": "", "tag": "",
+        "source_nightly": "", "previous_tag": "", "should_release": False, "reason": "",
+    }
+    if event == "schedule" and pause_nightly:
+        return {**candidate, "reason": "Automatic nightlies are paused by PAUSE_NIGHTLY"}
+
+    releases = repository.releases()
+    nightlies = published(releases, "nightly")
+    stable = published(releases, "stable")
+    if channel == "stable":
+        chosen = next((release for release in nightlies if release["tag_name"] == nightly_tag), None) if nightly_tag else (nightlies[0] if nightlies else None)
+        if chosen is None:
+            raise ValueError("Stable requires an existing published nightly; draft or missing candidates cannot be promoted")
+        selected = verify_nightly(chosen, repository, sha)
+        source, base = selected["commit"], selected["base_version"]
+        if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
+            raise ValueError("Stable version must be newer than every published stable release; choose a newer nightly")
+        candidate.update(commit=source, source_nightly=chosen["tag_name"])
+    else:
+        base = repository.source_version(sha)
+        if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
+            major, minor, patch = parsed_tag(stable[0]["tag_name"], "stable")
+            if patch == 65535:
+                raise ValueError("Advance VERSION before releasing beyond the maximum patch number")
+            base = f"{major}.{minor}.{patch + 1}"
+        if event == "schedule" and nightlies:
+            latest = max(nightlies, key=publication_time)
+            if repository.tag_sha(latest["tag_name"]) == sha:
+                return {**candidate, "reason": "No new main commits since the last published nightly"}
+            if now - publication_time(latest) < SIX_HOURS:
+                return {**candidate, "reason": "Less than six hours since the last published nightly"}
+    if stable and not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), candidate["commit"]):
+        raise ValueError("Selected source predates or diverges from the current stable source")
+    version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
+    tag = "v" + version
+    if repository.tag_exists(tag):
+        raise ValueError(f"Tag {tag} already exists; published tags and assets are never overwritten")
+    candidate.update(base_version=base, version=version, tag=tag, should_release=True,
+                     reason="Published nightly selected for stable promotion" if channel == "stable" else "Main snapshot selected for nightly")
+    candidate["previous_tag"] = previous_tag(releases, channel, candidate["commit"], repository, tag)
+    return candidate
+
+
+def validate_publication(repository, candidate: dict) -> None:
+    """Recheck mutable release state while the publication job holds its lock."""
+    channel = candidate.get("channel")
+    tag = candidate.get("tag", "")
+    version = candidate.get("version")
+    base = candidate.get("base_version", "")
+    commit, workflow_commit = candidate.get("commit", ""), candidate.get("workflow_commit", "")
+    build = candidate.get("build")
+    date = candidate.get("date", "")
+    if (channel not in {"stable", "nightly"} or candidate.get("name") != "Cinlum"
+            or not SHA.fullmatch(commit) or not SHA.fullmatch(workflow_commit)
+            or type(build) is not int or not 1 <= build <= 2_100_000_000
+            or not re.fullmatch(r"20\d{6}", date)):
+        raise ValueError("Invalid candidate release identity")
+    numeric_version(base)
+    dt.datetime.strptime(date, "%Y%m%d")
+    expected_version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
+    if version != expected_version or tag != "v" + expected_version:
+        raise ValueError("Candidate version and tag do not match its release identity")
+    if not repository.is_ancestor(commit, workflow_commit):
+        raise ValueError("Candidate source is not an ancestor of its reviewed main workflow")
+    if repository.tag_exists(tag):
+        raise ValueError(f"Tag {tag} already exists; start a fresh release run")
+    releases = repository.releases()
+    stable = published(releases, "stable")
+    if stable:
+        if numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
+            raise ValueError("A stable release has already reached this version; build a new nightly candidate")
+        if not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), commit):
+            raise ValueError("Candidate source predates or diverges from the current stable source")
+    if channel == "stable":
+        source_tag = candidate.get("source_nightly", "")
+        selected = next((release for release in published(releases, "nightly")
+                         if release["tag_name"] == source_tag), None)
+        if selected is None:
+            raise ValueError("The tested nightly is no longer a published prerelease")
+        verified = verify_nightly(selected, repository, workflow_commit)
+        if verified["commit"] != commit or verified["base_version"] != base:
+            raise ValueError("The tested nightly changed after selection; start a fresh release run")
+    elif candidate.get("source_nightly"):
+        raise ValueError("A nightly build cannot claim a stable promotion source")
+
+    for previous in releases:
+        if previous.get("draft") is not False or not previous.get("published_at"):
+            continue
+        if not any(asset.get("name") == "release-manifest.json" for asset in previous.get("assets", [])):
+            continue
+        manifest = repository.manifest(previous)
+        previous_build = manifest.get("build") if isinstance(manifest, dict) else None
+        if type(previous_build) is not int or not 1 <= previous_build <= 2_100_000_000:
+            raise ValueError("A published release has an invalid build number; publication cannot safely proceed")
+        if previous_build >= build:
+            raise ValueError("A newer Android build has already been published; start a fresh release run")
+
+
+def write_result(candidate: dict, output: Path, github_output: bool = False) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+    if github_output:
+        path = os.environ.get("GITHUB_OUTPUT")
+        if not path:
+            raise ValueError("GITHUB_OUTPUT is required")
+        with open(path, "a", encoding="utf-8") as handle:
+            for key, value in candidate.items():
+                if isinstance(value, bool):
+                    value = str(value).lower()
+                handle.write(f"{key}={value}\n")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("## Release selection\n\n" + candidate["reason"] + "\n\n")
+            if candidate["should_release"]:
+                for label, key in (("Channel", "channel"), ("Version", "version"), ("Source commit", "commit"),
+                                   ("Tested nightly", "source_nightly"), ("Changes since", "previous_tag")):
+                    handle.write(f"- {label}: `{candidate[key] or 'first release'}`\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Source checkout with complete main history")
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("resolve")
+    command.add_argument("--channel", required=True, choices=("nightly", "stable"))
+    command.add_argument("--event", required=True)
+    command.add_argument("--ref", required=True)
+    command.add_argument("--sha", required=True)
+    command.add_argument("--build", required=True, type=int)
+    command.add_argument("--nightly-tag", default="")
+    command.add_argument("--output", type=Path, required=True)
+    command.add_argument("--github-output", action="store_true")
+    validate = commands.add_parser("validate-publication")
+    validate.add_argument("--metadata", type=Path, required=True)
+    args = parser.parse_args()
+    repository = GitHubRepository(os.environ.get("GITHUB_REPOSITORY", ""), args.root)
+    if args.command == "validate-publication":
+        candidate = json.loads(args.metadata.read_text(encoding="utf-8"))
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.root, text=True, encoding="utf-8").strip()
+        if candidate.get("commit") != head:
+            raise ValueError("Publication metadata differs from the checked-out source commit")
+        validate_publication(repository, candidate)
+        print(f"Publication checks passed: {candidate['tag']} from {candidate['commit']}")
+        return
+    candidate = resolve(repository, channel=args.channel, event=args.event, ref=args.ref,
+                        sha=args.sha, build=args.build, nightly_tag=args.nightly_tag,
+                        pause_nightly=os.environ.get("PAUSE_NIGHTLY", "").lower() == "true")
+    write_result(candidate, args.output, args.github_output)
+    print(json.dumps(candidate, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError) as error:
+        sys.exit(f"Release selection error: {error}")

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Write contributor-aware release notes for an exact Cinlum source snapshot.
+
+GitHub generates the categorized changelog when there is a previous release in
+the channel. A first release enumerates the selected commit's merged PRs instead
+of letting GitHub choose an unrelated nightly as an implicit starting point.
+This command generates text only; it never creates tags or publishes a release.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SHA = re.compile(r"[0-9a-f]{40}")
+VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+STABLE = re.compile(rf"v{VERSION}")
+NIGHTLY = re.compile(rf"v{VERSION}-nightly\.20\d{{6}}\.[1-9]\d*")
+LOGIN = r"[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?"
+CATEGORIES = (
+    ("Features", {"enhancement", "feature"}),
+    ("Fixes", {"bug", "fix"}),
+    ("Performance", {"performance"}),
+    ("Accessibility and interface", {"accessibility", "ui", "ux"}),
+    ("Documentation", {"documentation", "docs"}),
+    ("Dependencies", {"dependencies"}),
+    ("Other changes", set()),
+)
+
+
+def gh_api(path: str, payload: dict | None = None, *, paginate: bool = False):
+    command = ["gh", "api", path]
+    if payload is not None:
+        command += ["--method", "POST", "--input", "-"]
+    if paginate:
+        command += ["--paginate", "--slurp"]
+    result = subprocess.run(
+        command, input=json.dumps(payload) if payload is not None else None,
+        check=True, capture_output=True, text=True, encoding="utf-8",
+    )
+    data = json.loads(result.stdout)
+    if paginate:
+        if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
+            raise ValueError("GitHub returned an incomplete paginated response")
+        return [item for page in data for item in page]
+    return data
+
+
+def git(*args: str, root: Path = ROOT) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8",
+    ).stdout.strip()
+
+
+def validate(metadata: dict, repository: str, previous_tag: str, source_nightly: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("GITHUB_REPOSITORY must be owner/repository")
+    channel = metadata.get("channel")
+    matcher = STABLE if channel == "stable" else NIGHTLY if channel == "nightly" else None
+    if matcher is None or not matcher.fullmatch(metadata.get("tag", "")):
+        raise ValueError("Release tag does not match its channel")
+    if metadata["tag"] != "v" + metadata.get("version", ""):
+        raise ValueError("Release tag and version disagree")
+    if not SHA.fullmatch(metadata.get("commit", "")):
+        raise ValueError("Notes require the exact source commit")
+    if metadata.get("workflow_commit") and not SHA.fullmatch(metadata["workflow_commit"]):
+        raise ValueError("Build workflow revision must be an exact commit")
+    if type(metadata.get("build")) is not int or metadata["build"] < 1:
+        raise ValueError("Notes require a positive build number")
+    if previous_tag:
+        accepted = STABLE.fullmatch(previous_tag) or (channel == "nightly" and NIGHTLY.fullmatch(previous_tag))
+        if not accepted or previous_tag == metadata["tag"]:
+            raise ValueError("Previous release must be an earlier tag in the correct channel")
+    if source_nightly and (channel != "stable" or not NIGHTLY.fullmatch(source_nightly)):
+        raise ValueError("Only stable releases can name a source nightly")
+
+
+def plain(text: str) -> str:
+    """Keep remote titles/names on one Markdown line without introducing markup."""
+    value = " ".join(str(text).split())
+    value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_\[\]])", r"\\\1", value)
+
+
+def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) -> str:
+    if run_git("rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("First-release notes require a complete checkout (fetch-depth: 0)")
+    ancestry = set(run_git("rev-list", sha).splitlines())
+    if sha not in ancestry:
+        raise ValueError("Selected release commit is missing from local history")
+    pulls = api(
+        f"repos/{repository}/pulls?state=closed&base=main&sort=created&direction=asc&per_page=100",
+        paginate=True,
+    )
+    if not isinstance(pulls, list):
+        raise ValueError("GitHub returned invalid pull request history")
+    merged = [pull for pull in pulls if pull.get("merged_at") and pull.get("merge_commit_sha") in ancestry]
+    selected = {pull["number"]: pull for pull in merged if "skip-changelog" not in {label["name"] for label in pull.get("labels", [])}}
+    groups = {name: [] for name, _ in CATEGORIES}
+    authors = {}
+    for number, pull in sorted(selected.items()):
+        login = (pull.get("user") or {}).get("login", "")
+        if not re.fullmatch(LOGIN, login):
+            raise ValueError(f"Pull request #{number} has no valid contributor identity")
+        labels = {label["name"] for label in pull.get("labels", [])}
+        category = next(name for name, matches in CATEGORIES if not matches or labels & matches)
+        url = f"https://github.com/{repository}/pull/{number}"
+        groups[category].append(f"* {plain(pull['title'])} by @{login} in {url}")
+        # GitHub's UTC timestamps sort chronologically. PR numbers follow
+        # creation order, which can differ from the actual contribution order.
+        contribution = (pull["merged_at"], number, url)
+        authors[login] = min(authors.get(login, contribution), contribution)
+    lines = ["## What's Changed", ""]
+    for name, entries in groups.items():
+        if entries:
+            lines += [f"### {name}", "", *entries, ""]
+    if authors:
+        lines += ["## New Contributors", ""]
+        lines += [f"* @{login} made their first contribution in {entry[2]}" for login, entry in sorted(authors.items(), key=lambda item: item[0].lower())]
+    elif merged:
+        lines += ["No pull requests are included in this changelog; changes marked `skip-changelog` are excluded."]
+    else:
+        # A repository can ship before its first merged PR. Keep a useful source
+        # history instead of claiming there were no changes or omitting authors.
+        commits = api(f"repos/{repository}/commits?sha={sha}&per_page=100", paginate=True)
+        if not isinstance(commits, list) or not commits:
+            raise ValueError("GitHub returned no source history for the first release")
+        for commit in reversed(commits):
+            commit_sha = commit.get("sha", "")
+            if commit_sha not in ancestry:
+                raise ValueError("GitHub returned a commit outside the selected source history")
+            title = plain(commit["commit"]["message"].splitlines()[0])
+            login = (commit.get("author") or {}).get("login", "")
+            author = f"@{login}" if re.fullmatch(LOGIN, login) else plain(commit["commit"]["author"]["name"])
+            lines.append(f"* {title} by {author} in https://github.com/{repository}/commit/{commit_sha}")
+    lines += ["", f"**Full source history:** https://github.com/{repository}/commits/{sha}"]
+    return "\n".join(lines).strip()
+
+
+def changelog(metadata: dict, repository: str, previous_tag: str, *, api=gh_api, run_git=git) -> str:
+    if not previous_tag:
+        return first_release_body(repository, metadata["commit"], api=api, run_git=run_git)
+    response = api(f"repos/{repository}/releases/generate-notes", {
+        "tag_name": metadata["tag"],
+        "target_commitish": metadata["commit"],
+        "previous_tag_name": previous_tag,
+        "configuration_file_path": ".github/release.yml",
+    })
+    if not isinstance(response, dict) or not isinstance(response.get("body"), str):
+        raise ValueError("GitHub returned invalid generated release notes")
+    body = response["body"].strip()
+    if not body:
+        body = "## What's Changed\n\nNo merged pull requests in this snapshot."
+    # GitHub normally includes this link. Keep it present for empty-PR releases.
+    if "**Full Changelog**" not in body and "**Full Changelog:" not in body:
+        body += f"\n\n**Full Changelog:** https://github.com/{repository}/compare/{previous_tag}...{metadata['tag']}"
+    return body
+
+
+def render(metadata: dict, repository: str, body: str, source_nightly: str = "") -> str:
+    changes = []
+    contributors = set()
+    seen = set()
+    pattern = re.compile(rf"^[*-] (.+?) by @({LOGIN}) in https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*$")
+    for line in body.splitlines():
+        match = pattern.fullmatch(line)
+        if match and match[3] not in seen:
+            seen.add(match[3])
+            changes.append(line)
+            contributors.add(match[2])
+    count = len(changes)
+    title = f"**Cinlum {metadata['version']}**"
+    if count:
+        title += f" · {count} {'change' if count == 1 else 'changes'} from {len(contributors)} {'contributor' if len(contributors) == 1 else 'contributors'}"
+    lines = [title, ""]
+    if source_nightly:
+        lines += [f"Promoted from tested nightly [{source_nightly}](https://github.com/{repository}/releases/tag/{source_nightly}), using the same source commit.", ""]
+    elif metadata["channel"] == "nightly":
+        lines += ["Nightly build for testing. Stable releases remain available separately.", ""]
+    if count > 8:
+        lines += ["## Highlights", "", *changes[:6], "", "<details>", "<summary>All changes and new contributors</summary>", "", body, "", "</details>"]
+    else:
+        lines.append(body)
+    if contributors:
+        lines += ["", "## Contributors", "", "Thank you to " + ", ".join("@" + name for name in sorted(contributors, key=str.lower)) + "."]
+    sha = metadata["commit"]
+    source = f"https://github.com/{repository}/blob/{sha}"
+    lines += [
+        "", "<details>", "<summary>Downloads and build details</summary>", "",
+        f"- Source: [{sha[:12]}](https://github.com/{repository}/commit/{sha})",
+    ]
+    workflow_sha = metadata.get("workflow_commit")
+    if workflow_sha:
+        lines += [
+            f"- Build workflow revision: [{workflow_sha[:12]}](https://github.com/{repository}/blob/{workflow_sha}/.github/workflows/release.yml)",
+            "- Provenance: GitHub's build attestation identifies the workflow revision. The additional signed Cinlum release-manifest predicate records the application source commit, source nightly, and artifact digests.",
+        ]
+    lines += [
+        f"- Channel: `{metadata['channel']}` · Build: `{metadata['build']}`",
+        "- Downloads: macOS Apple silicon/Intel, Windows x64, Linux x64/ARM64, a signed Android APK, and the matching source archive.",
+        "- Verify the included `SHA256SUMS` and GitHub build attestation before installing.",
+        "- Desktop playback requires a separately installed libmpv. macOS downloads are ad-hoc signed, not notarized. Windows downloads are not Authenticode signed.",
+        "- iPhone, iPad and Apple TV remain source builds; CI runs simulator tests and unsigned device builds.",
+        f"- [Installation]({source}/docs/INSTALLING.md) · [Credits]({source}/CREDITS.md) · [Third-party notices]({source}/THIRD_PARTY_NOTICES.md)",
+        "", "</details>", "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--metadata", type=Path, required=True)
+    parser.add_argument("--previous-tag")
+    parser.add_argument("--source-nightly")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    previous = args.previous_tag if args.previous_tag is not None else metadata.get("previous_tag", "")
+    nightly = args.source_nightly if args.source_nightly is not None else metadata.get("source_nightly", "")
+    validate(metadata, repository, previous, nightly)
+    body = changelog(metadata, repository, previous, run_git=lambda *command: git(*command, root=args.root))
+    args.output.write_text(render(metadata, repository, body, nightly), encoding="utf-8")
+    print(f"Release notes written for {metadata['tag']} at {metadata['commit']}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Release notes error: {error}")

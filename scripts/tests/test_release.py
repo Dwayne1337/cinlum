@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -66,6 +67,59 @@ class VersionGateTests(unittest.TestCase):
         data = version.describe("stable", 100, "b" * 40, "20261212", self.root)
         self.assertEqual(data["version"], "3.0.0")
         self.assertEqual(data["tag"], "v3.0.0")
+
+    def test_promoted_candidate_preserves_source_and_advances_version_without_changing_main(self):
+        data = version.describe("stable", 902, "a" * 40, "20261212", self.root,
+                                base="3.0.1", source_nightly="v3.0.1-nightly.20261212.801",
+                                previous_tag="v3.0.0", workflow_sha="b" * 40)
+        with contextlib.redirect_stdout(io.StringIO()):
+            version.stamp(data, self.root)
+        self.check()
+        self.assertEqual(version.base_version(self.root), "3.0.1")
+        self.assertEqual(data["source_version"], "3.0.0")
+        self.assertEqual(data["commit"], "a" * 40)
+        self.assertEqual(data["workflow_commit"], "b" * 40)
+        self.assertEqual(data["source_nightly"], "v3.0.1-nightly.20261212.801")
+
+    def test_source_bundle_preserves_the_candidate_version_overlay(self):
+        data = version.describe("stable", 902, "a" * 40, "20261212", self.root,
+                                base="3.0.1", source_nightly="v3.0.1-nightly.20261212.801")
+        # A tracked source snapshot still has the development VERSION; packaging
+        # must overlay every stamped mirror, including VERSION itself.
+        tracked = self.root / "tracked-fixture.tar"
+        with tarfile.open(tracked, "w") as archive:
+            for path in sorted(self.root.rglob("*")):
+                if path.is_file() and path != tracked:
+                    archive.add(path, arcname=str(path.relative_to(self.root)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            version.stamp(data, self.root)
+
+        def fake_run(args, cwd=release.ROOT, **kwargs):
+            if args[:2] == ["git", "archive"]:
+                kwargs["stdout"].write(tracked.read_bytes())
+            elif args[1:3] == ["scripts/version.py", "check"]:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    version.check(cwd)
+
+        with mock.patch.object(release, "metadata", return_value=data), \
+             mock.patch.object(release, "run", side_effect=fake_run), \
+             mock.patch.object(release.subprocess, "check_output", return_value="[source.vendored-sources]\ndirectory = 'vendor'\n"):
+            archive_path = release.source_archive(self.root)
+        with tarfile.open(archive_path) as archive:
+            prefix = "Cinlum-3.0.1-source/"
+            self.assertEqual(archive.extractfile(prefix + "VERSION").read(), b"3.0.1\n")
+            bundled = json.load(archive.extractfile(prefix + "release-version.json"))
+            self.assertEqual(bundled["base_version"], "3.0.1")
+            self.assertEqual(bundled["source_nightly"], data["source_nightly"])
+
+    def test_candidate_metadata_rejects_mismatched_nightly_and_version_rollback(self):
+        for kwargs in ({"base": "2.9.9"}, {"base": "3.0.01"},
+                       {"source_nightly": "v9.0.0-nightly.20261212.101"},
+                       {"source_nightly": "main"}, {"previous_tag": "v3.0.0\nunsafe"},
+                       {"workflow_sha": "main"}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                version.describe("stable", 902, "a" * 40, "20261212", self.root, **kwargs)
+        self.check()
 
     def test_invalid_stamp_inputs_fail_before_writing(self):
         for kwargs in (

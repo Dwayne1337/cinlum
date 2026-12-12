@@ -3,9 +3,15 @@ changelog:
     labels: [skip-changelog]
   categories:
     - title: Features
-      labels: [enhancement]
+      labels: [enhancement, feature]
     - title: Fixes
-      labels: [bug]
+      labels: [bug, fix]
+    - title: Performance
+      labels: [performance]
+    - title: Accessibility and interface
+      labels: [accessibility, ui, ux]
+    - title: Documentation
+      labels: [documentation, docs]
     - title: Dependencies
       labels: [dependencies]
     - title: Other changes

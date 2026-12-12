@@ -3,6 +3,7 @@
 /dist/
 /vendor/
 /.local/
+/.release-tools/
 /release-version.json
 __pycache__/
 *.pyc

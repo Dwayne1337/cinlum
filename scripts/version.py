@@ -23,6 +23,10 @@ WORKSPACE_PACKAGES = {"cinlum-core", "cinlum-desktop", "uniffi-bindgen"}
 
 def base_version(root: Path = ROOT) -> str:
     version = (root / "VERSION").read_text(encoding="utf-8").strip()
+    return validate_base(version)
+
+
+def validate_base(version: str) -> str:
     match = SEMVER.fullmatch(version)
     if not match or any(int(part) > 65535 for part in match.groups()):
         raise ValueError("VERSION must be X.Y.Z, without leading zeros; each part <= 65535")
@@ -116,28 +120,53 @@ def check(root: Path = ROOT) -> None:
     print(f"Version mirrors agree: {version} (build {build})")
 
 
-def describe(channel: str, build: int, sha: str, date: str | None = None, root: Path = ROOT) -> dict:
+def describe(channel: str, build: int, sha: str, date: str | None = None, root: Path = ROOT,
+             *, base: str | None = None, source_nightly: str = "", previous_tag: str = "",
+             workflow_sha: str | None = None) -> dict:
     if channel not in {"stable", "nightly"}:
         raise ValueError("channel must be stable or nightly")
     if not 1 <= build <= 2_100_000_000:
         raise ValueError("build must fit Android's positive versionCode range")
     if not SHA.fullmatch(sha):
         raise ValueError("sha must be a full lowercase Git commit SHA")
+    workflow_sha = workflow_sha or sha
+    if not SHA.fullmatch(workflow_sha):
+        raise ValueError("workflow sha must be a full lowercase Git commit SHA")
     date = date or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
     if not re.fullmatch(r"20\d{6}", date):
         raise ValueError("date must be YYYYMMDD")
     dt.datetime.strptime(date, "%Y%m%d")
-    base = base_version(root)
+    source_version = base_version(root)
+    base = validate_base(base) if base is not None else source_version
+    if tuple(map(int, base.split("."))) < tuple(map(int, source_version.split("."))):
+        raise ValueError("Release base cannot be older than the source VERSION")
+    if source_nightly and (channel != "stable" or not re.fullmatch(
+        rf"v{re.escape(base)}-nightly\.20\d{{6}}\.[1-9]\d*", source_nightly
+    )):
+        raise ValueError("Stable source nightly must preview the selected base version")
+    if previous_tag and not re.fullmatch(r"v\d+\.\d+\.\d+(?:-nightly\.20\d{6}\.[1-9]\d*)?", previous_tag):
+        raise ValueError("Previous release must be a Cinlum version tag")
     version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
     return {
         "name": "Cinlum", "version": version, "base_version": base,
         "build": build, "channel": channel, "commit": sha,
         "date": date, "tag": f"v{version}", "website": "https://cinlum.com",
+        "source_version": source_version, "source_nightly": source_nightly,
+        "previous_tag": previous_tag, "workflow_commit": workflow_sha,
     }
+
+
+def stamp(metadata: dict, root: Path = ROOT) -> None:
+    # Release versions are stamped only in the build checkout, never pushed to main.
+    (root / "VERSION").write_text(metadata["base_version"] + "\n", encoding="utf-8")
+    sync(metadata["version"], metadata["build"], metadata["base_version"], root)
+    (root / "release-version.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    check(root)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Source checkout to stamp or validate")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check")
     setter = commands.add_parser("set")
@@ -148,24 +177,29 @@ def main() -> None:
         sub.add_argument("--build", type=int, required=True)
         sub.add_argument("--sha", required=True)
         sub.add_argument("--date")
+        sub.add_argument("--base-version", help="Resolved nightly candidate's numeric release version")
+        sub.add_argument("--source-nightly", default="", help="Published nightly promoted to stable")
+        sub.add_argument("--previous-tag", default="", help="Previous release used for the change list")
+        sub.add_argument("--workflow-sha", help="Reviewed release tooling commit; may be newer than the app source")
         sub.add_argument("--github-output", action="store_true")
     args = parser.parse_args()
+    args.root = args.root.resolve()
     if args.command == "check":
-        check()
+        check(args.root)
     elif args.command == "set":
         match = SEMVER.fullmatch(args.version)
         if not match or any(int(part) > 65535 for part in match.groups()):
             raise ValueError("Version must be numeric X.Y.Z, without leading zeros")
-        (ROOT / "VERSION").write_text(args.version + "\n", encoding="utf-8")
-        (ROOT / "release-version.json").unlink(missing_ok=True)
-        sync(args.version)
-        check()
+        (args.root / "VERSION").write_text(args.version + "\n", encoding="utf-8")
+        (args.root / "release-version.json").unlink(missing_ok=True)
+        sync(args.version, root=args.root)
+        check(args.root)
     else:
-        metadata = describe(args.channel, args.build, args.sha, args.date)
+        metadata = describe(args.channel, args.build, args.sha, args.date, args.root,
+                            base=args.base_version, source_nightly=args.source_nightly,
+                            previous_tag=args.previous_tag, workflow_sha=args.workflow_sha)
         if args.command == "stamp":
-            sync(metadata["version"], args.build, metadata["base_version"])
-            (ROOT / "release-version.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-            check()
+            stamp(metadata, args.root)
         if args.github_output:
             output = os.environ.get("GITHUB_OUTPUT")
             if not output:

@@ -1,13 +1,17 @@
 # Releasing Cinlum
 
+Cinlum follows a nightly-to-stable release process. Pull requests merge into **main**; a nightly captures one exact commit. After testing that nightly, a maintainer promotes its source commit to stable. Later PRs do not enter that stable release. There is no separate nightly development branch.
+
 ## Channels and versions
 
-| Channel | Source branch | Tag | GitHub release |
+| Channel | Source | Tag example | GitHub release |
 | --- | --- | --- | --- |
-| Stable | main | v3.0.0 | Stable; can become Latest |
-| Nightly | nightly | v3.0.0-nightly.20261212.101 | Prerelease; never Latest |
+| Nightly | Frozen main commit | v3.0.0-nightly.20261212.101 | Prerelease; never Latest |
+| Stable | Exact source commit from a tested published nightly | v3.0.0 | Stable; becomes Latest when published |
 
-VERSION contains the canonical numeric Semantic Versioning value. Keep a version bump in its own reviewed change:
+VERSION contains the reviewed numeric development base. Before the first stable release, nightlies preview that version. Once it has shipped, the next nightly automatically previews the next patch after the highest published stable version. For example, publishing 3.0.0 moves subsequent nightlies to 3.0.1-nightly.* even if main's VERSION still says 3.0.0. Stable promotion uses the selected nightly's numeric base, so tested 3.0.1-nightly.* becomes 3.0.1.
+
+For a planned minor or major release, update VERSION and its mirrors in a reviewed PR before building the nightly:
 
 ~~~bash
 python3 scripts/version.py set 3.1.0
@@ -16,31 +20,55 @@ python3 scripts/version.py check
 
 The helper synchronizes Cargo, Cargo.lock, Android, Apple targets, and the macOS bundle. CI rejects drift.
 
-Release runs stamp a disposable checkout. A nightly stamp adds its UTC date and unique run/build number to the Cargo and Android display versions. Apple marketing versions remain numeric; the build number differentiates builds. Neither the release workflow nor a version stamp pushes changes back to a branch.
+Release runs stamp a disposable checkout, including VERSION and every platform mirror. A nightly stamp adds its UTC date and unique run/build number to the Cargo and Android display versions. Apple marketing versions remain numeric. The tagged source commit stays unchanged; the matching source archive includes these deliberate version-stamp changes and verifies their consistency. Release workflows never push version bumps or other changes to main.
 
 The build number is the workflow run number multiplied by 100 plus its attempt. Attempts 100 and above are refused. This keeps Android upgrade codes increasing across normal stable and nightly runs.
 
-Publication is serialized across both channels and refuses a build number at or below one already published. If an old run finishes after a newer release, start a fresh run. Do not manually publish an older draft after a newer build; Android can reject that downgrade.
+Publication is serialized across both channels and refuses a build number at or below one already published. It rechecks current release state immediately before publication, including stable version/source ordering and the selected nightly's tag, manifest, and complete uploaded asset set. If an old run finishes after a newer release, start a fresh run. Do not manually publish an older draft after a newer build; Android can reject that downgrade.
 
-## Start a release
+## Nightly releases
 
-The workflow must first exist on the default branch. The nightly branch must contain the reviewed source you intend to ship; promote changes through a pull request rather than resetting it.
+The workflow must first be merged into main. Scheduled checks run at minutes 17 and 47 each hour. A scheduled nightly publishes only when main has changed since the last published nightly and at least six hours have elapsed since the last nightly publication. The first nightly can publish without a previous one. Failed checks stop publication.
+
+To pause automatic nightlies, set the Actions repository variable **PAUSE_NIGHTLY** to **true** under **Settings → Secrets and variables → Actions → Variables**. Removing it or setting it to false resumes the schedule. Manual nightlies bypass the pause, interval and unchanged-source checks.
+
+To start one manually:
 
 1. Open **Actions → Release → Run workflow**.
-2. Select **main** for stable or **nightly** for nightly.
-3. Select the matching channel.
-4. Leave **Publish** off for a draft, or enable it to publish after every check succeeds.
+2. Select branch **main** and channel **nightly**.
+3. Leave **nightly_tag** empty.
+4. Leave **Publish** off to inspect a draft, or enable it to publish after all checks succeed.
+
+Scheduled nightlies publish automatically. Manual dispatch defaults to nightly with Publish off.
+
+## Promote a tested nightly to stable
+
+1. Download and test a **published** nightly. Check its source commit, desktop/Android behavior, and relevant platform limitations.
+2. Open **Actions → Release → Run workflow**, using branch **main**.
+3. Choose channel **stable**.
+4. Enter the exact **nightly_tag** you tested, for example **v3.0.0-nightly.20261212.101**. If left blank, the highest-version published nightly is selected; an explicit tag avoids accidentally selecting a newer nightly than the one you tested.
+5. Leave **Publish** off for a draft, or enable it to publish after the full release gate succeeds.
+
+The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, and previous release. Promotion requires a published nightly from main history with a matching manifest and all nine uploaded assets. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
+
+Stable is rebuilt from the same application source with stable version/build metadata and a new Android upgrade code. It is not a relabeling of nightly binary files. The reviewed release tooling comes from the dispatch commit on main, which can be newer than the application commit; both identities are recorded in the manifest.
 
 Equivalent commands:
 
 ~~~bash
-gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -F publish=false
-gh workflow run release.yml --repo Dwayne1337/cinlum --ref nightly -f channel=nightly -F publish=false
+gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F publish=false
+gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v3.0.0-nightly.20261212.101 -F publish=false
 ~~~
 
-The workflow refuses a channel/branch mismatch and an existing release tag. The exact dispatch commit is frozen before builds begin. No job substitutes a later branch head.
+Change publish to true only when you intend the workflow to make the completed release public. Dispatching from a branch other than main is rejected, and an existing release tag is never overwritten.
 
-Merge changes under .github/workflows/ into main before releasing them from nightly, then bring the reviewed workflow changes into nightly. GitHub's built-in workflow token cannot create or update a release whose target introduces workflow-file changes relative to the default branch. The release intentionally uses that limited token; see [GitHub's release API permissions](https://docs.github.com/en/rest/releases/releases#create-a-release).
+## Changes and contributors
+
+Release notes lead with changes and contributor credits. PR titles and labels populate Features, Fixes, Performance, Accessibility and interface, Documentation, Dependencies, and Other changes using .github/release.yml. Each entry links the PR and credits its author. New contributors and a contributor thank-you section are included; longer lists have a short highlights section and retain the complete list. The skip-changelog label excludes an entry.
+
+Stable notes compare against the **previous stable**, so they include all changes since the last stable even when those changes appeared in several nightlies. Nightly notes compare against the previous nightly, or a previous stable if there is no earlier nightly. Baselines must belong to the selected source's ancestry. The first release in a channel lists merged PRs in that exact source history instead of letting GitHub choose an unrelated nightly as an implicit baseline. Full changelog/source-history links are retained.
+
+Stable notes link the tested nightly. Download requirements, application and workflow commits, signing limitations, and attribution links appear in a collapsible build-details section. No external writing service or additional API key is required.
 
 ## What must pass
 
@@ -58,7 +86,7 @@ The source archive starts from Git-tracked files at the frozen commit. It never 
 
 Source packaging validates the copied Rust dependency notices with an empty Cargo cache in offline mode. It also collects the Android runtime sources described by licenses/android-source.json, verifies their exact hashes and sizes, and fails if a required source is missing or changed. The android-source/ directory contains Java/Kotlin source archives plus native source and build provenance for the libraries present in the APK.
 
-The publication job creates release-manifest.json and SHA256SUMS, verifies them, generates GitHub build attestations, creates an immutable tag, and uploads a draft. Release notes combine the exact source/build identity and installation limits with GitHub's generated change list, using the categories in .github/release.yml. The job verifies the complete uploaded asset set and sizes before optionally making the release public. Nightlies are always prereleases and never change Latest.
+The publication job creates release-manifest.json and SHA256SUMS, verifies them, creates attestations, creates an immutable tag, and uploads a draft. The standard GitHub build attestation identifies the workflow revision. An additional signed predicate of type https://cinlum.com/attestations/release/v1 covers the same assets and records the application's selected commit, source nightly, workflow commit, and artifact digests through the release manifest. The job verifies the complete uploaded asset set and sizes before making the release public when requested. Nightlies are always prereleases and never change Latest.
 
 ## Signing and distribution scope
 
@@ -91,7 +119,7 @@ Delete an abandoned draft/tag only as a deliberate maintainer decision after ver
 
 ## Repository configuration
 
-Use main as the default branch. Protect main and nightly from force pushes and deletion, require pull requests and the **All supported platforms passed** check, and restrict release workflow modification to reviewed changes. Enable private vulnerability reporting and secret scanning/push protection where available.
+Use main as the default and development branch. Protect it from force pushes and deletion, require pull requests and the **All supported platforms passed** check, and restrict release workflow modification to reviewed changes. Nightly and stable identify release channels and immutable tags, not separate long-lived branches. Enable private vulnerability reporting and secret scanning/push protection where available.
 
 GitHub Actions needs permission to create releases only in the final publication job; workflow defaults remain read-only. Actions are pinned to immutable commits and updated through Dependabot.
 
@@ -99,4 +127,4 @@ Standard GitHub-hosted compute is free for public repositories. Larger runners, 
 
 ## Maintainer verification
 
-For a first release or a workflow change, start with a nightly draft. Download its artifacts, verify SHA256SUMS and attestations, test the native desktop archive and signed APK, and inspect the source archive's rebuild instructions. Publish a stable version after the exact required checks pass and any platform-specific limitations are reflected in the release notes.
+For a first release or a workflow change, pause scheduled nightlies and start with a manual nightly draft. Download its artifacts, verify SHA256SUMS and attestations, test the native desktop archive and signed APK, and inspect the source archive's rebuild instructions. Publish the verified nightly only while it is still the newest Android build, then promote that published nightly to stable. Resume scheduled nightlies when ready. Stable publication remains an explicit maintainer decision even while new nightly builds continue.

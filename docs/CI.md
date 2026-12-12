@@ -1,6 +1,6 @@
 # CI coverage
 
-Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pull requests, pushes to main/nightly, manual runs, and as a reusable dependency of the release workflow.
+Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pull requests, pushes to main, manual runs, and as a reusable dependency of the release workflow against the exact selected source commit.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -39,6 +39,6 @@ The secret scanner's only initial exception is an exact deterministic SHA-256 ca
 
 ## Privileges
 
-Pull-request jobs use contents:read and do not receive release signing secrets. The workflows do not use pull_request_target to execute contributor code. Only the manually dispatched publication job can create tags/releases and request artifact attestations. Android signing secrets are used only by the manual Android release build.
+Pull-request jobs use contents:read and do not receive release signing secrets. The workflows do not use pull_request_target to execute contributor code. Only the final release publication job can create tags/releases and request artifact attestations. Android signing secrets are restricted to release builds from reviewed main history. Scheduled runs can publish nightlies; stable promotion always requires manual dispatch.
 
-CI does not deploy cinlum.com or publish a release on push. Stable and nightly publication always requires an explicit Release workflow dispatch.
+CI does not deploy cinlum.com or publish a release on push. The separate Release workflow checks every 30 minutes for eligible nightly changes, requiring new commits and a six-hour publication gap; PAUSE_NIGHTLY=true pauses those scheduled releases. Maintainers can also dispatch a nightly manually. Stable releases rebuild the exact published nightly selected by a maintainer, and rerun the complete gate. Release-helper tests cover source selection, schedule limits, version/Android upgrade ordering, candidate validation, source archives, and contributor-aware notes.

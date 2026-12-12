@@ -18,7 +18,7 @@ HTTP does not encrypt credentials, access tokens, or media. Use HTTPS for connec
 
 The optional developer debug bridge is excluded from production packages.
 
-Pull-request CI uses read-only repository tokens and no release secrets. Release signing credentials are restricted to manually dispatched release jobs. All released assets identify their source commit and include SHA-256 checksums. Third-party runtime components, including a separately installed desktop libmpv, must be updated by their own package manager or distribution process.
+Pull-request CI uses read-only repository tokens and no release secrets. Release signing credentials are restricted to scheduled or manually dispatched release jobs using reviewed main history. Stable promotion is always manual and validates a published nightly's exact commit, manifest, and complete asset set. All released assets identify their source commit and include SHA-256 checksums. The standard build attestation identifies the release workflow revision; an additional signed Cinlum release predicate identifies the selected application commit and source nightly. Third-party runtime components, including a separately installed desktop libmpv, must be updated by their own package manager or distribution process.
 
 ## Dependency checks
 

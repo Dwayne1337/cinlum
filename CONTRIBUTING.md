@@ -6,7 +6,7 @@ Thank you for helping improve Cinlum. Platform fixes, accessibility improvements
 
 Check existing issues and pull requests. For a substantial feature, explain the user problem and intended platforms in an issue first. Features are not automatically identical on desktop, Apple, and Android.
 
-Make a branch and open a pull request. Keep changes focused, describe the resulting behavior, and include the checks you ran. All changes to main and nightly go through review. Never commit signing material, server tokens, personal databases, or private network configuration.
+Make a branch and open a pull request targeting main. Keep changes focused, describe the resulting behavior, and include the checks you ran. All changes to main go through review. Never commit signing material, server tokens, personal databases, or private network configuration.
 
 ## Build and test
 
@@ -26,4 +26,4 @@ Remove tokens, passwords, private server addresses, user identifiers, and privat
 
 ## Review and releases
 
-The [release guide](docs/RELEASING.md) documents stable and nightly branches, version changes, reproducible source information, signing, and manual publication. A pull request should not create a release tag or publish artifacts.
+The [release guide](docs/RELEASING.md) documents automatic/manual nightlies from main, promotion of a tested nightly to stable, version changes, source information, and signing. Clear PR titles and feature/fix/documentation labels become release notes, with authors credited automatically. A pull request should not create a release tag or publish artifacts.

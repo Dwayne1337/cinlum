@@ -206,7 +206,7 @@ def source_archive(root: Path = ROOT) -> Path:
             archive.extractall(source, filter="data")
         # Only these deliberate release metadata mirrors differ from the tagged tree.
         for relative in (
-            "Cargo.toml", "Cargo.lock", "apps/apple/project.yml",
+            "VERSION", "Cargo.toml", "Cargo.lock", "apps/apple/project.yml",
             "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh",
             "release-version.json",
         ):
@@ -225,6 +225,7 @@ def source_archive(root: Path = ROOT) -> Path:
         # Verify the distributed source itself, with no global registry/Git cache.
         # This also proves notice generation works with Cargo's vendor layout.
         source_env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_HOME=str(temp / "cargo-home"))
+        run([sys.executable, "scripts/version.py", "check"], source, env=source_env)
         run([sys.executable, "scripts/credits.py", "--check"], source, env=source_env)
         run([sys.executable, "scripts/android-source.py", "--bundle", str(source / "android-source")], source)
         write_identity(source, data)
@@ -282,19 +283,21 @@ def finalize(directory: Path, data: dict) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT, help="Validated source checkout to package")
     sub = parser.add_subparsers(dest="command", required=True)
     pack = sub.add_parser("package")
     pack.add_argument("platform", choices=(*PLATFORMS, "android"))
     sub.add_parser("source")
     sub.add_parser("finalize")
     args = parser.parse_args()
+    args.root = args.root.resolve()
     if args.command == "package":
-        print(package(args.platform))
+        print(package(args.platform, args.root))
     elif args.command == "source":
-        print(source_archive())
+        print(source_archive(args.root))
     else:
-        data = metadata()
-        finalize(ROOT / "dist", data)
+        data = metadata(args.root)
+        finalize(args.root / "dist", data)
         print("Verified complete release set, manifest and checksums")
 
 

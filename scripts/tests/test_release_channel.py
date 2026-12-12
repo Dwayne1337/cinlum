@@ -1,0 +1,361 @@
+"""Release selection regressions: tested snapshots, channel history and cadence."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("release_channel", ROOT / "scripts/release_channel.py")
+CHANNEL = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHANNEL)
+
+A, B, C, D, UNRELATED = (character * 40 for character in "abcd9")
+NOW = dt.datetime(2026, 12, 12, 20, tzinfo=dt.timezone.utc)
+
+
+def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-12T10:00:00Z"):
+    version = f"{base}-nightly.{date}.{build}"
+    tag = "v" + version
+    entries = []
+    for kind in sorted(CHANNEL.KINDS):
+        suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
+        entries.append({"file": f"Cinlum-{version}-{kind}{suffix}", "kind": kind, "bytes": 123, "sha256": "a" * 64})
+    manifest = {
+        "name": "Cinlum", "channel": "nightly", "tag": tag, "version": version,
+        "base_version": base, "date": date, "build": build, "commit": sha, "artifacts": entries,
+    }
+    assets = [{"name": entry["file"], "size": entry["bytes"], "id": index + 1} for index, entry in enumerate(entries)]
+    assets += [{"name": "release-manifest.json", "size": 2000, "id": 8}, {"name": "SHA256SUMS", "size": 1000, "id": 9}]
+    return {"tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
+            "assets": assets, "_manifest": manifest, "_sha": sha}
+
+
+def stable(version="2.9.9", sha=A):
+    return {"tag_name": "v" + version, "prerelease": False, "draft": False,
+            "published_at": "2026-12-11T00:00:00Z", "_sha": sha, "assets": []}
+
+
+class Repository:
+    def __init__(self, releases=()):
+        self.data = copy.deepcopy(list(releases))
+        self.tags = {release["tag_name"]: release["_sha"] for release in self.data}
+        self.versions = {A: "3.0.0", B: "3.0.0", C: "3.0.0", D: "3.0.0", UNRELATED: "3.0.0"}
+        self.history = [A, B, C, D]
+
+    def releases(self):
+        return self.data
+
+    def tag_exists(self, tag):
+        return tag in self.tags
+
+    def tag_sha(self, tag):
+        return self.tags[tag]
+
+    def is_ancestor(self, older, newer):
+        return older == newer or (older in self.history and newer in self.history
+                                  and self.history.index(older) <= self.history.index(newer))
+
+    def source_version(self, sha):
+        return self.versions[sha]
+
+    def manifest(self, release):
+        return release["_manifest"]
+
+
+class CandidateTests(unittest.TestCase):
+    def select(self, repository, **overrides):
+        arguments = dict(channel="stable", event="workflow_dispatch", ref="refs/heads/main",
+                         sha=D, build=999, now=NOW)
+        arguments.update(overrides)
+        return CHANNEL.resolve(repository, **arguments)
+
+    def test_promotes_the_tested_commit_without_later_main_changes(self):
+        candidate = nightly(sha=B)
+        repo = Repository([candidate, stable()])
+        actual = self.select(repo, nightly_tag=candidate["tag_name"])
+        self.assertEqual(actual["commit"], B)
+        self.assertNotEqual(actual["commit"], D)
+        self.assertEqual(actual["workflow_commit"], D)
+        self.assertEqual(actual["version"], "3.0.0")
+        self.assertEqual(actual["source_nightly"], candidate["tag_name"])
+        self.assertEqual(actual["previous_tag"], "v2.9.9")
+        self.assertEqual(actual["build"], 999)
+        self.assertTrue(actual["should_release"])
+
+    def test_explicit_tag_can_choose_an_older_tested_nightly(self):
+        earlier, later = nightly(sha=B), nightly(sha=C, build=201)
+        repo = Repository([later, earlier])
+        self.assertEqual(self.select(repo, nightly_tag=earlier["tag_name"])["commit"], B)
+        self.assertEqual(self.select(repo)["commit"], C)
+
+    def test_default_candidate_uses_semantic_version_not_date_or_api_order(self):
+        older = nightly(base="3.0.9", sha=B, published="2026-12-12T19:00:00Z")
+        newer = nightly(base="3.0.10", sha=C, published="2026-12-12T10:00:00Z")
+        actual = self.select(Repository([older, newer]))
+        self.assertEqual(actual["commit"], C)
+        self.assertEqual(actual["version"], "3.0.10")
+
+    def test_first_stable_does_not_compare_against_a_nightly(self):
+        repo = Repository([nightly(sha=A, build=101), nightly(sha=B, build=201)])
+        self.assertEqual(self.select(repo)["previous_tag"], "")
+
+    def test_stable_rejects_missing_draft_or_non_prerelease_candidates(self):
+        for change in ({"draft": True}, {"published_at": None}, {"prerelease": False}):
+            item = nightly()
+            item.update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "existing published nightly"):
+                self.select(Repository([item]), nightly_tag=item["tag_name"])
+        with self.assertRaisesRegex(ValueError, "existing published nightly"):
+            self.select(Repository())
+
+    def test_manifest_identity_must_match_real_tag_and_source(self):
+        for field, value in (("commit", C), ("channel", "stable"), ("version", "3.0.1"),
+                             ("base_version", "3.0.1"), ("date", "20261211"),
+                             ("build", 99), ("tag", "v3.0.0"), ("name", "Other")):
+            item = nightly()
+            item["_manifest"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "manifest identity"):
+                self.select(Repository([item]))
+
+    def test_nightly_source_must_belong_to_main(self):
+        with self.assertRaisesRegex(ValueError, "not an ancestor"):
+            self.select(Repository([nightly(sha=UNRELATED)]))
+
+    def test_selected_candidate_cannot_precede_current_stable_source(self):
+        repo = Repository([stable("3.0.0", C), nightly(base="3.0.1", sha=B)])
+        with self.assertRaisesRegex(ValueError, "predates or diverges"):
+            self.select(repo)
+
+    def test_stable_version_must_advance_past_existing_stable(self):
+        for released in ("3.0.0", "3.1.0"):
+            with self.subTest(released=released), self.assertRaisesRegex(ValueError, "newer than every"):
+                self.select(Repository([stable(released), nightly()]))
+
+    def test_existing_unpublished_tag_cannot_be_overwritten(self):
+        repo = Repository([nightly()])
+        repo.tags["v3.0.0"] = A
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.select(repo)
+
+    def test_incomplete_or_changed_published_assets_cannot_be_promoted(self):
+        for mutation in ("missing", "wrong_size", "duplicate", "extra", "no_checksums", "wrong_name", "invalid_hash", "missing_manifest_entry"):
+            item = nightly()
+            if mutation == "missing":
+                item["assets"].pop(0)
+            elif mutation == "wrong_size":
+                item["assets"][0]["size"] += 1
+            elif mutation == "duplicate":
+                item["assets"].append(copy.deepcopy(item["assets"][0]))
+            elif mutation == "extra":
+                item["assets"].append({"name": "unexpected.zip", "size": 12})
+            elif mutation == "no_checksums":
+                item["assets"].pop()
+            elif mutation == "wrong_name":
+                item["_manifest"]["artifacts"][0]["file"] = "../unexpected.apk"
+            elif mutation == "invalid_hash":
+                item["_manifest"]["artifacts"][0]["sha256"] = "not a checksum"
+            else:
+                item["_manifest"]["artifacts"].pop()
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.select(Repository([item]))
+
+    def test_nightly_always_builds_the_frozen_main_commit(self):
+        actual = self.select(Repository([nightly(sha=B)]), channel="nightly")
+        self.assertEqual(actual["commit"], D)
+        self.assertEqual(actual["tag"], "v3.0.0-nightly.20261212.999")
+        self.assertEqual(actual["source_nightly"], "")
+
+    def test_nightly_compares_to_previous_nightly_even_after_stable_release(self):
+        item = nightly(sha=B)
+        actual = self.select(Repository([stable("3.0.0", B), item]), channel="nightly")
+        self.assertEqual(actual["previous_tag"], item["tag_name"])
+        self.assertEqual(actual["base_version"], "3.0.1")
+
+    def test_nightly_history_ignores_drafts_and_non_ancestor_snapshots(self):
+        good = nightly(sha=A)
+        unrelated = nightly(sha=UNRELATED, build=201)
+        draft = nightly(sha=C, build=301)
+        draft["draft"] = True
+        actual = self.select(Repository([draft, unrelated, good]), channel="nightly")
+        self.assertEqual(actual["previous_tag"], good["tag_name"])
+
+    def test_first_nightly_can_compare_against_stable(self):
+        actual = self.select(Repository([stable()]), channel="nightly")
+        self.assertEqual(actual["previous_tag"], "v2.9.9")
+
+    def test_new_stable_base_is_derived_without_modifying_source_version(self):
+        repo = Repository([stable("3.0.0")])
+        actual = self.select(repo, channel="nightly")
+        self.assertEqual(actual["base_version"], "3.0.1")
+        self.assertEqual(repo.source_version(D), "3.0.0")
+        promoted = self.select(Repository([stable("3.0.0"), nightly(base="3.0.1")]))
+        self.assertEqual(promoted["version"], "3.0.1")
+
+    def test_explicit_source_version_bump_is_preserved(self):
+        repo = Repository([stable("3.0.0")])
+        repo.versions[D] = "4.0.0"
+        self.assertEqual(self.select(repo, channel="nightly")["base_version"], "4.0.0")
+
+    def test_schedule_skips_when_paused_unchanged_or_too_soon(self):
+        cases = (
+            (Repository(), {"pause_nightly": True}, "paused"),
+            (Repository([nightly(sha=D)]), {}, "No new main commits"),
+            (Repository([nightly(published="2026-12-12T15:00:00Z")]), {}, "six hours"),
+        )
+        for repo, options, reason in cases:
+            with self.subTest(reason=reason):
+                actual = self.select(repo, channel="nightly", event="schedule", **options)
+                self.assertFalse(actual["should_release"])
+                self.assertIn(reason, actual["reason"])
+
+    def test_schedule_can_publish_first_nightly_and_after_six_hours(self):
+        for repo in (Repository(), Repository([nightly(published="2026-12-12T14:00:00Z")])):
+            with self.subTest(releases=len(repo.data)):
+                self.assertTrue(self.select(repo, channel="nightly", event="schedule")["should_release"])
+
+    def test_schedule_counts_the_latest_publication_across_nightly_versions(self):
+        high = nightly(base="3.0.2", sha=A, published="2026-12-12T10:00:00Z")
+        later = nightly(base="3.0.1", sha=B, published="2026-12-12T19:00:00Z")
+        actual = self.select(Repository([high, later]), channel="nightly", event="schedule")
+        self.assertFalse(actual["should_release"])
+        self.assertIn("six hours", actual["reason"])
+
+    def test_manual_nightly_bypasses_schedule_only_restrictions(self):
+        repo = Repository([nightly(sha=D, published="2026-12-12T19:00:00Z")])
+        self.assertTrue(self.select(repo, channel="nightly", pause_nightly=True)["should_release"])
+
+    def test_release_source_and_input_guards(self):
+        for overrides in ({"ref": "refs/heads/nightly"}, {"event": "pull_request"},
+                          {"event": "schedule"}, {"sha": "main"}, {"build": 0},
+                          {"build": 2_100_000_001}, {"nightly_tag": "v3.0.0"},
+                          {"nightly_tag": "v3.0.0-nightly.20260231.1"},
+                          {"channel": "nightly", "nightly_tag": "v3.0.0-nightly.20261212.101"}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                self.select(Repository([nightly()]), **overrides)
+
+
+class RepositoryAccessTests(unittest.TestCase):
+    def test_annotated_tag_is_peeled_without_using_target_commitish(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        with mock.patch.object(repository, "api", side_effect=[
+            {"object": {"type": "tag", "sha": A}},
+            {"object": {"type": "commit", "sha": B}},
+        ]) as api:
+            self.assertEqual(repository.tag_sha("v3.0.0"), B)
+            self.assertEqual(repository.tag_sha("v3.0.0"), B)
+            self.assertEqual(api.call_count, 2)
+
+    def test_blob_tag_is_rejected(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        with mock.patch.object(repository, "api", return_value={"object": {"type": "blob", "sha": A}}):
+            with self.assertRaisesRegex(ValueError, "does not resolve"):
+                repository.tag_sha("v3.0.0")
+
+    def test_every_release_page_is_used(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        with mock.patch.object(repository, "api", return_value=[[{"id": 1}], [{"id": 2}]]):
+            self.assertEqual(repository.releases(), [{"id": 1}, {"id": 2}])
+
+    def test_api_failure_is_not_treated_as_a_missing_tag(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        with mock.patch.object(CHANNEL.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="HTTP 403", stdout="")):
+            with self.assertRaisesRegex(ValueError, "request failed"):
+                repository.tag_exists("v3.0.0")
+        with mock.patch.object(CHANNEL.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="HTTP 404", stdout="")):
+            self.assertFalse(repository.tag_exists("v3.0.0"))
+
+    def test_output_is_explicit_and_preserves_selected_snapshot(self):
+        candidate = CHANNEL.resolve(Repository([nightly()]), channel="stable", event="workflow_dispatch",
+                                    ref="refs/heads/main", sha=D, build=999, now=NOW)
+        with tempfile.TemporaryDirectory() as folder:
+            output, github_output, summary = (Path(folder) / name for name in ("candidate.json", "output", "summary"))
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(github_output), "GITHUB_STEP_SUMMARY": str(summary)}):
+                CHANNEL.write_result(candidate, output, github_output=True)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["commit"], B)
+            self.assertIn("should_release=true\n", github_output.read_text(encoding="utf-8"))
+            self.assertIn(B, summary.read_text(encoding="utf-8"))
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = Repository([nightly(sha=B)])
+        self.candidate = CHANNEL.resolve(self.repository, channel="stable", event="workflow_dispatch",
+                                         ref="refs/heads/main", sha=D, build=999, now=NOW)
+
+    def test_unchanged_tested_candidate_passes_publication(self):
+        CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_nightly_tag_cannot_move_after_selection(self):
+        tag = self.candidate["source_nightly"]
+        self.repository.tags[tag] = C
+        self.repository.data[0]["_manifest"]["commit"] = C
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_nightly_manifest_cannot_change_independently_of_tag(self):
+        self.repository.data[0]["_manifest"]["commit"] = C
+        with self.assertRaisesRegex(ValueError, "manifest identity"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_nightly_cannot_be_deleted_or_returned_to_draft_after_selection(self):
+        for action in ("delete", "draft"):
+            repository = copy.deepcopy(self.repository)
+            if action == "delete":
+                repository.data.clear()
+            else:
+                repository.data[0]["draft"] = True
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "no longer"):
+                CHANNEL.validate_publication(repository, self.candidate)
+
+    def test_stable_cannot_be_overtaken_while_building(self):
+        newer = stable("3.0.0", B)
+        self.repository.data.append(newer)
+        self.repository.tags[newer["tag_name"]] = B
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_nightly_for_now_released_stable_version_is_rejected(self):
+        candidate = CHANNEL.resolve(self.repository, channel="nightly", event="workflow_dispatch",
+                                    ref="refs/heads/main", sha=D, build=999, now=NOW)
+        newer = stable("3.0.0", B)
+        self.repository.data.append(newer)
+        self.repository.tags[newer["tag_name"]] = B
+        with self.assertRaisesRegex(ValueError, "stable release has already reached"):
+            CHANNEL.validate_publication(self.repository, candidate)
+
+    def test_newer_android_build_blocks_publication_across_channels(self):
+        newer = nightly(sha=C, build=1001)
+        self.repository.data.append(newer)
+        self.repository.tags[newer["tag_name"]] = C
+        with self.assertRaisesRegex(ValueError, "newer Android build"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_unpublished_newer_build_does_not_block_publication(self):
+        draft = nightly(sha=C, build=1001)
+        draft["draft"] = True
+        self.repository.data.append(draft)
+        self.repository.tags[draft["tag_name"]] = C
+        CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_invalid_prior_manifest_build_fails_closed(self):
+        self.repository.data[0]["_manifest"]["build"] = "101"
+        with self.assertRaises(ValueError):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_candidate_identity_cannot_drift(self):
+        for field, value in (("commit", UNRELATED), ("workflow_commit", "main"),
+                             ("version", "9.0.0"), ("tag", "v9.0.0"), ("build", 0),
+                             ("date", "20260231"), ("source_nightly", "v3.0.0-nightly.20261212.111")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                CHANNEL.validate_publication(self.repository, {**self.candidate, field: value})
+
+
+if __name__ == "__main__":
+    unittest.main()

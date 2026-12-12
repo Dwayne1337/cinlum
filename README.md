@@ -33,7 +33,7 @@ Features vary by platform. Android currently covers profiles, server selection, 
 
 ## Install
 
-Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Stable** releases come from the main branch. **Nightly** prereleases come from the nightly branch and are intended for testing.
+Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Nightly** builds preview changes on main. After testing a nightly, a maintainer promotes that exact source commit to **stable**; newer changes stay in nightly until they are ready.
 
 | Platform | Distribution | Playback requirements |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Cinlum is a client for media you can access on your servers. It does not host a 
 
 Every pull request runs a cross-platform pipeline: Rust tests and linting, Linux/macOS/Windows release builds, native iPhone/iPad/Apple TV simulator tests, Apple device compilation, Android JVM tests and lint, and installed-app tests on Android emulators.
 
-Versions come from [VERSION](VERSION). Releases are started manually, build an exact commit, include dependency notices and source, and publish checksums and a release manifest. Nightly releases never replace the stable download.
+Nightlies publish automatically when main has new changes and at least six hours have passed, or can be started manually. Stable promotion is always manual. Release notes list changes and contributors, and every release includes matching source, dependency notices, checksums, and a release manifest. [VERSION](VERSION) sets the development base; release tags identify the exact tested snapshot. Nightlies never replace the stable download.
 
 - [Build and development guide](docs/BUILDING.md)
 - [Release process and versioning](docs/RELEASING.md)
