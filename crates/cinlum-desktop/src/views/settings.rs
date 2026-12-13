@@ -1790,6 +1790,7 @@ fn render_profile_modal(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                         p,
                         |app, _, cx| {
                             if !app.profile_loading {
+                                app.pending_link.clear();
                                 app.profile_target = None;
                                 app.profile_error = None;
                                 app.profile_pin_input

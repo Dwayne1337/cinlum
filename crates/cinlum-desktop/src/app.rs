@@ -247,6 +247,8 @@ pub struct CinlumApp {
     pub profile_name_input: Entity<TextInput>,
     pub profile_pin_input: Entity<TextInput>,
     pub profile_target: Option<UserProfile>,
+    pub pending_link: crate::links::PendingLink,
+    link_lookup: Option<tokio::task::AbortHandle>,
     pub profile_error: Option<String>,
     pub profile_loading: bool,
     pub admin_pin_input: Entity<TextInput>,
@@ -522,6 +524,8 @@ impl CinlumApp {
             profile_name_input,
             profile_pin_input,
             profile_target: None,
+            pending_link: Default::default(),
+            link_lookup: None,
             profile_error: None,
             profile_loading: false,
             admin_pin_input,
@@ -2171,6 +2175,9 @@ impl CinlumApp {
     // ---- Video & Audio Playback ----
 
     fn advance_playback(&mut self) {
+        if let Some(request) = self.link_lookup.take() {
+            request.abort();
+        }
         self.playback_generation = self.playback_generation.wrapping_add(1);
         if let Some(video) = &mut self.active_video {
             video.subtitle_search_busy = false;
@@ -4750,6 +4757,7 @@ impl CinlumApp {
             .update(cx, |input, cx| input.set_value("", cx));
         self.profile_name_input
             .update(cx, |input, cx| input.set_value("", cx));
+        self.pending_link.clear();
         self.profile_target = None;
         self.modal = None;
         cx.notify();
@@ -5020,6 +5028,7 @@ impl CinlumApp {
             _ => None,
         };
         let Some(profile) = profile else { return };
+        self.pending_link.select(&id);
         if profile.is_active {
             self.modal = None;
             cx.notify();
@@ -5054,6 +5063,8 @@ impl CinlumApp {
             Some(ActiveModal::ProfileSwitcher) => None,
             _ => return,
         };
+        self.pending_link.select(&id);
+        let handle = self.main_window;
         self.profile_loading = true;
         self.profile_error = None;
         let engine = Arc::clone(&self.engine);
@@ -5071,22 +5082,28 @@ impl CinlumApp {
                     }
                 })
                 .await;
-            let _ = weak.update(cx, |app, cx| {
-                app.profile_loading = false;
-                app.profile_pin_input
-                    .update(cx, |input, cx| input.set_value("", cx));
-                match result {
-                    Ok(Ok(())) => {
-                        // The UI still holds the outgoing profile for final progress.
-                        app.stop_profile_playback(cx);
-                        app.close_modal(cx);
-                        app.reset_profile_state(cx);
-                        app.refresh_profile_avatars(cx);
+            let _ = handle.update(cx, |_, window, cx| {
+                weak.update(cx, |app, cx| {
+                    app.profile_loading = false;
+                    app.profile_pin_input
+                        .update(cx, |input, cx| input.set_value("", cx));
+                    match result {
+                        Ok(Ok(())) => {
+                            // The UI still holds the outgoing profile for final progress.
+                            app.stop_profile_playback(cx);
+                            let mut pending = std::mem::take(&mut app.pending_link);
+                            app.close_modal(cx);
+                            app.reset_profile_state(cx);
+                            app.refresh_profile_avatars(cx);
+                            if let Some(action) = pending.unlocked(app.active_profile.as_ref()) {
+                                app.perform_link(action, window, cx);
+                            }
+                        }
+                        Ok(Err(error)) => app.profile_error = Some(error.to_string()),
+                        Err(error) => app.profile_error = Some(error.to_string()),
                     }
-                    Ok(Err(error)) => app.profile_error = Some(error.to_string()),
-                    Err(error) => app.profile_error = Some(error.to_string()),
-                }
-                cx.notify();
+                    cx.notify();
+                })
             });
         })
         .detach();
@@ -5290,6 +5307,10 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_link.clear();
+        if let Some(request) = self.link_lookup.take() {
+            request.abort();
+        }
         if let Some(url) = crate::cinlum_link(raw) {
             let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
             let target =
@@ -5340,36 +5361,79 @@ impl CinlumApp {
                 return;
             }
         }
-        if let Ok(action) = self.engine.parse_deep_link(raw.to_string()) {
-            match action {
-                DeepLinkAction::PlayItem {
-                    server_id,
-                    item_id,
-                    profile,
-                } => {
-                    if let Some(profile) = profile
-                        && !self.active_profile.as_ref().is_some_and(|p| {
-                            p.id == profile || p.name.eq_ignore_ascii_case(&profile)
-                        })
-                    {
-                        self.open_profile_chooser(cx);
-                        self.profile_error = Some(
-                            "Unlock the requested Cinlum profile before opening its media.".into(),
-                        );
-                        return;
-                    }
-                    self.play_by_id(server_id, item_id, "Deep Link Media".into(), window, cx);
+        let Ok(action) = self.engine.parse_deep_link(raw.to_string()) else {
+            return;
+        };
+        let mut pending = crate::links::PendingLink::default();
+        match pending.route(action, self.active_profile.as_ref(), &self.profiles) {
+            Ok(Some(action)) => self.perform_link(action, window, cx),
+            result => {
+                self.open_profile_chooser(cx);
+                self.pending_link = pending;
+                self.profile_error = Some(
+                    result
+                        .err()
+                        .unwrap_or("Unlock the requested Cinlum profile to continue.")
+                        .into(),
+                );
+            }
+        }
+    }
+
+    fn perform_link(
+        &mut self,
+        action: DeepLinkAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            DeepLinkAction::Open { .. } => {}
+            DeepLinkAction::PlayItem {
+                server_id, item_id, ..
+            } => {
+                self.play_by_id(server_id, item_id, "Deep Link Media".into(), window, cx);
+            }
+            DeepLinkAction::TuneLiveChannel { .. } | DeepLinkAction::PlayByExternalId { .. } => {
+                self.cancel_opening_video();
+                if let Some(video) = &self.active_video
+                    && video.transitioning
+                {
+                    self.resume_after_failed_transition(video.is_playing);
                 }
-                DeepLinkAction::Open { profile } => {
-                    if let Some(profile) = profile
-                        && !self.active_profile.as_ref().is_some_and(|p| {
-                            p.id == profile || p.name.eq_ignore_ascii_case(&profile)
-                        })
-                    {
-                        self.open_profile_chooser(cx);
-                    }
-                }
-                _ => {}
+                self.advance_playback();
+                let generation = self.playback_generation;
+                let profile = self.profile_generation;
+                let engine = self.engine.clone();
+                let request = self
+                    .tokio
+                    .spawn(async move { crate::links::resolve(&engine, action).await });
+                self.link_lookup = Some(request.abort_handle());
+                cx.spawn_in(window, async move |weak, cx| {
+                    let result = request.await;
+                    let _ = weak.update_in(cx, |app, window, cx| {
+                        if generation != app.playback_generation
+                            || profile != app.profile_generation
+                            || app.link_lookup.take().is_none()
+                        {
+                            return;
+                        }
+                        match result {
+                            Ok(Ok(crate::links::Target::Media(item))) => {
+                                app.play_item(*item, None, window, cx)
+                            }
+                            Ok(Ok(crate::links::Target::Channel(row))) => {
+                                app.play_channel(row, window, cx)
+                            }
+                            Ok(Err(error)) => app.error_banner = Some(error.to_string()),
+                            Err(error) => {
+                                app.error_banner =
+                                    Some(format!("Could not open playback link: {error}"))
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         }
     }

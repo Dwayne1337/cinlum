@@ -1,0 +1,261 @@
+//! Desktop playback links use the same profile and player paths as clicks.
+use cinlum_core::{
+    CinlumEngine, DeepLinkAction, ExternalIds, LibraryKind, LibraryQuery, LiveTvChannel, MediaItem,
+    MediaType, ServerType, UserProfile,
+};
+
+#[derive(Default)]
+pub struct PendingLink(Option<(String, DeepLinkAction)>);
+
+impl PendingLink {
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn select(&mut self, id: &str) {
+        if self.0.as_ref().is_some_and(|(target, _)| target != id) {
+            self.clear();
+        }
+    }
+
+    pub fn unlocked(&mut self, active: Option<&UserProfile>) -> Option<DeepLinkAction> {
+        let (target, action) = self.0.take()?;
+        (active?.id == target).then_some(action)
+    }
+
+    pub fn route(
+        &mut self,
+        action: DeepLinkAction,
+        active: Option<&UserProfile>,
+        profiles: &[UserProfile],
+    ) -> Result<Option<DeepLinkAction>, &'static str> {
+        self.clear();
+        let requested = match &action {
+            DeepLinkAction::Open { profile }
+            | DeepLinkAction::PlayItem { profile, .. }
+            | DeepLinkAction::PlayByExternalId { profile, .. }
+            | DeepLinkAction::TuneLiveChannel { profile, .. } => profile,
+        };
+        let Some(name) = requested else {
+            return Ok(Some(action));
+        };
+        let target = profiles
+            .iter()
+            .find(|p| p.id == *name)
+            .or_else(|| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
+            .ok_or("The requested Cinlum profile was not found.")?;
+        if active.is_some_and(|p| p.id == target.id) {
+            return Ok(Some(action));
+        }
+        self.0 = Some((target.id.clone(), action));
+        Ok(None)
+    }
+}
+
+pub enum Target {
+    Media(Box<MediaItem>),
+    Channel(LiveTvChannel),
+}
+
+fn matches_ids(item: &MediaItem, kind: MediaType, ids: &ExternalIds) -> bool {
+    if item.media_type != kind {
+        return false;
+    }
+    let other = &item.external_ids;
+    let mut matched = false;
+    for (requested, actual) in [
+        (&ids.imdb, &other.imdb),
+        (&ids.tmdb, &other.tmdb),
+        (&ids.tvdb, &other.tvdb),
+        (&ids.plex_guid, &other.plex_guid),
+    ] {
+        if let (Some(a), Some(b)) = (requested, actual)
+            && !a.trim().is_empty()
+            && !b.trim().is_empty()
+        {
+            if a != b {
+                return false;
+            }
+            matched = true;
+        }
+    }
+    matched
+}
+
+fn matches_channel(row: &LiveTvChannel, channel: &str, server: Option<&str>) -> bool {
+    server.is_none_or(|id| id == row.server_id)
+        && (channel == row.id
+            || channel == row.number
+            || channel.eq_ignore_ascii_case(&row.call_sign))
+}
+
+pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::Result<Target> {
+    match action {
+        DeepLinkAction::TuneLiveChannel {
+            channel,
+            server_id,
+            start,
+            ..
+        } => {
+            anyhow::ensure!(
+                start == "live",
+                "Desktop can only tune live channels from the current broadcast."
+            );
+            let channels = engine.get_live_tv_channels().await?;
+            channels
+                .into_iter()
+                .find(|row| matches_channel(row, &channel, server_id.as_deref()))
+                .map(Target::Channel)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("This channel is unavailable on the requested server.")
+                })
+        }
+        DeepLinkAction::PlayByExternalId {
+            media_type,
+            tmdb,
+            tvdb,
+            imdb,
+            plex,
+            mode,
+            ..
+        } => {
+            anyhow::ensure!(
+                mode == "next",
+                "Desktop only supports the default playback mode for external IDs."
+            );
+            let show = media_type == MediaType::Show;
+            let plex_guid = plex.map(|key| {
+                if key.starts_with("plex://") {
+                    key
+                } else {
+                    format!("plex://{}/{key}", if show { "show" } else { "movie" })
+                }
+            });
+            let ids = ExternalIds {
+                tmdb,
+                tvdb,
+                imdb,
+                plex_guid,
+            };
+            let query = ids
+                .imdb
+                .as_ref()
+                .or(ids.tmdb.as_ref())
+                .or(ids.tvdb.as_ref())
+                .or(ids.plex_guid.as_ref())
+                .ok_or_else(|| anyhow::anyhow!("This link has no media identifier."))?;
+            let verified = |item: &MediaItem| matches_ids(item, media_type, &ids);
+            if let Ok(rows) = engine.search_all_servers(query.clone()).await
+                && let Some(item) = rows.movies.into_iter().chain(rows.shows).find(verified)
+            {
+                return Ok(Target::Media(Box::new(item)));
+            }
+            // Some providers only search titles. Check relevant library metadata by ID.
+            let kind = if show {
+                LibraryKind::Shows
+            } else {
+                LibraryKind::Movies
+            };
+            for section in engine.get_libraries().await? {
+                if section.kind != kind && section.kind != LibraryKind::Mixed {
+                    continue;
+                }
+                let query = LibraryQuery {
+                    server_id: section.server_id,
+                    library_id: section.id,
+                    sort_by: "title".into(),
+                    sort_descending: false,
+                    unwatched_only: false,
+                    favorites_only: false,
+                    genre: None,
+                    year: None,
+                    letter: None,
+                    folder_mode: show && section.server_type != ServerType::Plex,
+                    folder_id: None,
+                    offset: 0,
+                    limit: 2000,
+                };
+                if let Ok(page) = engine.get_complete_library(query).await
+                    && let Some(item) = page.items.into_iter().find(verified)
+                {
+                    return Ok(Target::Media(Box::new(item)));
+                }
+            }
+            anyhow::bail!("No title with the requested external ID was found in your libraries.")
+        }
+        _ => anyhow::bail!("Expected a channel or external media ID."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cinlum_core::services::deep_links::parse_deep_link;
+
+    #[test]
+    fn only_a_matching_unlock_consumes_the_link_once() {
+        let profiles = ["Primary", "Kids"].map(|name| UserProfile {
+            id: format!("id-{name}"),
+            name: name.into(),
+            avatar_url: None,
+            plex_home_uuid: None,
+            is_pin_protected: true,
+            is_active: false,
+        });
+        let mut pending = PendingLink::default();
+        for url in [
+            "cinlum://play?server=s&id=i&profile=kids",
+            "cinlum://play?imdb=tt1&profile=id-Kids",
+            "cinlum://live?channel=12&profile=Kids",
+        ] {
+            let action = parse_deep_link(url).unwrap();
+            let route = |pending: &mut PendingLink| {
+                assert_eq!(
+                    pending.route(action.clone(), Some(&profiles[0]), &profiles),
+                    Ok(None)
+                );
+            };
+            route(&mut pending);
+            pending.select("id-Kids");
+            assert_eq!(pending.unlocked(Some(&profiles[1])), Some(action.clone()));
+            assert_eq!(pending.unlocked(Some(&profiles[1])), None);
+            route(&mut pending);
+            pending.select("id-Primary");
+            assert_eq!(pending.unlocked(Some(&profiles[1])), None);
+            route(&mut pending);
+            pending.clear();
+            assert_eq!(pending.unlocked(Some(&profiles[1])), None);
+            route(&mut pending);
+            assert_eq!(pending.unlocked(Some(&profiles[0])), None);
+            assert_eq!(
+                pending.route(action.clone(), Some(&profiles[1]), &profiles),
+                Ok(Some(action))
+            );
+        }
+    }
+
+    #[test]
+    fn channel_matching_is_server_scoped_and_external_ids_must_agree() {
+        let channel: LiveTvChannel = serde_json::from_value(serde_json::json!({
+            "server_id":"s","server_name":"server","id":"ch","number":"12","name":"News","call_sign":"ABC","is_favorite":false
+        })).unwrap();
+        for name in ["ch", "12", "abc"] {
+            assert!(matches_channel(&channel, name, Some("s")));
+            assert!(!matches_channel(&channel, name, Some("other")));
+        }
+        let item:MediaItem = serde_json::from_value(serde_json::json!({
+            "id":"a","server_id":"s","server_name":"s","server_type":"Plex","media_type":"Movie",
+            "title":"Movie","duration_ms":1000,"view_offset_ms":0,"is_watched":false,"is_favorite":false,
+            "genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+            "external_ids":{"imdb":"tt1","tmdb":"1"},"alternate_copies":[]
+        })).unwrap();
+        let mut ids = item.external_ids.clone();
+        assert!(matches_ids(&item, MediaType::Movie, &ids));
+        assert!(!matches_ids(&item, MediaType::Show, &ids));
+        ids.tmdb = Some("2".into());
+        assert!(!matches_ids(&item, MediaType::Movie, &ids));
+        ids.tmdb = None;
+        ids.imdb = None;
+        assert!(!matches_ids(&item, MediaType::Movie, &ids));
+    }
+}

@@ -7,6 +7,7 @@ mod companion;
 mod library_artwork;
 mod library_cache;
 mod lifecycle;
+mod links;
 mod mpv;
 #[cfg(target_os = "macos")]
 mod mpv_gl;
