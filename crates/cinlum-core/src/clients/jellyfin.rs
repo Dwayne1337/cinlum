@@ -530,14 +530,26 @@ impl JellyfinClient {
         path: &str,
         parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        crate::services::library::collect_declared_items(parent, |offset, limit| async move {
+        use crate::services::library::{PlaylistPage, collect_declared_items};
+        collect_declared_items(|offset, limit| async move {
             let path = if offset == 0 {
                 path.to_owned()
             } else {
                 format!("{path}&StartIndex={offset}&Limit={limit}")
             };
             let json = self.get_json(server, &path).await?;
-            jf_library_page(server, &json, offset)
+            let page = jf_library_page(server, &json, offset)?;
+            let playlist = (parent == MediaType::Playlist).then(|| {
+                PlaylistPage::new(
+                    json.get("StartIndex").is_some(),
+                    json["Items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|row| &row["PlaylistItemId"]),
+                )
+            });
+            Ok((page, playlist))
         })
         .await
     }
@@ -1925,6 +1937,34 @@ mod authentication_tests {
             Err(CinlumError::Protocol { .. })
         ));
         client.set_favorite(&server, "1", false).await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn paged_playlist_without_start_index_distinguishes_entry_ids() {
+        let path = "GET /Users/user/Items?ParentId=1";
+        let first =
+            r#"{"TotalRecordCount":2,"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"}]}"#;
+        let (server, task) = responses(vec![
+            (path, 200, first),
+            (path, 200, first),
+            (path, 200, first),
+            (
+                path,
+                200,
+                r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#,
+            ),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        let load =
+            || client.required_items(&server, "/Users/user/Items?ParentId=1", MediaType::Playlist);
+        assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        let items = load().await.unwrap();
+        assert_eq!(
+            items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["7", "7"]
+        );
         task.await.unwrap();
     }
 

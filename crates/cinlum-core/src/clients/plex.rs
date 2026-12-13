@@ -881,7 +881,8 @@ impl PlexClient {
         path: &str,
         parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        crate::services::library::collect_declared_items(parent, |offset, limit| async move {
+        use crate::services::library::{PlaylistPage, collect_declared_items};
+        collect_declared_items(|offset, limit| async move {
             let path = if offset == 0 {
                 path.to_owned()
             } else {
@@ -892,7 +893,18 @@ impl PlexClient {
                 base_url,
                 ..server.clone()
             };
-            plex_library_page(&resolved, &json, offset)
+            let page = plex_library_page(&resolved, &json, offset)?;
+            let playlist = (parent == MediaType::Playlist).then(|| {
+                let container = &json["MediaContainer"];
+                PlaylistPage::new(
+                    container.get("offset").is_some(),
+                    ["Directory", "Metadata"]
+                        .into_iter()
+                        .flat_map(|key| container[key].as_array().into_iter().flatten())
+                        .map(|row| &row["playlistItemID"]),
+                )
+            });
+            Ok((page, playlist))
         })
         .await
     }
@@ -3536,6 +3548,43 @@ mod detail_loading_tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn paged_playlist_requires_evidence_for_cross_page_repeats() {
+        let first = "GET /playlists/1/items ";
+        let second = "GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ";
+        let tracks = r#"{"MediaContainer":{"totalSize":4,"Metadata":[{"ratingKey":"A"},{"ratingKey":"B"}]}}"#;
+        let entries = r#"{"MediaContainer":{"totalSize":4,"Metadata":[{"ratingKey":"A","playlistItemID":10},{"ratingKey":"B","playlistItemID":11}]}}"#;
+        let (server, task) = plex_responses(vec![
+            (first, "200 OK", tracks),
+            (second, "200 OK", tracks),
+            (first, "200 OK", entries),
+            (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"A","playlistItemID":"10"},{"ratingKey":"B","playlistItemID":12}]}}"#),
+            (first, "200 OK", tracks),
+            (second, "200 OK", r#"{"MediaContainer":{"offset":2,"Metadata":[{"ratingKey":"A"},{"ratingKey":"B"}]}}"#),
+            (first, "200 OK", entries),
+            (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"A","playlistItemID":"12"},{"ratingKey":"B","playlistItemID":13}]}}"#),
+            (first, "200 OK", tracks),
+            (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"C"},{"ratingKey":"D"}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
+        for _ in 0..2 {
+            assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        }
+        for expected in [
+            ["A", "B", "A", "B"],
+            ["A", "B", "A", "B"],
+            ["A", "B", "C", "D"],
+        ] {
+            let items = load().await.unwrap();
+            assert_eq!(
+                items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        task.await.unwrap();
     }
 
     #[tokio::test]

@@ -1,4 +1,7 @@
-use std::{collections::HashSet, future::Future};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+};
 
 use crate::{
     LibraryPage,
@@ -117,18 +120,46 @@ where
     collect_all_pages_with_preview(page_size, fetch, |_| {}).await
 }
 
+/// Keep provider evidence separate from the media IDs exposed to playback.
+/// An omitted offset is not a confirmation of the requested position.
+pub(crate) struct PlaylistPage {
+    offset_confirmed: bool,
+    entry_ids: Vec<Option<String>>,
+}
+
+impl PlaylistPage {
+    pub(crate) fn new<'a>(
+        offset_confirmed: bool,
+        ids: impl Iterator<Item = &'a serde_json::Value>,
+    ) -> Self {
+        let entry_ids = ids
+            .map(|id| {
+                id.as_u64().map(|n| n.to_string()).or_else(|| {
+                    id.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+            })
+            .collect();
+        Self {
+            offset_confirmed,
+            entry_ids,
+        }
+    }
+}
+
+type ItemPage = (LibraryPage, Option<PlaylistPage>);
+
 /// Children and collections normally arrive in a single response, which
 /// may omit the total. If a server advertises more, finish its capped list
 /// before publishing a queue or replacing a cached collection.
-pub(crate) async fn collect_declared_items<F, Fut>(
-    parent: crate::MediaType,
-    mut fetch: F,
-) -> Result<Vec<crate::MediaItem>>
+pub(crate) async fn collect_declared_items<F, Fut>(mut fetch: F) -> Result<Vec<crate::MediaItem>>
 where
     F: FnMut(i32, i32) -> Fut,
-    Fut: Future<Output = Result<LibraryPage>>,
+    Fut: Future<Output = Result<ItemPage>>,
 {
-    let first = fetch(0, 0).await?;
+    let (first, playlist) = fetch(0, 0).await?;
     if first
         .total_count
         .is_none_or(|n| n as usize == first.items.len())
@@ -136,11 +167,9 @@ where
         return Ok(first.items);
     }
     let stride = i32::try_from(first.items.len()).map_err(|_| changed_library())?;
-    Ok(
-        collect_remaining_pages(first, stride, parent == crate::MediaType::Playlist, fetch)
-            .await?
-            .items,
-    )
+    Ok(collect_remaining_pages((first, playlist), stride, fetch)
+        .await?
+        .items)
 }
 
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
@@ -154,30 +183,30 @@ where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<LibraryPage>>,
 {
+    use futures_util::TryFutureExt;
     let first = fetch(0, page_size).await?;
     preview(&first.items);
-    collect_remaining_pages(first, page_size, false, fetch).await
+    collect_remaining_pages((first, None), page_size, |offset, limit| {
+        fetch(offset, limit).map_ok(|page| (page, None))
+    })
+    .await
 }
 
 async fn collect_remaining_pages<F, Fut>(
-    first: LibraryPage,
+    (first, playlist): ItemPage,
     page_size: i32,
-    playlist: bool,
     mut fetch: F,
 ) -> Result<LibraryPage>
 where
     F: FnMut(i32, i32) -> Fut,
-    Fut: Future<Output = Result<LibraryPage>>,
+    Fut: Future<Output = Result<ItemPage>>,
 {
     use futures_util::{StreamExt, stream};
     let expected = first.total_count.map(|total| total.max(0) as usize);
     let stride = first.items.len();
-    let mut items = Vec::new();
-    // A playlist position identifies an entry. The same media ID can
-    // legitimately occupy several positions, including on separate pages.
-    // Only counted playlists reach this branch, so the total bounds paging.
-    let mut seen = (!playlist || expected.is_none()).then(HashSet::new);
-    append_page(&mut items, &mut seen, first.items)?;
+    let mut seen = PageHistory::default();
+    seen.validate(&first.items, playlist)?;
+    let mut items = first.items;
     if let Some(total) = expected {
         if stride == 0 && total > 0 {
             return Err(incomplete_library());
@@ -192,7 +221,7 @@ where
             });
             let mut requests = stream::iter(requests).buffered(6);
             while let Some((offset, page)) = requests.next().await {
-                let page = page?;
+                let (page, playlist) = page?;
                 if page
                     .total_count
                     .is_some_and(|count| count.max(0) as usize != total)
@@ -202,7 +231,8 @@ where
                 if page.items.len() != stride.min(total - offset) {
                     return Err(incomplete_library());
                 }
-                append_page(&mut items, &mut seen, page.items)?;
+                seen.validate(&page.items, playlist)?;
+                items.extend(page.items);
             }
         }
     } else if stride > 0 {
@@ -211,12 +241,13 @@ where
         let mut expected = None;
         loop {
             let offset = i32::try_from(items.len()).map_err(|_| changed_library())?;
-            let page = fetch(offset, page_size).await?;
+            let (page, playlist) = fetch(offset, page_size).await?;
             validate_late_count(&mut expected, items.len(), &page)?;
             if page.items.is_empty() {
                 break;
             }
-            append_page(&mut items, &mut seen, page.items)?;
+            seen.validate(&page.items, playlist)?;
+            items.extend(page.items);
             if expected.is_some_and(|total| items.len() == total) {
                 break;
             }
@@ -250,20 +281,56 @@ fn validate_late_count(
     Ok(())
 }
 
-fn append_page(
-    items: &mut Vec<crate::MediaItem>,
-    seen: &mut Option<HashSet<(String, String)>>,
-    page: Vec<crate::MediaItem>,
-) -> Result<()> {
-    for item in page {
-        if let Some(ids) = seen
-            && !ids.insert((item.server_id.clone(), item.id.clone()))
-        {
+#[derive(Default)]
+struct PageHistory {
+    media: HashSet<(String, String)>,
+    playlist_entries: HashSet<String>,
+    // Within a playlist, did every previous copy of this track have an entry ID?
+    identified_tracks: HashMap<String, bool>,
+}
+
+impl PageHistory {
+    fn validate(
+        &mut self,
+        rows: &[crate::MediaItem],
+        playlist: Option<PlaylistPage>,
+    ) -> Result<()> {
+        let Some(playlist) = playlist else {
+            for item in rows {
+                if !self.media.insert((item.server_id.clone(), item.id.clone())) {
+                    return Err(changed_library());
+                }
+            }
+            return Ok(());
+        };
+
+        // Repeats within one response occupy separate slots. Across responses,
+        // require a matching offset or distinct IDs for the repeated entries.
+        if rows.len() != playlist.entry_ids.len() {
             return Err(changed_library());
         }
-        items.push(item);
+        if !playlist.offset_confirmed {
+            for (item, entry) in rows.iter().zip(&playlist.entry_ids) {
+                if let Some(identified) = self.identified_tracks.get(&item.id)
+                    && (!identified || entry.is_none())
+                {
+                    return Err(changed_library());
+                }
+            }
+        }
+        for (item, entry) in rows.iter().zip(playlist.entry_ids) {
+            *self
+                .identified_tracks
+                .entry(item.id.clone())
+                .or_insert(true) &= entry.is_some();
+            if let Some(id) = entry
+                && !self.playlist_entries.insert(id)
+            {
+                return Err(changed_library());
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn incomplete_library() -> CinlumError {
