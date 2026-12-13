@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -30,13 +31,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import uniffi.cinlum_core.*
+
+internal fun MediaStream.externalSubtitleMimeType(): String? {
+    if (kind != StreamKind.SUBTITLE || externalUrl.isNullOrBlank()) return null
+    return when (codec.trim().lowercase()) {
+        "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
+        "vtt", "webvtt" -> MimeTypes.TEXT_VTT
+        "ssa", "ass" -> MimeTypes.TEXT_SSA
+        "ttml", "dfxp" -> MimeTypes.APPLICATION_TTML
+        else -> null
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun PlaybackSessionInfo.playerItem(url: String): PlayerItem {
+    val subtitles = subtitleStreams.mapNotNull { stream ->
+        val mime = stream.externalSubtitleMimeType() ?: return@mapNotNull null
+        val uri = stream.externalUrl?.toUri() ?: return@mapNotNull null
+        val language = stream.languageCode?.takeIf { it.isNotBlank() } ?: stream.language
+        PlayerItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mime)
+            .setLanguage(language)
+            .setLabel(stream.displayTitle)
+            .setSelectionFlags(
+                (if (stream.isDefault || stream.isSelected) C.SELECTION_FLAG_DEFAULT else 0) or
+                    (if (stream.isForced) C.SELECTION_FLAG_FORCED else 0)
+            )
+            .build()
+    }
+    val source = PlayerItem.Builder().setUri(url).setSubtitleConfigurations(subtitles)
+    if (url != streamUrl || url == hlsStreamUrl) source.setMimeType(MimeTypes.APPLICATION_M3U8)
+    return source.build()
+}
 
 // A late session response may attach this observer after ON_STOP. Lifecycle only
 // delivers onStart once the owner is started, including when already visible.
@@ -126,12 +159,17 @@ private fun PlayerScreen(
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val player = remember(session, lifecycle) {
-                val http = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(session.headers.associate { it.key to it.value })
+                val headers = session.headers.associate { it.key to it.value }
+                // Core supplies complete subtitle URLs, which can point to another host.
+                // Keep the session headers on media requests only.
+                val subtitles = session.subtitleStreams.mapNotNull { it.externalUrl }.toSet()
+                val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(context)) { request ->
+                    if (request.uri.toString() in subtitles) request else request.withAdditionalHeaders(headers)
+                }
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))).build()
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
             }
             val progress = remember(player) {
                 PlaybackProgress { status ->
@@ -152,9 +190,7 @@ private fun PlayerScreen(
                     } else url
                 }
                 fun prepare(url: String, position: Long) {
-                    val source = PlayerItem.Builder().setUri(url)
-                    if (url != session.streamUrl || url == session.hlsStreamUrl) source.setMimeType(MimeTypes.APPLICATION_M3U8)
-                    player.setMediaItem(source.build(), position)
+                    player.setMediaItem(session.playerItem(url), position)
                     player.prepare()
                 }
                 val sources = PlaybackSources(session.streamUrl, session.resumePositionMs, fallback,
@@ -264,7 +300,7 @@ private fun PlayerScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun PlayerOptions(
+internal fun PlayerOptions(
     player: ExoPlayer, tracks: Tracks, session: PlaybackSessionInfo, music: Boolean,
     fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
     dismiss: () -> Unit
