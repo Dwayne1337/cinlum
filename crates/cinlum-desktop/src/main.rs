@@ -58,8 +58,8 @@ pub fn drain_deep_links() -> Vec<String> {
 }
 
 pub fn resolve_data_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("CINLUM_DATA_DIR")
-        && !override_dir.trim().is_empty()
+    if let Some(override_dir) = std::env::var_os("CINLUM_DATA_DIR")
+        && !override_dir.to_str().is_some_and(|s| s.trim().is_empty())
     {
         return PathBuf::from(override_dir);
     }
@@ -93,14 +93,16 @@ fn launcher_accepts_mixed_case_schemes_and_preserves_arguments() {
 }
 
 fn main() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|arg| arg == "--version") {
         build_info::print(args.iter().any(|arg| arg == "--json"));
         return;
     }
     // Capture any `cinlum://...` passed on the CLI
     for arg in args {
-        if cinlum_link(&arg).is_some() {
+        if let Ok(arg) = arg.into_string()
+            && cinlum_link(&arg).is_some()
+        {
             push_deep_link(arg);
         }
     }
@@ -120,9 +122,13 @@ fn main() {
     );
 
     let data_dir = resolve_data_dir();
+    let Some(directory) = data_dir.to_str() else {
+        eprintln!("Cinlum requires a UTF-8 data directory. Check CINLUM_DATA_DIR.");
+        std::process::exit(1);
+    };
     let _ = std::fs::create_dir_all(&data_dir);
-    let engine = CinlumEngine::new(data_dir.to_string_lossy().into_owned())
-        .expect("failed to initialize CinlumEngine");
+    let engine =
+        CinlumEngine::new(directory.to_owned()).expect("failed to initialize CinlumEngine");
     let image_cache = velorra::ImageCache::new(data_dir.join("image_cache"));
     let artwork_engine = engine.clone();
     image_cache.set_fallback_resolver(move |url| {

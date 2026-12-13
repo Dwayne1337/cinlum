@@ -183,9 +183,13 @@ mod tests {
             loader.clone(),
             None,
         );
-        for _ in 0..3 {
-            assert_eq!(received.recv().await.unwrap().1, "started");
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for _ in 0..3 {
+                assert_eq!(received.recv().await.unwrap().1, "started");
+            }
+        })
+        .await
+        .expect("three artwork workers should start");
         queue.schedule_with(
             vec!["new-x".into(), "new-y".into()],
             &runtime,
