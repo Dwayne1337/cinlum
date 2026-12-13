@@ -512,6 +512,15 @@ async fn catalog_and_secondary_refreshes_distinguish_empty_from_unavailable() {
     );
     assert!(engine.get_playlists().await.unwrap().is_empty());
     assert!(engine.get_live_tv_channels().await.unwrap().is_empty());
+    assert!(!engine.get_explore_result().await.unwrap().configured);
+    assert!(
+        engine
+            .get_dvr_schedule()
+            .await
+            .unwrap()
+            .failed_server_ids
+            .is_empty()
+    );
     let profile = engine.active_profile().unwrap();
     engine
         .add_manual_server(server(&profile.id, "fixture", ServerType::Plex))
@@ -525,6 +534,9 @@ async fn catalog_and_secondary_refreshes_distinguish_empty_from_unavailable() {
     );
     assert!(engine.get_playlists().await.is_err());
     assert!(engine.get_live_tv_channels().await.is_err());
+    let schedule = engine.get_dvr_schedule().await.unwrap();
+    assert!(schedule.recordings.is_empty());
+    assert_eq!(schedule.failed_server_ids, ["fixture-server"]);
     let db = rusqlite::Connection::open(crate::storage::database_path(_data.path())).unwrap();
     db.execute_batch("CREATE TRIGGER reject_delete BEFORE DELETE ON servers BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(engine.remove_server("fixture-server".into()).is_err());

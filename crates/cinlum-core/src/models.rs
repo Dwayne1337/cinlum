@@ -513,6 +513,19 @@ pub struct CatalogRow {
     pub items: Vec<CatalogItem>,
 }
 
+#[derive(Debug, Default, Clone, uniffi::Record)]
+pub struct ExploreResult {
+    pub rows: Vec<CatalogRow>,
+    pub configured: bool,
+    pub failed_row_ids: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, uniffi::Record)]
+pub struct DvrSchedule {
+    pub recordings: Vec<DvrRecording>,
+    pub failed_server_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct CatalogDetail {
     pub metadata_error: Option<String>,

@@ -1023,27 +1023,39 @@ impl CinlumEngine {
     }
 
     pub async fn get_dvr_recordings(&self) -> Result<Vec<DvrRecording>> {
-        let servers = self.list_servers()?;
-        let mut all = Vec::new();
-        for server in servers {
-            let server = &self.ensure_reachable_server(server).await;
-            if server.server_type == ServerType::Plex && !server.is_online {
-                continue;
-            }
-            if server.server_type == ServerType::Plex
-                && let Ok(mut recs) = self.plex.get_dvr_recordings(server).await
-            {
-                all.append(&mut recs);
+        Ok(self.get_dvr_schedule().await?.recordings)
+    }
+
+    pub async fn get_dvr_schedule(&self) -> Result<DvrSchedule> {
+        let mut schedule = DvrSchedule::default();
+        for server in self
+            .list_servers()?
+            .into_iter()
+            .filter(|s| s.server_type == ServerType::Plex)
+        {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(server) => self.plex.get_dvr_recordings(&server).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => schedule.recordings.extend(rows),
+                Err(_) => schedule.failed_server_ids.push(id),
             }
         }
-        Ok(all)
+        Ok(schedule)
     }
 
     // ---- Explore, Watchlist & Seerr ----
 
     pub async fn get_explore_rows(&self) -> Result<Vec<CatalogRow>> {
-        let settings = self.get_settings()?;
-        let servers = self.list_servers()?;
+        Ok(self.get_explore_result().await?.rows)
+    }
+
+    pub async fn get_explore_result(&self) -> Result<ExploreResult> {
+        let profile = self.storage.active_profile()?;
+        let settings = self.storage.get_settings(&profile.id)?;
+        let servers = self.storage.list_servers(&profile.id)?;
         let profile_token = servers
             .iter()
             .find(|s| s.server_type == ServerType::Plex)
@@ -1056,7 +1068,7 @@ impl CinlumEngine {
                 .find(|s| s.server_type == ServerType::Plex)
                 .map(|s| s.access_token.as_str())
         });
-        self.explore.get_explore_rows(&settings, plex_token).await
+        Ok(self.explore.get_explore_result(&settings, plex_token).await)
     }
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {

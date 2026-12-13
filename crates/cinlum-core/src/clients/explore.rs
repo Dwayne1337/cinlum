@@ -9,6 +9,28 @@ pub struct ExploreClient {
     http: Client,
 }
 
+impl ExploreResult {
+    fn add(
+        &mut self,
+        id: &str,
+        title: &str,
+        source: CatalogSource,
+        result: Result<Vec<CatalogItem>>,
+    ) {
+        self.configured = true;
+        match result {
+            Ok(items) if !items.is_empty() => self.rows.push(CatalogRow {
+                id: id.into(),
+                title: title.into(),
+                source,
+                items,
+            }),
+            Ok(_) => {}
+            Err(_) => self.failed_row_ids.push(id.into()),
+        }
+    }
+}
+
 impl ExploreClient {
     pub fn new() -> Self {
         let http = Client::builder()
@@ -19,69 +41,65 @@ impl ExploreClient {
         Self { http }
     }
 
-    pub async fn get_explore_rows(
+    pub async fn get_explore_result(
         &self,
         settings: &AppSettings,
         plex_token: Option<&str>,
-    ) -> Result<Vec<CatalogRow>> {
+    ) -> ExploreResult {
         let plex = async {
-            let Some(token) = plex_token else {
-                return vec![];
-            };
-            let (watchlist, trending) = tokio::join!(
+            let token = plex_token?;
+            Some(tokio::join!(
                 self.plex_discover_watchlist(token),
                 self.plex_discover_trending(token)
-            );
-            [
-                ("plex-watchlist", "Plex Watchlist", watchlist),
-                ("plex-trending", "Trending on Plex Discover", trending),
-            ]
-            .into_iter()
-            .filter_map(|(id, title, result)| {
-                result
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .map(|items| CatalogRow {
-                        id: id.into(),
-                        title: title.into(),
-                        source: CatalogSource::PlexDiscover,
-                        items,
-                    })
-            })
-            .collect::<Vec<_>>()
+            ))
         };
         let seerr = async {
-            if let (Some(url), Some(key)) = (&settings.seerr_url, &settings.seerr_api_key)
-                && !url.is_empty()
-                && !key.is_empty()
-            {
-                return self.seerr_trending(url, key).await.unwrap_or_default();
-            }
-            vec![]
+            let url = settings
+                .seerr_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())?;
+            let key = settings
+                .seerr_api_key
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())?;
+            Some(self.seerr_trending(url, key).await)
         };
         let trakt = async {
-            if let Some(id) = settings
+            let id = settings
                 .trakt_client_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|t| !t.is_empty())
-            {
+                .filter(|s| !s.is_empty())?;
+            Some(
                 self.trakt_trending(id, settings.trakt_token.as_deref())
-                    .await
-                    .unwrap_or_default()
-            } else {
-                vec![]
-            }
+                    .await,
+            )
         };
         let anilist = async {
-            if let Some(token) = settings.anilist_token.as_deref().filter(|t| !t.is_empty()) {
-                self.anilist_trending(token).await.unwrap_or_default()
-            } else {
-                vec![]
-            }
+            let token = settings
+                .anilist_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some(self.anilist_trending(token).await)
         };
-        let (mut rows, seerr, trakt, anilist) = tokio::join!(plex, seerr, trakt, anilist);
-        for (id, title, source, items) in [
+        let (plex, seerr, trakt, anilist) = tokio::join!(plex, seerr, trakt, anilist);
+        let mut feeds = ExploreResult::default();
+        if let Some((watchlist, trending)) = plex {
+            feeds.add(
+                "plex-watchlist",
+                "Plex Watchlist",
+                CatalogSource::PlexDiscover,
+                watchlist,
+            );
+            feeds.add(
+                "plex-trending",
+                "Trending on Plex Discover",
+                CatalogSource::PlexDiscover,
+                trending,
+            );
+        }
+        for (id, title, source, result) in [
             (
                 "seerr-trending",
                 "Trending on Seerr",
@@ -101,16 +119,11 @@ impl ExploreClient {
                 anilist,
             ),
         ] {
-            if !items.is_empty() {
-                rows.push(CatalogRow {
-                    id: id.into(),
-                    title: title.into(),
-                    source,
-                    items,
-                });
+            if let Some(result) = result {
+                feeds.add(id, title, source, result);
             }
         }
-        Ok(rows)
+        feeds
     }
 
     async fn plex_discover_watchlist(&self, token: &str) -> Result<Vec<CatalogItem>> {
@@ -142,7 +155,13 @@ impl ExploreClient {
             .error_for_status()?
             .json()
             .await?;
-        Ok(response["MediaContainer"]["Metadata"]
+        let container = &response["MediaContainer"];
+        if !container["Metadata"].is_array() && container["size"].as_u64() != Some(0) {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Invalid Plex catalog response.".into(),
+            });
+        }
+        Ok(container["Metadata"]
             .as_array()
             .into_iter()
             .flatten()
@@ -165,6 +184,11 @@ impl ExploreClient {
             .json()
             .await?;
 
+        if !resp["results"].is_array() {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Invalid Seerr catalog response.".into(),
+            });
+        }
         Ok(parse_seerr_results(&resp))
     }
 
@@ -189,6 +213,11 @@ impl ExploreClient {
             .json()
             .await?;
 
+        if !resp["results"].is_array() {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Invalid Seerr catalog response.".into(),
+            });
+        }
         Ok(parse_seerr_results(&resp))
     }
 
@@ -258,6 +287,11 @@ impl ExploreClient {
             .json()
             .await?;
 
+        if !resp.is_array() {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Invalid Trakt catalog response.".into(),
+            });
+        }
         Ok(resp
             .as_array()
             .map(|arr| {
@@ -316,6 +350,11 @@ impl ExploreClient {
             .json()
             .await?;
 
+        if !resp["data"]["Page"]["media"].is_array() {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Invalid AniList catalog response.".into(),
+            });
+        }
         Ok(resp["data"]["Page"]["media"]
             .as_array()
             .map(|arr| {
@@ -862,6 +901,35 @@ fn parse_plex_catalog(m: &Value, token: &str, in_watchlist: bool) -> CatalogItem
 #[cfg(test)]
 mod browse_tests {
     use super::*;
+
+    #[test]
+    fn explore_distinguishes_absent_empty_and_partial_feeds() {
+        let mut feeds = ExploreResult::default();
+        assert!(!feeds.configured);
+        let plex = CatalogSource::PlexDiscover;
+        feeds.add("plex-watchlist", "Watchlist", plex, Ok(vec![]));
+        assert!(feeds.configured && feeds.rows.is_empty() && feeds.failed_row_ids.is_empty());
+        feeds.add(
+            "plex-watchlist",
+            "Watchlist",
+            plex,
+            Err(crate::error::CinlumError::Network {
+                message: "Offline".into(),
+            }),
+        );
+        feeds.add(
+            "plex-trending",
+            "Trending",
+            plex,
+            Ok(vec![parse_plex_catalog(
+                &json!({"title":"Movie"}),
+                "fixture",
+                false,
+            )]),
+        );
+        assert_eq!(feeds.failed_row_ids, ["plex-watchlist"]);
+        assert_eq!(feeds.rows[0].items[0].title, "Movie");
+    }
 
     #[test]
     fn watchlist_details_preserve_identity_and_private_image_auth() {
