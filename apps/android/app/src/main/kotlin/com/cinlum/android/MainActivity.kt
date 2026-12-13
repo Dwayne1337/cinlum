@@ -112,7 +112,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         if (current != null) back() else select(Tab.HOME)
     }
     if (current is Page.Play) {
-        Playback(model, state.profile.id, current.media, back)
+        Playback(model, current.media, back)
         return
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.media3.common.Player
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.cinlum_core.ProgressOwner
 
 class PlaybackLifecycleTest {
     private class Fixture : LifecycleOwner {
@@ -55,9 +56,31 @@ class PlaybackLifecycleTest {
         }
     }
 
+    @Test fun reportsStayWithTheirStartingAccountAndSkipOwnerlessSessions() {
+        val reports = mutableListOf<Pair<ProgressOwner, String>>()
+        fun listener(owner: ProgressOwner?) = PlaybackProgress(owner) { captured, status ->
+            reports.add(captured to status)
+        }
+        val original = ProgressOwner("profile", "server", "first")
+        val first = listener(original)
+        first.onIsPlayingChanged(true)
+        val replacement = original.copy(account = "second")
+        val second = listener(replacement)
+        second.onIsPlayingChanged(true)
+        second.tick()
+        first.stop()
+        val unowned = listener(null)
+        unowned.onIsPlayingChanged(true)
+        unowned.tick()
+        unowned.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        unowned.stop()
+        assertEquals(listOf(replacement to "playing", original to "stopped"), reports)
+    }
+
     @Test fun shortClipEndsBeforeTimerAndDisposalDoesNotReportTwice() {
         val reports = mutableListOf<String>()
-        val progress = PlaybackProgress { reports.add(it) }
+        val owner = ProgressOwner("profile", "server", "viewer")
+        val progress = PlaybackProgress(owner) { _, status -> reports.add(status) }
         progress.stop() // failed prepare
         assertTrue(reports.isEmpty())
         progress.onIsPlayingChanged(true)

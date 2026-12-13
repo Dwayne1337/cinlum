@@ -2,6 +2,7 @@ package com.cinlum.android
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -103,8 +104,20 @@ class EngineTest {
                 assertEquals(2, engine.searchAllServers("Film").movies.size)
                 assertEquals("Film Cinema", engine.getMediaDetail(first.id, "1").item.title)
 
-                for (server in listOf(first, second)) {
+                for ((server, provider) in listOf(first to jellyfin, second to emby)) {
+                    val updates = AtomicInteger()
+                    provider.createContext("/Sessions/Playing/Progress") { exchange ->
+                        updates.incrementAndGet()
+                        exchange.sendResponseHeaders(204, -1)
+                        exchange.close()
+                    }
                     val session = engine.startPlaybackSession(server.id, "1", null, TranscodeQuality.ORIGINAL)
+                    val owner = requireNotNull(session.progressOwner)
+                    assertEquals(initial.id, owner.profileId)
+                    assertEquals(server.id, owner.serverId)
+                    assertTrue(owner.account.isNotBlank())
+                    nativeCall { engine.reportPlaybackProgress(owner, "1", 1000L, 8000L, "paused") }
+                    assertEquals(1, updates.get())
                     assertTrue(session.streamUrl.startsWith(server.baseUrl + "/Videos/1/stream?"))
                     assertTrue(session.hlsStreamUrl.orEmpty().startsWith(server.baseUrl + "/Videos/1/master.m3u8?"))
                     assertTrue(session.headers.any { it.key == "X-Emby-Token" && it.value == "test" })

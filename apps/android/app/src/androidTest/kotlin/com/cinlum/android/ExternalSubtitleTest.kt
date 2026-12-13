@@ -33,7 +33,7 @@ class ExternalSubtitleTest {
             "English", "en", false, false, false, true, fixture("english.srt", MimeTypes.APPLICATION_SUBRIP),
             null, null, null, null)
         val session = PlaybackSessionInfo(video, null, "mp4", true, false, emptyList(), "1",
-            emptyList(), listOf(external), emptyList(), emptyList(), 0L, null, null)
+            emptyList(), listOf(external), emptyList(), emptyList(), 0L, null, null, progressOwner = null)
         val source = session.playerItem(video)
         val config = requireNotNull(source.localConfiguration).subtitleConfigurations.single()
         assertEquals(MimeTypes.APPLICATION_SUBRIP, config.mimeType)

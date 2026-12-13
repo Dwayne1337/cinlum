@@ -149,11 +149,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun progress(profile: String, item: MediaItem, position: Long, duration: Long, status: String) {
+    fun progress(owner: ProgressOwner, itemId: String, position: Long, duration: Long, status: String) {
         viewModelScope.launch {
             try {
                 nativeCall {
-                    engine.reportProgressForProfile(profile, item.serverId, item.id, position, duration, status)
+                    engine.reportPlaybackProgress(owner, itemId, position, duration, status)
                 }
             } catch (e: CinlumException) {
                 // A failed progress update must not interrupt playback.

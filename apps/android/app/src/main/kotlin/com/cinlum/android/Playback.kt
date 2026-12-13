@@ -101,7 +101,10 @@ internal class PlaybackSources(
     }
 }
 
-internal class PlaybackProgress(private val send: (String) -> Unit) : Player.Listener {
+internal class PlaybackProgress(
+    private val owner: ProgressOwner?,
+    private val send: (ProgressOwner, String) -> Unit
+) : Player.Listener {
     // A failed prepare can still expose the initial resume offset.
     private var started = false
 
@@ -114,34 +117,35 @@ internal class PlaybackProgress(private val send: (String) -> Unit) : Player.Lis
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-        if (!playWhenReady && started) send("paused")
+        if (!playWhenReady) report("paused")
     }
 
-    fun tick() {
-        if (started) send("playing")
+    private fun report(status: String) {
+        if (started && owner != null) send(owner, status)
     }
+
+    fun tick() = report("playing")
 
     fun stop() {
         // End and disposal can both ask for a final report. Replay re-arms it.
-        if (!started) return
+        report("stopped")
         started = false
-        send("stopped")
     }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun Playback(model: LibraryModel, profile: String, item: MediaItem, back: () -> Unit) {
+fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     key(attempt) {
-        PlayerScreen(model, profile, item, back, retry = { attempt++ })
+        PlayerScreen(model, item, back, retry = { attempt++ })
     }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PlayerScreen(
-    model: LibraryModel, profile: String, item: MediaItem,
+    model: LibraryModel, item: MediaItem,
     back: () -> Unit, retry: () -> Unit
 ) {
     var showBack by remember { mutableStateOf(true) }
@@ -172,11 +176,11 @@ private fun PlayerScreen(
                     .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
             }
             val progress = remember(player) {
-                PlaybackProgress { status ->
+                PlaybackProgress(session.progressOwner) { owner, status ->
                     val duration = player.duration.takeIf { it > 0 } ?: item.durationMs
                     val position = player.currentPosition
                     if (duration > 0 && position > 0) {
-                        model.progress(profile, item, position, duration, status)
+                        model.progress(owner, item.id, position, duration, status)
                     }
                 }
             }
