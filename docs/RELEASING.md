@@ -22,7 +22,7 @@ The helper synchronizes Cargo, Cargo.lock, Android, Apple targets, and the macOS
 
 Release runs stamp a disposable checkout, including VERSION and every platform mirror. A nightly stamp adds its UTC date and unique run/build number to the Cargo and Android display versions. Apple marketing versions remain numeric. The tagged source commit stays unchanged; the matching source archive includes these deliberate version-stamp changes and verifies their consistency. Release workflows never push version bumps or other changes to main.
 
-The build number is the workflow run number multiplied by 100 plus its attempt. Attempts 100 and above are refused. This keeps Android upgrade codes increasing across normal stable and nightly runs.
+The build number is the workflow run number multiplied by 100 plus the attempt that prepares the candidate. Rerunning only failed jobs reuses that frozen candidate and build number; rerunning preparation selects a new one. Attempts 100 and above are refused. This keeps Android upgrade codes increasing across normal stable and nightly runs.
 
 Publication is serialized across both channels and refuses a build number at or below one already published. It rechecks current release state immediately before publication, including stable version/source ordering and the selected nightly's tag, manifest, and complete uploaded asset set. If an old run finishes after a newer release, start a fresh run. Do not manually publish an older draft after a newer build; Android can reject that downgrade.
 
@@ -86,7 +86,7 @@ The source archive starts from Git-tracked files at the frozen commit. It never 
 
 Source packaging validates the copied Rust dependency notices with an empty Cargo cache in offline mode. It also collects the Android runtime sources described by licenses/android-source.json, verifies their exact hashes and sizes, and fails if a required source is missing or changed. The android-source/ directory contains Java/Kotlin source archives plus native source and build provenance for the libraries present in the APK.
 
-The publication job creates release-manifest.json and SHA256SUMS, verifies them, creates attestations, creates an immutable tag, and uploads a draft. The standard GitHub build attestation identifies the workflow revision. An additional signed predicate of type https://cinlum.com/attestations/release/v1 covers the same assets and records the application's selected commit, source nightly, workflow commit, and artifact digests through the release manifest. The job verifies the complete uploaded asset set and sizes before making the release public when requested. Nightlies are always prereleases and never change Latest.
+The publication job creates release-manifest.json and SHA256SUMS, verifies them, creates attestations, creates a version tag without overwriting an existing tag, and uploads a draft. The standard GitHub build attestation identifies the workflow revision. An additional signed predicate of type https://cinlum.com/attestations/release/v1 covers the same assets and records the application's selected commit, source nightly, workflow commit, and artifact digests through the release manifest. The job verifies the complete uploaded asset set and sizes before making the release public when requested. Nightlies are always prereleases and never change Latest.
 
 ## Signing and distribution scope
 
