@@ -1543,6 +1543,8 @@ impl CinlumApp {
             &mut self.person_views,
             &mut self.catalog_views,
         );
+        self.seerr_requests
+            .retain_catalog_statuses(&self.catalog_views);
         let routes = self
             .nav_history
             .iter()
@@ -4313,9 +4315,11 @@ impl CinlumApp {
         if self.profile_loading || !self.seerr_requests.matches_settings(&self.settings) {
             return None;
         }
-        self.catalog_views
-            .get(key)?
-            .requestable_id(lookup_id, &self.seerr_requests)
+        self.catalog_views.get(key)?.requestable_id(
+            lookup_id,
+            &self.seerr_requests,
+            &self.active_profile.as_ref()?.id,
+        )
     }
 
     pub fn requesting_seerr(&self, kind: MediaType, id: i64) -> bool {
@@ -5716,6 +5720,8 @@ impl CinlumApp {
         self.server_statuses.clear();
         self.person_views.clear();
         self.catalog_views.clear();
+        self.seerr_requests
+            .retain_catalog_statuses(&self.catalog_views);
         self.detail_copy_groups.clear();
         self.nav_history.clear();
         self.selection = Destination::Home;

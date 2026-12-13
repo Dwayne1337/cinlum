@@ -1632,7 +1632,7 @@ pub struct SeerrRequests {
     revision: u64,
     pub generation: u64,
     saved: (Option<String>, Option<String>, Option<String>),
-    accepted_status: HashMap<(String, cinlum_core::MediaType, i64), (u64, Option<String>)>,
+    known_status: HashMap<(String, cinlum_core::MediaType, i64), (u64, Option<String>)>,
     in_flight: HashSet<SeerrTarget>,
 }
 impl SeerrRequests {
@@ -1706,8 +1706,21 @@ impl SeerrRequests {
             settings.seerr_http_allowed_url.clone(),
         );
         self.generation = self.generation.wrapping_add(1);
-        self.accepted_status.clear();
+        self.known_status.clear();
         true
+    }
+
+    pub fn retain_catalog_statuses(&mut self, views: &HashMap<String, CatalogViewState>) {
+        // A pending detail can still resolve to a different TMDB ID. Keep
+        // newer observations until it can no longer return an older status.
+        if views.values().any(|view| view.loading) {
+            return;
+        }
+        self.known_status.retain(|(_, kind, id), _| {
+            views
+                .values()
+                .any(|view| view.detail.item.media_type == *kind && view.tmdb_id() == Some(*id))
+        });
     }
 
     pub fn begin_read(&mut self) -> u64 {
@@ -1717,7 +1730,7 @@ impl SeerrRequests {
 
     pub fn accepted(&mut self, profile: String, kind: cinlum_core::MediaType, id: i64) {
         self.revision = self.revision.wrapping_add(1);
-        self.accepted_status
+        self.known_status
             .insert((profile, kind, id), (self.revision, Some("Pending".into())));
     }
     pub fn reconcile(
@@ -1732,13 +1745,12 @@ impl SeerrRequests {
         let key = (profile.to_owned(), kind, id);
         // Plex Discover and Seerr have independent views of the same title.
         // A fresh read can finish before an older one in the other view.
-        if let Some((latest, known)) = self.accepted_status.get_mut(&key) {
-            if started >= *latest && fresh {
-                *latest = started;
-                known.clone_from(status);
-            } else {
-                status.clone_from(known);
-            }
+        if let Some((latest, known)) = self.known_status.get(&key)
+            && (!fresh || started < *latest)
+        {
+            status.clone_from(known);
+        } else if fresh {
+            self.known_status.insert(key, (started, status.clone()));
         }
     }
 }
@@ -1809,27 +1821,44 @@ impl CatalogViewState {
         self.detail = detail;
     }
 
-    pub fn requestable_id(&self, lookup_id: u64, requests: &SeerrRequests) -> Option<i64> {
-        let item = &self.detail.item;
-        if self.loading
-            || self.lookup_id != Some(lookup_id)
-            || !self.lookup_complete
-            || !self.detail.local_items.is_empty()
-            || self.seerr_generation != Some(requests.generation)
-            || matches!(
-                item.seerr_status.as_deref(),
-                Some("Available" | "Pending" | "Processing")
-            )
-            || (item.media_type == cinlum_core::MediaType::Show && self.detail.seasons.is_empty())
-        {
-            return None;
-        }
-        item.external_ids
+    fn tmdb_id(&self) -> Option<i64> {
+        self.detail
+            .item
+            .external_ids
             .tmdb
             .as_ref()?
             .parse()
             .ok()
             .filter(|id| *id > 0)
+    }
+
+    pub fn requestable_id(
+        &self,
+        lookup_id: u64,
+        requests: &SeerrRequests,
+        profile: &str,
+    ) -> Option<i64> {
+        let item = &self.detail.item;
+        let id = self.tmdb_id()?;
+        // Back can restore a completed view after another source has fetched
+        // a newer status for the same title, including a cleared request.
+        let status = requests
+            .known_status
+            .get(&(profile.to_owned(), item.media_type, id))
+            .map_or(item.seerr_status.as_deref(), |(_, current)| {
+                current.as_deref()
+            });
+        if self.loading
+            || self.lookup_id != Some(lookup_id)
+            || !self.lookup_complete
+            || !self.detail.local_items.is_empty()
+            || self.seerr_generation != Some(requests.generation)
+            || matches!(status, Some("Available" | "Pending" | "Processing"))
+            || (item.media_type == cinlum_core::MediaType::Show && self.detail.seasons.is_empty())
+        {
+            return None;
+        }
+        Some(id)
     }
 }
 
@@ -2137,6 +2166,57 @@ mod tests {
     }
 
     #[test]
+    fn catalog_back_uses_newest_seerr_status_across_sources() {
+        use cinlum_core::MediaType::{Movie, Show};
+        let mut requests = SeerrRequests::for_settings(&AppSettings {
+            seerr_url: Some("https://a.invalid".into()),
+            seerr_api_key: Some("fixture".into()),
+            ..Default::default()
+        });
+        let mut views = HashMap::new();
+        for (key, source, tmdb) in [
+            ("discover", "PlexDiscover", "042"),
+            ("search", "Seerr", "42"),
+        ] {
+            let item = serde_json::from_value(serde_json::json!({
+                "id":key,"source":source,"media_type":"Movie","title":"Movie",
+                "external_ids":{"tmdb":tmdb},"in_watchlist":false,"matched_local_items":[]
+            }))
+            .unwrap();
+            let mut view = CatalogViewState::new(item);
+            let read = requests.begin_read();
+            view.begin_lookup(read);
+            let mut detail = view.detail.clone();
+            detail.item.seerr_status = (key == "search").then(|| "Pending".into());
+            requests.reconcile("p", Movie, 42, read, true, &mut detail.item.seerr_status);
+            view.loading = false;
+            view.accept_lookup(detail, true, &requests);
+            if key == "discover" {
+                assert_eq!(view.requestable_id(read, &requests, "p"), Some(42));
+            }
+            views.insert(key.to_owned(), view);
+        }
+        views.remove("search");
+        requests.retain_catalog_statuses(&views);
+        let back = &views["discover"];
+        assert_eq!(back.requestable_id(1, &requests, "p"), None);
+        assert_eq!(back.requestable_id(1, &requests, "other"), Some(42));
+        for status in ["Processing", "Available"] {
+            let read = requests.begin_read();
+            requests.reconcile("p", Movie, 42, read, true, &mut Some(status.into()));
+            requests.reconcile("p", Movie, 42, 1, true, &mut None);
+            assert_eq!(back.requestable_id(1, &requests, "p"), None);
+        }
+        let read = requests.begin_read();
+        requests.reconcile("p", Movie, 42, read, true, &mut None);
+        requests.reconcile("p", Show, 42, read, true, &mut Some("Pending".into()));
+        assert_eq!(back.requestable_id(1, &requests, "p"), Some(42));
+        views.clear();
+        requests.retain_catalog_statuses(&views);
+        assert!(requests.known_status.is_empty());
+    }
+
+    #[test]
     fn catalog_request_needs_current_status_and_complete_local_lookup() {
         let mut settings = AppSettings {
             seerr_url: Some("https://a.invalid".into()),
@@ -2158,18 +2238,18 @@ mod tests {
                         local_complete,
                         requests: &SeerrRequests| {
             view.begin_lookup(id);
-            assert!(view.requestable_id(id, requests).is_none());
+            assert!(view.requestable_id(id, requests, "p").is_none());
             view.loading = false;
             view.accept_lookup(response, local_complete, requests);
         };
         complete(&mut view, 1, response.clone(), true, &requests);
-        assert_eq!(view.requestable_id(1, &requests), Some(42));
+        assert_eq!(view.requestable_id(1, &requests, "p"), Some(42));
         let confirmed = settings.clone();
         settings.seerr_url = Some("https://b.invalid".into());
         assert!(!requests.matches_settings(&settings));
         requests.update_settings(&settings);
         assert!(!requests.matches_settings(&confirmed));
-        assert!(view.requestable_id(1, &requests).is_none());
+        assert!(view.requestable_id(1, &requests, "p").is_none());
         view.invalidate_lookup();
         assert!(view.lookup_id.is_none());
         view.begin_lookup(2);
@@ -2178,19 +2258,19 @@ mod tests {
         response.metadata_error = Some("Status unavailable".into());
         complete(&mut view, 2, response.clone(), true, &requests);
         assert!(view.lookup_complete && view.error.is_some());
-        assert!(view.requestable_id(2, &requests).is_none());
+        assert!(view.requestable_id(2, &requests, "p").is_none());
         response.metadata_error = None;
         response.item.seerr_status = Some("Available".into());
         complete(&mut view, 3, response.clone(), true, &requests);
-        assert!(view.requestable_id(3, &requests).is_none());
+        assert!(view.requestable_id(3, &requests, "p").is_none());
         response.item.seerr_status = None;
         complete(&mut view, 4, response.clone(), false, &requests);
-        assert!(view.requestable_id(4, &requests).is_none());
+        assert!(view.requestable_id(4, &requests, "p").is_none());
         complete(&mut view, 5, response, true, &requests);
-        assert!(view.requestable_id(1, &requests).is_none());
-        assert_eq!(view.requestable_id(5, &requests), Some(42));
+        assert!(view.requestable_id(1, &requests, "p").is_none());
+        assert_eq!(view.requestable_id(5, &requests, "p"), Some(42));
         view.detail.item.seerr_status = Some("Pending".into());
-        assert!(view.requestable_id(5, &requests).is_none());
+        assert!(view.requestable_id(5, &requests, "p").is_none());
     }
 
     #[test]
@@ -2204,11 +2284,11 @@ mod tests {
         requests.accepted("p".into(), cinlum_core::MediaType::Movie, 42);
         assert!(!requests.update_settings(&settings));
         assert_eq!(requests.generation, original);
-        assert_eq!(requests.accepted_status.len(), 1);
+        assert_eq!(requests.known_status.len(), 1);
         settings.seerr_url = Some("https://b.invalid".into());
         assert!(requests.update_settings(&settings));
         assert_ne!(requests.generation, original);
-        assert!(requests.accepted_status.is_empty());
+        assert!(requests.known_status.is_empty());
         settings.seerr_url = Some("https://a.invalid".into());
         assert!(requests.update_settings(&settings));
         assert_ne!(requests.generation, original);
