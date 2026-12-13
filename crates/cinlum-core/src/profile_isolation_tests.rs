@@ -1243,6 +1243,8 @@ async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
         engine.add_manual_server(user.clone()).unwrap();
         let fixture = tokio::spawn(async move {
             for (route, pos, paused, status) in [
+                ("", 0, Some(false), "204 No Content"),
+                ("/Stopped", 8, None, "204 No Content"),
                 ("", 1, Some(false), "204 No Content"),
                 ("/Progress", 20, Some(false), "204 No Content"),
                 ("/Progress", 45, Some(true), "204 No Content"),
@@ -1283,6 +1285,16 @@ async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
             .storage
             .stage_watch_update(&user, "1", 1, false)
             .unwrap();
+        for (state, pos) in [("started", 0), ("stopped", 8)] {
+            engine
+                .report_playback_progress(owner.clone(), "1".into(), pos, 0, state.into())
+                .await
+                .unwrap();
+            assert_eq!(
+                engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                Some(pending)
+            );
+        }
         for (state, pos) in [
             ("started", 1),
             ("playing", 20),

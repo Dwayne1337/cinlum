@@ -95,7 +95,9 @@ fn observe_timeline(confirmed: &mut Option<i64>, stats: &crate::mpv::MpvPlayback
 
 impl Progress {
     fn video(v: &ActiveVideoState, state: &'static str) -> Option<Self> {
-        if v.item.media_type == MediaType::Channel || (v.duration_ms <= 0 && state != "started") {
+        if v.item.media_type == MediaType::Channel
+            || (v.duration_ms <= 0 && !matches!(state, "started" | "stopped"))
+        {
             return None;
         }
         Some(Self {
@@ -108,7 +110,7 @@ impl Progress {
     }
 
     fn audio(a: &ActiveAudioState, state: &'static str) -> Option<Self> {
-        if a.player.is_none() || (a.duration_ms <= 0 && state != "started") {
+        if a.player.is_none() || (a.duration_ms <= 0 && !matches!(state, "started" | "stopped")) {
             return None;
         }
         let track = a.current_track()?;
@@ -130,7 +132,7 @@ impl Progress {
         id: Option<cinlum_core::engine::StagedProgress>,
     ) {
         let Some(id) = id else {
-            debug_assert_eq!(self.state, "started");
+            debug_assert!(matches!(self.state, "started" | "stopped"));
             if engine
                 .report_playback_progress(
                     self.owner,
@@ -142,7 +144,7 @@ impl Progress {
                 .await
                 .is_err()
             {
-                tracing::warn!("Playback start notification failed");
+                tracing::warn!("Playback session notification failed");
             }
             return;
         };
@@ -190,7 +192,8 @@ impl ProgressQueue {
     }
 
     fn enqueue(&self, engine: &CinlumEngine, report: Progress) {
-        let id = if report.state == "started" {
+        let id = if report.state == "started" || (report.state == "stopped" && report.duration <= 0)
+        {
             None
         } else {
             match engine.stage_playback_progress(
@@ -6554,7 +6557,7 @@ mod progress_tests {
     }
 
     #[tokio::test]
-    async fn a_start_alone_is_never_an_offline_checkpoint() {
+    async fn start_and_unknown_duration_stop_are_never_offline_checkpoints() {
         let dir = tempfile::tempdir().unwrap();
         let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
         let profile_id = engine.active_profile().unwrap().id;
@@ -6564,22 +6567,25 @@ mod progress_tests {
             sent.send(report).unwrap();
             async {}
         });
-        queue.enqueue(
-            &engine,
-            Progress {
-                owner: ProgressOwner {
-                    profile_id: profile_id.clone(),
-                    server_id: "server".into(),
-                    account: "listener".into(),
+        for (state, duration) in [("started", 60_000), ("stopped", 0)] {
+            queue.enqueue(
+                &engine,
+                Progress {
+                    owner: ProgressOwner {
+                        profile_id: profile_id.clone(),
+                        server_id: "server".into(),
+                        account: "listener".into(),
+                    },
+                    item: "track".into(),
+                    position: 55_000,
+                    duration,
+                    state,
                 },
-                item: "track".into(),
-                position: 55_000,
-                duration: 60_000,
-                state: "started",
-            },
-        );
+            );
+        }
         drop(queue);
         assert_eq!(received.recv().await.unwrap().state, "started");
+        assert_eq!(received.recv().await.unwrap().state, "stopped");
         let storage =
             cinlum_core::storage::Storage::open(cinlum_core::storage::database_path(dir.path()))
                 .unwrap();

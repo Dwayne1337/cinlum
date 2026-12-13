@@ -840,14 +840,13 @@ impl CinlumEngine {
         state: String,
     ) -> Result<()> {
         let _write = self.watch_writes.lock().await;
-        // The player emits this edge once, on actual playback. Retrying it as
-        // a checkpoint could count the same play twice or replace a later stop.
-        if state == "started" {
+        // Start and the matching stop for an unknown-length stream are
+        // session events. Neither should replace a saved resume checkpoint.
+        if state == "started" || (state == "stopped" && duration_ms <= 0) {
             if let Some(server) = self.playback_server(&owner)?
-                && server.server_type != ServerType::Plex
+                && (server.server_type != ServerType::Plex || state == "stopped")
             {
-                self.jellyfin
-                    .report_progress(&server, &item_id, position_ms, &state)
+                self.send_progress(&server, &item_id, position_ms, duration_ms.max(0), &state)
                     .await?;
             }
             return Ok(());

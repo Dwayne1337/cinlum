@@ -110,6 +110,18 @@ class PlaybackLifecycleTest {
         assertEquals(listOf("started", "paused", "playing", "stopped"), reports.map { it.status })
     }
 
+    @Test fun unknownDurationStillEndsTheSessionExactlyOnce() {
+        val owner = ProgressOwner("profile", "server", "viewer")
+        val reports = mutableListOf<ProgressUpdate>()
+        val player = PlaybackProgress(owner, "track", { 400L }, { -1L }, reports::add)
+        player.onIsPlayingChanged(true)
+        player.tick()
+        player.onPlaybackStateChanged(Player.STATE_ENDED)
+        player.stop()
+        assertEquals(listOf("started", "stopped"), reports.map { it.status })
+        assertEquals(ProgressUpdate(owner, "track", 400L, 0L, "stopped"), reports.last())
+    }
+
     @Test fun pauseAndFinalStopWaitForEarlierProgress() = runBlocking {
         val dispatcher = Dispatchers.IO.limitedParallelism(1)
         val scope = CoroutineScope(dispatcher)

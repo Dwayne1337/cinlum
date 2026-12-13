@@ -75,7 +75,7 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
         val positions = mutableMapOf<ProgressOwner, Long>()
 
         fun record(update: ProgressUpdate) {
-            if (update.itemId != itemId || update.status == "started") return
+            if (update.itemId != itemId || update.status == "started" || update.duration <= 0) return
             // An ended item should replay from the beginning.
             positions[update.owner] = if (update.position >= update.duration) 0 else update.position
         }

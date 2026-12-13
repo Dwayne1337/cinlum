@@ -131,7 +131,9 @@ internal class PlaybackProgress(
         if (!started || owner == null) return
         val current = position()
         val length = duration()
-        if (current >= 0 && length > 0) send(ProgressUpdate(owner, itemId, current, length, status))
+        if (status == "stopped" || (current >= 0 && length > 0)) {
+            send(ProgressUpdate(owner, itemId, current.coerceAtLeast(0), length.coerceAtLeast(0), status))
+        }
     }
 
     fun tick() = report("playing")
