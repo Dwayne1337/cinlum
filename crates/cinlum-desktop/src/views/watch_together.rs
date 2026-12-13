@@ -391,6 +391,16 @@ pub fn render_watch_together(
                                         .text_color(crate::theme::accent_ink(p))
                                         .child(SharedString::from(r.formatted_code.clone())),
                                 )
+                                .when_some(
+                                    this.secondary.room_removal_errors.get(&key),
+                                    |el, error| {
+                                        el.child(
+                                            div()
+                                                .text_color(p.text_muted)
+                                                .child(SharedString::from(error.clone())),
+                                        )
+                                    },
+                                )
                                 .when_some(r.last_title.clone(), |el, t| {
                                     el.child(
                                         div()
@@ -431,11 +441,15 @@ pub fn render_watch_together(
                                             code_del.clone(),
                                             relay_del.clone(),
                                         ) {
-                                            app.error_banner = Some(format!(
-                                                "Could not remove recent room: {error}"
-                                            ));
+                                            app.secondary.room_removal_errors.insert(
+                                                key,
+                                                format!("Could not remove recent room: {error}"),
+                                            );
+                                            cx.notify();
+                                        } else {
+                                            app.secondary.room_removal_errors.remove(&key);
+                                            app.sync_wt_state(cx);
                                         }
-                                        app.sync_wt_state(cx);
                                     },
                                     cx,
                                 )),

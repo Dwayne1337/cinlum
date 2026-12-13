@@ -416,6 +416,13 @@ mod tests {
         };
         assert!(download_session(row.clone(), None).is_none());
         row.status = cinlum_core::DownloadStatus::Completed;
+        let mut data = crate::state::SecondaryData::default();
+        data.refresh_downloads(Ok::<_, &str>(vec![row.clone()]));
+        data.refresh_downloads(Err("busy"));
+        assert_eq!(data.downloads[0].id, row.id);
+        assert!(data.download_error.is_some());
+        data.refresh_downloads(Ok::<_, &str>(vec![]));
+        assert!(data.downloads.is_empty() && data.download_error.is_none());
         let (song, session) = download_session(row.clone(), None).unwrap();
         assert_eq!(song.duration_ms, 5000);
         assert_eq!(session.progress_owner, row.progress_owner);

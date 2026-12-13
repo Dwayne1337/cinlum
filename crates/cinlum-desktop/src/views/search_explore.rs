@@ -69,6 +69,7 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                     cx,
                 )),
         );
+        let mut suggestions = !hubs.is_empty();
         for hub in &hubs {
             content = content.child(super::browse::media_grid(
                 this,
@@ -88,6 +89,7 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                     .collect(),
             );
             if !items.is_empty() {
+                suggestions = true;
                 content = content.child(super::browse::media_grid(
                     this,
                     "suggest-library",
@@ -99,7 +101,8 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
             }
         }
         for row in &this.secondary.explore_rows {
-            if row.id != "plex-watchlist" {
+            if row.id != "plex-watchlist" && !row.items.is_empty() {
+                suggestions = true;
                 content = content.child(super::browse::catalog_grid(
                     this,
                     &format!("suggest-catalog-{}", row.id),
@@ -118,14 +121,14 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                     .child("Loading more suggestions…"),
             );
         }
-        if this.all_hubs.is_empty()
-            && this.secondary.explore_rows.is_empty()
-            && !this.secondary.explore_loading
-        {
-            content =
-                content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
-                    "Connect a media server to browse suggestions and search your libraries.",
-                ));
+        if !suggestions && !this.secondary.explore_loading {
+            content = content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
+                if this.servers.is_empty() {
+                    "Connect a media server to browse suggestions and search your libraries."
+                } else {
+                    "No suggestions available."
+                },
+            ));
         }
     } else if this.secondary.search_loading && this.secondary.search_results.is_none() {
         content = content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
@@ -541,7 +544,24 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                 )),
         );
 
-    if this.secondary.downloads.is_empty() {
+    if let Some(error) = &this.secondary.download_error {
+        page = page.child(
+            div()
+                .flex()
+                .gap_3()
+                .items_center()
+                .text_color(p.text)
+                .child(SharedString::from(error.clone()))
+                .child(secondary_button(
+                    "retry-downloads",
+                    "Retry",
+                    p,
+                    |app, _, cx| app.load_downloads(cx),
+                    cx,
+                )),
+        );
+    }
+    if this.secondary.downloads.is_empty() && this.secondary.download_error.is_none() {
         page = page.child(
             div()
                 .p(px(36.0))
@@ -579,6 +599,16 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(p.text)
                                     .child(SharedString::from(d.title.clone())),
+                            )
+                            .when_some(
+                                this.secondary.download_removal_errors.get(&d.id),
+                                |el, error| {
+                                    el.child(
+                                        div()
+                                            .text_color(p.text_muted)
+                                            .child(SharedString::from(error.clone())),
+                                    )
+                                },
                             )
                             .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
                                 SharedString::from(format!("{:?} • {:.0}%", d.status, pct)),

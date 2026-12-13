@@ -48,6 +48,10 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
     }
 
     if hubs.is_empty() {
+        if this.server_statuses.iter().any(|s| s.error.is_some()) {
+            return content.into_any_element();
+        }
+        let hidden = !crate::state::ordered_home_hubs(&this.all_hubs, &this.settings).is_empty();
         content = content.child(
             div()
                 .w_full()
@@ -66,16 +70,20 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         .text_color(p.text)
                         .child(if this.home_refresh.loading() {
                             "Loading your libraries..."
-                        } else {
+                        } else if hidden {
                             "No Home Sections Visible"
+                        } else {
+                            "No items in your home libraries yet"
                         }),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(p.text_muted)
-                        .child("Choose your Home sections in Settings → Layout."),
-                ),
+                .when(hidden && !this.home_refresh.loading(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(p.text_muted)
+                            .child("Choose your Home sections in Settings → Layout."),
+                    )
+                }),
         );
     } else {
         for hub in &hubs {

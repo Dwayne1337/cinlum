@@ -655,7 +655,7 @@ impl CinlumApp {
         app.restore_remote(cx);
         app.hydrate_cached_home();
         app.refresh_profile_avatars(cx);
-        app.secondary.downloads = app.engine.list_downloads().unwrap_or_default();
+        app.secondary.refresh_downloads(app.engine.list_downloads());
         app.secondary.wt_recent = app.engine.wt_list_recent_rooms().unwrap_or_default();
         app.start_frame_and_event_loop(window, cx);
         app
@@ -4107,7 +4107,8 @@ impl CinlumApp {
     }
 
     pub fn load_downloads(&mut self, cx: &mut Context<Self>) {
-        self.secondary.downloads = self.engine.list_downloads().unwrap_or_default();
+        self.secondary
+            .refresh_downloads(self.engine.list_downloads());
         self.secondary.sync_rules = self.engine.list_sync_rules().unwrap_or_default();
         cx.notify();
     }
@@ -4209,11 +4210,15 @@ impl CinlumApp {
     }
 
     pub fn delete_download(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Err(error) = self.engine.delete_download(id) {
-            self.error_banner = Some(format!("Could not remove download: {error}"));
+        if let Err(error) = self.engine.delete_download(id.clone()) {
+            self.secondary
+                .download_removal_errors
+                .insert(id, format!("Could not remove download: {error}"));
             cx.notify();
             return;
         }
+        self.secondary.download_removal_errors.remove(&id);
+        self.secondary.downloads.retain(|row| row.id != id);
         self.load_downloads(cx);
     }
 
@@ -4328,7 +4333,7 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let reservation = match engine.wt_prepare_room(None, None) {
-            Ok(id) => Some(id),
+            Ok(id) => id,
             Err(error) => {
                 self.error_banner = Some(error.to_string());
                 cx.notify();
@@ -4404,7 +4409,7 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let reservation = match engine.wt_prepare_room(Some(code), relay) {
-            Ok(id) => Some(id),
+            Ok(id) => id,
             Err(error) => {
                 self.error_banner = Some(error.to_string());
                 cx.notify();
@@ -5288,7 +5293,8 @@ impl CinlumApp {
         self.settings_relay_input.update(cx, |i, cx| {
             i.set_value(self.settings.watch_together_relay_url.clone(), cx)
         });
-        self.secondary.downloads = self.engine.list_downloads().unwrap_or_default();
+        self.secondary
+            .refresh_downloads(self.engine.list_downloads());
         self.secondary.wt_recent = self.engine.wt_list_recent_rooms().unwrap_or_default();
         self.hydrate_cached_home();
     }

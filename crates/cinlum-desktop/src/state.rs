@@ -934,6 +934,9 @@ pub struct SecondaryData {
     pub live_channels: Vec<LiveTvChannel>,
     pub dvr_recordings: Vec<DvrRecording>,
     pub downloads: Vec<DownloadItem>,
+    pub download_error: Option<String>,
+    pub download_removal_errors: HashMap<String, String>,
+    pub room_removal_errors: HashMap<u64, String>,
     pub sync_rules: Vec<SyncRule>,
     pub wt_state: Option<WatchTogetherRoomState>,
     pub wt_recent: Vec<RecentWatchRoom>,
@@ -947,6 +950,16 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn refresh_downloads(&mut self, result: Result<Vec<DownloadItem>, impl std::fmt::Display>) {
+        match result {
+            Ok(rows) => {
+                self.downloads = rows;
+                self.download_error = None;
+            }
+            Err(error) => self.download_error = Some(format!("Could not load downloads: {error}")),
+        }
+    }
+
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         self.watchlist_revision = self.watchlist_revision.wrapping_add(1);
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {

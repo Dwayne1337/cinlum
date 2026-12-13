@@ -1338,13 +1338,19 @@ fn render_data(_this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                         "Copy JSON",
                         p,
                         |app, _, cx| {
-                            if let Ok(json) = app.engine.export_settings_json() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(json));
-                                app.toast = Some(
-                                    "Copied settings without API keys or access tokens".into(),
-                                );
-                                cx.notify();
+                            match app.engine.export_settings_json() {
+                                Ok(json) => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(json));
+                                    app.toast = Some(
+                                        "Copied settings without API keys or access tokens".into(),
+                                    );
+                                }
+                                Err(error) => {
+                                    app.error_banner =
+                                        Some(format!("Could not export settings: {error}"))
+                                }
                             }
+                            cx.notify();
                         },
                         cx,
                     )
