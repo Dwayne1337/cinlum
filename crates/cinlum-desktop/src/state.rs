@@ -1120,9 +1120,34 @@ pub struct PersonViewState {
 #[derive(Default)]
 pub struct SeerrRequests {
     pub revision: u64,
+    pub generation: u64,
+    saved: (Option<String>, Option<String>, Option<String>),
     pending: HashMap<(String, cinlum_core::MediaType, i64), u64>,
 }
 impl SeerrRequests {
+    pub fn for_settings(settings: &AppSettings) -> Self {
+        let mut requests = Self::default();
+        requests.update_settings(settings);
+        requests
+    }
+
+    pub fn update_settings(&mut self, settings: &AppSettings) -> bool {
+        if self.saved.0 == settings.seerr_url
+            && self.saved.1 == settings.seerr_api_key
+            && self.saved.2 == settings.seerr_http_allowed_url
+        {
+            return false;
+        }
+        self.saved = (
+            settings.seerr_url.clone(),
+            settings.seerr_api_key.clone(),
+            settings.seerr_http_allowed_url.clone(),
+        );
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
+        true
+    }
+
     pub fn accepted(&mut self, profile: String, kind: cinlum_core::MediaType, id: i64) {
         self.revision = self.revision.wrapping_add(1);
         self.pending.insert((profile, kind, id), self.revision);
@@ -1421,6 +1446,27 @@ mod tests {
         status = Some("Available".into());
         requests.reconcile("p", Movie, 42, requests.revision, true, &mut status);
         assert_eq!(status.as_deref(), Some("Available"));
+    }
+
+    #[test]
+    fn changed_seerr_settings_retire_pending_requests_and_late_results() {
+        let mut settings = AppSettings {
+            seerr_url: Some("https://a.invalid".into()),
+            ..Default::default()
+        };
+        let mut requests = SeerrRequests::for_settings(&settings);
+        let original = requests.generation;
+        requests.accepted("p".into(), cinlum_core::MediaType::Movie, 42);
+        assert!(!requests.update_settings(&settings));
+        assert_eq!(requests.generation, original);
+        assert_eq!(requests.pending.len(), 1);
+        settings.seerr_url = Some("https://b.invalid".into());
+        assert!(requests.update_settings(&settings));
+        assert_ne!(requests.generation, original);
+        assert!(requests.pending.is_empty());
+        settings.seerr_url = Some("https://a.invalid".into());
+        assert!(requests.update_settings(&settings));
+        assert_ne!(requests.generation, original);
     }
 
     #[test]

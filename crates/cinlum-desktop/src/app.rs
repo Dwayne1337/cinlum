@@ -576,7 +576,7 @@ impl CinlumApp {
             row_scrolls: Default::default(),
             person_views: HashMap::new(),
             catalog_lookup_id: 0,
-            seerr_requests: Default::default(),
+            seerr_requests: crate::state::SeerrRequests::for_settings(&settings),
             catalog_views: HashMap::new(),
             detail_copy_groups: HashMap::new(),
             seerr_http_consent: settings.seerr_http_allowed_url.clone(),
@@ -3773,6 +3773,9 @@ impl CinlumApp {
         self.catalog_lookup_id = self.catalog_lookup_id.wrapping_add(1);
         let lookup_id = self.catalog_lookup_id;
         let revision = self.seerr_requests.revision;
+        let config = self.seerr_requests.generation;
+        // A seed can come from older cached recommendations or a previous service.
+        item.seerr_status = None;
         let generation = self.profile_generation;
         let configured = self
             .settings
@@ -3825,13 +3828,15 @@ impl CinlumApp {
                         Ok(Ok((mut detail, complete))) => {
                             view.lookup_complete = complete;
                             let tmdb = detail.item.external_ids.tmdb.as_ref().and_then(|id| id.parse().ok());
+                            let current = config == app.seerr_requests.generation;
+                            if !current { detail.item.seerr_status = None; }
                             if let (Some(profile), Some(id)) = (&profile, tmdb) {
                                 app.seerr_requests.reconcile(
                                     profile,
                                     detail.item.media_type,
                                     id,
                                     revision,
-                                    configured && detail.metadata_error.is_none(),
+                                    current && configured && detail.metadata_error.is_none(),
                                     &mut detail.item.seerr_status,
                                 );
                             }
@@ -4081,6 +4086,7 @@ impl CinlumApp {
         {
             return;
         }
+        let config = self.seerr_requests.generation;
         self.secondary.catalog_request_busy = true;
         cx.notify();
         let media_id = payload.tmdb_id.to_string();
@@ -4100,6 +4106,9 @@ impl CinlumApp {
                 if app.profile_generation != profile_generation
                     || app.active_profile.as_ref().is_none_or(|p| p.id != profile)
                 {
+                    return;
+                }
+                if app.seerr_requests.generation != config {
                     return;
                 }
                 app.secondary.catalog_request_busy = false;
@@ -5402,6 +5411,7 @@ impl CinlumApp {
             self.modal = Some(ActiveModal::ProfileSwitcher);
         }
         self.settings = self.engine.get_settings().unwrap_or_default();
+        self.seerr_requests.update_settings(&self.settings);
         self.settings_unsaved = false;
         self.refresh_all(cx);
         self.restore_remote(cx);
@@ -5637,6 +5647,12 @@ impl CinlumApp {
         if let Err(error) = result {
             self.error_banner = Some(format!("Could not save settings: {error}"));
             return false;
+        }
+        if self.seerr_requests.update_settings(&self.settings) {
+            self.secondary.catalog_request_busy = false;
+            for view in self.catalog_views.values_mut() {
+                view.detail.item.seerr_status = None;
+            }
         }
         if self
             .error_banner
