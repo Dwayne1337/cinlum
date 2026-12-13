@@ -1274,10 +1274,6 @@ fn pending_resume_requires_matching_timeline_and_restarts_at_eof() {
     );
     storage.stage_watch_update(&user, "1", 0, true).unwrap();
     assert_eq!(storage.pending_resume_position(&owner, "1").unwrap(), None);
-    assert_eq!(
-        storage.resume_after_fetch(&owner, "1", Some(95)).unwrap(),
-        None
-    );
 }
 
 #[tokio::test]
@@ -1359,11 +1355,25 @@ async fn same_item_replay_closes_the_first_session_without_consuming_the_next_ch
 
 #[tokio::test]
 async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once() {
-    check_reconnect_during_preparation(false).await;
-    check_reconnect_during_preparation(true).await;
+    for episode in [false, true] {
+        for action in [
+            OverlappingWrite::Replay,
+            OverlappingWrite::MarkWatched,
+            OverlappingWrite::NewStop,
+        ] {
+            check_reconnect_during_preparation(episode, action).await;
+        }
+    }
 }
 
-async fn check_reconnect_during_preparation(episode: bool) {
+#[derive(Clone, Copy)]
+enum OverlappingWrite {
+    Replay,
+    MarkWatched,
+    NewStop,
+}
+
+async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWrite) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1401,12 +1411,53 @@ async fn check_reconnect_during_preparation(episode: bool) {
             }
             if !delivered && (if episode { parent } else { detail }) {
                 delivered = true;
-                let (synced, event) = tokio::join!(
-                    engine.sync_offline_watch_states(),
-                    watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+                match action {
+                    OverlappingWrite::Replay => {
+                        let (synced, event) = tokio::join!(
+                            engine.sync_offline_watch_states(),
+                            watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+                        );
+                        assert_eq!(synced.unwrap(), 1);
+                        assert_eq!(event["PositionTicks"], 25_000_000);
+                    }
+                    OverlappingWrite::MarkWatched => {
+                        let respond = async {
+                            let (socket, _) = listener.accept().await.unwrap();
+                            let mut reader = BufReader::new(socket);
+                            let mut line = String::new();
+                            reader.read_line(&mut line).await.unwrap();
+                            assert!(line.starts_with("POST /Users/A/PlayedItems/1 "));
+                            reader
+                                .get_mut()
+                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                                .await
+                                .unwrap();
+                        };
+                        let (saved, ()) = tokio::join!(
+                            engine.set_watched_for_owner((&user).into(), "1".into(), true),
+                            respond
+                        );
+                        saved.unwrap();
+                    }
+                    OverlappingWrite::NewStop => {
+                        let (saved, event) = tokio::join!(
+                            engine.report_playback_progress(
+                                (&user).into(),
+                                "1".into(),
+                                5100,
+                                8000,
+                                "stopped".into()
+                            ),
+                            watch_event(&listener, "/Sessions/Playing/Stopped", "204 No Content")
+                        );
+                        saved.unwrap();
+                        assert_eq!(event["PositionTicks"], 51_000_000);
+                    }
+                }
+                assert_eq!(
+                    engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                    None
                 );
-                assert_eq!(synced.unwrap(), 1);
-                assert_eq!(event["PositionTicks"], 25_000_000);
             }
             let body = if detail && episode {
                 r#"{"Id":"1","Type":"Episode","Name":"Pilot","SeasonId":"season","IndexNumber":1,"UserData":{"PlaybackPositionTicks":10000000}}"#
@@ -1429,7 +1480,12 @@ async fn check_reconnect_during_preparation(episode: bool) {
         }
     };
     let play = async {
-        for expected in [2500, 1000] {
+        let first = match action {
+            OverlappingWrite::Replay => 2500,
+            OverlappingWrite::MarkWatched => 0,
+            OverlappingWrite::NewStop => 5100,
+        };
+        for expected in [first, 1000] {
             let session = engine
                 .start_playback_session(
                     user.id.clone(),

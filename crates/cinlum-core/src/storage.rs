@@ -1567,30 +1567,19 @@ impl Storage {
         owner: &ProgressOwner,
         item_id: &str,
     ) -> Result<Option<i64>> {
-        self.resume_after_fetch(owner, item_id, None)
-    }
-
-    /// Resolve absence and replacement in one read. A delivered row keeps
-    /// its offset for this fetch, while a manual action clears that fallback.
-    pub(crate) fn resume_after_fetch(
-        &self,
-        owner: &ProgressOwner,
-        item_id: &str,
-        before: Option<i64>,
-    ) -> Result<Option<i64>> {
         Ok(self
             .conn
             .lock()
             .unwrap()
             .query_row(
-                "SELECT CASE WHEN duration_ms IS NULL OR duration_ms <= 0 OR position_ms < 0 THEN NULL
-                             WHEN position_ms >= duration_ms THEN 0 ELSE position_ms END
+                "SELECT CASE WHEN position_ms >= duration_ms THEN 0 ELSE position_ms END
              FROM offline_watch_queue
-             WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4",
+             WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4
+               AND duration_ms > 0 AND position_ms >= 0",
                 params![owner.profile_id, owner.server_id, item_id, owner.account],
                 |row| row.get(0),
             )
-            .optional()?.unwrap_or(before))
+            .optional()?)
     }
 
     pub(crate) fn item_watch_update_id(

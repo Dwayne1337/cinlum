@@ -59,6 +59,14 @@ struct ProfileSession {
     pending_quick: Option<QuickAttempt>,
 }
 
+// Only preparations that overlap a provider write need to remember it after
+// the SQLite row disappears. Dropping the request also retires its offset.
+struct ResumeRead {
+    owner: ProgressOwner,
+    item: String,
+    position: std::sync::Mutex<Option<i64>>,
+}
+
 type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
 /// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
@@ -93,6 +101,7 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     watch_writes: tokio::sync::Mutex<()>,
     live_watch_rows: LiveWatchRows,
+    resume_reads: std::sync::Mutex<Vec<std::sync::Weak<ResumeRead>>>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -119,6 +128,7 @@ impl CinlumEngine {
             data_dir: dir,
             watch_writes: tokio::sync::Mutex::new(()),
             live_watch_rows: LiveWatchRows::default(),
+            resume_reads: Default::default(),
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -925,8 +935,12 @@ impl CinlumEngine {
         let pending = self.storage.item_watch_update_id(&server, &item_id)?;
         self.send_watched(&server, &item_id, watched).await?;
         // Never clear a newer Stop staged during the provider request.
-        if let Some(id) = pending {
-            self.storage.delete_offline_watch_entry(id)?;
+        let mut reads = self.resume_reads.lock().unwrap();
+        if self.storage.item_watch_update_id(&server, &item_id)? == pending {
+            if let Some(id) = pending {
+                self.storage.delete_offline_watch_entry(id)?;
+            }
+            Self::update_resume_reads(&mut reads, &owner, &item_id, 0);
         }
         Ok(())
     }
@@ -1969,6 +1983,7 @@ impl CinlumEngine {
         // Hold the registry across the insert so replay can never see a newly
         // committed live tick without also seeing its pending delivery.
         let mut live = self.live_watch_rows.lock().unwrap();
+        let mut reads = self.resume_reads.lock().unwrap();
         let id = self.storage.stage_watch_timeline(
             &owner,
             &item_id,
@@ -1977,6 +1992,18 @@ impl CinlumEngine {
             Some(duration_ms),
         )?;
         live.insert(id);
+        if duration_ms > 0 && position_ms >= 0 {
+            Self::update_resume_reads(
+                &mut reads,
+                &owner,
+                &item_id,
+                if position_ms >= duration_ms {
+                    0
+                } else {
+                    position_ms
+                },
+            );
+        }
         Ok(StagedProgress {
             id,
             live: self.live_watch_rows.clone(),
@@ -2313,21 +2340,43 @@ impl CinlumEngine {
         version_id: Option<String>,
         quality: TranscodeQuality,
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
-        let (detail, mut session) = self
-            .prepare_video_source(server_id, item_id.clone(), version_id, quality, true)
-            .await?;
-        // A provider can still return the old offset after a failed stop.
-        // Use the resolved episode and the session's actual owner, including
-        // for an offline copy. A history read failure must not block playback.
-        if let Some(owner) = &session.progress_owner {
-            let resolved = detail.as_ref().map_or(&item_id, |d| &d.item.id);
-            match self.storage.pending_resume_position(owner, resolved) {
-                Ok(Some(position)) => session.resume_position_ms = position,
-                Ok(None) => {}
-                Err(_) => tracing::warn!("Could not read the pending playback position"),
+        self.prepare_video_source(server_id, item_id, version_id, quality, true)
+            .await
+    }
+
+    fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> Arc<ResumeRead> {
+        let mut reads = self.resume_reads.lock().unwrap();
+        reads.retain(|read| read.strong_count() > 0);
+        let owner = server.into();
+        let position = self
+            .storage
+            .pending_resume_position(&owner, item)
+            .ok()
+            .flatten();
+        let read = Arc::new(ResumeRead {
+            owner,
+            item: item.into(),
+            position: std::sync::Mutex::new(position),
+        });
+        reads.push(Arc::downgrade(&read));
+        read
+    }
+
+    fn update_resume_reads(
+        reads: &mut Vec<std::sync::Weak<ResumeRead>>,
+        owner: &ProgressOwner,
+        item: &str,
+        position: i64,
+    ) {
+        reads.retain(|weak| {
+            let Some(read) = weak.upgrade() else {
+                return false;
+            };
+            if &read.owner == owner && read.item == item {
+                *read.position.lock().unwrap() = Some(position);
             }
-        }
-        Ok((detail, session))
+            true
+        });
     }
 
     async fn prepare_video_source(
@@ -2377,12 +2426,21 @@ impl CinlumEngine {
                     version_id: version_id
                         .or(dl.version_id)
                         .unwrap_or_else(|| "offline".into()),
+                    resume_position_ms: dl
+                        .progress_owner
+                        .as_ref()
+                        .and_then(|owner| {
+                            self.storage
+                                .pending_resume_position(owner, &item_id)
+                                .ok()
+                                .flatten()
+                        })
+                        .unwrap_or_default(),
                     progress_owner: dl.progress_owner,
                     audio_streams: vec![],
                     subtitle_streams: vec![],
                     chapters: vec![],
                     markers: vec![],
-                    resume_position_ms: 0,
                     next_item: None,
                     scrub_bif_url: None,
                 },
@@ -2390,6 +2448,7 @@ impl CinlumEngine {
         }
 
         let server = self.media_server(&server_id).await?;
+        let mut resume = self.begin_resume_read(&server, &item_id);
         let mut detail = self.playback_detail_for_server(&server, &item_id).await?;
 
         // If the user hit Play on a Show or Season container, resolve its next unwatched (or first) Episode!
@@ -2407,6 +2466,7 @@ impl CinlumEngine {
                     .find(|e| !e.is_watched)
                     .or_else(|| season_detail.children.first())
             {
+                resume = self.begin_resume_read(&server, &ep.id);
                 detail = self.playback_detail_for_server(&server, &ep.id).await?;
             }
         } else if detail.item.media_type == MediaType::Season
@@ -2416,6 +2476,7 @@ impl CinlumEngine {
                 .find(|e| !e.is_watched)
                 .or_else(|| detail.children.first())
         {
+            resume = self.begin_resume_read(&server, &ep.id);
             detail = self.playback_detail_for_server(&server, &ep.id).await?;
         }
 
@@ -2442,6 +2503,14 @@ impl CinlumEngine {
                 .find(|ep| ep.index_number == Some(cur_idx + 1));
         }
 
+        // Keep the observation alive through parent/next-episode requests.
+        if detail.item.id == resume.item
+            && session.progress_owner.as_ref() == Some(&resume.owner)
+            && let Some(position) = *resume.position.lock().unwrap()
+        {
+            detail.item.view_offset_ms = position;
+            session.resume_position_ms = position;
+        }
         Ok((Some(detail), session))
     }
 
@@ -2459,25 +2528,10 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        // Reconnect can deliver and remove the checkpoint while this request
-        // is in flight. Keep it for this response only. Session preparation
-        // still checks for a newer pending position after resolving episodes.
-        let owner = server.into();
-        let pending = self
-            .storage
-            .pending_resume_position(&owner, item_id)
-            .ok()
-            .flatten();
-        let mut detail = match server.server_type {
+        match server.server_type {
             ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
             _ => self.jellyfin.get_detail(server, item_id).await,
-        }?;
-        if detail.item.id == item_id
-            && let Ok(Some(position)) = self.storage.resume_after_fetch(&owner, item_id, pending)
-        {
-            detail.item.view_offset_ms = position;
         }
-        Ok(detail)
     }
 
     pub async fn get_media_overview(
