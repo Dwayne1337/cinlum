@@ -359,6 +359,11 @@ pub enum ActiveModal {
         user_name: String,
         title: String,
     },
+    ConfirmEmptyTrash {
+        server_id: String,
+        library_id: String,
+        title: String,
+    },
     ConfirmDeleteManagedUser {
         server_id: String,
         user_id: String,
@@ -750,7 +755,7 @@ pub struct SecondaryData {
     pub wt_state: Option<WatchTogetherRoomState>,
     pub wt_recent: Vec<RecentWatchRoom>,
     pub admin_snapshot: Option<AdminDashboardSnapshot>,
-    pub admin_loading: bool,
+    pub admin_refresh: Refresh,
     pub admin_busy_action: Option<String>,
     pub admin_status: Option<String>,
     pub admin_error: Option<String>,
@@ -1068,6 +1073,19 @@ mod tests {
         status = Some("Available".into());
         requests.reconcile("p", Movie, 42, requests.revision, true, &mut status);
         assert_eq!(status.as_deref(), Some("Available"));
+    }
+
+    #[test]
+    fn closing_or_replacing_a_form_retires_its_submit_callback() {
+        let mut request = Refresh::default();
+        let old = request.start(1);
+        request.start(0);
+        assert!(!request.finish(old));
+        let current = request.start(1);
+        assert!(!request.finish(old));
+        assert!(request.loading());
+        assert!(request.finish(current));
+        assert!(!request.loading());
     }
 
     #[test]

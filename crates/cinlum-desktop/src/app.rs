@@ -186,6 +186,7 @@ pub struct CinlumApp {
     album_generation: u64,
 
     pub modal: Option<ActiveModal>,
+    pub dialog_request: crate::state::Refresh,
     pub connect_kind: ServerConnectKind,
     pub plex_auth: PlexAuthFlow,
     pub plex_accounts: Vec<cinlum_core::LinkedPlexAccount>,
@@ -460,6 +461,7 @@ impl CinlumApp {
             audio_generation: 0,
             album_generation: 0,
             modal: None,
+            dialog_request: Default::default(),
             connect_kind: ServerConnectKind::Plex,
             plex_auth: PlexAuthFlow::default(),
             plex_accounts: Vec::new(),
@@ -4192,14 +4194,16 @@ impl CinlumApp {
         let Destination::ServerControls { server_id } = &self.selection else {
             return;
         };
-        if !self.can_manage_server(server_id) || (silent && self.secondary.admin_loading) {
+        if !self.can_manage_server(server_id) || (silent && self.secondary.admin_refresh.loading())
+        {
             return;
         }
         let target = self.selection.clone();
         let srv_id = server_id.clone();
 
+        let request = self.secondary.admin_refresh.start(1);
+        let generation = self.profile_generation;
         if !silent {
-            self.secondary.admin_loading = true;
             self.secondary.admin_error = None;
             cx.notify();
         }
@@ -4212,12 +4216,14 @@ impl CinlumApp {
                 .spawn(async move { engine.admin_get_dashboard(srv_id).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.selection != target
+                if app.profile_generation != generation
+                    || !app.secondary.admin_refresh.finish(request)
+                    || app.selection != target
                     || app.active_profile.as_ref().map(|p| p.id.clone()) != profile_id
                 {
                     return;
                 }
-                app.secondary.admin_loading = false;
+
                 match res {
                     Ok(Ok(snap)) => {
                         app.secondary.admin_snapshot = Some(snap);
@@ -4294,12 +4300,19 @@ impl CinlumApp {
         user_name: String,
         cx: &mut Context<Self>,
     ) {
+        if self.dialog_request.loading()
+            || !matches!(self.modal, Some(ActiveModal::EditUserAccess { .. }))
+        {
+            return;
+        }
         if update.library_section_ids.is_empty() {
             self.profile_error = Some("Select at least one library to share.".into());
             cx.notify();
             return;
         }
-        self.modal = None;
+        let request = self.dialog_request.start(1);
+        cx.notify();
+        self.profile_error = None;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let target = self.selection.clone();
@@ -4317,19 +4330,22 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.selection != target
+                if !app.dialog_request.finish(request)
+                    || !matches!(app.modal, Some(ActiveModal::EditUserAccess { .. }))
+                    || app.selection != target
                     || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
                 {
                     return;
                 }
                 match res {
                     Ok(Ok(())) => {
+                        app.modal = None;
                         app.secondary.admin_status =
                             Some(format!("Updated library access for {user_name}."));
                         app.load_admin_dashboard(false, cx);
                     }
-                    Ok(Err(e)) => app.secondary.admin_error = Some(e.to_string()),
-                    Err(e) => app.secondary.admin_error = Some(e.to_string()),
+                    Ok(Err(e)) => app.profile_error = Some(e.to_string()),
+                    Err(e) => app.profile_error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -4344,7 +4360,9 @@ impl CinlumApp {
         section_ids: Vec<i64>,
         cx: &mut Context<Self>,
     ) {
-        if self.profile_loading {
+        if self.dialog_request.loading()
+            || !matches!(self.modal, Some(ActiveModal::CreateManagedUser { .. }))
+        {
             return;
         }
         if section_ids.is_empty() {
@@ -4352,7 +4370,8 @@ impl CinlumApp {
             cx.notify();
             return;
         }
-        self.profile_loading = true;
+        let request = self.dialog_request.start(1);
+        cx.notify();
         self.profile_error = None;
         let pin = self.admin_pin_input.read(cx).text().to_string();
         let pin = if pin.is_empty() { None } else { Some(pin) };
@@ -4370,8 +4389,9 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                app.profile_loading = false;
-                if app.selection != target
+                if !app.dialog_request.finish(request)
+                    || !matches!(app.modal, Some(ActiveModal::CreateManagedUser { .. }))
+                    || app.selection != target
                     || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
                 {
                     return;
@@ -4410,7 +4430,9 @@ impl CinlumApp {
         remove: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.profile_loading {
+        if self.dialog_request.loading()
+            || !matches!(self.modal, Some(ActiveModal::ManageProfilePin { .. }))
+        {
             return;
         }
         let pin = self.admin_pin_input.read(cx).text().to_string();
@@ -4426,7 +4448,8 @@ impl CinlumApp {
             Some(current)
         };
         let new_pin = if remove { None } else { Some(pin) };
-        self.profile_loading = true;
+        let request = self.dialog_request.start(1);
+        cx.notify();
         self.profile_error = None;
         let engine = Arc::clone(&self.engine);
         let runtime = self.tokio.clone();
@@ -4441,8 +4464,9 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                app.profile_loading = false;
-                if app.selection != target
+                if !app.dialog_request.finish(request)
+                    || !matches!(app.modal, Some(ActiveModal::ManageProfilePin { .. }))
+                    || app.selection != target
                     || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
                 {
                     return;
@@ -4546,13 +4570,22 @@ impl CinlumApp {
         .detach();
     }
 
-    pub fn admin_empty_trash(
-        &mut self,
-        server_id: String,
-        library_id: String,
-        title: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn confirm_empty_trash(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveModal::ConfirmEmptyTrash {
+            server_id,
+            library_id,
+            title,
+        }) = &self.modal
+        else {
+            return;
+        };
+        if !matches!(&self.selection,Destination::ServerControls {server_id:current} if current==server_id)
+            || !self.can_manage_server(server_id)
+        {
+            return;
+        }
+        let (server_id, library_id, title) = (server_id.clone(), library_id.clone(), title.clone());
+        self.close_modal(cx);
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let target = self.selection.clone();
@@ -4640,6 +4673,11 @@ impl CinlumApp {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.dialog_request.start(0);
+        self.admin_pin_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        self.admin_current_pin_input
+            .update(cx, |input, cx| input.set_value("", cx));
         self.plex_task = None;
         self.plex_auth = PlexAuthFlow::default();
         self.server_pass_input
@@ -4733,6 +4771,14 @@ impl CinlumApp {
     }
 
     pub fn connect_jellyfin_or_emby(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.modal, Some(ActiveModal::AddServer)) {
+            return;
+        }
+        let request = self.dialog_request.start(1);
+        let kind = self.connect_kind;
+        let generation = self.profile_generation;
+        self.plex_auth.error = None;
+        cx.notify();
         let url = self.server_url_input.read(cx).text().trim().to_string();
         let user = self.server_user_input.read(cx).text().trim().to_string();
         let pass = self.server_pass_input.read(cx).text().to_string();
@@ -4752,6 +4798,16 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if !app.dialog_request.finish(request)
+                    || app.profile_generation != generation
+                    || !matches!(app.modal, Some(ActiveModal::AddServer))
+                    || app.connect_kind != kind
+                {
+                    if matches!(res, Ok(Ok(_))) {
+                        app.refresh_all(cx);
+                    }
+                    return;
+                }
                 match res {
                     Ok(Ok(srv)) => {
                         app.modal = None;

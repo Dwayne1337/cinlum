@@ -191,7 +191,7 @@ pub fn render_admin(
         );
     }
 
-    if this.secondary.admin_loading && snap.is_none() {
+    if this.secondary.admin_refresh.loading() && snap.is_none() {
         body = body.child(
             div()
                 .py(px(64.0))
@@ -692,6 +692,7 @@ fn render_profiles(
                             },
                             p,
                             move |app, _, cx| {
+                                app.dialog_request.start(0);
                                 app.profile_error = None;
                                 app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                                 app.admin_current_pin_input
@@ -721,6 +722,7 @@ fn render_profiles(
                                     "Manage Libraries",
                                     p,
                                     move |app, _, cx| {
+                                        app.dialog_request.start(0);
                                         app.profile_error = None;
                                         let enabled: HashSet<i64> = user_edit
                                             .sections
@@ -797,6 +799,7 @@ fn render_profiles(
                     "Add Managed Profile",
                     p,
                     move |app, _, cx| {
+                        app.dialog_request.start(0);
                         app.profile_error = None;
                         app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                         app.admin_new_user_input
@@ -899,12 +902,12 @@ fn render_libraries(
                             "Empty Trash",
                             p,
                             move |app, _, cx| {
-                                app.admin_empty_trash(
-                                    sid3.clone(),
-                                    lid3.clone(),
-                                    title3.clone(),
-                                    cx,
-                                );
+                                app.modal = Some(ActiveModal::ConfirmEmptyTrash {
+                                    server_id: sid3.clone(),
+                                    library_id: lid3.clone(),
+                                    title: title3.clone(),
+                                });
+                                cx.notify();
                             },
                             cx,
                         )),

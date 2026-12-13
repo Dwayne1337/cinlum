@@ -1368,7 +1368,7 @@ pub fn render_modal(
                             .child(primary_icon_button(
                                 "profile-pin-save",
                                 Some("icons/lock.svg"),
-                                if this.profile_loading {
+                                if this.dialog_request.loading() {
                                     "Saving…"
                                 } else {
                                     "Save PIN"
@@ -1441,10 +1441,7 @@ pub fn render_modal(
                                 "term-cancel",
                                 "Cancel",
                                 p,
-                                |app, _, cx| {
-                                    app.modal = None;
-                                    cx.notify();
-                                },
+                                |app, _, cx| app.close_modal(cx),
                                 cx,
                             ))
                             .child(danger_icon_button(
@@ -1463,6 +1460,48 @@ pub fn render_modal(
                                 cx,
                             )),
                     )
+                    .into_any_element(),
+                cx,
+            )
+        }
+        ActiveModal::ConfirmEmptyTrash { title, .. } => {
+            let warning = format!(
+                "Empty trash for “{title}”? This permanently deletes metadata for missing media from this library."
+            );
+            let buttons = div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(secondary_button(
+                    "trash-cancel",
+                    "Cancel",
+                    p,
+                    |app, _, cx| app.close_modal(cx),
+                    cx,
+                ))
+                .child(danger_icon_button(
+                    "trash-confirm",
+                    Some("icons/trash.svg"),
+                    "Empty Trash",
+                    p,
+                    |app, _, cx| app.confirm_empty_trash(cx),
+                    cx,
+                ));
+            modal_shell(
+                "Empty Library Trash?",
+                440.0,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(p.text_muted)
+                            .child(warning),
+                    )
+                    .child(buttons)
                     .into_any_element(),
                 cx,
             )
@@ -1497,10 +1536,7 @@ pub fn render_modal(
                                 "delu-cancel",
                                 "Cancel",
                                 p,
-                                |app, _, cx| {
-                                    app.modal = None;
-                                    cx.notify();
-                                },
+                                |app, _, cx| app.close_modal(cx),
                                 cx,
                             ))
                             .child(danger_icon_button(
@@ -1631,7 +1667,9 @@ fn render_add_server_modal(
             .child(primary_icon_button(
                 "connect-jf-emby-btn",
                 Some("icons/server.svg"),
-                if this.connect_kind == ServerConnectKind::Jellyfin {
+                if this.dialog_request.loading() {
+                    "Connecting…"
+                } else if this.connect_kind == ServerConnectKind::Jellyfin {
                     "Connect Jellyfin"
                 } else {
                     "Connect Emby"
@@ -2183,16 +2221,13 @@ fn render_edit_user_access_modal(
                         "edit-acc-cancel",
                         "Cancel",
                         p,
-                        |app, _, cx| {
-                            app.modal = None;
-                            cx.notify();
-                        },
+                        |app, _, cx| app.close_modal(cx),
                         cx,
                     ))
                     .child(primary_icon_button(
                         "edit-acc-save",
                         Some("icons/check.svg"),
-                        "Save Changes",
+                        if this.dialog_request.loading() { "Saving…" } else { "Save Changes" },
                         p,
                         move |app, _, cx| {
                             let fm = app.admin_filter_movies_input.read(cx).text().to_string();
@@ -2322,16 +2357,17 @@ fn render_create_managed_user_modal(
                         "newu-cancel",
                         "Cancel",
                         p,
-                        |app, _, cx| {
-                            app.modal = None;
-                            cx.notify();
-                        },
+                        |app, _, cx| app.close_modal(cx),
                         cx,
                     ))
                     .child(primary_icon_button(
                         "newu-create",
                         Some("icons/user-plus.svg"),
-                        "Create Profile",
+                        if this.dialog_request.loading() {
+                            "Creating…"
+                        } else {
+                            "Create Profile"
+                        },
                         p,
                         move |app, _, cx| {
                             let name = app.admin_new_user_input.read(cx).text().trim().to_string();
