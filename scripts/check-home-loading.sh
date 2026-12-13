@@ -28,7 +28,9 @@ import threading
 
 class Server(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if '/hubs/search' in self.path or '/library/metadata/' in self.path:
+        if self.path.split('?', 1)[0] == '/identity':
+            body = {'MediaContainer': {'machineIdentifier': self.server.machine_id}}
+        elif '/hubs/search' in self.path or '/library/metadata/' in self.path:
             def movie(key, library, resolution, codec):
                 return {'ratingKey': key, 'type': 'movie', 'title': 'Example', 'year': 2026,
                         'librarySectionTitle': library, 'guid': 'plex://movie/example',
@@ -58,10 +60,18 @@ class Server(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory:
-    env = dict(os.environ, CINLUM_DATA_DIR=directory, CINLUM_TEST_SERVER=f'http://127.0.0.1:{server.server_port}')
-    subprocess.run(['target/home-loading-check'], env=env, check=True, timeout=20)
-server.shutdown()
+with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
+     http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as primary, \
+     http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as secondary:
+    env = dict(os.environ, CINLUM_DATA_DIR=directory)
+    for server, machine, key in [(primary, 'fixture', 'CINLUM_TEST_SERVER'),
+                                 (secondary, 'fixture2', 'CINLUM_SECOND_SERVER')]:
+        server.machine_id = machine
+        env[key] = f'http://127.0.0.1:{server.server_port}'
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        subprocess.run(['target/home-loading-check'], env=env, check=True, timeout=30)
+    finally:
+        primary.shutdown()
+        secondary.shutdown()
 PY

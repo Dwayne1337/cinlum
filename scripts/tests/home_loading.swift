@@ -2,23 +2,25 @@ import Foundation
 
 @main
 struct HomeLoadingCheck {
-    private static func configuration(_ environment: [String: String]) -> (String, String)? {
+    private static func configuration(_ environment: [String: String]) -> (String, String, String)? {
         guard let directory = environment["CINLUM_DATA_DIR"],
               !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let address = environment["CINLUM_TEST_SERVER"],
-              !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let second = environment["CINLUM_SECOND_SERVER"],
+              !second.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
-        return (directory, address)
+        return (directory, address, second)
     }
 
     @MainActor
     static func main() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let (directory, address) = configuration(environment) else {
-            fatalError("An isolated data directory and test server are required")
+        guard let (directory, address, second) = configuration(environment) else {
+            fatalError("An isolated data directory and two test servers are required")
         }
-        for key in ["CINLUM_DATA_DIR", "CINLUM_TEST_SERVER"] {
+        for key in ["CINLUM_DATA_DIR", "CINLUM_TEST_SERVER", "CINLUM_SECOND_SERVER"] {
             var invalid = environment
             for value: String? in [nil, "", " \n"] {
                 invalid[key] = value
@@ -121,7 +123,7 @@ struct HomeLoadingCheck {
         precondition(state.homeFeaturedItem == nil, "Hidden rows must not supply the featured title")
         state.resetHomeLayout()
         try engine.addManualServer(server: ServerConnection(
-            id: "second", name: "Another Server", serverType: .plex, baseUrl: address,
+            id: "second", name: "Another Server", serverType: .plex, baseUrl: second,
             alternateUrls: [], accessToken: "fixture2", userId: nil, machineId: "fixture2",
             isOwned: false, isOnline: true, profileId: "default"
         ))
