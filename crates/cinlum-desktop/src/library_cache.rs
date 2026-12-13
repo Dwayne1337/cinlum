@@ -218,7 +218,13 @@ mod tests {
     #[test]
     fn watched_change_rejects_late_disk_and_memory_publication() {
         let storage = cinlum_core::storage::Storage::open(":memory:").unwrap();
-        let scope = scope("shows");
+        let profile = storage
+            .create_profile("Viewer".into(), None, None, None)
+            .unwrap();
+        let scope = LibraryCacheScope {
+            profile_id: profile.id,
+            ..scope("shows")
+        };
         let mut memory = LibraryCache::default();
         let snapshot = snapshot(&["pilot"]);
         let page = cinlum_core::LibraryPage {
@@ -256,6 +262,14 @@ mod tests {
             storage.cached_library(&scope).unwrap().unwrap().saved_at,
             20
         );
+        storage.delete_profile(&scope.profile_id).unwrap();
+        assert_eq!(
+            storage
+                .save_library_if_current(&scope, &page, 30, current)
+                .unwrap(),
+            None
+        );
+        assert!(storage.cached_library(&scope).unwrap().is_none());
     }
 
     use super::*;
