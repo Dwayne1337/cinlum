@@ -591,6 +591,13 @@ pub struct WatchTogetherRoomState {
     pub local_offset_ms: i64,
     pub rtt_ms: Option<i64>,
     pub participants: Vec<WatchTogetherParticipant>,
+    #[serde(default)]
+    pub media_epoch: i64,
+    pub current_kind: Option<String>,
+    pub current_series_title: Option<String>,
+    pub current_season: Option<i32>,
+    pub current_episode: Option<i32>,
+    pub cinlum_version_id: Option<String>,
     pub current_title: Option<String>,
     pub current_year: Option<i32>,
     pub current_duration_ms: i64,
@@ -614,6 +621,7 @@ pub struct WatchTogetherEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct RecentWatchRoom {
+    pub relay_url: Option<String>,
     pub code: String,
     pub formatted_code: String,
     pub last_title: Option<String>,

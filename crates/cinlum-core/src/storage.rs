@@ -167,6 +167,12 @@ impl Storage {
             ",
         )?;
 
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent_watch_rooms') WHERE name='relay_url')",[], |r|r.get::<_,bool>(0))? {
+            conn.execute_batch("BEGIN IMMEDIATE;
+                ALTER TABLE recent_watch_rooms ADD COLUMN relay_url TEXT;
+                COMMIT;")?;
+        }
+
         // A server and its Home cache belong to an authenticated profile.
         let server_pk_columns: i64 = conn.query_row(
             "SELECT count(*) FROM pragma_table_info('servers') WHERE pk > 0",
@@ -1231,16 +1237,19 @@ impl Storage {
         profile_id: &str,
         code: &str,
         last_title: Option<&str>,
+        relay_url: &str,
     ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let now = crate::services::library_cache::now_seconds();
         conn.execute(
-            "INSERT INTO recent_watch_rooms (profile_id, code, last_title, last_joined_epoch)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO recent_watch_rooms (profile_id, code, last_title, last_joined_epoch,relay_url)
+             VALUES (?1, ?2, ?3, ?4,?5)
              ON CONFLICT(profile_id, code) DO UPDATE SET
-                last_title = COALESCE(excluded.last_title, recent_watch_rooms.last_title),
+                last_title = CASE WHEN recent_watch_rooms.relay_url IS excluded.relay_url
+                    THEN COALESCE(excluded.last_title, recent_watch_rooms.last_title) ELSE excluded.last_title END,
+                relay_url = excluded.relay_url,
                 last_joined_epoch = excluded.last_joined_epoch",
-            params![profile_id, code, last_title, now],
+            params![profile_id, code, last_title, now,relay_url],
         )?;
         Ok(())
     }
@@ -1248,7 +1257,7 @@ impl Storage {
     pub fn list_recent_watch_rooms(&self, profile_id: &str) -> Result<Vec<RecentWatchRoom>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT code, last_title, last_joined_epoch
+            "SELECT code, last_title, last_joined_epoch,relay_url
              FROM recent_watch_rooms WHERE profile_id = ?1
              ORDER BY last_joined_epoch DESC LIMIT 12",
         )?;
@@ -1260,6 +1269,7 @@ impl Storage {
                     code,
                     last_title: r.get(1)?,
                     last_joined_epoch: r.get(2)?,
+                    relay_url: r.get(3)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

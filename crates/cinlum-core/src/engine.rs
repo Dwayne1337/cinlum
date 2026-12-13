@@ -1226,7 +1226,7 @@ impl CinlumEngine {
         display_name: String,
         shared_control: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let (context, settings, generation) = self.begin_profile_room()?;
+        let (context, settings, generation) = self.begin_profile_room(None, None)?;
         let state = self
             .watch_together
             .create_room_for_generation(
@@ -1236,7 +1236,7 @@ impl CinlumEngine {
                 generation,
             )
             .await?;
-        self.record_recent_room(&context, &state.room_code, None)?;
+        self.record_recent_room(&context, &state.room_code, None, &state.relay_url)?;
         Ok(state)
     }
 
@@ -1246,7 +1246,7 @@ impl CinlumEngine {
         display_name: String,
         create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let (context, settings, generation) = self.begin_profile_room()?;
+        let (context, settings, generation) = self.begin_profile_room(Some(&room_code), None)?;
         let state = self
             .watch_together
             .join_room_for_generation(
@@ -1257,11 +1257,38 @@ impl CinlumEngine {
                 generation,
             )
             .await?;
-        self.record_recent_room(&context, &state.room_code, state.current_title.as_deref())?;
+        self.record_recent_room(
+            &context,
+            &state.room_code,
+            state.current_title.as_deref(),
+            &state.relay_url,
+        )?;
+        Ok(state)
+    }
+
+    pub async fn wt_rejoin_room(
+        &self,
+        room_code: String,
+        relay_url: String,
+        display_name: String,
+    ) -> Result<WatchTogetherRoomState> {
+        let (context, _, generation) =
+            self.begin_profile_room(Some(&room_code), Some(&relay_url))?;
+        let state = self
+            .watch_together
+            .join_room_for_generation(relay_url, room_code, display_name, false, generation)
+            .await?;
+        self.record_recent_room(
+            &context,
+            &state.room_code,
+            state.current_title.as_deref(),
+            &state.relay_url,
+        )?;
         Ok(state)
     }
 
     pub fn wt_set_media(&self, item: MediaItem, version_id: Option<String>, position_ms: i64) {
+        let _session = self.profile_session.lock().unwrap();
         self.watch_together
             .set_media(&item, version_id.as_deref(), position_ms);
         if let (Ok(profile), Some(st)) = (
@@ -1272,6 +1299,7 @@ impl CinlumEngine {
                 &profile.id,
                 &st.room_code,
                 Some(&item.title),
+                &st.relay_url,
             );
         }
     }
@@ -1929,13 +1957,21 @@ impl CinlumEngine {
         Ok(true)
     }
 
-    fn begin_profile_room(&self) -> Result<(ProfileContext, AppSettings, u64)> {
+    fn begin_profile_room(
+        &self,
+        code: Option<&str>,
+        relay: Option<&str>,
+    ) -> Result<(ProfileContext, AppSettings, u64)> {
         let session = self.profile_session.lock().unwrap();
         let context = ProfileContext {
             id: self.storage.active_profile()?.id,
             revision: session.revision,
         };
         let settings = self.storage.get_settings(&context.id)?;
+        crate::services::watch_together::validate_room_request(
+            relay.unwrap_or(&settings.watch_together_relay_url),
+            code,
+        )?;
         let generation = self.watch_together.begin_room();
         Ok((context, settings, generation))
     }
@@ -1945,11 +1981,21 @@ impl CinlumEngine {
         context: &ProfileContext,
         code: &str,
         title: Option<&str>,
+        relay: &str,
     ) -> Result<()> {
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, context)?;
-        self.storage
-            .upsert_recent_watch_room(&context.id, code, title)
+        if self
+            .storage
+            .upsert_recent_watch_room(&context.id, code, title, relay)
+            .is_err()
+        {
+            self.watch_together.notify(
+                "warning",
+                "Connected, but could not save this room to history.",
+            );
+        }
+        Ok(())
     }
 }
 

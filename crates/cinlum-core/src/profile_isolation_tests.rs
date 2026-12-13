@@ -30,22 +30,35 @@ fn profile_transition_retires_authorization_and_room_history_context() {
     let other = engine
         .create_profile("Other".into(), None, None, None)
         .unwrap();
-    let (context, _, _) = engine.begin_profile_room().unwrap();
+    let (context, _, _) = engine.begin_profile_room(None, None).unwrap();
     engine.remember_plex_pin(7, context.clone()).unwrap();
 
     engine.switch_profile(other.id, None).unwrap();
     assert!(engine.pending_plex_context(7).is_err());
-    assert!(engine.record_recent_room(&context, "ABCDEF", None).is_err());
+    assert!(
+        engine
+            .record_recent_room(&context, "ABCDEF", None, "ws://fixture/v1/ws")
+            .is_err()
+    );
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
 
     engine.switch_profile(initial.id, None).unwrap();
     assert!(engine.pending_plex_context(7).is_err());
-    assert!(engine.record_recent_room(&context, "ABCDEF", None).is_err());
+    assert!(
+        engine
+            .record_recent_room(&context, "ABCDEF", None, "ws://fixture/v1/ws")
+            .is_err()
+    );
     let current = engine.profile_context().unwrap();
     engine
-        .record_recent_room(&current, "ABCDEF", Some("Fixture"))
+        .record_recent_room(&current, "ABCDEF", Some("Fixture"), "ws://fixture/v1/ws")
         .unwrap();
-    assert_eq!(engine.wt_list_recent_rooms().unwrap().len(), 1);
+    assert_eq!(
+        engine.wt_list_recent_rooms().unwrap()[0]
+            .relay_url
+            .as_deref(),
+        Some("ws://fixture/v1/ws")
+    );
 }
 
 #[test]
