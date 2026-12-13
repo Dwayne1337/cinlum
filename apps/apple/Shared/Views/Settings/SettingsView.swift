@@ -665,7 +665,7 @@ struct SettingsView: View {
             #if !os(iOS)
             settingsCard(title: "Video Engine & Display") {
                 VStack(spacing: 0) {
-                    settingsRow(title: "HDR / Extended Dynamic Range", subtitle: "Enable EDR & Dolby Vision output") {
+                    settingsRow(title: "HDR", subtitle: "Apply dynamic HDR metadata on supported displays. Apple TV controls the output range.") {
                         Toggle("", isOn: $appState.settings.hdrEnabled).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
@@ -673,7 +673,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.hardwareDecoding).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Refresh-Rate Matching", subtitle: "Match display refresh rate to video framerate") {
+                    settingsRow(title: "Refresh-Rate Matching", subtitle: "Request the video frame rate when Match Frame Rate is enabled on Apple TV.") {
                         Toggle("", isOn: $appState.settings.refreshRateMatching).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
@@ -773,7 +773,7 @@ struct SettingsView: View {
                         .frame(width: CinlumLayout.tv(160, 420))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Center-Channel Boost", subtitle: "Enhance dialogue clarity when downmixing") {
+                    settingsRow(title: "Center-Channel Boost", subtitle: "Boost dialogue in supported 5.1 and 7.1 tracks during stereo downmix. Direct files only on Apple TV.") {
                         Toggle("", isOn: $appState.settings.centerChannelBoost).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)

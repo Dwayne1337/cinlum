@@ -240,6 +240,9 @@ final class VideoPlayerEngine: ObservableObject {
         #if !os(macOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
+        #if os(tvOS)
+        if let currentSettings { TVAudioOutput.begin(avPlayer, settings: currentSettings) }
+        #endif
         #endif
         pendingHLS = nil
         if !session.isOffline, let hls = session.hlsStreamUrl, !hls.isEmpty, hls != url.absoluteString {
@@ -275,6 +278,7 @@ final class VideoPlayerEngine: ObservableObject {
         let fields = Dictionary(session.headers.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last })
         let asset = AVURLAsset(url: url, options: fields.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": fields])
         let item = AVPlayerItem(asset: asset)
+        item.appliesPerFrameHDRDisplayMetadata = currentSettings?.hdrEnabled ?? true
         #if os(iOS)
         if audioOnly && !session.isOffline { item.preferredPeakBitRate = currentSettings?.audioQuality.preferredBitRate ?? 0 }
         #endif
@@ -305,6 +309,16 @@ final class VideoPlayerEngine: ObservableObject {
                         return
                     }
                     guard self.avPlayer.currentItem === item else { return }
+                    #endif
+                    #if os(tvOS)
+                    if self.currentSettings?.audioChannelLimit == .stereo,
+                       self.currentSettings?.centerChannelBoost == true, self.currentSettings?.audioPassthrough == false,
+                       !self.usingHLS, !["m3u8", "hls"].contains(session.container?.lowercased() ?? ""),
+                       AVAudioSession.sharedInstance().outputNumberOfChannels == 2 {
+                        let mix = await DialogueMix.make(for: asset)
+                        guard self.avPlayer.currentItem === item else { return }
+                        item.audioMix = mix
+                    }
                     #endif
                     let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
                     let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
@@ -869,6 +883,9 @@ final class VideoPlayerEngine: ObservableObject {
         sleepTimerMinutesRemaining = nil
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
+        #if os(tvOS)
+        TVAudioOutput.end(avPlayer)
+        #endif
         isPlaying = false
         isBuffering = false
     }
@@ -920,9 +937,14 @@ struct NativeVideoSurfaceView: NSViewRepresentable {
 struct NativeVideoSurfaceView: UIViewControllerRepresentable {
     let player: AVPlayer
     let fit: VideoFit
+    let refreshRateMatching: Bool
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
+        #if os(tvOS)
+        // Set before attaching the player. AVKit clears the display request at dismissal.
+        vc.appliesPreferredDisplayCriteriaAutomatically = refreshRateMatching
+        #endif
         vc.player = player
         // Cinlum owns transport, tracks and Watch Together controls.
         vc.showsPlaybackControls = false

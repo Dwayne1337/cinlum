@@ -361,9 +361,9 @@ final class MpvBackend {
         setOption(handle, "vo", "libmpv")
         setOption(handle, "hwdec", settings.hardwareDecoding ? "videotoolbox" : "no")
         setOption(handle, "hwdec-codecs", "all")
-        // Natural HDR10 / Dolby Vision tone-mapping on SDR & EDR macOS displays
-        setOption(handle, "tone-mapping", "bt.2446a")
-        setOption(handle, "hdr-compute-peak", "auto")
+        for (name, value) in PlaybackOutput.videoOptions(hdr: settings.hdrEnabled) {
+            setOption(handle, name, value)
+        }
         setOption(handle, "keep-open", "yes")
         setOption(handle, "idle", "yes")
         setOption(handle, "cache", "yes")
@@ -400,8 +400,9 @@ final class MpvBackend {
         case .surround51: setOption(handle, "audio-channels", "5.1")
         case .stereo: setOption(handle, "audio-channels", "stereo")
         }
-        if settings.loudnessNormalization {
-            setOption(handle, "af", "lavfi=[loudnorm]")
+        if let filter = PlaybackOutput.audioFilter(stereo: settings.audioChannelLimit == .stereo,
+            boost: settings.centerChannelBoost && !settings.audioPassthrough, normalize: settings.loudnessNormalization) {
+            setOption(handle, "af", filter)
         }
         if resumeMs > 3000 {
             setOption(handle, "start", String(format: "%.3f", Double(resumeMs) / 1000.0))

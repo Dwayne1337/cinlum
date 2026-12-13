@@ -55,12 +55,14 @@ struct VideoPlayerOverlayView: View {
                 } else if player.usesMpvBackend {
                     MobileVideoSurface(layer: player.mpvBackend.layer)
                 } else {
-                    NativeVideoSurfaceView(player: player.avPlayer, fit: player.videoFit)
+                    NativeVideoSurfaceView(player: player.avPlayer, fit: player.videoFit,
+                        refreshRateMatching: appState.settings.refreshRateMatching)
                         .scaleEffect(player.videoZoom)
                         .clipped()
                 }
                 #else
-                NativeVideoSurfaceView(player: player.avPlayer, fit: player.videoFit)
+                NativeVideoSurfaceView(player: player.avPlayer, fit: player.videoFit,
+                    refreshRateMatching: appState.settings.refreshRateMatching)
                     .scaleEffect(player.videoZoom)
                     .clipped()
                 #endif

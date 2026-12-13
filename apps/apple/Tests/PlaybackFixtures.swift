@@ -1,3 +1,4 @@
+import AudioToolbox
 import Foundation
 
 enum PlaybackFixtures {
@@ -5,6 +6,18 @@ enum PlaybackFixtures {
     static func run() async throws {
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
+        precondition(PlaybackOutput.videoOptions(hdr: true)["target-peak"] == nil)
+        precondition(PlaybackOutput.videoOptions(hdr: false)["target-peak"] == "100")
+        precondition(PlaybackOutput.audioFilter(stereo: true, boost: true, normalize: true) ==
+            "lavfi=[aresample=ochl=stereo:clev=1,loudnorm]")
+        precondition(PlaybackOutput.audioFilter(stereo: false, boost: true, normalize: false) == nil)
+        precondition(PlaybackOutput.audioFilter(stereo: true, boost: false, normalize: true) == "lavfi=[loudnorm]")
+        precondition(PlaybackOutput.centerIndex(kAudioChannelLayoutTag_MPEG_5_1_A) == 2)
+        precondition(PlaybackOutput.centerIndex(kAudioChannelLayoutTag_AAC_5_1) == 0)
+        precondition(PlaybackOutput.centerIndex(kAudioChannelLayoutTag_Stereo) == nil)
+        var samples: [Float] = [0.2, 0.1, 0.5, 0, 0, 0, 0, 0, -0.9, 0, 0, 0]
+        samples.withUnsafeMutableBufferPointer { PlaybackOutput.boostCenter($0, center: 2, stride: 6) }
+        precondition(samples[2] > 0.7 && samples[8] == -1 && samples[0] == 0.2 && samples[1] == 0.1)
         let stream = "http://fixture.invalid/proxy/Audio/1/universal?MediaSourceId=HD%2B1"
         let converted = AudioQualityPreset.kbps128.musicURL(stream, provider: .jellyfin, offline: false)
         precondition(converted.hasPrefix(stream + "&MaxStreamingBitrate=128000"))

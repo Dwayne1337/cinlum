@@ -1,3 +1,4 @@
+import AudioToolbox
 import Foundation
 
 /// Capture progress ownership before starting asynchronous playback. Reports
@@ -289,6 +290,47 @@ extension AudioQualityPreset {
         case .kbps320: return 320_000
         case .kbps192: return 192_000
         case .kbps128: return 128_000
+        }
+    }
+}
+
+enum PlaybackOutput {
+    static func audioFilter(stereo: Bool, boost: Bool, normalize: Bool) -> String? {
+        var filters = [String]()
+        // Raise the center mix coefficient from -3 dB to unity before normalization.
+        if stereo && boost { filters.append("aresample=ochl=stereo:clev=1") }
+        if normalize { filters.append("loudnorm") }
+        return filters.isEmpty ? nil : "lavfi=[" + filters.joined(separator: ",") + "]"
+    }
+
+    static func videoOptions(hdr: Bool) -> [String: String] {
+        var options = ["tone-mapping": "bt.2446a", "hdr-compute-peak": hdr ? "auto" : "no"]
+        if !hdr {
+            options["target-prim"] = "bt.709"
+            options["target-trc"] = "bt.1886"
+            options["target-peak"] = "100"
+        }
+        return options
+    }
+
+    static func centerIndex(_ layout: AudioChannelLayoutTag) -> Int? {
+        switch layout {
+        case kAudioChannelLayoutTag_MPEG_5_1_A, kAudioChannelLayoutTag_MPEG_7_1_A,
+             kAudioChannelLayoutTag_MPEG_7_1_C: return 2
+        case kAudioChannelLayoutTag_MPEG_5_1_B: return 4
+        case kAudioChannelLayoutTag_MPEG_5_1_C, kAudioChannelLayoutTag_EAC3_7_1_A: return 1
+        case kAudioChannelLayoutTag_MPEG_5_1_D, kAudioChannelLayoutTag_MPEG_7_1_B,
+             kAudioChannelLayoutTag_AAC_7_1_B, kAudioChannelLayoutTag_AAC_7_1_C: return 0
+        default: return nil
+        }
+    }
+
+    static func boostCenter(_ samples: UnsafeMutableBufferPointer<Float>, center: Int, stride: Int) {
+        guard center >= 0, center < stride else { return }
+        var index = center
+        while index < samples.count {
+            samples[index] = min(1, max(-1, samples[index] * 1.41421356))
+            index += stride
         }
     }
 }

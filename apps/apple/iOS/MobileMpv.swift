@@ -38,6 +38,12 @@ final class MobileMpv {
         option("mute", muted ? "yes" : "no")
         option("volume", String(min(1, max(0, settings.playbackDefaults.volume)) * 100))
         option("keep-open", "yes")
+        if settings.audioChannelLimit == .stereo { option("audio-channels", "stereo") }
+        if settings.audioChannelLimit == .surround51 { option("audio-channels", "5.1") }
+        if let filter = PlaybackOutput.audioFilter(stereo: settings.audioChannelLimit == .stereo,
+            boost: settings.centerChannelBoost, normalize: settings.loudnessNormalization) {
+            option("af", filter)
+        }
         if session.resumePositionMs > 3000 {
             option("start", String(Double(session.resumePositionMs) / 1000))
         }
@@ -55,6 +61,9 @@ final class MobileMpv {
                 option("glsl-shaders", paths)
             }
             option("vo", "gpu-next")
+            if !settings.hdrEnabled {
+                for (name, value) in PlaybackOutput.videoOptions(hdr: false) { option(name, value) }
+            }
             option("gpu-api", "vulkan")
             option("gpu-context", "moltenvk")
             option("hwdec", settings.hardwareDecoding ? "videotoolbox" : "no")
