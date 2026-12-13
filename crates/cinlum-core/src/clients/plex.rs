@@ -1120,11 +1120,17 @@ impl PlexClient {
             music: vec![],
             people: vec![],
         };
-        let mut complete = json["MediaContainer"]["size"] == 0;
-        if let Some(hubs) = json["MediaContainer"]["Hub"].as_array() {
-            complete = true;
+        let container = &json["MediaContainer"];
+        let mut complete = container["size"] == 0 && container.get("Hub").is_none();
+        if let Some(hubs) = container["Hub"].as_array() {
+            complete = container
+                .get("size")
+                .is_none_or(|size| size.as_u64() == Some(hubs.len() as u64));
             for h in hubs {
                 let kind = h["type"].as_str().unwrap_or("");
+                if kind.trim().is_empty() {
+                    complete = false;
+                }
                 if kind == "actor" || kind == "director" {
                     if let Some(dirs) = h["Directory"].as_array() {
                         for d in dirs {
@@ -1148,16 +1154,37 @@ impl PlexClient {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_default();
+                // Only media hubs use Metadata for their advertised size.
+                // Other hub kinds can use Directory instead.
+                let media_hub = matches!(
+                    kind,
+                    "movie" | "show" | "episode" | "artist" | "album" | "track"
+                );
                 if metas.len() >= 80
                     || plex_flag(&h["more"])
-                    || h["totalSize"]
-                        .as_u64()
-                        .is_some_and(|total| total > metas.len() as u64)
+                    || h.get("Metadata").is_some_and(|rows| !rows.is_array())
+                    || (media_hub
+                        && h.get("size")
+                            .is_some_and(|size| size.as_u64() != Some(metas.len() as u64)))
+                    || h.get("totalSize")
+                        .is_some_and(|total| total.as_u64().is_none_or(|n| n > metas.len() as u64))
                 {
                     complete = false;
                 }
                 for m in metas {
                     let item = parse_plex_item(server, m);
+                    if item.id.trim().is_empty() || item.media_type == MediaType::Unknown {
+                        complete = false;
+                        continue;
+                    }
+                    if media_hub
+                        && (m["type"] != kind
+                            || m["title"]
+                                .as_str()
+                                .is_none_or(|title| title.trim().is_empty()))
+                    {
+                        complete = false;
+                    }
                     match item.media_type {
                         MediaType::Movie => results.movies.push(item),
                         MediaType::Show => results.shows.push(item),
@@ -3149,11 +3176,40 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn incomplete_media_hubs_keep_valid_matches_without_confirming_absence() {
+        let path = "GET /hubs/search?";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","size":1}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"show","size":1,"Metadata":[]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","Metadata":{}}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","size":2,"Metadata":[null,{"type":"movie","ratingKey":"1","title":"Title"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","size":2,"Metadata":[{"type":"movie","title":"No ID"},{"ratingKey":"2"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","size":0},{"type":"show","size":1,"Metadata":[{"ratingKey":"3","type":"show","title":"Title"}]}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        for expected in [0, 0, 0, 1, 0] {
+            let (items, complete) = client
+                .search_with_completion(&server, "Title")
+                .await
+                .unwrap();
+            assert!(!complete);
+            assert_eq!(items.movies.len(), expected);
+        }
+        let (items, complete) = client
+            .search_with_completion(&server, "Title")
+            .await
+            .unwrap();
+        assert!(complete);
+        assert_eq!(items.shows[0].id, "3");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn omitted_hub_metadata_still_checks_advertised_matches() {
         let path = "GET /hubs/search?";
         let (server, task) = plex_responses(vec![
             (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","more":1}]}}"#),
-            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","totalSize":1},{"type":"show","Metadata":[{"ratingKey":"1","type":"show"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","totalSize":1},{"type":"show","Metadata":[{"ratingKey":"1","type":"show","title":"Title"}]}]}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
