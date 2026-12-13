@@ -936,7 +936,7 @@ async fn desktop_stop_persists_while_a_provider_write_is_pending() {
     let stop = engine
         .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
         .unwrap();
-    assert_ne!(old, stop);
+    assert_ne!(old.id(), stop.id());
     let reopened = Storage::open(crate::storage::database_path(data.path())).unwrap();
     assert_eq!(
         reopened.take_offline_watch_queue("default").unwrap()[0].3,
@@ -949,7 +949,7 @@ async fn desktop_stop_persists_while_a_provider_write_is_pending() {
     pending.await.unwrap().unwrap();
     assert_eq!(
         engine.storage.item_watch_update_id(&user, "1").unwrap(),
-        Some(stop)
+        Some(stop.id())
     );
     engine
         .deliver_playback_progress(old, owner, "1".into(), 20, 100, "playing".into())
@@ -957,7 +957,7 @@ async fn desktop_stop_persists_while_a_provider_write_is_pending() {
         .unwrap();
     assert_eq!(
         engine.storage.item_watch_update_id(&user, "1").unwrap(),
-        Some(stop)
+        Some(stop.id())
     );
 }
 
@@ -1081,4 +1081,72 @@ async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
     ));
     assert!(!engine.wt_request_current(current));
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn recovery_waits_for_live_delivery_and_keeps_interrupted_stops() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut user = server("default", "A", ServerType::Jellyfin);
+    user.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let owner = ProgressOwner::from(&user);
+    engine.add_manual_server(user.clone()).unwrap();
+    let fixture = tokio::spawn(async move {
+        for paused in [false, true] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /Sessions/Playing/Progress "));
+            let mut length = None;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(size.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(event["IsPaused"], paused);
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let tick = engine
+        .stage_playback_progress(owner.clone(), "1".into(), 95, 100)
+        .unwrap();
+    assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+    engine
+        .deliver_playback_progress(tick, owner.clone(), "1".into(), 95, 100, "playing".into())
+        .await
+        .unwrap();
+    assert!(
+        engine
+            .storage
+            .item_watch_update_id(&user, "1")
+            .unwrap()
+            .is_none()
+    );
+    let stop = engine
+        .stage_playback_progress(owner, "1".into(), 77, 100)
+        .unwrap();
+    assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+    drop(stop);
+    assert_eq!(engine.offline_watch_replay("default").unwrap().len(), 1);
+    drop(engine);
+    let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+    assert_eq!(reopened.sync_offline_watch_states().await.unwrap(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(3), fixture)
+        .await
+        .unwrap()
+        .unwrap();
 }

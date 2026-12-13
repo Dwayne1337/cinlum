@@ -90,7 +90,7 @@ impl Progress {
         })
     }
 
-    async fn deliver(self, engine: Arc<CinlumEngine>, id: i64) {
+    async fn deliver(self, engine: Arc<CinlumEngine>, id: cinlum_core::engine::StagedProgress) {
         if engine
             .deliver_playback_progress(
                 id,
@@ -111,13 +111,13 @@ impl Progress {
 // Commit in callback order. Only network delivery is serialized on Tokio.
 // A stalled delivery must never delay the final local write during quit.
 struct ProgressQueue {
-    sender: tokio::sync::mpsc::UnboundedSender<(i64, Progress)>,
+    sender: tokio::sync::mpsc::UnboundedSender<(cinlum_core::engine::StagedProgress, Progress)>,
 }
 
 impl ProgressQueue {
     fn new<F>(
         runtime: &tokio::runtime::Handle,
-        mut deliver: impl FnMut(i64, Progress) -> F + Send + 'static,
+        mut deliver: impl FnMut(cinlum_core::engine::StagedProgress, Progress) -> F + Send + 'static,
     ) -> Self
     where
         F: Future<Output = ()> + Send,
@@ -6233,8 +6233,8 @@ mod progress_tests {
                     Some(first) => first,
                     None => calls.recv().await.unwrap(),
                 };
-                assert!(id > previous);
-                previous = id;
+                assert!(id.id() > previous);
+                previous = id.id();
                 assert_eq!(
                     (
                         report.owner.account.as_str(),

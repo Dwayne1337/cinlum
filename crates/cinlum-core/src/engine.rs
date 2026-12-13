@@ -56,6 +56,27 @@ struct ProfileSession {
     pending_quick: Option<QuickAttempt>,
 }
 
+type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
+
+/// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
+/// available to recovery, including on cancellation or queue shutdown.
+pub struct StagedProgress {
+    id: i64,
+    live: LiveWatchRows,
+}
+
+impl StagedProgress {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+}
+
+impl Drop for StagedProgress {
+    fn drop(&mut self) {
+        self.live.lock().unwrap().remove(&self.id);
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct CinlumEngine {
     storage: Arc<Storage>,
@@ -68,6 +89,7 @@ pub struct CinlumEngine {
     remote: CompanionRemoteService,
     data_dir: PathBuf,
     watch_writes: tokio::sync::Mutex<()>,
+    live_watch_rows: LiveWatchRows,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -93,6 +115,7 @@ impl CinlumEngine {
             remote: CompanionRemoteService::new(),
             data_dir: dir,
             watch_writes: tokio::sync::Mutex::new(()),
+            live_watch_rows: LiveWatchRows::default(),
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -1844,16 +1867,29 @@ impl CinlumEngine {
         item_id: String,
         position_ms: i64,
         duration_ms: i64,
-    ) -> Result<i64> {
+    ) -> Result<StagedProgress> {
         let watched =
             duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
-        self.storage
-            .stage_watch_timeline(&owner, &item_id, position_ms, watched, Some(duration_ms))
+        // Hold the registry across the insert so replay can never see a newly
+        // committed live tick without also seeing its pending delivery.
+        let mut live = self.live_watch_rows.lock().unwrap();
+        let id = self.storage.stage_watch_timeline(
+            &owner,
+            &item_id,
+            position_ms,
+            watched,
+            Some(duration_ms),
+        )?;
+        live.insert(id);
+        Ok(StagedProgress {
+            id,
+            live: self.live_watch_rows.clone(),
+        })
     }
 
     pub async fn deliver_playback_progress(
         &self,
-        id: i64,
+        id: StagedProgress,
         owner: ProgressOwner,
         item_id: String,
         position_ms: i64,
@@ -1867,13 +1903,14 @@ impl CinlumEngine {
 
     async fn send_staged_progress(
         &self,
-        id: i64,
+        staged: StagedProgress,
         owner: ProgressOwner,
         item_id: String,
         position_ms: i64,
         duration_ms: i64,
         state: String,
     ) -> Result<()> {
+        let id = staged.id();
         // A delayed callback can outlive a provider sign-in. Keep the
         // original account's row for replay when that user reconnects.
         let server = match self
@@ -2614,6 +2651,9 @@ impl CinlumEngine {
     ) -> Result<Vec<(crate::storage::OfflineWatchEntry, ServerConnection)>> {
         let mut replay = Vec::new();
         for entry in self.storage.take_offline_watch_queue(profile_id)? {
+            if self.live_watch_rows.lock().unwrap().contains(&entry.0) {
+                continue;
+            }
             match self.storage.get_server_for_profile(&entry.1, profile_id) {
                 Ok(server) if self.storage.watch_entry_matches(entry.0, &server)? => {
                     replay.push((entry, server))
