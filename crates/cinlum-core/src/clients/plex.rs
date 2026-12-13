@@ -758,57 +758,45 @@ impl PlexClient {
         server: &ServerConnection,
         query: &LibraryQuery,
     ) -> Result<LibraryPage> {
-        let path = if query.folder_mode {
-            if let Some(fid) = &query.folder_id {
-                format!(
-                    "/library/sections/{}/folder?parent={}&X-Plex-Container-Start={}&X-Plex-Container-Size={}",
-                    query.library_id, fid, query.offset, query.limit
-                )
-            } else {
-                format!(
-                    "/library/sections/{}/folder?X-Plex-Container-Start={}&X-Plex-Container-Size={}",
-                    query.library_id, query.offset, query.limit
-                )
+        let dir = if query.sort_descending { "desc" } else { "asc" };
+        let sort_field = match query.sort_by.as_str() {
+            "year" => "year",
+            "rating" => "audienceRating",
+            "added" | "addedAt" => "addedAt",
+            "duration" => "duration",
+            _ => "titleSort",
+        };
+        let mut params = vec![
+            format!("X-Plex-Container-Start={}", query.offset),
+            format!("X-Plex-Container-Size={}", query.limit),
+            format!("sort={sort_field}:{dir}"),
+        ];
+        if query.unwatched_only {
+            params.push("unwatched=1".into());
+        }
+        let endpoint = if query.folder_mode {
+            if let Some(parent) = &query.folder_id {
+                params.push(format!("parent={}", urlencoding(parent)));
             }
+            "folder".to_string()
         } else {
-            let mut params = vec![
-                format!("X-Plex-Container-Start={}", query.offset),
-                format!("X-Plex-Container-Size={}", query.limit),
-            ];
-            let dir = if query.sort_descending { "desc" } else { "asc" };
-            let sort_field = match query.sort_by.as_str() {
-                "year" => "year",
-                "rating" => "audienceRating",
-                "added" | "addedAt" => "addedAt",
-                "duration" => "duration",
-                _ => "titleSort",
-            };
-            params.push(format!("sort={}:{}", sort_field, dir));
-            if query.unwatched_only {
-                params.push("unwatched=1".into());
-            }
             if let Some(g) = &query.genre {
                 params.push(format!("genre={}", urlencoding(g)));
             }
             if let Some(y) = query.year {
-                params.push(format!("year={}", y));
+                params.push(format!("year={y}"));
             }
-            if let Some(letter) = &query.letter {
-                format!(
-                    "/library/sections/{}/firstCharacter/{}?{}",
-                    query.library_id,
-                    urlencoding(letter),
-                    params.join("&")
-                )
-            } else {
-                format!(
-                    "/library/sections/{}/all?{}",
-                    query.library_id,
-                    params.join("&")
-                )
-            }
+            query
+                .letter
+                .as_ref()
+                .map(|letter| format!("firstCharacter/{}", urlencoding(letter)))
+                .unwrap_or_else(|| "all".into())
         };
-
+        let path = format!(
+            "/library/sections/{}/{endpoint}?{}",
+            urlencoding(&query.library_id),
+            params.join("&")
+        );
         let json = self.get_json(server, &path).await?;
         let container = &json["MediaContainer"];
         let items = container["Metadata"]
@@ -1147,6 +1135,9 @@ impl PlexClient {
 
         let base = server.base_url.trim_end_matches('/');
         let token = urlencoding(&server.access_token);
+        let media_index = version
+            .provider_index
+            .map_or(media_index, |index| index as usize);
         let session_id = uuid::Uuid::new_v4();
         let bitrate = quality.max_bitrate_kbps().unwrap_or(20000);
         let res = quality.resolution().unwrap_or("1920x1080");
@@ -1397,7 +1388,10 @@ impl PlexClient {
                 self.external_http.get(url)
             };
             let text = request.send().await?.error_for_status()?.text().await?;
-            return Ok(crate::services::lyrics::parse_lyrics(&text));
+            return Ok(crate::services::lyrics::parse_for_codec(
+                &text,
+                &stream.codec,
+            ));
         }
         Ok(Vec::new())
     }
@@ -2328,7 +2322,7 @@ fn plex_flag(value: &Value) -> bool {
 fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVersion> {
     let mut versions = Vec::new();
     if let Some(medias) = meta["Media"].as_array() {
-        for m in medias {
+        for (provider_index, m) in medias.iter().enumerate() {
             let part = match m["Part"].as_array().and_then(|p| p.first()) {
                 Some(p) => p,
                 None => continue,
@@ -2342,6 +2336,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                                 1 => StreamKind::Video,
                                 2 => StreamKind::Audio,
                                 3 => StreamKind::Subtitle,
+                                4 => StreamKind::Lyrics,
                                 _ => return None,
                             };
                             let key = s["key"].as_str();
@@ -2383,6 +2378,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
             .to_string();
 
             versions.push(MediaVersion {
+                provider_index: u32::try_from(provider_index).ok(),
                 id: m["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                 part_id: part["id"]
                     .as_i64()
@@ -2808,8 +2804,9 @@ mod detail_loading_tests {
         let client = PlexClient::new("test".into());
         let versions = parse_plex_versions(
             &server,
-            &serde_json::json!({"Media":[{"id":1,"container":"mkv","Part":[{"id":7,"key":"/parts/7/file.mkv","Stream":[{"id":9,"streamType":3,"codec":"srt","key":"/library/streams/9"}]}]}]}),
+            &serde_json::json!({"Media":[{"id":1,"container":"mkv","Part":[{"id":7,"key":"/parts/7/file.mkv","Stream":[{"id":9,"streamType":3,"codec":"srt","key":"/library/streams/9"},{"id":10,"streamType":4,"codec":"lrc","key":"/library/streams/10"}]}]}]}),
         );
+        assert_eq!(versions[0].streams[1].kind, StreamKind::Lyrics);
         let subtitle_url = versions[0].streams[0].external_url.as_ref().unwrap();
         assert!(subtitle_url.contains("/library/streams/9?"));
         assert!(!subtitle_url.contains("photo/:/transcode"));

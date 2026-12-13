@@ -41,6 +41,35 @@ fn server(base_url: String, server_type: ServerType) -> ServerConnection {
     }
 }
 
+async fn request_target(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+    let mut request = [0; 8192];
+    let mut used = 0;
+    while !request[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+        assert!(used < request.len(), "fixture request headers too large");
+        let n = socket.read(&mut request[used..]).await.unwrap();
+        assert_ne!(n, 0, "incomplete fixture request");
+        used += n;
+    }
+    String::from_utf8_lossy(&request[..used])
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn fixture_waits_for_fragmented_request_headers() {
+    let (mut client, mut server) = tokio::io::duplex(16);
+    let (target, _) = tokio::join!(request_target(&mut server), async {
+        client.write_all(b"GET /items?").await.unwrap();
+        client
+            .write_all(b"StartIndex=120 HTTP/1.1\r\nHost: fixture\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    assert_eq!(target, "/items?StartIndex=120");
+}
+
 async fn fixture(plex: bool) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -48,15 +77,7 @@ async fn fixture(plex: bool) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let mut paths = Vec::new();
         for offset in [0, 120] {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = vec![0; 8192];
-            let n = socket.read(&mut request).await.unwrap();
-            paths.push(
-                String::from_utf8_lossy(&request[..n])
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap()
-                    .to_string(),
-            );
+            paths.push(request_target(&mut socket).await);
             let items: Vec<_> = (offset..offset + 120).map(|id| if plex {
                 serde_json::json!({"ratingKey":id.to_string(),"title":format!("The Movie {id}"),"titleSort":format!("Movie {id}"),"type":"movie"})
             } else {
@@ -141,13 +162,7 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
         let mut paths = Vec::new();
         for _ in 0..3 {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = vec![0; 8192];
-            let count = socket.read(&mut request).await.unwrap();
-            let path = String::from_utf8_lossy(&request[..count])
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .to_string();
+            let path = request_target(&mut socket).await;
             let start: usize = url::Url::parse(&format!("http://localhost{path}"))
                 .unwrap()
                 .query_pairs()
@@ -198,4 +213,39 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
     }
     drop(engine);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn folders_keep_sort_and_unwatched_and_collections_exclude_movies() {
+    let (base, task) = fixture(true).await;
+    let connection = server(base, ServerType::Plex);
+    let client = PlexClient::new("fixture".into());
+    let mut q = query();
+    q.folder_mode = true;
+    for parent in [None, Some("A+B".into())] {
+        q.folder_id = parent;
+        client.get_library_page(&connection, &q).await.unwrap();
+    }
+    let paths = task.await.unwrap();
+    assert!(paths.iter().all(|p| p.contains("/folder?")
+        && p.contains("sort=addedAt:desc")
+        && p.contains("unwatched=1")));
+    assert!(paths[1].contains("parent=A%2BB"));
+    let (base, task) = fixture(false).await;
+    let client = JellyfinClient::new("fixture".into());
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        assert!(
+            client
+                .get_collections(&server(base.clone(), kind), "1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(
+        task.await
+            .unwrap()
+            .iter()
+            .all(|p| p.contains("IncludeItemTypes=BoxSet"))
+    );
 }

@@ -146,6 +146,7 @@ pub enum StreamKind {
     Video,
     Audio,
     Subtitle,
+    Lyrics,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -170,6 +171,7 @@ pub struct MediaStream {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct MediaVersion {
+    pub provider_index: Option<u32>,
     pub id: String,
     pub part_id: String,
     pub part_key: Option<String>,

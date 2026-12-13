@@ -3,7 +3,22 @@ use regex::Regex;
 
 /// Parses both synced LRC lyrics (`[mm:ss.xx] Line`) and plain text lyrics.
 pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
-    let re = Regex::new(r"^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$").unwrap();
+    parse_for_codec(input, "lrc")
+}
+
+pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
+    if codec.eq_ignore_ascii_case("txt") {
+        return input
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|text| LyricsLine {
+                timestamp_ms: None,
+                text: text.into(),
+            })
+            .collect();
+    }
+    let re = Regex::new(r"^\[([0-9]{1,2}):([0-9]{2})(?:\.([0-9]{1,3}))?\]\s*(.*)$").unwrap();
     let mut lines = Vec::new();
     for raw_line in input.lines() {
         let trimmed = raw_line.trim();
@@ -20,7 +35,7 @@ pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
                     match s.len() {
                         1 => s.parse::<i64>().unwrap_or(0) * 100,
                         2 => s.parse::<i64>().unwrap_or(0) * 10,
-                        _ => s[..3].parse::<i64>().unwrap_or(0),
+                        _ => s.parse::<i64>().unwrap_or(0),
                     }
                 })
                 .unwrap_or(0);
@@ -37,4 +52,22 @@ pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
         }
     }
     lines
+}
+
+#[test]
+fn lyrics_preserve_unicode_plain_sections_and_scale_fractions() {
+    let lines =
+        parse_lyrics("[ar:Artist]\n[00:00.1] α\n[00:00.12] β\n[00:00.123] γ\n[00:00.١٢] text");
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.timestamp_ms.unwrap())
+            .collect::<Vec<_>>(),
+        [100, 120, 123]
+    );
+    assert_eq!(lines[2].text, "γ");
+    assert_eq!(
+        parse_for_codec("[Chorus] Sing along", "txt")[0].text,
+        "[Chorus] Sing along"
+    );
 }

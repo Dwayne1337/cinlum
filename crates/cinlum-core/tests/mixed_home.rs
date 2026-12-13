@@ -8,6 +8,7 @@ async fn mixed_home_survives_restart_and_disconnect() {
     let data = tempfile::tempdir().unwrap();
     let open = || CinlumEngine::new(data.path().to_str().unwrap().into()).unwrap();
     let engine = open();
+    let mut movies = Vec::new();
     for (name, kind) in [
         ("JELLYFIN", ServerType::Jellyfin),
         ("EMBY", ServerType::Emby),
@@ -19,11 +20,16 @@ async fn mixed_home_survives_restart_and_disconnect() {
             .unwrap();
         let home = engine.get_server_home(server.id).await.unwrap();
         assert!(home.error.is_none(), "{name}: {:?}", home.error);
-        assert_eq!(home.libraries[0].title, "Movies");
+        let library = home
+            .libraries
+            .iter()
+            .find(|l| l.title == "Movies")
+            .expect("Movies fixture library");
+        movies.push(format!("recent_library:{}:{}", home.server.id, library.id));
         let page = engine
             .get_library_page(LibraryQuery {
                 server_id: home.server.id,
-                library_id: home.libraries[0].id.clone(),
+                library_id: library.id.clone(),
                 sort_by: "title".into(),
                 sort_descending: false,
                 unwatched_only: false,
@@ -50,7 +56,7 @@ async fn mixed_home_survives_restart_and_disconnect() {
     let rows = engine.get_discover_hubs().await.unwrap();
     let rows: Vec<_> = rows
         .iter()
-        .filter(|h| h.hub_key.starts_with("recent_library:"))
+        .filter(|h| movies.contains(&h.hub_key))
         .collect();
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0].id, rows[1].id);
@@ -75,8 +81,9 @@ async fn mixed_home_survives_restart_and_disconnect() {
             )
             .await
             .unwrap();
-        let response = reqwest::Client::new()
+        let mut response = reqwest::Client::new()
             .get(session.stream_url)
+            .timeout(std::time::Duration::from_secs(8))
             .header("Range", "bytes=0-63")
             .send()
             .await
@@ -87,7 +94,13 @@ async fn mixed_home_survives_restart_and_disconnect() {
             item.server_name,
             response.status()
         );
-        assert!(!response.bytes().await.unwrap().is_empty());
+        assert!(
+            response
+                .chunk()
+                .await
+                .unwrap()
+                .is_some_and(|chunk| !chunk.is_empty())
+        );
     }
     engine
         .remove_server(rows[0].server_id.clone().unwrap())

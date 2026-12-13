@@ -542,28 +542,9 @@ impl CinlumEngine {
         let server = self.storage.get_server(&server_id)?;
         match server.server_type {
             ServerType::Plex => self.plex.get_collections(&server, &library_id).await,
-            ServerType::Jellyfin | ServerType::Emby => self
-                .jellyfin
-                .get_library_page(
-                    &server,
-                    &LibraryQuery {
-                        server_id,
-                        library_id,
-                        sort_by: "title".into(),
-                        sort_descending: false,
-                        unwatched_only: false,
-                        favorites_only: false,
-                        genre: None,
-                        year: None,
-                        letter: None,
-                        folder_mode: false,
-                        folder_id: None,
-                        offset: 0,
-                        limit: 100,
-                    },
-                )
-                .await
-                .map(|page| page.items),
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_collections(&server, &library_id).await
+            }
         }
     }
 
@@ -788,7 +769,9 @@ impl CinlumEngine {
                     .set_favorite(&server, &item_id, favorite)
                     .await
             }
-            ServerType::Plex => Ok(()),
+            ServerType::Plex => Err(CinlumError::InvalidInput {
+                message: "Plex does not support this favorite action.".into(),
+            }),
         }?;
         let _ = self
             .storage
@@ -1701,11 +1684,19 @@ impl CinlumEngine {
                 ),
             });
         }
-        if collections && server.server_type == ServerType::Plex {
-            let items = self
-                .plex
-                .get_collections(&server, &query.library_id)
-                .await?;
+        if collections {
+            let items = match server.server_type {
+                ServerType::Plex => {
+                    self.plex
+                        .get_collections(&server, &query.library_id)
+                        .await?
+                }
+                _ => {
+                    self.jellyfin
+                        .get_collections(&server, &query.library_id)
+                        .await?
+                }
+            };
             preview(&items);
             return Ok(LibraryPage {
                 total_count: Some(items.len() as i32),
@@ -2242,7 +2233,7 @@ mod home_tests {
                 }
                 let body = serde_json::json!({"MediaContainer":{"librarySectionTitle":"Movies","Metadata":[{
                     "ratingKey":"movie", "type":"movie", "title":"Film", "duration":3000000,
-                    "Media":[
+                    "Media":[{"id":0},
                         {"id":1,"container":"mkv","videoResolution":"1080","videoCodec":"h264","Part":[{"id":1,"key":"/parts/hd/file.mkv","Stream":[]}]},
                         {"id":2,"container":"mkv","videoResolution":"4k","videoCodec":"hevc","Part":[{"id":2,"key":"/parts/uhd/file.mkv","Stream":[]}]}
                     ]
@@ -2264,7 +2255,7 @@ mod home_tests {
             .unwrap();
         let detail = detail.unwrap();
         assert_eq!(detail.item.library_title.as_deref(), Some("Movies"));
-        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=1&"));
+        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=2&"));
         for (kind, key) in [
             (ServerType::Jellyfin, "ApiKey"),
             (ServerType::Emby, "api_key"),
@@ -2279,6 +2270,19 @@ mod home_tests {
                 .unwrap();
             assert!(hls.contains("master.m3u8?MediaSourceId=2&"));
             assert!(hls.contains(&format!("&{key}=test")));
+            let mut audio = detail.clone();
+            audio.item.media_type = MediaType::Track;
+            audio.versions[1].id = "A+B".into();
+            let track = engine
+                .jellyfin
+                .build_playback_session(
+                    &connection,
+                    &audio,
+                    Some("A+B"),
+                    TranscodeQuality::Original,
+                )
+                .unwrap();
+            assert!(track.stream_url.contains("MediaSourceId=A%2BB"));
         }
         assert_eq!(session.version_id, "2");
         assert!(session.stream_url.contains("/parts/uhd/"));
@@ -2293,7 +2297,7 @@ mod home_tests {
             .unwrap();
         assert_eq!(session.version_id, "1");
         assert!(session.stream_url.contains("/parts/hd/"));
-        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=0&"));
+        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=1&"));
         let profile_id = engine.active_profile().unwrap().id;
         let path = dir.path().join("Movie #1 %.mkv");
         let dl = DownloadItem {

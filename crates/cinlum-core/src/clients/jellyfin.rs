@@ -62,12 +62,15 @@ impl JellyfinClient {
             .send_to(b"who is EmbyServer?", "255.255.255.255:7359")
             .await;
 
+        Self::receive_discovery(&socket).await
+    }
+
+    async fn receive_discovery(socket: &UdpSocket) -> Result<Vec<DiscoveredServer>> {
         let mut found = Vec::new();
         let mut buf = [0u8; 4096];
         let deadline = tokio::time::Instant::now() + Duration::from_millis(1200);
         while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(Duration::from_millis(250), socket.recv_from(&mut buf)).await
-            {
+            match tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await {
                 Ok(Ok((len, _))) => {
                     if let Ok(v) = serde_json::from_slice::<Value>(&buf[..len]) {
                         let id = v["Id"].as_str().unwrap_or("").to_string();
@@ -92,7 +95,8 @@ impl JellyfinClient {
                         }
                     }
                 }
-                _ => break,
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => break,
             }
         }
         Ok(found)
@@ -180,9 +184,21 @@ impl JellyfinClient {
             .json()
             .await?;
 
+        Self::quick_connect_state(&resp)
+    }
+    fn quick_connect_state(resp: &Value) -> Result<QuickConnectState> {
+        let required = |field: &str| {
+            resp[field]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| CinlumError::Protocol {
+                    message: format!("Quick Connect returned no {field}."),
+                })
+        };
         Ok(QuickConnectState {
-            secret: resp["Secret"].as_str().unwrap_or("").to_string(),
-            code: resp["Code"].as_str().unwrap_or("").to_string(),
+            secret: required("Secret")?,
+            code: required("Code")?,
             authenticated: resp["Authenticated"].as_bool().unwrap_or(false),
         })
     }
@@ -397,6 +413,27 @@ impl JellyfinClient {
             title: format!("Recently Added · {} — {}", server.name, library.title),
             items,
         })
+    }
+
+    pub async fn get_collections(
+        &self,
+        server: &ServerConnection,
+        library_id: &str,
+    ) -> Result<Vec<MediaItem>> {
+        let uid = self.user_id(server)?;
+        let path = format!(
+            "/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=BoxSet&Fields=Overview,Genres,MediaSources,ProviderIds",
+            urlencoding(uid),
+            urlencoding(library_id)
+        );
+        let result = self.get_json(server, &path).await?;
+        Ok(result["Items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["Type"] == "BoxSet")
+            .map(|item| parse_jf_item(server, item))
+            .collect())
     }
 
     pub async fn get_library_page(
@@ -732,8 +769,13 @@ impl JellyfinClient {
         let (stream_url, is_direct_play) = if detail.item.media_type == MediaType::Track {
             (
                 format!(
-                    "{}/Audio/{}/universal?api_key={}&Container=mp3,flac,aac,opus",
-                    base, detail.item.id, token
+                    "{}/Audio/{}/universal?api_key={}&Container=mp3,flac,aac,opus{}",
+                    base,
+                    urlencoding(&detail.item.id),
+                    token,
+                    version
+                        .map(|v| format!("&MediaSourceId={}", urlencoding(&v.id)))
+                        .unwrap_or_default()
                 ),
                 true,
             )
@@ -741,7 +783,10 @@ impl JellyfinClient {
             (
                 format!(
                     "{}/Videos/{}/stream?Static=true&MediaSourceId={}&api_key={}",
-                    base, detail.item.id, source_id, token
+                    base,
+                    urlencoding(&detail.item.id),
+                    urlencoding(&source_id),
+                    token
                 ),
                 true,
             )
@@ -1161,6 +1206,7 @@ fn parse_jf_versions(_server: &ServerConnection, v: &Value) -> Vec<MediaVersion>
                 .unwrap_or_default();
 
             versions.push(MediaVersion {
+                provider_index: None,
                 id: sid.clone(),
                 part_id: sid,
                 part_key: None,
@@ -1183,6 +1229,44 @@ fn parse_jf_versions(_server: &ServerConnection, v: &Value) -> Vec<MediaVersion>
 #[cfg(test)]
 mod authentication_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn discovery_includes_late_first_response() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (found, _) = tokio::join!(JellyfinClient::receive_discovery(&socket), async {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            other
+                .send_to(
+                    br#"{"Address":"http://fixture","Name":"test"}"#,
+                    socket.local_addr().unwrap(),
+                )
+                .await
+                .unwrap();
+        });
+        assert_eq!(found.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn quick_connect_and_unlabelled_sources_are_validated() {
+        for response in [json!({"Secret":"s"}), json!({"Secret":" ","Code":"code"})] {
+            assert!(JellyfinClient::quick_connect_state(&response).is_err());
+        }
+        assert!(JellyfinClient::quick_connect_state(&json!({"Code":"code","Secret":"s"})).is_ok());
+        let server:ServerConnection=serde_json::from_value(json!({"id":"fixture","name":"Server","server_type":"Jellyfin","base_url":"http://localhost","alternate_urls":[],"access_token":"fixture","machine_id":"id","is_owned":true,"is_online":true,"profile_id":"default"})).unwrap();
+        let versions = parse_jf_versions(
+            &server,
+            &json!({"MediaSources":[
+            {"Id":"sd","MediaStreams":[{"Type":"Video","Height":720}]},
+            {"Id":"uhd","MediaStreams":[{"Type":"Video","Height":2160}]}]}),
+        );
+        assert_eq!(
+            crate::services::versions::preferred_version(&versions)
+                .unwrap()
+                .id,
+            "uhd"
+        );
+    }
 
     #[test]
     fn authentication_requires_token_and_user_identity() {
