@@ -387,6 +387,7 @@ enum PlaybackFixtures {
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
         checkWatchedResults(movie)
+        try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
         try await checkPublication(room: room, movie: movie, session: offline!.1)
         var legacyRoom = room
@@ -723,6 +724,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         await responses.home()
         throw CinlumError.Network(message: "Offline fixture")
     }
+    var subtitleWrites = 0
+    override func downloadOnlineSubtitle(serverId: String, itemId: String, downloadKey: String) async throws {
+        subtitleWrites += 1
+    }
     var queuedItems = [String]()
     override func enqueueDownloadForProfile(profileId: String, item: MediaItem, versionId: String?) async throws -> DownloadItem {
         precondition(profileId == "A" && item.mediaType == .track && versionId == nil)
@@ -841,6 +846,51 @@ extension PlaybackFixtures {
         _ = sources.begin() // action refresh fails
         sources.publish(detail, request: fallback)
         precondition(sources.values == [detail])
+    }
+
+    @MainActor
+    private static func checkSubtitleRefresh(_ movie: MediaItem, stream: MediaStream, session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        let downloads = SubtitleDownloads()
+        let key = "choice"
+        func refresh() async -> [MediaStream]? {
+            await downloads.fetch(key, item: movie, edition: "second", existing: [], engine: engine) { true }
+        }
+        let missing = await refresh()
+        precondition(missing == nil && downloads.pendingKey == key && engine.subtitleWrites == 1)
+        var subtitle = stream
+        subtitle.id = "17"
+        subtitle.kind = .subtitle
+        subtitle.isExternal = true
+        subtitle.externalUrl = "https://fixture.invalid/subtitle"
+        var version = MediaVersion(providerIndex: nil, id: "first", partId: "1", partKey: nil, title: "",
+            filePath: nil, container: nil, sizeBytes: nil, bitrate: nil, videoResolution: nil, videoCodec: nil,
+            audioCodec: nil, audioChannels: nil, streams: [subtitle])
+        var detail = MediaDetail(item: movie, versions: [version], chapters: [], markers: [], cast: [],
+                                 directors: [], extras: [], related: [], children: [], trackerScores: [])
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        let wrongEdition = await refresh()
+        precondition(wrongEdition == nil && downloads.pendingKey == key)
+        version.id = "second"
+        subtitle.id = "42"
+        version.streams = [stream, subtitle]
+        detail.versions.append(version)
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        var current = true
+        let stale = await downloads.fetch(key, item: movie, edition: "second", existing: [], engine: engine) {
+            defer { current = false }
+            return current
+        }
+        precondition(stale == nil)
+        let tracks = await refresh()
+        precondition(tracks == [subtitle] && downloads.pendingKey == nil && engine.subtitleWrites == 1)
+
+        let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
+        let reload = PlexHLS(url, restarting: true)!.burningSubtitle(subtitle.id)!
+        let query = URLComponents(url: reload, resolvingAgainstBaseURL: false)!.queryItems!
+        for (name, value) in [("subtitleStreamID", "42"), ("mediaIndex", "2"), ("directStream", "0"), ("subtitles", "burn")] {
+            precondition(query.contains(URLQueryItem(name: name, value: value)))
+        }
     }
 
     @MainActor

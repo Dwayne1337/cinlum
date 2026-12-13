@@ -95,7 +95,8 @@ final class VideoPlayerEngine: ObservableObject {
     private var dismissedMarkers = Set<MediaMarker>()
     private var markerEnteredAt: Date?
     private var audioStreams: [MediaStream] = []
-    private var subtitleStreams: [MediaStream] = []
+    @Published private(set) var subtitleStreams: [MediaStream] = []
+    @Published private(set) var plexSubtitleID: String?
     private var lastReportedMs: Int64 = -1
     private var hasStarted = false
 
@@ -267,7 +268,36 @@ final class VideoPlayerEngine: ObservableObject {
         beginPlayback(restarting: false)
     }
 
-    func retryPlayback() { isPlaying = true; beginPlayback(restarting: true) }
+    func retryPlayback() {
+        isPlaying = true
+        plexSubtitleID = nil
+        beginPlayback(restarting: true)
+    }
+
+    func refreshSubtitles(_ streams: [MediaStream]) {
+        subtitleStreams = streams
+        avSession?.subtitleStreams = streams
+    }
+
+    func reloadPlexSubtitles(_ stream: MediaStream?) {
+        guard !usesMpvBackend, let session = avSession, let preferredURL else { return }
+        let url: URL
+        if let stream {
+            guard let hls = session.hlsStreamUrl.flatMap(URL.init(string:)),
+                  let playlist = PlexHLS(hls, restarting: true)?.burningSubtitle(stream.id) else {
+                showToast("Plex could not provide this subtitle.")
+                return
+            }
+            url = playlist
+        } else {
+            url = preferredURL
+        }
+        plexSubtitleID = stream?.id
+        pendingHLS = nil
+        // startAVItem captures currentTimeMs and seeks before resuming,
+        // retaining the current play/pause state and progress reporter.
+        startAVItem(url, session: session, restarting: stream == nil)
+    }
 
     private func beginPlayback(restarting: Bool) {
         guard let session = avSession, let url = preferredURL else {
@@ -926,6 +956,7 @@ final class VideoPlayerEngine: ObservableObject {
         clearAVObservers()
         pendingSeekMs = nil
         avSession = nil
+        plexSubtitleID = nil
         roomStart = nil
         preferredURL = nil
         pendingHLS = nil

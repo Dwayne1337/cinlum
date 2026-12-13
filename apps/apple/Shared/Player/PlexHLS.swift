@@ -28,6 +28,19 @@ struct PlexHLS {
         self.decision = decision
     }
 
+    // External Plex sidecars are absent from AVPlayer's native legible
+    // group. Request them in the video when explicitly reloading via HLS.
+    func burningSubtitle(_ streamID: String) -> URL? {
+        guard !streamID.isEmpty, var parts = URLComponents(url: playlist, resolvingAgainstBaseURL: false),
+              var fields = parts.percentEncodedQueryItems else { return nil }
+        fields.removeAll { ["subtitleStreamID", "subtitles"].contains($0.name) }
+        guard let id = UInt64(streamID) else { return nil }
+        fields.append(URLQueryItem(name: "subtitleStreamID", value: String(id)))
+        fields.append(URLQueryItem(name: "subtitles", value: "burn"))
+        parts.percentEncodedQueryItems = fields
+        return parts.url
+    }
+
     func prepare() async {
         // Some older servers do not implement decision. In that case still
         // allow a normal start rather than treating the preflight as fatal.

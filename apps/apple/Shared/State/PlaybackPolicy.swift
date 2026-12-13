@@ -1,4 +1,5 @@
 import AudioToolbox
+import Combine
 import Foundation
 
 /// mpv can keep reporting EOF until an asynchronous seek takes effect.
@@ -139,6 +140,47 @@ final class PlaybackReporter {
         }
         Self.tail = task
         pending = task
+    }
+}
+
+/// Owned by one player. Once Plex accepts a download, retrying that key
+/// only reads the edition, even if the search sheet was closed meanwhile.
+@MainActor
+final class SubtitleDownloads: ObservableObject {
+    @Published private(set) var busy = false
+    @Published private(set) var pendingKey: String?
+    @Published private(set) var message: String?
+    private var accepted = Set<String>()
+
+    func fetch(_ key: String, item: MediaItem, edition: String, existing: [MediaStream], engine: CinlumEngine,
+               isCurrent: () -> Bool) async -> [MediaStream]? {
+        guard !busy, isCurrent() else { return nil }
+        busy = true
+        message = nil
+        defer { busy = false }
+        do {
+            if !accepted.contains(key) {
+                try await engine.downloadOnlineSubtitle(serverId: item.serverId, itemId: item.id, downloadKey: key)
+                guard isCurrent() else { return nil }
+                accepted.insert(key)
+            }
+            pendingKey = key
+            let detail = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id)
+            guard isCurrent() else { return nil }
+            let streams = detail.versions.first { $0.id == edition }?.streams.filter { $0.kind == .subtitle }
+            guard detail.item.scopedID == item.scopedID, let streams,
+                  streams.contains(where: { !existing.contains($0) }) else {
+                throw CinlumError.NotFound(message: "Subtitle tracks unavailable.")
+            }
+            pendingKey = nil
+            return streams
+        } catch {
+            guard isCurrent() else { return nil }
+            message = accepted.contains(key)
+                ? "Subtitle downloaded, but the track list could not be refreshed."
+                : "The server could not download this subtitle."
+            return nil
+        }
     }
 }
 

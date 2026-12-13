@@ -20,6 +20,7 @@ struct VideoPlayerOverlayView: View {
     @State private var showSettingsPopover = false
     @State private var showFileInfoSheet = false
     @State private var showSubtitleSearchSheet = false
+    @StateObject private var subtitleDownloads = SubtitleDownloads()
     @State private var subtitleRequest = UUID()
     @State private var subtitleMessage: String?
     @State private var subtitleQuery = ""
@@ -541,18 +542,30 @@ struct VideoPlayerOverlayView: View {
             else { Text("Default audio").foregroundStyle(.secondary) }
             Divider()
             Text("Subtitles").font(.headline)
-            if player.usesMpvBackend && !session.subtitleStreams.isEmpty {
+            if player.usesMpvBackend && !player.subtitleStreams.isEmpty {
                 trackChoice("Off", selected: player.selectedSubtitleId == nil) {
                     player.selectSubtitleStream(nil, ordinal: nil)
                 }
-                ForEach(session.subtitleStreams.filter { !$0.isExternal || $0.externalUrl?.isEmpty == false }, id: \.id) { stream in
+                ForEach(player.subtitleStreams.filter { !$0.isExternal || $0.externalUrl?.isEmpty == false }, id: \.id) { stream in
                     trackChoice(stream.displayTitle, selected: player.selectedSubtitleId == stream.id) {
                         player.selectSubtitleStream(stream, ordinal: nil)
                     }
                 }
+            } else if let selected = player.plexSubtitleID {
+                Text(player.subtitleStreams.first { $0.id == selected }?.displayTitle ?? "Plex subtitles")
+                Button("Reload Without Plex Subtitles") { player.reloadPlexSubtitles(nil) }
             } else if let group = player.avSubtitles { trackOptions(group) }
-            else { Text("No subtitles in this stream").foregroundStyle(.secondary) }
+            else { Text("No embedded subtitles in this stream").foregroundStyle(.secondary) }
             if !session.isOffline && item.serverType == .plex {
+                if !player.usesMpvBackend, session.hlsStreamUrl != nil {
+                    ForEach(player.subtitleStreams.filter { $0.isExternal && $0.id != player.plexSubtitleID }, id: \.id) { stream in
+                        Button("Reload with " + stream.displayTitle) {
+                            player.reloadPlexSubtitles(stream)
+                            showTracksPopover = false
+                        }
+                    }
+                }
+                subtitleRefreshStatus
                 Button("Search Online") {
                     clearSubtitleSearch()
                     showTracksPopover = false
@@ -936,6 +949,29 @@ struct VideoPlayerOverlayView: View {
         subtitleMessage = nil
     }
 
+    @ViewBuilder
+    private var subtitleRefreshStatus: some View {
+        if subtitleDownloads.busy {
+            ProgressView("Updating subtitles…")
+        } else {
+            if let message = subtitleDownloads.message { Text(message).font(.subheadline) }
+            if let key = subtitleDownloads.pendingKey {
+                Button("Retry Refresh") { downloadSubtitle(key) }
+            }
+        }
+    }
+
+    private func downloadSubtitle(_ key: String) {
+        Task {
+            let streams = await subtitleDownloads.fetch(key, item: item, edition: session.versionId,
+                existing: player.subtitleStreams, engine: appState.engine) { appState.videoID == videoID && !Task.isCancelled }
+            guard appState.videoID == videoID, let streams else { return }
+            player.refreshSubtitles(streams)
+            player.showToast("Subtitle downloaded. Choose it in Audio and Subtitles.")
+            showSubtitleSearchSheet = false
+        }
+    }
+
     private var onlineSubtitleSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Online Subtitle Search").font(.title3.bold())
@@ -966,6 +1002,7 @@ struct VideoPlayerOverlayView: View {
             )
             .onChange(of: subtitleQuery) { _, _ in clearSubtitleSearch() }
             if let subtitleMessage { Text(subtitleMessage).font(.subheadline) }
+            subtitleRefreshStatus
             List(subtitleResults, id: \.id) { sub in
                 HStack {
                     VStack(alignment: .leading) {
@@ -975,22 +1012,10 @@ struct VideoPlayerOverlayView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Download") {
-                        let request = subtitleRequest
-                        Task {
-                            do {
-                                try await appState.engine.downloadOnlineSubtitle(
-                                    serverId: item.serverId, itemId: item.id, downloadKey: sub.downloadKey
-                                )
-                                guard request == subtitleRequest, showSubtitleSearchSheet else { return }
-                                player.showToast("Subtitle downloaded to server")
-                                showSubtitleSearchSheet = false
-                            } catch {
-                                guard request == subtitleRequest, showSubtitleSearchSheet else { return }
-                                subtitleMessage = "The server could not download this subtitle."
-                            }
-                        }
+                    Button(subtitleDownloads.pendingKey == sub.downloadKey ? "Retry Refresh" : "Download") {
+                        downloadSubtitle(sub.downloadKey)
                     }
+                    .disabled(subtitleDownloads.busy)
                 }
             }
             HStack {
