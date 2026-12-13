@@ -117,7 +117,7 @@ pub fn resolve_custom_relay_ws_url(custom_base: &str) -> Option<RelayEntry> {
     let ws_url = url.to_string();
     Some(RelayEntry {
         id: "custom".into(),
-        name: trimmed.to_string(),
+        name: url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
         url: ws_url,
         prefixes: CODE_ALPHABET.into(),
     })
@@ -242,6 +242,11 @@ pub struct WatchTogetherService {
     events: Arc<Mutex<VecDeque<WatchTogetherEvent>>>,
     session: Mutex<Option<RoomSession>>,
     relays_cache: Arc<Mutex<Vec<RelayEntry>>>,
+}
+
+enum HandshakeReply {
+    Joined,
+    Full(String),
 }
 
 // Retire an in-flight handshake even if its caller times out or is cancelled
@@ -417,8 +422,6 @@ impl WatchTogetherService {
             });
         }
 
-        // Race all relays by WebSocket connect speed (OWP SDK §6)
-        let winner = race_fastest_relay(&relays).await?;
         let name = sanitize_display_name(&display_name);
 
         let handshake = json!({
@@ -428,7 +431,7 @@ impl WatchTogetherService {
         });
 
         let state = self
-            .connect_and_handshake(winner, handshake, generation)
+            .connect_and_handshake(relays, handshake, generation)
             .await?;
         let session = self.session.lock().unwrap();
         let internals = self.internals.lock().unwrap();
@@ -501,16 +504,53 @@ impl WatchTogetherService {
             handshake["create"] = json!(true);
         }
 
-        self.connect_and_handshake(relay, handshake, generation)
+        self.connect_and_handshake(vec![relay], handshake, generation)
             .await
     }
 
     async fn connect_and_handshake(
         &self,
-        relay: RelayEntry,
+        mut relays: Vec<RelayEntry>,
         handshake_msg: Value,
         generation: u64,
     ) -> Result<WatchTogetherRoomState> {
+        // One cancellation guard owns the entire request, including retries.
+        // Join and custom relay requests have exactly one candidate.
+        let pending = PendingJoin {
+            service: self,
+            generation,
+            completed: false,
+        };
+        loop {
+            let winner = race_fastest_relay(&relays).await?;
+            relays.retain(|candidate| candidate.url != winner.url);
+            match self
+                .attempt_handshake(winner, &handshake_msg, generation)
+                .await?
+            {
+                HandshakeReply::Joined => return pending.finish(Ok(())),
+                HandshakeReply::Full(message) => {
+                    if relays.is_empty() || handshake_msg["type"] != "create" {
+                        return Err(CinlumError::Protocol { message });
+                    }
+                    let mut session = self.session.lock().unwrap();
+                    if !self.is_current_generation(generation) {
+                        return Err(CinlumError::Auth {
+                            message: "The room request was cancelled.".into(),
+                        });
+                    }
+                    session.take();
+                }
+            }
+        }
+    }
+
+    async fn attempt_handshake(
+        &self,
+        relay: RelayEntry,
+        handshake_msg: &Value,
+        generation: u64,
+    ) -> Result<HandshakeReply> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(256 * 1024))
             .max_frame_size(Some(256 * 1024));
@@ -522,14 +562,14 @@ impl WatchTogetherService {
         .map_err(|_| CinlumError::Network {
             message: format!("Timed out connecting to relay {}", relay.name),
         })?
-        .map_err(|e| CinlumError::Network {
-            message: format!("Relay {} unreachable: {}", relay.name, e),
+        .map_err(|_| CinlumError::Network {
+            message: format!("Relay {} unreachable", relay.name),
         })?;
 
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::channel::<String>(MAX_OUTBOUND_MESSAGES);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<String>();
-        let (joined_tx, joined_rx) = oneshot::channel::<Result<()>>();
+        let (joined_tx, joined_rx) = oneshot::channel::<Result<HandshakeReply>>();
 
         // The socket task and caller can wake in either order. Both must report
         // the same timeout, while an actual socket close remains distinguishable.
@@ -627,7 +667,7 @@ impl WatchTogetherService {
                                             "joined" => {
                                                 if joined_tx_opt.is_none() {continue;}
                                                 let Some(_) = apply_joined_snapshot(&internals_ref, &relay_clone, &v, generation) else { continue };
-                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(())).is_err() {break;}
+                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(HandshakeReply::Joined)).is_err() {break;}
                                             }
                                             "room" => {
                                                 apply_room_snapshot(&internals_ref, &events_ref, &v, generation);
@@ -636,10 +676,16 @@ impl WatchTogetherService {
                                                 let code = v["code"].as_str().unwrap_or("error");
                                                 let msg = v["message"].as_str().unwrap_or(code).to_string();
                                                 if let Some(done) = joined_tx_opt.take() {
-                                                    let _ = done.send(Err(CinlumError::Protocol {
-                                                        message: format!("{}: {}", code, msg),
-                                                    }));
-                                                    break;
+                                                    let message = format!("{code}: {msg}");
+                                                    let reply = if code == "relay_full" {
+                                                        Ok(HandshakeReply::Full(message))
+                                                    } else {
+                                                        Err(CinlumError::Protocol { message })
+                                                    };
+                                                    // This socket can never own room state after the
+                                                    // caller starts a second attempt in this generation.
+                                                    let _ = done.send(reply);
+                                                    return;
                                                 } else {
                                                     let lock = internals_ref.lock().unwrap();
                                                     if lock.generation != generation { continue; }
@@ -710,18 +756,12 @@ impl WatchTogetherService {
             });
         }
 
-        let pending = PendingJoin {
-            service: self,
-            generation,
-            completed: false,
-        };
-        let result = tokio::time::timeout_at(handshake_deadline, joined_rx)
+        tokio::time::timeout_at(handshake_deadline, joined_rx)
             .await
             .map_err(|_| handshake_timeout())?
             .map_err(|_| CinlumError::Network {
                 message: "Handshake cancelled".into(),
-            })?;
-        pending.finish(result)
+            })?
     }
 
     pub(crate) fn notify(&self, kind: &str, message: &str) {
@@ -1549,6 +1589,88 @@ mod lifecycle_tests {
     }
     use tokio::net::TcpListener;
 
+    #[test]
+    fn relay_label_only_uses_the_authority() {
+        let relay =
+            resolve_custom_relay_ws_url("https://example.org:8443/path?region=local").unwrap();
+        assert_eq!(relay.name, "example.org:8443");
+        assert_eq!(relay.url, "wss://example.org:8443/path/v1/ws?region=local");
+        assert_eq!(
+            resolve_custom_relay_ws_url("ws://[::1]:8080/v1/ws")
+                .unwrap()
+                .name,
+            "[::1]:8080"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_moves_to_a_different_relay_only_on_full() {
+        for error in ["relay_full", "other"] {
+            let service = WatchTogetherService::new();
+            let mut candidates = Vec::new();
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let mut fixtures = tokio::task::JoinSet::new();
+            for id in 0..2 {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                candidates.push(RelayEntry {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    url: format!("ws://{}", listener.local_addr().unwrap()),
+                    prefixes: CODE_ALPHABET.into(),
+                });
+                let attempts = attempts.clone();
+                fixtures.spawn(async move {
+                    loop {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        // The preliminary race opens a socket without sending create.
+                        let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                            continue;
+                        };
+                        while let Some(Ok(frame)) = socket.next().await {
+                            let Ok(text) = frame.to_text() else { continue };
+                            let Ok(value) = serde_json::from_str::<Value>(text) else {
+                                continue;
+                            };
+                            if value["type"] != "create" {
+                                continue;
+                            }
+                            let first = {
+                                let mut seen = attempts.lock().unwrap();
+                                seen.push(id);
+                                seen.len() == 1
+                            };
+                            let reply = if first {
+                                json!({"type":"error","code":error,"message":"try later"})
+                            } else {
+                                json!({"type":"joined","code":"K7MQ2X","you":{"peerId":"self"},
+                                       "room":{"epoch":1,"rev":1,"participants":[]}})
+                            };
+                            socket
+                                .send(Message::Text(reply.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                service.connect_and_handshake(candidates, json!({"type":"create"}), 0),
+            )
+            .await
+            .unwrap();
+            let attempts = attempts.lock().unwrap();
+            if error == "relay_full" {
+                assert!(result.unwrap().is_connected);
+                assert_eq!(attempts.len(), 2);
+                assert_ne!(attempts[0], attempts[1]);
+            } else {
+                assert!(matches!(result, Err(CinlumError::Protocol { .. })));
+                assert_eq!(attempts.len(), 1);
+            }
+        }
+    }
+
     async fn connected_fixture() -> (WatchTogetherService, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1579,7 +1701,7 @@ mod lifecycle_tests {
         });
         let service = WatchTogetherService::new();
         service
-            .connect_and_handshake(relay, json!({"type":"join"}), 0)
+            .connect_and_handshake(vec![relay], json!({"type":"join"}), 0)
             .await
             .unwrap();
         (service, server)
