@@ -175,16 +175,29 @@ fn render_detail_view(
                 move |app, _, cx| app.toggle_favorite(item_for_fav.clone(), cx),
                 cx,
             ))
-            .child(secondary_icon_button(
-                "detail-download",
-                Some("icons/download.svg"),
-                "Download",
-                p,
-                move |app, _, cx| {
-                    app.enqueue_download_version(item_for_dl.clone(), download_version.clone(), cx)
+            .when(
+                item_for_dl.media_type != MediaType::Album
+                    || detail
+                        .children
+                        .iter()
+                        .any(|child| child.media_type == MediaType::Track),
+                |actions| {
+                    actions.child(secondary_icon_button(
+                        "detail-download",
+                        Some("icons/download.svg"),
+                        "Download",
+                        p,
+                        move |app, _, cx| {
+                            app.enqueue_download_version(
+                                item_for_dl.clone(),
+                                download_version.clone(),
+                                cx,
+                            )
+                        },
+                        cx,
+                    ))
                 },
-                cx,
-            ))
+            )
             .child(render_version_picker(this, dv, p, cx));
     }
     if let Some(key) = &dv.catalog_key {

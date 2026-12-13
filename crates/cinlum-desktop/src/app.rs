@@ -4003,27 +4003,67 @@ impl CinlumApp {
         version_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let Some(profile) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
+            return;
+        };
         let title = item.title.clone();
+        let children = self
+            .detail_view
+            .detail
+            .as_ref()
+            .filter(|d| d.item.server_id == item.server_id && d.item.id == item.id)
+            .map_or(&[][..], |d| d.children.as_slice());
+        let targets = crate::playback::download_targets(item, version_id, children);
+        if targets.is_empty() {
+            self.error_banner = Some("This album has no downloadable tracks.".into());
+            cx.notify();
+            return;
+        }
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let profile_generation = self.profile_generation;
+        let generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
-            let res = tk
-                .spawn(async move { engine.enqueue_download_version(item, version_id).await })
-                .await;
-            let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+            let total = targets.len();
+            let mut failed = 0;
+            let mut first_error = None;
+            for (item, version) in targets {
+                let engine = engine.clone();
+                let profile = profile.clone();
+                let result = tk
+                    .spawn(async move {
+                        engine
+                            .enqueue_download_for_profile(profile, item, version)
+                            .await
+                    })
+                    .await;
+                if !weak
+                    .read_with(cx, |app, _| app.profile_generation == generation)
+                    .unwrap_or(false)
+                {
                     return;
                 }
-                match res {
-                    Ok(Ok(_)) => {
-                        app.toast = Some(format!("Queued download: {title}"));
-                        app.load_downloads(cx);
-                    }
-                    Ok(Err(e)) => app.error_banner = Some(e.to_string()),
-                    Err(e) => app.error_banner = Some(e.to_string()),
+                let error = match result {
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                failed += 1;
+                first_error.get_or_insert(error);
+            }
+            let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != generation {
+                    return;
                 }
-                cx.notify();
+                if let Some(error) = first_error {
+                    app.error_banner = Some(if total == 1 {
+                        error
+                    } else {
+                        format!("Could not queue {failed} of {total} tracks from {title}. {error}")
+                    });
+                } else {
+                    app.toast = Some(format!("Queued download: {title}"));
+                }
+                app.load_downloads(cx);
             });
         })
         .detach();

@@ -9,6 +9,21 @@ pub fn album_tracks(children: &[cinlum_core::MediaItem]) -> Vec<cinlum_core::Med
         .collect()
 }
 
+pub fn download_targets(
+    item: cinlum_core::MediaItem,
+    version: Option<String>,
+    children: &[cinlum_core::MediaItem],
+) -> Vec<(cinlum_core::MediaItem, Option<String>)> {
+    if item.media_type == cinlum_core::MediaType::Album {
+        album_tracks(children)
+            .into_iter()
+            .map(|track| (track, None))
+            .collect()
+    } else {
+        vec![(item, version)]
+    }
+}
+
 pub fn download_session(
     row: cinlum_core::DownloadItem,
     server: Option<&cinlum_core::ServerConnection>,
@@ -421,6 +436,33 @@ mod tests {
         album.media_type = cinlum_core::MediaType::Album;
         let mut other = song.clone();
         other.id = "next".into();
+        let targets = download_targets(
+            album.clone(),
+            Some("album".into()),
+            &[song.clone(), album.clone(), other.clone()],
+        );
+        assert_eq!(
+            targets
+                .iter()
+                .map(|(item, edition)| (item.id.as_str(), edition.as_deref()))
+                .collect::<Vec<_>>(),
+            [("track", None), ("next", None)]
+        );
+        assert!(download_targets(album.clone(), None, &[]).is_empty());
+        for kind in [
+            cinlum_core::MediaType::Movie,
+            cinlum_core::MediaType::Episode,
+        ] {
+            let video = cinlum_core::MediaItem {
+                media_type: kind,
+                ..song.clone()
+            };
+            let single =
+                download_targets(video, Some("edition".into()), std::slice::from_ref(&song));
+            assert_eq!(single.len(), 1);
+            assert_eq!(single[0].0.media_type, kind);
+            assert_eq!(single[0].1.as_deref(), Some("edition"));
+        }
         let mut audio = crate::state::ActiveAudioState {
             progress_owner: session.progress_owner,
             queue: album_tracks(&[song, album, other]),
