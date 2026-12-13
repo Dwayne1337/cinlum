@@ -78,7 +78,8 @@ or authorize them.
 
 ## Review scope and generated files
 
-Only seven narrow groups are excluded from AI review:
+The repository adds seven narrow exclusion groups to CodeRabbit's built-in
+filters:
 
 | Paths | Reason |
 | --- | --- |
@@ -95,6 +96,14 @@ notices. The [license inventory checks](../licenses/README.md) still verify
 the copied material. The archived Android POMs are attribution snapshots,
 not the active Gradle build manifests.
 
+CodeRabbit's [built-in exclusions](https://docs.coderabbit.ai/pr-reviews/which-files)
+also skip `*.lock` and SVG files. The exact positive patterns `**/*.lock` and
+`**/*.svg` remove those two defaults, keeping `Cargo.lock` and editable Cinlum
+artwork in review. These exact overrides do not create an allowlist. Narrower
+patterns such as `Cargo.lock` leave the built-in exclusion active and restrict
+review to the positive patterns, so do not substitute them. The current Gradle
+`gradle.lockfile` already matches none of the published default lock patterns.
+
 Every application and test source file, shader, build/release script, workflow,
 dependency manifest and lockfile remains eligible. So do all provenance JSON
 files, immutable source URLs and hashes, `licenses/credits-header.md`,
@@ -102,11 +111,16 @@ files, immutable source URLs and hashes, `licenses/credits-header.md`,
 Do not broaden exclusions to application source to work around a service limit;
 split future large changes into coherent PRs when necessary.
 
-For the initial PR at `276e01f3be46e16f7061aae6f68bb78ed4794f3d`, the Git diff
-against `066ac1e1832cbed3dabfedde13bdb27f57579a4b` contains 1,859 paths. Applying
-the seven patterns with `minimatch` 11.0.13 leaves **295** eligible paths, or
-**297** including this guide and the configuration. CodeRabbit may apply its
-own additional eligibility rules; these counts describe the repository filters.
+For the initial PR at configuration commit
+`031ff3c9b798b81feeca7cd9615600cf1397fac8`, the Git diff against
+`066ac1e1832cbed3dabfedde13bdb27f57579a4b` contains 1,861 paths. Applying the
+seven repository exclusion groups with `minimatch` 11.0.13 leaves **297** paths.
+Applying the 151 published built-in patterns as well, with the exact lock/SVG
+overrides above, leaves **296**: the additional skipped file is the binary
+`apps/android/gradle/wrapper/gradle-wrapper.jar`. Its wrapper properties and
+scripts remain included. Matching is case-insensitive and includes dotfiles.
+These are path-filter counts, not a guarantee that every selected file receives
+review feedback; check CodeRabbit's actual review scope and service limits.
 
 ## Installation, configuration and security scans
 

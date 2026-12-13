@@ -55,6 +55,10 @@ reviews:
   # hashes, license policy, credits-header.md, and generated CREDITS.md in review.
   # scripts/credits.py and scripts/android-credits.py still verify copied notices.
   path_filters:
+    # Exact built-in overrides remove defaults without creating an allowlist.
+    # A narrower Cargo.lock or assets/*.svg pattern would not do that.
+    - "**/*.lock"
+    - "**/*.svg"
     - "!licenses/rust/**"
     - "!licenses/upstream/**"
     - "!licenses/android/{notices,poms}/**"
