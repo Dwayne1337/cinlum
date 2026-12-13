@@ -4046,10 +4046,16 @@ impl CinlumApp {
     pub fn admin_update_user_access(
         &mut self,
         server_id: String,
+        user_id: String,
         update: AdminUserAccessUpdate,
         user_name: String,
         cx: &mut Context<Self>,
     ) {
+        if update.library_section_ids.is_empty() {
+            self.profile_error = Some("Select at least one library to share.".into());
+            cx.notify();
+            return;
+        }
         self.modal = None;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -4057,7 +4063,15 @@ impl CinlumApp {
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         cx.spawn(async move |weak, cx| {
             let res = tk
-                .spawn(async move { engine.admin_update_user_access(server_id, update).await })
+                .spawn(async move {
+                    if update.shared_server_id.is_empty() {
+                        engine
+                            .admin_create_user_share(server_id, user_id, update.library_section_ids)
+                            .await
+                    } else {
+                        engine.admin_update_user_access(server_id, update).await
+                    }
+                })
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.selection != target
@@ -4090,6 +4104,11 @@ impl CinlumApp {
         if self.profile_loading {
             return;
         }
+        if section_ids.is_empty() {
+            self.profile_error = Some("Select at least one library to share.".into());
+            cx.notify();
+            return;
+        }
         self.profile_loading = true;
         self.profile_error = None;
         let pin = self.admin_pin_input.read(cx).text().to_string();
@@ -4120,6 +4139,16 @@ impl CinlumApp {
                         app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                         app.secondary.admin_status =
                             Some(format!("Created managed profile \"{name_c}\"."));
+                        app.load_admin_dashboard(false, cx);
+                    }
+                    Ok(Err(error @ cinlum_core::CinlumError::ManagedUserCreated { .. })) => {
+                        app.modal = None;
+                        app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
+                        app.admin_new_user_input
+                            .update(cx, |i, cx| i.set_value("", cx));
+                        app.error_banner = Some(format!(
+                            "{error} Finish setup for {name_c} using Set PIN and Manage Libraries."
+                        ));
                         app.load_admin_dashboard(false, cx);
                     }
                     Ok(Err(e)) => app.profile_error = Some(e.to_string()),

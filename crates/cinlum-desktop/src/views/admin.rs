@@ -527,6 +527,38 @@ fn render_now_playing(
     col.into_any_element()
 }
 
+fn new_profile_modal(
+    server_id: String,
+    sections: Vec<cinlum_core::AdminSectionAccess>,
+) -> ActiveModal {
+    ActiveModal::CreateManagedUser {
+        server_id,
+        sections,
+        selected_sections: HashSet::new(),
+    }
+}
+
+#[test]
+fn first_profile_uses_cloud_sections_without_granting_default_access() {
+    let sections = vec![cinlum_core::AdminSectionAccess {
+        section_id: 501,
+        section_key: "1".into(),
+        title: "Movies".into(),
+        kind: "movie".into(),
+        is_shared: true,
+    }];
+    let ActiveModal::CreateManagedUser {
+        sections,
+        selected_sections,
+        ..
+    } = new_profile_modal("server".into(), sections)
+    else {
+        unreachable!()
+    };
+    assert_eq!(sections[0].section_id, 501);
+    assert!(selected_sections.is_empty());
+}
+
 fn render_profiles(
     this: &CinlumApp,
     snap: &AdminDashboardSnapshot,
@@ -534,12 +566,7 @@ fn render_profiles(
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
     let srv_id_create = snap.server_id.clone();
-    let sample_secs = snap
-        .users
-        .iter()
-        .find(|u| !u.sections.is_empty())
-        .map(|u| u.sections.clone())
-        .unwrap_or_default();
+    let shareable = snap.shareable_sections.clone();
 
     let rows: Vec<AnyElement> = snap
         .users
@@ -559,7 +586,13 @@ fn render_profiles(
                 user.thumb_url.as_deref(),
                 cx,
             );
-            let user_edit = user.clone();
+            let mut user_edit = user.clone();
+            if user_edit.shared_server_id.is_none() && user_edit.is_managed {
+                user_edit.sections = shareable.clone();
+                for section in &mut user_edit.sections {
+                    section.is_shared = false;
+                }
+            }
             let srv_edit = snap.server_id.clone();
             let srv_del = snap.server_id.clone();
             let uid_del = user.user_id.clone();
@@ -681,13 +714,14 @@ fn render_profiles(
                         div()
                             .flex()
                             .gap_2()
-                            .when(user.shared_server_id.is_some(), |r| {
+                            .when(user.shared_server_id.is_some() || user.is_managed, |r| {
                                 r.child(secondary_icon_button(
                                     SharedString::from(format!("edit-access-{}", user.user_id)),
                                     Some("icons/sliders.svg"),
                                     "Manage Libraries",
                                     p,
                                     move |app, _, cx| {
+                                        app.profile_error = None;
                                         let enabled: HashSet<i64> = user_edit
                                             .sections
                                             .iter()
@@ -763,17 +797,12 @@ fn render_profiles(
                     "Add Managed Profile",
                     p,
                     move |app, _, cx| {
-                        let all_ids: HashSet<i64> =
-                            sample_secs.iter().map(|s| s.section_id).collect();
                         app.profile_error = None;
                         app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                         app.admin_new_user_input
                             .update(cx, |i, cx| i.set_value("", cx));
-                        app.modal = Some(ActiveModal::CreateManagedUser {
-                            server_id: srv_id_create.clone(),
-                            sections: sample_secs.clone(),
-                            selected_sections: all_ids,
-                        });
+                        app.modal =
+                            Some(new_profile_modal(srv_id_create.clone(), shareable.clone()));
                         cx.notify();
                     },
                     cx,
