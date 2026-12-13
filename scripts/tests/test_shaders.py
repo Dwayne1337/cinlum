@@ -3,6 +3,7 @@
 import operator
 from pathlib import Path
 import re
+import struct
 import unittest
 
 SHADERS = Path(__file__).resolve().parents[2] / "assets/shaders"
@@ -61,12 +62,12 @@ class ArtCNNTests(unittest.TestCase):
             available.add(f"ART_{layer}_{plane}")
 
     def test_packed_convolutions_guard_logical_pixels_before_fetching_all_planes(self):
-        for suffix in ("", "_DN"):
-            path = SHADERS / f"artcnn/ArtCNN_C4F32{suffix}.glsl"
+        for variant, width in (("32", 4), ("32_DN", 4), ("16_DN", 2), ("16_DS", 2)):
+            path = SHADERS / f"artcnn/ArtCNN_C4F{variant}.glsl"
             stages = path.read_text(encoding="utf-8").split("//!DESC ")[1:]
             self.assertEqual(len(stages), 8)
             self.assertIn("//!SAVE conv2d_6", stages[-2])
-            self.assertIn("//!COMPONENTS 1", stages[-1])
+            self.assertIn(f"//!COMPONENTS {1 if width == 4 else 4}", stages[-1])
             self.assertIn("conv2d_6_tex", stages[-1])
             for layer, stage in enumerate(stages[:-1]):
                 with self.subTest(shader=path.name, layer=layer):
@@ -74,18 +75,20 @@ class ArtCNNTests(unittest.TestCase):
                     self.assertIn("lessThan(pixel, ivec2(0))", stage)
                     self.assertIn("greaterThanEqual(pixel, logical_size)", stage)
                     self.assertLess(stage.index("continue;"), stage.index("texelFetch("))
+                    self.assertLess(stage.rindex("texelFetch("), stage.index("barrier();"))
+                    self.assertNotIn("return", stage.split("barrier();")[0])
                     if layer == 0:
                         self.assertIn("logical_size = textureSize(LUMA_raw, 0);", stage)
                         self.assertIn("inp[0][y][x] = F(0.0);", stage)
                         continue
-                    self.assertIn("/ ivec2(4, 2);", stage)
-                    self.assertIn("input_base = pixel * ivec2(4, 2);", stage)
-                    self.assertIn("plane < 8", stage)
+                    self.assertIn(f"/ ivec2({width}, 2);", stage)
+                    self.assertIn(f"input_base = pixel * ivec2({width}, 2);", stage)
+                    self.assertIn(f"plane < {width * 2}", stage)
                     self.assertIn("inp[plane][y][x] = V4(0.0);", stage)
                     for name in re.findall(r"//!BIND (\w+)", stage):
                         self.assertIn(f"textureSize({name}_raw, 0)", stage)
                         offsets = re.findall(rf"texelFetch\({name}_raw, input_base \+ ivec2\((\d), (\d)\)", stage)
-                        self.assertEqual(offsets, [(str(x), str(y)) for y in range(2) for x in range(4)])
+                        self.assertEqual(offsets, [(str(x), str(y)) for y in range(2) for x in range(width)])
 
 
 class NVScalerTests(unittest.TestCase):
@@ -117,6 +120,30 @@ class NVScalerTests(unittest.TestCase):
             self.assertLess(self.source.index(coordinate), self.source.index("#ifdef HOOKED_gather"))
         self.assertIn("HOOKED_gather(vec2(tx, ty), 0)", self.source)
         self.assertIn("HOOKED_tex(vec2(tx + k * kSrcNormX, ty + j * kSrcNormY))", self.source)
+
+    def test_phase_16_luma_edge_suppresses_ringing_without_changing_flat_input(self):
+        banks = re.findall(r"//!FILTER NEAREST\n([0-9a-fA-F]+)", self.source)
+        scaler, usm = (struct.unpack_from("<6f", bytes.fromhex(bank), 16 * 8 * 4) for bank in banks)
+        epsilon = 1 / float(re.search(r"kEps = 1.0f / ([0-9.]+)f;", self.source)[1])
+        self.assertIn("min(a_cont, b_cont) + kEps", self.source)
+        self.assertIn("y_usm *= CalcLTI(", self.source)
+
+        def filter_sdr(taps, eps):
+            # EvalPoly6 at the default 0.25 sharpness and phase <= 32.
+            y = sum(a * b for a, b in zip(taps, scaler))
+            ramp = 1 - min(1, max(0, (y - .45) / .45))
+            strength = .1 + ramp * (1.6 - .25 * 1.75 * 1.8 - .1)
+            limit = y * (.1 + ramp * (.5 - .25 * .6 - .1))
+            detail = strength * sum(a * b for a, b in zip(taps, usm))
+            left = max(taps[:3]) - min(taps[:3])
+            right = max(taps[2:5]) - min(taps[2:5])
+            contrast = max(left, right) / (min(left, right) + eps)
+            return y + min(limit, max(-limit, detail)) * (1 - min(1, max(0, (contrast - 2) / 8)))
+
+        edge = [0, 0, .75, .75, .75, .75]
+        self.assertAlmostEqual(filter_sdr(edge, 1), .91653, places=5)
+        self.assertAlmostEqual(filter_sdr(edge, epsilon), .82725, places=5)
+        self.assertEqual(filter_sdr([.75] * 6, epsilon), filter_sdr([.75] * 6, 1))
 
 
 if __name__ == "__main__":

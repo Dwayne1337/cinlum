@@ -63,7 +63,7 @@
     },
     {
       "path": "assets/shaders/artcnn/ArtCNN_C4F16_DN.glsl",
-      "sha256": "047f33cd43ca3751b00c7c81206e076ac921c1fbc06d49f23010a0b428271acf"
+      "sha256": "543ad68405f75bb742861443bf88e0db0f3f86391439f34991109ec85d3af261"
     },
     {
       "path": "licenses/assets/ArtCNN_C4F16_DN-NOTICE.txt",
@@ -71,7 +71,7 @@
     },
     {
       "path": "assets/shaders/artcnn/ArtCNN_C4F16_DS.glsl",
-      "sha256": "57df650fddec3969e17799f5522c9b03dd2d33b1aeace237fef216bf3858125a"
+      "sha256": "232565501be8460d934f0f9bc823fed502fd58eb7895ab43202bbd2e7e5ce940"
     },
     {
       "path": "licenses/assets/ArtCNN_C4F16_DS-NOTICE.txt",
@@ -103,7 +103,7 @@
     },
     {
       "path": "assets/shaders/nvscaler/NVScaler.glsl",
-      "sha256": "0fcad3c1ff7d343097670e7f0be7b7e7d771a47b957a99200dbce4577e2506e6"
+      "sha256": "2c5e82dc28c5e7710bc167934a91357aeae9cc07a144c1bf29c99c2ad4ff0114"
     },
     {
       "path": "licenses/assets/NVScaler-NOTICE.txt",

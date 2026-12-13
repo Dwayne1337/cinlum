@@ -74,7 +74,7 @@ const float kSharpScaleY = 1.0f / (kSharpEndY - kSharpStartY);
 const float kSharpStrengthScale = kSharpStrengthMax - kSharpStrengthMin;
 const float kSharpLimitScale = kSharpLimitMax - kSharpLimitMin;
 const float kContrastBoost = 1.0f;
-const float kEps = 1.0f;
+const float kEps = 1.0f / 255.0f; // One code value in normalized luma.
 #define kScaleX (HOOKED_size.x / target_size.x)
 #define kScaleY (HOOKED_size.y / target_size.y)
 #define kSrcNormX HOOKED_pt.x

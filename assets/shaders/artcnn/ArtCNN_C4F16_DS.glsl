@@ -47,10 +47,16 @@ const ivec2 isize = wg_size + ksize - 1;
 shared F inp[1][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(LUMA_raw, 0);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(1, 1);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                inp[0][y][x] = F(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel;
             inp[0][y][x] = F(LUMA_mul * texelFetch(LUMA_raw, input_base + ivec2(0, 0), 0).x);
         }
     }
@@ -139,10 +145,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(conv2d_raw, 0) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(0, 1), 0));
@@ -369,10 +382,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(conv2d_1_raw, 0) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_1_mul * texelFetch(conv2d_1_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_1_mul * texelFetch(conv2d_1_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_1_mul * texelFetch(conv2d_1_raw, input_base + ivec2(0, 1), 0));
@@ -599,10 +619,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(conv2d_2_raw, 0) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_2_mul * texelFetch(conv2d_2_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_2_mul * texelFetch(conv2d_2_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_2_mul * texelFetch(conv2d_2_raw, input_base + ivec2(0, 1), 0));
@@ -829,10 +856,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(conv2d_3_raw, 0) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_3_mul * texelFetch(conv2d_3_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_3_mul * texelFetch(conv2d_3_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_3_mul * texelFetch(conv2d_3_raw, input_base + ivec2(0, 1), 0));
@@ -1059,10 +1093,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = textureSize(conv2d_4_raw, 0) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_4_mul * texelFetch(conv2d_4_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_4_mul * texelFetch(conv2d_4_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_4_mul * texelFetch(conv2d_4_raw, input_base + ivec2(0, 1), 0));
@@ -1290,10 +1331,17 @@ const ivec2 isize = wg_size + ksize - 1;
 shared V4 inp[4][isize.y][isize.x];
 void hook() {
     const uvec2 local_xy = gl_LocalInvocationID.xy;
+    const ivec2 logical_size = min(textureSize(conv2d_raw, 0), textureSize(conv2d_5_raw, 0)) / ivec2(2, 2);
     ivec2 base = ivec2(gl_WorkGroupID) * wg_size;
     for (uint y = local_xy.y; y < isize.y; y += wg_size.y) {
         for (uint x = local_xy.x; x < isize.x; x += wg_size.x) {
-            const ivec2 input_base = (base + ivec2(x,y) - offset) * ivec2(2, 2);
+            const ivec2 pixel = base + ivec2(x, y) - offset;
+            if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, logical_size))) {
+                for (int plane = 0; plane < 4; ++plane)
+                    inp[plane][y][x] = V4(0.0);
+                continue;
+            }
+            const ivec2 input_base = pixel * ivec2(2, 2);
             inp[0][y][x] = V4(conv2d_5_mul * texelFetch(conv2d_5_raw, input_base + ivec2(0, 0), 0) + conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(0, 0), 0));
             inp[1][y][x] = V4(conv2d_5_mul * texelFetch(conv2d_5_raw, input_base + ivec2(1, 0), 0) + conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(1, 0), 0));
             inp[2][y][x] = V4(conv2d_5_mul * texelFetch(conv2d_5_raw, input_base + ivec2(0, 1), 0) + conv2d_mul * texelFetch(conv2d_raw, input_base + ivec2(0, 1), 0));
