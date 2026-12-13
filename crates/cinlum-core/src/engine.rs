@@ -69,6 +69,22 @@ struct ResumeRead {
 
 type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
+/// A single-use report for clients that stage locally ahead of their network FIFO.
+/// The caller cannot accidentally pair a checkpoint with another item's owner.
+#[derive(uniffi::Object)]
+pub struct PlaybackReport {
+    pending: std::sync::Mutex<Option<PendingReport>>,
+}
+
+struct PendingReport {
+    staged: Option<StagedProgress>,
+    owner: ProgressOwner,
+    item_id: String,
+    position_ms: i64,
+    duration_ms: i64,
+    state: String,
+}
+
 /// A manual change can supersede only the checkpoint present at the button press.
 pub struct WatchedChange {
     owner: ProgressOwner,
@@ -878,12 +894,73 @@ impl CinlumEngine {
             .await
     }
 
+    pub fn stage_playback_report(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<Arc<PlaybackReport>> {
+        let staged = if duration_ms > 0 && state != "started" {
+            Some(self.stage_playback_progress(
+                owner.clone(),
+                item_id.clone(),
+                position_ms,
+                duration_ms,
+            )?)
+        } else {
+            None
+        };
+        Ok(Arc::new(PlaybackReport {
+            pending: std::sync::Mutex::new(Some(PendingReport {
+                staged,
+                owner,
+                item_id,
+                position_ms,
+                duration_ms,
+                state,
+            })),
+        }))
+    }
+
+    pub async fn deliver_playback_report(&self, report: Arc<PlaybackReport>) -> Result<()> {
+        let PendingReport {
+            staged,
+            owner,
+            item_id,
+            position_ms,
+            duration_ms,
+            state,
+        } = report
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "This playback report was already submitted.".into(),
+            })?;
+        if let Some(staged) = staged {
+            self.deliver_playback_progress(staged, owner, item_id, position_ms, duration_ms, state)
+                .await
+        } else {
+            self.report_playback_progress(owner, item_id, position_ms, duration_ms, state)
+                .await
+        }
+    }
+
     pub async fn sync_offline_watch_states(&self) -> Result<i32> {
-        let profile = self.storage.active_profile()?;
+        self.sync_offline_watch_states_for_profile(self.storage.active_profile()?.id)
+            .await
+    }
+
+    pub async fn sync_offline_watch_states_for_profile(&self, profile_id: String) -> Result<i32> {
+        self.require_active_profile(&profile_id)?;
         // Serialize the snapshot, sends and acknowledgements with live
         // writes. No concurrent replay can restore a superseded position.
         let _write = self.watch_writes.lock().await;
-        let entries = self.offline_watch_replay(&profile.id)?;
+        self.require_active_profile(&profile_id)?;
+        let entries = self.offline_watch_replay(&profile_id)?;
         let mut synced = 0;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
             if server.server_type == ServerType::Plex
@@ -2091,11 +2168,10 @@ impl CinlumEngine {
         };
         let current = self.storage.item_watch_update_id(&server, &item_id)?;
         if current != Some(id) {
-            // Desktop stages the next play while this FIFO writer may still
-            // be busy. Its newer checkpoint supersedes the old position, but
-            // Jellyfin and Emby still need the old session closed before the
-            // next Start. Never acknowledge or replay the replacement here.
-            if state == "stopped"
+            // A newer live checkpoint supersedes the stored position. Keep
+            // pause/stop boundaries in the Jellyfin and Emby session FIFO
+            // without acknowledging or replaying the replacement here.
+            if matches!(state.as_str(), "paused" | "stopped")
                 && server.server_type != ServerType::Plex
                 && current.is_some_and(|next| {
                     next > id && self.live_watch_rows.lock().unwrap().contains(&next)

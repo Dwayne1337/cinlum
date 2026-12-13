@@ -1743,3 +1743,104 @@ async fn aggregate_helpers_retain_the_original_connection_and_cached_home() {
     assert_eq!(home.server.profile_id, profile.id);
     assert_eq!(home.hubs[0].title, "First");
 }
+
+#[tokio::test]
+async fn mobile_stop_persists_while_recovery_is_blocked_on_another_server() {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+    let (data, engine) = engine();
+    let recovering = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let playing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut first = server("default", "A", ServerType::Jellyfin);
+    first.base_url = format!("http://{}", recovering.local_addr().unwrap());
+    let mut second = server("default", "B", ServerType::Emby);
+    second.id = "second".into();
+    second.base_url = format!("http://{}", playing.local_addr().unwrap());
+    engine.add_manual_server(first.clone()).unwrap();
+    engine.add_manual_server(second.clone()).unwrap();
+    drop(
+        engine
+            .stage_playback_progress((&first).into(), "1".into(), 15, 100)
+            .unwrap(),
+    );
+    let replay = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            engine
+                .sync_offline_watch_states_for_profile("default".into())
+                .await
+        }
+    });
+    let deadline = Duration::from_secs(5);
+    let (mut socket, _) = timeout(deadline, recovering.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let stage = |position, state: &str| {
+        engine
+            .stage_playback_report((&second).into(), "1".into(), position, 100, state.into())
+            .unwrap()
+    };
+    let pause = stage(30, "paused");
+    let stop = stage(60, "stopped");
+    let reopened = Storage::open(crate::storage::database_path(data.path())).unwrap();
+    assert!(
+        reopened
+            .take_offline_watch_queue("default")
+            .unwrap()
+            .iter()
+            .any(|row| row.1 == second.id && row.3 == 60)
+    );
+    assert!(!replay.is_finished());
+    let delivery = tokio::spawn({
+        let engine = engine.clone();
+        let stop = stop.clone();
+        async move {
+            engine.deliver_playback_report(pause).await.unwrap();
+            engine.deliver_playback_report(stop).await.unwrap();
+        }
+    });
+    socket
+        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout(deadline, replay).await.unwrap().unwrap().unwrap(),
+        1
+    );
+    let event = timeout(
+        deadline,
+        watch_event(&playing, "/Sessions/Playing/Progress", "204 No Content"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(event["IsPaused"], true);
+    let event = timeout(
+        deadline,
+        watch_event(&playing, "/Sessions/Playing/Stopped", "204 No Content"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(event["PositionTicks"], 600000);
+    timeout(deadline, delivery).await.unwrap().unwrap();
+    assert!(engine.deliver_playback_report(stop).await.is_err());
+    assert!(
+        reopened
+            .take_offline_watch_queue("default")
+            .unwrap()
+            .is_empty()
+    );
+    let guest = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(guest.id, None).unwrap();
+    assert!(
+        engine
+            .sync_offline_watch_states_for_profile("default".into())
+            .await
+            .is_err()
+    );
+}
