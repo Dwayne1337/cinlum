@@ -77,8 +77,10 @@ def audit(inventory, query=request_batch):
                     raise ValueError("OSV returned an advisory without an identifier")
                 findings[identifiers[index]].add(identifier)
             token = result.get("next_page_token")
+            if token is not None and not isinstance(token, str):
+                raise ValueError("OSV returned invalid pagination token")
             if token:
-                if not isinstance(token, str) or (index, token) in seen_pages:
+                if (index, token) in seen_pages:
                     raise ValueError("OSV returned invalid or repeated pagination")
                 seen_pages.add((index, token))
                 pending.append((index, {**original, "page_token": token}))

@@ -139,6 +139,21 @@ class TriageTests(unittest.TestCase):
             triage.reconcile(api, 7)
         self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
 
+    def test_readded_status_with_unchanged_labels_prevents_stale_delete(self):
+        class ReaddedStatusAPI(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "GET" and self.reads == 1:
+                    self.events.extend([event(3, "unlabeled", "takeover:blocked"),
+                                        event(4, "labeled", "takeover:blocked")])
+                return super().request(method, path, payload)
+
+        api = ReaddedStatusAPI(item(["takeover", "takeover:blocked", "takeover:ready"]),
+                               [event(1, "labeled", "takeover:blocked"), event(2, "labeled", "takeover:ready")])
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            triage.reconcile(api, 7)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+        self.assertEqual(triage.plan(api.item, api.events)["remove"], ["takeover:ready"])
+
     def test_no_route_label_means_no_assignment(self):
         self.assertFalse(triage.plan(item(["bug"], assignees=["Contributor"]), [])["assign"])
 

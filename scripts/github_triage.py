@@ -156,7 +156,11 @@ def reconcile(api, item_number):
         value.get("state"), sorted(label["name"] for label in value.get("labels", [])),
         sorted(user["login"] for user in value.get("assignees", [])),
     )
-    if signature(item) != signature(fresh):
+    # A status can disappear and be re-added between reads with the same
+    # final label set but a different winner. Recheck history before writing.
+    if (signature(item) != signature(fresh)
+            or ("pull_request" in item and any(result.values())
+                and result != plan(fresh, api.pages(path + "/events")))):
         raise RuntimeError(f"#{item_number} changed during reconciliation; rerun the workflow")
     if result["add"]:
         api.request("POST", path + "/labels", {"labels": result["add"]})

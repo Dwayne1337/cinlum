@@ -44,6 +44,14 @@ class AndroidAudit(unittest.TestCase):
         self.assertEqual(ANDROID_AUDIT.audit(self.inventory, lambda _: {"results": [{}]}),
                          {"example:fixture:1.2.3": set()})
 
+    def test_pagination_requires_string_or_null_even_for_falsey_values(self):
+        for token in (0, False, [], {}, 1):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "pagination"):
+                ANDROID_AUDIT.audit(self.inventory, lambda _: {"results": [{"next_page_token": token}]})
+        for token in (None, ""):
+            result = ANDROID_AUDIT.audit(self.inventory, lambda _: {"results": [{"next_page_token": token}]})
+            self.assertEqual(result, {"example:fixture:1.2.3": set()})
+
     def test_preserves_advisories_across_pagination(self):
         requests = []
         def query(queries):
