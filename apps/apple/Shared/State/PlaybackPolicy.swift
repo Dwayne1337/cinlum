@@ -15,10 +15,16 @@ struct PlaybackOwner: Equatable {
     }
 }
 
-/// Preserve callback order even if the last periodic write is still in flight
-/// when Stop retires this playback session.
+/// Video and music share an ordered writer. A new player can start while
+/// the old player's last periodic write and Stop are still queued.
 @MainActor
 final class PlaybackReporter {
+    private struct Session {
+        weak var reporter: PlaybackReporter?
+    }
+    private static var sessions: [Session] = []
+    private static var tail: Task<Void, Never>?
+    private var superseded = false
     typealias Writer = (PlaybackOwner, Int64, Int64, String) async -> Void
     let owner: PlaybackOwner
     private let write: Writer
@@ -27,6 +33,8 @@ final class PlaybackReporter {
     init(owner: PlaybackOwner, write: @escaping Writer) {
         self.owner = owner
         self.write = write
+        Self.sessions.removeAll { $0.reporter == nil }
+        Self.sessions.append(Session(reporter: self))
     }
 
     convenience init(owner: PlaybackOwner, engine: CinlumEngine) {
@@ -42,10 +50,23 @@ final class PlaybackReporter {
     }
 
     func report(_ position: Int64, _ duration: Int64, _ state: String) {
-        pending = Task { [pending, owner, write] in
-            await pending?.value
+        guard !superseded else { return }
+        if pending == nil {
+            // A disappearing overlay can still call Stop after its replacement
+            // has already reported. Only retire earlier sessions for this owner.
+            for session in Self.sessions {
+                guard let earlier = session.reporter else { continue }
+                if earlier === self { break }
+                if earlier.owner == owner { earlier.superseded = true }
+            }
+        }
+        let previous = Self.tail
+        let task = Task { [owner, write] in
+            await previous?.value
             await write(owner, position, duration, state)
         }
+        Self.tail = task
+        pending = task
     }
 }
 

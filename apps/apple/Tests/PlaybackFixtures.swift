@@ -228,6 +228,25 @@ enum PlaybackFixtures {
         precondition(reports.map { $0.0 } == [owner, owner, owner] && owner.profileID != profile)
         precondition(reports.map { $0.1 } == [10, 20, 5] && reports.last?.2 == "stopped")
 
+        var release: CheckedContinuation<Void, Never>?
+        var written: [Int64] = []
+        let first = PlaybackReporter(owner: owner) { _, position, _, _ in
+            if position == 30 { await withCheckedContinuation { release = $0 } }
+            written.append(position)
+        }
+        first.report(30, 100, "playing")
+        while release == nil { await Task.yield() }
+        first.report(35, 100, "stopped")
+        let reopened = PlaybackReporter(owner: owner) { _, position, _, _ in written.append(position) }
+        reopened.report(60, 100, "playing")
+        first.report(36, 100, "stopped")
+        await Task.yield()
+        precondition(written.isEmpty)
+        release?.resume()
+        await reopened.finish()
+        await first.finish()
+        precondition(written == [30, 35, 60])
+
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
         }
