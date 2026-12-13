@@ -16,7 +16,7 @@ fn keys(item: &MediaItem) -> Vec<String> {
         ),
         _ => format!("{:?}", item.media_type),
     };
-    let mut keys = vec![format!("copy:{:?}", (&item.server_id, &item.id))];
+    let mut keys = Vec::new();
     for (provider, id) in [
         ("imdb", &item.external_ids.imdb),
         ("tmdb", &item.external_ids.tmdb),
@@ -26,12 +26,14 @@ fn keys(item: &MediaItem) -> Vec<String> {
         if let Some(id) = id.as_ref().filter(|s| !s.is_empty()) {
             // ProviderIds and Guid refer to the item itself. An explicit Plex
             // series GUID still needs indexes to identify an episode.
-            let id_scope = if item.media_type == MediaType::Episode
-                && (provider != "plex" || id.starts_with("plex://episode/"))
-            {
-                "Episode"
-            } else {
+            let id_scope = if item.media_type != MediaType::Episode {
                 &scope
+            } else if provider != "plex" || id.starts_with("plex://episode/") {
+                "Episode"
+            } else if item.parent_index_number.is_some() && item.index_number.is_some() {
+                &scope
+            } else {
+                continue;
             };
             keys.push(format!("{id_scope}:{provider}:{id}"));
         }
@@ -67,6 +69,22 @@ fn add_copy(existing: &mut MediaItem, copy: ServerCopyRef) {
 /// Resolve all identity aliases before merging, including items that bridge two groups
 /// (e.g. IMDb-only and TMDB-only copies). Preserve every playable physical copy.
 pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
+    // A provider can return different metadata for a single physical item
+    // across hubs. Keep the highest-priority row and all known alternatives.
+    let mut physical = HashMap::new();
+    let mut unique = Vec::with_capacity(items.len());
+    for item in items {
+        let key = (item.server_id.clone(), item.id.clone());
+        if let Some(&index) = physical.get(&key) {
+            for copy in item.alternate_copies {
+                add_copy(&mut unique[index], copy);
+            }
+        } else {
+            physical.insert(key, unique.len());
+            unique.push(item);
+        }
+    }
+    let items = unique;
     let mut parents: Vec<usize> = (0..items.len()).collect();
     fn root(parents: &mut [usize], mut i: usize) -> usize {
         while parents[i] != i {
@@ -152,8 +170,18 @@ pub fn merge_discover_hubs(mut hubs: Vec<Hub>) -> Vec<Hub> {
         if h.hub_key.starts_with("recent_library:") {
             return false;
         }
-        let key = format!("{} {} {}", h.id, h.hub_key, h.title).to_lowercase();
-        key.contains("continue") || key.contains("ondeck") || key.contains("on deck")
+        [&h.id, &h.hub_key].iter().any(|key| {
+            let path = key
+                .split('?')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('/');
+            let identifier = path.rsplit([':', '/', '.']).next().unwrap_or_default();
+            matches!(
+                normalized(identifier).as_str(),
+                "continuewatching" | "ondeck" | "continue"
+            )
+        })
     }
     hubs.sort_by_key(|h| !is_continue(h));
     let unique = deduplicate_continue_watching(
@@ -299,6 +327,26 @@ mod tests {
     }
 
     #[test]
+    fn curated_titles_do_not_claim_continuation_or_override_identical_copies() {
+        let mut first = item("a", "1", "Original", "movie");
+        first.external_ids.imdb = Some("tt1".into());
+        let mut later = item("a", "1", "Later", "movie");
+        later.external_ids.imdb = Some("tt2".into());
+        let rows = merge_discover_hubs(vec![
+            hub(
+                "curated",
+                "Continue the Adventure",
+                vec![later, item("a", "2", "Other", "movie")],
+            ),
+            hub("/hubs/continueWatching?count=24", "Playing", vec![first]),
+        ]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Continue Watching");
+        assert_eq!(rows[0].items[0].title, "Original");
+        assert_eq!(rows[1].title, "Continue the Adventure");
+    }
+
+    #[test]
     fn continue_watching_wins_across_rows_and_still_offers_other_copies() {
         let rows = merge_discover_hubs(vec![
             hub(
@@ -398,6 +446,14 @@ mod tests {
             deduplicate_continue_watching(vec![a.clone(), b.clone()]).len(),
             2
         );
+        for indexes in [(None, None), (Some(1), None), (None, Some(1))] {
+            (a.parent_index_number, a.index_number) = indexes;
+            (b.parent_index_number, b.index_number) = indexes;
+            assert_eq!(
+                deduplicate_continue_watching(vec![a.clone(), b.clone()]).len(),
+                2
+            );
+        }
         a.external_ids.imdb = Some("tt123".into());
         b.external_ids.imdb = a.external_ids.imdb.clone();
         let merged = deduplicate_continue_watching(vec![a, b]);

@@ -361,6 +361,7 @@ impl ExploreClient {
           Page(page: 1, perPage: 20) {
             media(sort: TRENDING_DESC, type: ANIME) {
               id
+              format
               title { romaji english }
               seasonYear
               description
@@ -386,14 +387,22 @@ impl ExploreClient {
                 message: "Invalid AniList catalog response.".into(),
             });
         }
-        Ok(resp["data"]["Page"]["media"]
+        Ok(Self::parse_anilist(&resp))
+    }
+
+    fn parse_anilist(resp: &Value) -> Vec<CatalogItem> {
+        resp["data"]["Page"]["media"]
             .as_array()
             .map(|arr| {
                 arr.iter()
                     .map(|m| CatalogItem {
                         id: m["id"].as_i64().unwrap_or(0).to_string(),
                         source: CatalogSource::AniList,
-                        media_type: MediaType::Show,
+                        media_type: if m["format"] == "MOVIE" {
+                            MediaType::Movie
+                        } else {
+                            MediaType::Show
+                        },
                         title: m["title"]["english"]
                             .as_str()
                             .or_else(|| m["title"]["romaji"].as_str())
@@ -416,7 +425,7 @@ impl ExploreClient {
                     })
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default()
     }
 
     pub async fn fetch_mdblist_scores(
@@ -781,12 +790,16 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
         item.id = seed.id.clone();
         item.source = seed.source;
         item.in_watchlist = seed.in_watchlist;
-        if let Some(imdb) = value["externalIds"]["imdbId"].as_str() {
-            item.external_ids.imdb = Some(imdb.into());
-        }
-        if let Some(tvdb) = value["externalIds"]["tvdbId"].as_i64() {
-            item.external_ids.tvdb = Some(tvdb.to_string());
-        }
+        item.external_ids.imdb = value["externalIds"]["imdbId"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| detail.item.external_ids.imdb.clone());
+        item.external_ids.tvdb = value["externalIds"]["tvdbId"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+            .or_else(|| detail.item.external_ids.tvdb.clone());
         item.external_ids.plex_guid = detail
             .item
             .external_ids
@@ -799,12 +812,20 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
             .or_else(|| detail.item.backdrop_url.clone());
         detail.item = item;
     }
-    detail.genres = value["genres"]
+    let genres: Vec<_> = value["genres"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|g| g["name"].as_str().map(str::to_string))
+        .filter_map(|g| {
+            g["name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+        })
         .collect();
+    if !genres.is_empty() {
+        detail.genres = genres;
+    }
     detail.seasons = value["seasons"]
         .as_array()
         .into_iter()
@@ -813,12 +834,21 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
         .filter(|n| *n > 0)
         .map(|n| n as i32)
         .collect();
-    detail.cast = value["credits"]["cast"]
+    let cast: Vec<_> = value["credits"]["cast"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|person| {
+            person["id"].as_i64().is_some_and(|id| id > 0)
+                && person["name"]
+                    .as_str()
+                    .is_some_and(|name| !name.trim().is_empty())
+        })
         .map(seerr_person)
         .collect();
+    if !cast.is_empty() {
+        detail.cast = cast;
+    }
     let mut related = value["recommendations"].clone();
     if let Some(rows) = related["results"].as_array_mut() {
         rows.retain(Value::is_object);
@@ -1083,6 +1113,15 @@ mod browse_tests {
     }
 
     #[test]
+    fn anilist_distinguishes_movies_from_series() {
+        let items = ExploreClient::parse_anilist(&json!({"data":{"Page":{"media":[
+            {"id":1,"format":"MOVIE"}, {"id":2,"format":"TV"}
+        ]}}}));
+        assert_eq!(items[0].media_type, MediaType::Movie);
+        assert_eq!(items[1].media_type, MediaType::Show);
+    }
+
+    #[test]
     fn successful_seerr_detail_preserves_plex_identity_and_recommendations() {
         let mut seed = parse_plex_catalog(
             &json!({"ratingKey":"plex-id","title":"Movie"}),
@@ -1103,7 +1142,29 @@ mod browse_tests {
             seasons: vec![],
             recommendations: vec![seed.clone()],
         };
-        let mut response = json!({"id":42,"title":"Movie","externalIds":{"imdbId":"tt42"}});
+        detail
+            .cast
+            .push(seerr_person(&json!({"name":"Original","id":1})));
+        detail.genres.push("Drama".into());
+        detail.item.external_ids.imdb = Some("tt1".into());
+        detail.item.external_ids.tvdb = Some("2".into());
+        for sparse in [
+            json!({"id":42,"title":"Movie"}),
+            json!({"id":42,"title":"Movie",
+            "genres":[{"name":" "}], "credits":{"cast":[{},{"id":2,"name":""}]},
+            "externalIds":{"imdbId":null,"tvdbId":null}}),
+        ] {
+            merge_seerr_detail(&mut detail, &seed, "movie", &sparse);
+            assert_eq!(detail.genres, ["Drama"]);
+            assert_eq!(detail.cast[0].name, "Original");
+            assert_eq!(detail.item.external_ids.imdb.as_deref(), Some("tt1"));
+            assert_eq!(detail.item.external_ids.tvdb.as_deref(), Some("2"));
+        }
+        let mut response = json!({"id":42,"title":"Movie","externalIds":{"imdbId":"tt42"},
+            "credits":{"cast":[{"id":3,"name":"New"}]}});
+        merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(detail.cast[0].name, "New");
+        assert_eq!(detail.genres, ["Drama"]);
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
         assert_eq!(
             detail.item.external_ids.plex_guid.as_deref(),
