@@ -17,9 +17,9 @@ struct iOSRootView: View {
             get: { appState.activeVideoSession != nil },
             set: { if !$0 && appState.activeVideoSession != nil { appState.closeVideoPlayer() } }
         )) {
-            if let item = appState.activeVideoItem, let session = appState.activeVideoSession {
-                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail)
-                    .id("\(item.serverId)::\(item.id)::\(session.streamUrl)")
+            if let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
+                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID)
+                    .id(appState.videoID)
                     .preferredColorScheme(.dark)
             }
         }

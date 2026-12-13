@@ -32,11 +32,15 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     private var engine: CinlumEngine?
+    var profileID: String?
+    private var loadID = UUID()
+    private var mixID = UUID()
+    private var offlineSession: PlaybackSessionInfo?
     #if os(iOS)
     private let audio = VideoPlayerEngine()
-    private var loadID = UUID()
     #else
-    private let player = AVQueuePlayer()
+    private let player = AVPlayer()
+    private var installed: (item: AVPlayerItem, reporter: PlaybackReporter)?
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var lastReportedMs: Int64 = -1
@@ -60,8 +64,9 @@ final class MusicPlayerEngine: ObservableObject {
         #endif
     }
 
-    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0) async {
+    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil) async {
         guard !tracks.isEmpty else { return }
+        offlineSession = offline
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
         await loadCurrentTrack()
@@ -69,7 +74,9 @@ final class MusicPlayerEngine: ObservableObject {
 
     func playNext(_ track: MediaItem) {
         if queue.isEmpty {
-            Task { await playTracks([track], startIndex: 0) }
+            queue = [track]
+            currentIndex = 0
+            scheduleLoad()
         } else {
             queue.insert(track, at: min(currentIndex + 1, queue.count))
         }
@@ -77,65 +84,84 @@ final class MusicPlayerEngine: ObservableObject {
 
     func addToQueue(_ track: MediaItem) {
         if queue.isEmpty {
-            Task { await playTracks([track], startIndex: 0) }
+            queue = [track]
+            currentIndex = 0
+            scheduleLoad()
         } else {
             queue.append(track)
         }
     }
 
     func removeFromQueue(at offsets: IndexSet) {
+        let removedCurrent = offsets.contains(currentIndex)
+        currentIndex -= offsets.count(in: 0..<currentIndex)
         queue.remove(atOffsets: offsets)
-        if queue.isEmpty {
+        if queue.isEmpty || currentIndex >= queue.count {
             stop()
-        } else if currentIndex >= queue.count {
-            currentIndex = queue.count - 1
+        } else if removedCurrent {
+            scheduleLoad()
         }
     }
 
     func moveInQueue(from source: IndexSet, to destination: Int) {
-        queue.move(fromOffsets: source, toOffset: destination)
+        // Use the original row index as identity, including duplicate tracks.
+        var order = Array(queue.indices)
+        order.move(fromOffsets: source, toOffset: destination)
+        guard let index = order.firstIndex(of: currentIndex) else { return }
+        currentIndex = index
+        queue = order.map { queue[$0] }
     }
 
     func startInstantMix(for item: MediaItem) async {
         guard let engine else { return }
-        if let mix = try? await engine.getInstantMix(serverId: item.serverId, itemId: item.id), !mix.isEmpty {
-            await playTracks(mix, startIndex: 0)
+        let request = UUID()
+        mixID = request
+        if let mix = try? await engine.getInstantMix(serverId: item.serverId, itemId: item.id),
+           mixID == request, !Task.isCancelled, !mix.isEmpty {
+            await playTracks(mix)
+        }
+    }
+
+    func retry() { scheduleLoad(keepOffline: true) }
+
+    private func scheduleLoad(keepOffline: Bool = false) {
+        if !keepOffline { offlineSession = nil }
+        retireTrack()
+        let request = loadID
+        Task {
+            guard request == loadID else { return }
+            await loadCurrentTrack()
         }
     }
 
     private func loadCurrentTrack() async {
-        guard let engine, let track = currentTrack else { return }
+        retireTrack()
+        guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
+        let requestID = loadID
+        let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId, itemID: track.id), engine: engine)
         lyrics = []
         playbackError = nil
-        #if os(iOS)
-        loadID = UUID()
-        let requestID = loadID
-        audio.stop()
-        #else
-        lastReportedMs = -1
-        #endif
         do {
-            let session = try await engine.startPlaybackSession(
-                serverId: track.serverId,
-                itemId: track.id,
-                versionId: nil,
-                quality: .original
-            )
+            let session: PlaybackSessionInfo
+            if let offlineSession {
+                session = offlineSession
+            } else {
+                session = try await engine.startPlaybackSession(
+                    serverId: track.serverId, itemId: track.id, versionId: nil, quality: .original)
+            }
+            guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
             #if os(iOS)
-            guard requestID == loadID else { return }
             var settings = try engine.getSettings()
             settings.playbackDefaults.speed = 1
             settings.playbackDefaults.volume = volume
             audio.load(session: session, settings: settings, audioOnly: true, durationMs: track.durationMs,
-                onProgress: { pos, duration, status in
-                    Task {
-                        try? await engine.reportProgress(serverId: track.serverId, itemId: track.id,
-                            positionMs: pos, durationMs: duration, state: status)
-                    }
-                }, onEnded: { [weak self] in self?.nextTrack() })
+                onProgress: reporter.report, onEnded: { [weak self] in
+                    guard let self, self.loadID == requestID else { return }
+                    self.nextTrack()
+                })
             updateNowPlayingInfo()
             #else
-            guard let url = URL(string: session.streamUrl) else { return }
+            guard let url = URL(string: session.streamUrl) else { throw URLError(.badURL) }
             var opts: [String: Any] = [:]
             if !session.headers.isEmpty {
                 opts["AVURLAssetHTTPHeaderFieldsKey"] = Dictionary(
@@ -143,20 +169,21 @@ final class MusicPlayerEngine: ObservableObject {
                 )
             }
             let item = AVPlayerItem(asset: AVURLAsset(url: url, options: opts))
-            statusObserver = item.observe(\.status, options: [.new]) { [weak self] playerItem, _ in
+            statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] playerItem, _ in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.loadID == requestID, self.installed?.item === playerItem else { return }
                     if playerItem.status == .failed {
                         self.isPlaying = false
                         self.playbackError = playerItem.error?.localizedDescription ?? "Audio playback failed."
                     }
                 }
             }
-            player.removeAllItems()
-            player.insert(item, after: nil)
+            installed = (item, reporter)
+            player.replaceCurrentItem(with: item)
             player.volume = Float(volume)
             if session.resumePositionMs > 3000 {
                 await player.seek(to: CMTime(value: session.resumePositionMs, timescale: 1000))
+                guard requestID == loadID, player.currentItem === item, !Task.isCancelled else { return }
                 currentTimeMs = session.resumePositionMs
             } else {
                 currentTimeMs = 0
@@ -166,34 +193,27 @@ final class MusicPlayerEngine: ObservableObject {
             durationMs = track.durationMs
             updateNowPlayingInfo()
 
-            // Report playing state to server
-            Task {
-                try? await engine.reportProgress(
-                    serverId: track.serverId,
-                    itemId: track.id,
-                    positionMs: currentTimeMs,
-                    durationMs: max(durationMs, 1),
-                    state: "playing"
-                )
-            }
-
+            reporter.report(currentTimeMs, max(durationMs, 1), "playing")
             #endif
             // Load lyrics asynchronously
             Task {
                 if let lines = try? await engine.getTrackLyrics(serverId: track.serverId, itemId: track.id) {
-                    if self.currentTrack?.id == track.id && self.currentTrack?.serverId == track.serverId { self.lyrics = lines }
+                    if self.loadID == requestID { self.lyrics = lines }
                 }
             }
         } catch {
-            #if os(iOS)
-            guard requestID == loadID else { return }
-            #endif
+            guard requestID == loadID, !Task.isCancelled else { return }
             isPlaying = false
             playbackError = error.userFacingMessage
         }
     }
 
     func togglePlayPause() {
+        guard currentTrack != nil else { return }
+        if playbackError != nil { retry(); return }
+        #if !os(iOS)
+        guard installed != nil else { return }
+        #endif
         #if os(iOS)
         audio.togglePlayPause()
         updateNowPlayingInfo()
@@ -206,14 +226,7 @@ final class MusicPlayerEngine: ObservableObject {
             isPlaying = true
         }
         updateNowPlayingInfo()
-        if let engine, let track = currentTrack, durationMs > 0 {
-            let pos = currentTimeMs
-            let dur = durationMs
-            let st = isPlaying ? "playing" : "paused"
-            Task {
-                try? await engine.reportProgress(serverId: track.serverId, itemId: track.id, positionMs: pos, durationMs: dur, state: st)
-            }
-        }
+        sample(state: isPlaying ? "playing" : "paused")
         #endif
     }
 
@@ -230,10 +243,10 @@ final class MusicPlayerEngine: ObservableObject {
         }
         if currentIndex + 1 < queue.count {
             currentIndex += 1
-            Task { await loadCurrentTrack() }
+            scheduleLoad()
         } else if repeatMode == .all {
             currentIndex = 0
-            Task { await loadCurrentTrack() }
+            scheduleLoad()
         } else {
             if isPlaying { togglePlayPause() }
             updateNowPlayingInfo()
@@ -247,7 +260,7 @@ final class MusicPlayerEngine: ObservableObject {
         }
         if currentIndex > 0 {
             currentIndex -= 1
-            Task { await loadCurrentTrack() }
+            scheduleLoad()
         }
     }
 
@@ -271,55 +284,55 @@ final class MusicPlayerEngine: ObservableObject {
         #endif
     }
 
-    func stop() {
-        #if os(iOS)
+    private func retireTrack() {
         loadID = UUID()
+        mixID = UUID()
+        #if os(iOS)
         audio.stop()
         #else
-        if let engine, let track = currentTrack, durationMs > 0 {
-            let pos = currentTimeMs
-            let dur = durationMs
-            Task {
-                try? await engine.reportProgress(serverId: track.serverId, itemId: track.id, positionMs: pos, durationMs: dur, state: "stopped")
-            }
-        }
+        sample(state: "stopped")
+        installed = nil
         statusObserver?.invalidate()
         statusObserver = nil
         player.pause()
-        player.removeAllItems()
+        player.replaceCurrentItem(with: nil)
         lastReportedMs = -1
         #endif
-        queue = []
         isPlaying = false
         currentTimeMs = 0
         durationMs = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
+    func stop() {
+        retireTrack()
+        offlineSession = nil
+        queue = []
+        currentIndex = 0
+        playbackError = nil
+        lyrics = []
+        showNowPlayingSheet = false
+    }
+
     #if !os(iOS)
+    private func sample(state: String? = nil) {
+        guard let installed, installed.item === player.currentItem else { return }
+        let time = installed.item.currentTime()
+        guard time.isNumeric else { return }
+        currentTimeMs = max(0, time.convertScale(1000, method: .default).value)
+        let duration = installed.item.duration
+        if duration.isNumeric { durationMs = max(0, duration.convertScale(1000, method: .default).value) }
+        guard durationMs > 0, state != nil || lastReportedMs < 0 || abs(currentTimeMs - lastReportedMs) >= 15_000 else { return }
+        lastReportedMs = currentTimeMs
+        installed.reporter.report(currentTimeMs, durationMs, state ?? (isPlaying ? "playing" : "paused"))
+    }
+
     private func setupTimeObserver() {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
-        ) { [weak self] time in
-            Task { @MainActor in
-                guard let self else { return }
-                let ms = Int64(CMTimeGetSeconds(time) * 1000)
-                if ms >= 0 { self.currentTimeMs = ms }
-                if let dur = self.player.currentItem?.duration, dur.isNumeric {
-                    self.durationMs = max(0, Int64(CMTimeGetSeconds(dur) * 1000))
-                }
-                if let engine = self.engine, let track = self.currentTrack, self.durationMs > 0,
-                   abs(self.currentTimeMs - self.lastReportedMs) >= 15_000 {
-                    self.lastReportedMs = self.currentTimeMs
-                    let pos = self.currentTimeMs
-                    let dur = self.durationMs
-                    let st = self.isPlaying ? "playing" : "paused"
-                    Task {
-                        try? await engine.reportProgress(serverId: track.serverId, itemId: track.id, positionMs: pos, durationMs: dur, state: st)
-                    }
-                }
-            }
+        ) { [weak self] _ in
+            Task { @MainActor in self?.sample() }
         }
         NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,

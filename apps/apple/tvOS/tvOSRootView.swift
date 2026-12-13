@@ -63,10 +63,10 @@ struct tvOSRootView: View {
             get: { appState.activeVideoSession != nil && appState.activeVideoItem != nil },
             set: { if !$0 && appState.activeVideoSession != nil { appState.closeVideoPlayer() } }
         )) {
-            if let item = appState.activeVideoItem, let session = appState.activeVideoSession {
-                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail)
+            if let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
+                VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID)
                     .preferredColorScheme(.dark)
-                    .id("\(item.serverId)::\(item.id)::\(session.streamUrl)")
+                    .id(appState.videoID)
             }
         }
         .pickerStyle(.menu)

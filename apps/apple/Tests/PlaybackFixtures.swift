@@ -3,6 +3,20 @@ import Foundation
 enum PlaybackFixtures {
     @MainActor
     static func run() async throws {
+        var profile = "A"
+        let owner = PlaybackOwner(profileID: profile, serverID: "shared", itemID: "track")
+        var reports: [(PlaybackOwner, Int64, String)] = []
+        let reporter = PlaybackReporter(owner: owner) { source, position, _, state in
+            await Task.yield()
+            reports.append((source, position, state))
+        }
+        reporter.report(10, 100, "playing")
+        profile = "B"
+        reporter.report(20, 100, "stopped")
+        await reporter.pending?.value
+        precondition(reports.map { $0.0 } == [owner, owner] && owner.profileID != profile)
+        precondition(reports.map { $0.1 } == [10, 20] && reports.last?.2 == "stopped")
+
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
         }

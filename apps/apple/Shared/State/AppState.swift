@@ -67,6 +67,10 @@ final class AppState: ObservableObject {
     @Published var showProfileSwitcher = false
 
     // Active Video Player Overlay
+    private var launchID = UUID()
+    private var switchingProfile = false
+    @Published private(set) var videoID = UUID()
+    private(set) var videoReporter: PlaybackReporter?
     @Published var activeVideoItem: MediaItem?
     @Published var activeVideoSession: PlaybackSessionInfo?
     @Published var activeVideoDetail: MediaDetail?
@@ -171,11 +175,26 @@ final class AppState: ObservableObject {
         }
     }
 
+    func switchProfile(identifier: String, pin: String?) async throws {
+        guard !switchingProfile else { throw CinlumError.InvalidInput(message: "Profile change already in progress.") }
+        switchingProfile = true
+        defer { switchingProfile = false }
+        _ = try await engine.switchProfileAuthenticated(identifier: identifier, pin: pin)
+        refreshLocalState()
+    }
+
     func refreshLocalState() {
         let previousProfile = activeProfile?.id
         profiles = (try? engine.listProfiles()) ?? []
         activeProfile = try? engine.activeProfile()
+        musicPlayer.profileID = activeProfile?.id
         if previousProfile != activeProfile?.id {
+            if previousProfile != nil {
+                retireVideo()
+                copyPickerItem = nil
+                musicPlayer.stop()
+                selection = .home
+            }
             profileRevision = UUID()
             watchTogetherState = nil
             wtPollTask?.cancel()
@@ -247,7 +266,6 @@ final class AppState: ObservableObject {
 
     func didConnectServer() {
         showAddServerSheet = false
-        refreshLocalState()
         selection = .home
         Task { await refreshAll() }
     }
@@ -392,6 +410,7 @@ final class AppState: ObservableObject {
 
     func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil) async {
         if !item.alternateCopies.isEmpty && versionId == nil {
+            launchID = UUID()
             copyPickerItem = item
             return
         }
@@ -405,6 +424,9 @@ final class AppState: ObservableObject {
         versionId: String? = nil,
         quality: TranscodeQuality? = nil
     ) async {
+        let request = UUID()
+        launchID = request
+        guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
             if let item, item.mediaType == .track {
                 await musicPlayer.playTracks([item], startIndex: 0)
@@ -416,6 +438,7 @@ final class AppState: ObservableObject {
                 serverId: serverId, itemId: itemId, versionId: versionId,
                 quality: quality ?? settings.transcodeQuality
             )
+            guard request == launchID, !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
             let session = prepared.session
             guard let resolvedItem = prepared.detail?.item ?? item ?? downloadedItem(serverId, itemId) else {
                 errorBanner = "This download is no longer available."
@@ -426,6 +449,9 @@ final class AppState: ObservableObject {
                 return
             }
             if musicPlayer.isPlaying { musicPlayer.togglePlayPause() }
+            videoID = request
+            videoReporter = PlaybackReporter(owner: PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId,
+                itemID: resolvedItem.id), engine: engine)
             activeVideoDetail = prepared.detail
             activeVideoItem = resolvedItem
             activeVideoSession = session
@@ -446,6 +472,7 @@ final class AppState: ObservableObject {
                 remainingSecs: max(0, (resolvedItem.durationMs - session.resumePositionMs) / 1000)
             )
         } catch {
+            guard request == launchID, !Task.isCancelled else { return }
             errorBanner = "Playback failed: \(error.userFacingMessage)"
         }
     }
@@ -467,14 +494,21 @@ final class AppState: ObservableObject {
         )
     }
 
-    func closeVideoPlayer() {
+    private func retireVideo() {
+        launchID = UUID()
+        videoID = UUID()
+        videoReporter = nil
         activeVideoSession = nil
         activeVideoItem = nil
         activeVideoDetail = nil
+        engine.clearDiscordPresence()
+    }
+
+    func closeVideoPlayer() {
+        retireVideo()
         if watchTogetherState?.isConnected == true {
             engine.wtReportStatus(playerState: "idle", matchState: nil)
         }
-        engine.clearDiscordPresence()
         Task { await refreshAll() }
     }
 
@@ -526,23 +560,20 @@ final class AppState: ObservableObject {
             switch action {
             case .open(let profile):
                 if let p = profile {
-                    do { _ = try await engine.switchProfileAuthenticated(identifier: p, pin: nil) }
+                    do { try await switchProfile(identifier: p, pin: nil) }
                     catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
-                    refreshLocalState()
                     await refreshAll()
                 }
             case .playItem(let serverId, let itemId, let profile):
                 if let p = profile {
-                    do { _ = try await engine.switchProfileAuthenticated(identifier: p, pin: nil) }
+                    do { try await switchProfile(identifier: p, pin: nil) }
                     catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
-                    refreshLocalState()
                 }
                 await launchPlayback(serverId: serverId, itemId: itemId)
             case .playByExternalId(_, let tmdb, let tvdb, let imdb, _, _, let profile):
                 if let p = profile {
-                    do { _ = try await engine.switchProfileAuthenticated(identifier: p, pin: nil) }
+                    do { try await switchProfile(identifier: p, pin: nil) }
                     catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
-                    refreshLocalState()
                 }
                 let q = imdb ?? tmdb ?? tvdb ?? ""
                 if !q.isEmpty, let res = try? await engine.searchAllServers(query: q) {
@@ -552,9 +583,8 @@ final class AppState: ObservableObject {
                 }
             case .tuneLiveChannel(let channel, _, _, let profile):
                 if let p = profile {
-                    do { _ = try await engine.switchProfileAuthenticated(identifier: p, pin: nil) }
+                    do { try await switchProfile(identifier: p, pin: nil) }
                     catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
-                    refreshLocalState()
                 }
                 selection = .liveTV
                 await refreshLiveTV()

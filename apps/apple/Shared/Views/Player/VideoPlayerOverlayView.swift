@@ -5,6 +5,8 @@ struct VideoPlayerOverlayView: View {
     let item: MediaItem
     let session: PlaybackSessionInfo
     let detail: MediaDetail?
+    let reporter: PlaybackReporter
+    let videoID: UUID
 
     @EnvironmentObject private var appState: AppState
     @StateObject private var player = VideoPlayerEngine()
@@ -230,6 +232,7 @@ struct VideoPlayerOverlayView: View {
         .environment(\.colorScheme, .dark)
         #endif
         .onAppear {
+            guard appState.videoID == videoID else { return }
             var initial = session
             var settings = appState.settings
             #if os(iOS)
@@ -256,20 +259,11 @@ struct VideoPlayerOverlayView: View {
                 version: detail?.versions.first { $0.id == session.versionId },
                 isEpisode: item.mediaType == .episode,
                 durationMs: item.durationMs,
-                onProgress: { pos, dur, state in
-                    Task {
-                        try? await appState.engine.reportProgress(
-                            serverId: item.serverId,
-                            itemId: item.id,
-                            positionMs: pos,
-                            durationMs: dur,
-                            state: state
-                        )
-                    }
-                },
+                onProgress: reporter.report,
                 onEnded: {
                     if appState.settings.autoPlayNext, let next = session.nextItem {
                         Task {
+                            guard appState.videoID == videoID else { return }
                             await appState.launchPlayback(serverId: next.serverId, itemId: next.id, item: next)
                         }
                     }

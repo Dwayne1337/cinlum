@@ -4,7 +4,8 @@ import CryptoKit
 private actor ProfileAvatarCache {
     static let shared = ProfileAvatarCache()
     private var memory: [String: Data] = [:]
-    private var requests: [String: Task<Data?, Never>] = [:]
+    private var requests: [String: (URL, UUID, Task<Data?, Never>)] = [:]
+    private var latest: [String: UUID] = [:]
 
     private func path(_ identity: String) -> URL {
         let root = CinlumStorage.directory.appendingPathComponent("profile-avatars", isDirectory: true)
@@ -22,8 +23,12 @@ private actor ProfileAvatarCache {
         return nil
     }
 
-    func refreshed(_ identity: String, url: URL) async -> Data? {
-        if let request = requests[identity] { return await request.value }
+    func refreshed(_ identity: String, url: URL) async -> (Data, UUID)? {
+        if let (pending, id, request) = requests[identity], pending == url {
+            return await request.value.map { ($0, id) }
+        }
+        let id = UUID()
+        latest[identity] = id
         let request = Task<Data?, Never> {
             let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             guard let (data, response) = try? await URLSession.shared.data(for: request),
@@ -31,16 +36,19 @@ private actor ProfileAvatarCache {
                   !data.isEmpty else { return nil }
             return data
         }
-        requests[identity] = request
+        requests[identity] = (url, id, request)
         let data = await request.value
+        guard latest[identity] == id else { return nil }
         requests[identity] = nil
-        return data
+        return data.map { ($0, id) }
     }
 
     // Call only after decoding succeeds, so a failed refresh cannot replace a valid avatar.
-    func save(_ data: Data, identity: String) {
+    func save(_ data: Data, identity: String, request: UUID) -> Bool {
+        guard latest[identity] == request, !Task.isCancelled else { return false }
         memory[identity] = data
         try? data.write(to: path(identity), options: .atomic)
+        return true
     }
 }
 
@@ -58,11 +66,13 @@ struct ProfileAvatar: View {
         }
         .frame(width: size, height: size).clipShape(Circle())
         .task(id: "\(identity)|\(url ?? "")|\(appState.profileAvatarRevision)") {
-            if let data = await ProfileAvatarCache.shared.cached(identity), let cached = PlatformImage(data: data) { image = cached }
+            let cached = await ProfileAvatarCache.shared.cached(identity)
+            guard !Task.isCancelled else { return }
+            image = cached.flatMap { PlatformImage(data: $0) }
             guard let url, let url = URL(string: url),
-                  let data = await ProfileAvatarCache.shared.refreshed(identity, url: url),
+                  let (data, request) = await ProfileAvatarCache.shared.refreshed(identity, url: url),
                   let refreshed = PlatformImage(data: data) else { return }
-            await ProfileAvatarCache.shared.save(data, identity: identity)
+            guard await ProfileAvatarCache.shared.save(data, identity: identity, request: request) else { return }
             if !Task.isCancelled { image = refreshed }
         }
     }

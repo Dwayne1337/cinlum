@@ -318,10 +318,12 @@ struct AddServerSheet: View {
         errorMessage = nil
         let pin = memberPIN.isEmpty ? nil : memberPIN
         memberPIN = ""
+        let revision = appState.profileRevision
         authTask = Task {
+            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 try await appState.engine.selectPlexMember(link: link, memberId: member.id, pin: pin)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, revision == appState.profileRevision else { return }
                 appState.didConnectServer()
                 dismiss()
             } catch {
@@ -368,7 +370,9 @@ struct AddServerSheet: View {
     private func connectJellyfin(isEmby: Bool) {
         cancelAuth()
         errorMessage = nil
+        let revision = appState.profileRevision
         authTask = Task {
+            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 isConnecting = true
                 let srv = try await appState.engine.connectJellyfinOrEmby(
@@ -377,7 +381,7 @@ struct AddServerSheet: View {
                     password: password,
                     serverType: isEmby ? .emby : .jellyfin
                 )
-                try Task.checkCancellation()
+                guard !Task.isCancelled, revision == appState.profileRevision else { return }
                 statusMessage = "Connected to \(srv.name)!"
                 appState.didConnectServer()
                 dismiss()
@@ -394,7 +398,9 @@ struct AddServerSheet: View {
         errorMessage = nil
         let address = serverUrl
         isConnecting = true
+        let revision = appState.profileRevision
         authTask = Task {
+            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 let qc = try await appState.engine.jellyfinStartQuickConnect(baseUrl: address)
                 try Task.checkCancellation()
@@ -403,7 +409,7 @@ struct AddServerSheet: View {
                 for _ in 0..<60 {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                     if let srv = try await appState.engine.jellyfinPollQuickConnect(baseUrl: address, secret: qc.secret) {
-                        try Task.checkCancellation()
+                        guard !Task.isCancelled, revision == appState.profileRevision else { return }
                         statusMessage = "Connected via Quick Connect to \(srv.name)!"
                         appState.didConnectServer()
                         dismiss()
@@ -536,14 +542,11 @@ struct ProfileSwitcherSheet: View {
         Task {
             defer { isSwitching = false }
             do {
-                appState.closeVideoPlayer()
-                appState.musicPlayer.stop()
-                _ = try await appState.engine.switchProfileAuthenticated(identifier: profile.id, pin: pin)
+                try await appState.switchProfile(identifier: profile.id, pin: pin)
                 pinPromptProfile = nil
                 enteredPin = ""
                 errorMsg = nil
                 appState.selection = .home
-                appState.refreshLocalState()
                 dismiss()
                 await appState.refreshAll()
             } catch {

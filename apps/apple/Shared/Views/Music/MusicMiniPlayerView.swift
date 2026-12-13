@@ -28,6 +28,10 @@ struct MusicMiniPlayerView: View {
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
+                    if let error = music.playbackError {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                        Button("Retry", action: music.retry)
+                    }
                     Text(track.grandparentTitle ?? track.subtitle ?? "Unknown Artist")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
