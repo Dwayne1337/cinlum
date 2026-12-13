@@ -3201,9 +3201,7 @@ mod home_tests {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let mut buf = vec![0; 8192];
-                    let size = socket.read(&mut buf).await.unwrap();
-                    let request = String::from_utf8_lossy(&buf[..size]);
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                     let path = request.split_whitespace().nth(1).unwrap_or("");
                     let body = if path.starts_with("/identity") {
                         r#"{"MediaContainer":{"machineIdentifier":"test"}}"#

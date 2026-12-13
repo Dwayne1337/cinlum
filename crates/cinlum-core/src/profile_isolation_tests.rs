@@ -699,7 +699,7 @@ fn late_sign_in_cannot_restore_a_deleted_profile_connection() {
 
 #[tokio::test]
 async fn plex_replay_preserves_original_duration_and_update_time_across_restart() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let (data, engine) = engine();
     let profile = engine.active_profile().unwrap().id;
     let mut connection = server(&profile, "fixture", ServerType::Plex);
@@ -710,9 +710,7 @@ async fn plex_replay_preserves_original_duration_and_update_time_across_restart(
         for replay in [false, true] {
             crate::clients::plex::serve_test_identity(&listener, "fixture-machine").await;
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0; 4096];
-            let n = socket.read(&mut buf).await.unwrap();
-            let request = String::from_utf8_lossy(&buf[..n]);
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
             let line = request.lines().next().unwrap();
             assert!(line.starts_with("GET /:/timeline?"));
             assert!(line.contains("&time=1200&duration=30000"));
