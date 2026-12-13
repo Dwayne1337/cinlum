@@ -39,11 +39,25 @@ Windows packaging checks archive paths against extraction into Downloads with a 
 
 Unmaintained Rust-package advisories remain visible separately from vulnerability failures. Changes should be reviewed upstream and tracked without silently suppressing the advisory. The security workflow also runs weekly so new advisories are checked against the existing locked dependencies.
 
+Dependency review also reports upstream OpenSSF Scorecard results below 3. Those
+are dependency-project maintenance/security-practice signals, separate from the
+moderate-or-higher vulnerability gate, which covers runtime, development, and
+unknown scopes. See [dependency health](dependency-health.md) for the initial
+review findings, exact warning accounting, license evidence, and maintained
+replacement follow-ups. The workflow retains the Scorecard warnings and full
+dependency-review summary.
+
+Dependabot checks Cargo, GitHub Actions, and Android Gradle weekly. A separate
+Android dependency-graph workflow submits the committed, verified Maven
+inventory only after successful CI on the current main commit. It never submits
+an unreviewed PR graph. The [triage guide](TRIAGE.md#dependency-updates) explains
+the required repository settings, credit refreshes, and ecosystem limits.
+
 The secret scanner's only initial exception is an exact deterministic SHA-256 cache-key fixture. It does not exclude application source or broad categories of credentials.
 
 ## Privileges
 
-Pull-request jobs use contents:read and do not receive release signing secrets. The workflows do not use pull_request_target to execute contributor code. Only the final release publication job can create tags/releases and request artifact attestations. Android signing secrets are restricted to release builds from reviewed main history. Scheduled runs can publish nightlies; stable promotion always requires manual dispatch.
+Application pull-request jobs use contents:read and do not receive release signing secrets. Separate metadata workflows use pull_request_target with reviewed default-branch scripts to manage size, vouch, and takeover labels. They treat PR Git objects and API fields as data and never execute contributor code. The trust list is read at the trusted default-branch revision, so a PR cannot vouch for itself. Metadata labels grant no CI, secret, signing, or merge privileges. The Android dependency-graph job has isolated contents:write permission for snapshot submission from verified main. Only the final release publication job creates release tags/releases and requests artifact attestations. Android signing secrets are restricted to release builds from reviewed main history. Scheduled runs can publish nightlies; stable promotion always requires manual dispatch.
 
 CI does not deploy cinlum.com or publish a release on push. The separate Release workflow checks every 30 minutes for a main commit without an all-platform nightly, requiring a six-hour gap from the latest nightly publication; PAUSE_NIGHTLY=true pauses those scheduled releases. Scheduled nightlies select all platforms. A partial manual nightly does not prevent a later full nightly at the same commit once the interval passes.
 

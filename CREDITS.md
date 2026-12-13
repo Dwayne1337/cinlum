@@ -85,6 +85,21 @@ The exact action revisions are listed below. These are build services and tools;
 they are not shipped as application code. Windows resource generation uses the
 locked `winresource` package credited in the Rust inventory.
 
+### Contributor workflow references
+
+Cinlum's independently implemented Python automation follows the public T3 Code
+PR-size policy and Mitchell Hashimoto's file-backed vouch format. Its takeover
+queue follows Theo Browne's contributor-preserving continuation model. These
+references do not provide or imply access to T3's private agent/landing service.
+The upstream MIT notices are preserved with source revisions and SHA-256 hashes
+in [licenses/tooling/sources.json](licenses/tooling/sources.json).
+
+| Reference | Used for | Original notice |
+| --- | --- | --- |
+| [T3 Code](https://github.com/pingdotgg/t3code/tree/4480110b5758633c2d736cccca4bec050bc4a3d3) | PR-size thresholds, mixed/test-only counting, trust and takeover label vocabulary | Copyright 2026 T3 Tools Inc.; [MIT](licenses/tooling/t3code-MIT.txt) |
+| [tstack](https://github.com/t3dotgg/tstack/tree/1b7c50ecfdd85154180fa0282a75a7f635ea451e) | Preserving authorship and credit when continuing a contributor's PR | Copyright 2026 Theo Browne; [MIT](licenses/tooling/tstack-MIT.txt) |
+| [vouch](https://github.com/mitchellh/vouch/tree/d66fa29a64600490892131ad87597c30c91fcac4) | Interoperable `.github/VOUCHED.td` registry and trust classification | Copyright 2026 Mitchell Hashimoto; [MIT](licenses/tooling/vouch-MIT.txt) |
+
 ## Android dependencies
 
 Android's direct and transitive resolved packages, versions, declared licenses,

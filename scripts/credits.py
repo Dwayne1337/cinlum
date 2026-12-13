@@ -146,7 +146,7 @@ def generate():
 def verify_static_inputs():
     # Real checkouts contain these manifests; isolated packaging fixtures can
     # intentionally supply only a minimal Rust inventory.
-    for manifest_name in ("asset-sources.json", "standard/sources.json", "rust-std/source.json"):
+    for manifest_name in ("asset-sources.json", "standard/sources.json", "rust-std/source.json", "tooling/sources.json"):
         path = LICENSES / manifest_name
         if not path.exists():
             continue

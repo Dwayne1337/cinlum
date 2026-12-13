@@ -57,9 +57,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      - name: Review vulnerabilities, licenses and upstream health
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
+          fail-on-scopes: runtime, development, unknown
+          vulnerability-check: true
+          license-check: true
+          warn-only: false
+          show-openssf-scorecard: true
+          warn-on-openssf-scorecard-level: 3
+          comment-summary-in-pr: never
+      - name: Explain dependency health findings
+        if: always()
+        env:
+          DEPENDENCY_REVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          DEPENDENCY_HEALTH_DOC_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/docs/dependency-health.md
+        run: |
+          {
+            cat <<'EOF'
+          ### Reading the dependency review results
+
+          - **Vulnerabilities:** added dependencies with known vulnerabilities rated moderate or higher fail this check in runtime, development and unknown scopes. RustSec and Android OSV also audit the locked inventories in separate required jobs.
+          - **OpenSSF Scorecard:** scores below 3 remain visible warnings about the dependency's upstream repository practices. They are separate from vulnerability findings and Cinlum test failures.
+          - **Complete evidence:** GitHub limits a step to 10 warning annotations. Expand this job's dependency-review summary and the **Review vulnerabilities, licenses and upstream health** step for the full findings; the annotation count is not the package or vulnerability count.
+          - **Follow-up:** unmaintained RustSec advisories remain visible in the Rust audit log. Unknown GitHub license metadata must be checked against the exact manifests and preserved notices; the credits checks remain required.
+          EOF
+            printf '\n[Open this run](%s) and select **Review dependency changes** for the full job log.\n' "$DEPENDENCY_REVIEW_RUN_URL"
+            printf '\n[Dependency health policy and the initial release findings](%s)\n' "$DEPENDENCY_HEALTH_DOC_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   secret-scan:
     name: Scan public history for credentials

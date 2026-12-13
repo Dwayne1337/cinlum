@@ -40,4 +40,11 @@ Remove tokens, passwords, private server addresses, user identifiers, and privat
 
 ## Review and releases
 
+PRs receive an automatic `size:XS` through `size:XXL` label and a `vouch:*`
+classification. New, unvouched contributors are welcome; these labels do not
+replace review or CI. Maintainers use `takeover:*` to continue a contribution
+while preserving its author's credit, and `needs-dwayne` to route a decision to
+Dwayne. The [triage guide](docs/TRIAGE.md) explains the exact size rules, trust
+list, label transitions, and Dependabot update process.
+
 The [release guide](docs/RELEASING.md) documents automatic/manual nightlies from main, promotion of a tested nightly to stable, version changes, source information, and signing. Clear PR titles and feature/fix/documentation labels become release notes, with authors credited automatically. A pull request should not create a release tag or publish artifacts.

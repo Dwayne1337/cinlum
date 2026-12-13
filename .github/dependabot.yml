@@ -1,17 +1,37 @@
 version: 2
+# These schedules become active after this file reaches the default branch.
+# Security updates remain independent of the version-update groups below.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    labels: [dependencies, github_actions]
+    groups:
+      actions-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    labels: [dependencies, rust]
+    groups:
+      rust-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: gradle
     directory: /apps/android
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    labels: [dependencies, java]
+    groups:
+      android-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]

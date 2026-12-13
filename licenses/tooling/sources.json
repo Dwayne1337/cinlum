@@ -1,0 +1,23 @@
+{
+  "files": [
+    {
+      "path": "licenses/tooling/t3code-MIT.txt",
+      "scope": "Contributor workflow policy inspiration; independently implemented Python automation",
+      "sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43",
+      "source": "https://github.com/pingdotgg/t3code/blob/4480110b5758633c2d736cccca4bec050bc4a3d3/LICENSE"
+    },
+    {
+      "path": "licenses/tooling/tstack-MIT.txt",
+      "scope": "Contributor workflow policy inspiration; independently implemented Python automation",
+      "sha256": "8095f9a9f97d074131f6a2ce09b952d12c18b36f09f4e5df0517c4e64e82c851",
+      "source": "https://github.com/t3dotgg/tstack/blob/1b7c50ecfdd85154180fa0282a75a7f635ea451e/LICENSE"
+    },
+    {
+      "path": "licenses/tooling/vouch-MIT.txt",
+      "scope": "Contributor workflow policy inspiration; independently implemented Python automation",
+      "sha256": "fdf9b4ad7b61687fd3d4b1e3efa63cbc10743e6b733a62669b53a324251357b9",
+      "source": "https://github.com/mitchellh/vouch/blob/d66fa29a64600490892131ad87597c30c91fcac4/LICENSE"
+    }
+  ],
+  "format_version": 1
+}

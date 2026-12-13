@@ -1,0 +1,188 @@
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location("github_triage", Path(__file__).resolve().parents[1] / "github_triage.py")
+triage = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(triage)
+
+
+def item(labels, *, pr=True, assignees=(), state="open"):
+    result = {
+        "number": 7, "state": state,
+        "labels": [{"name": value} for value in labels],
+        "assignees": [{"login": value} for value in assignees],
+    }
+    if pr:
+        result["pull_request"] = {}
+    return result
+
+
+def event(ident, action, label):
+    return {"id": ident, "event": action, "label": {"name": label}}
+
+
+class MemoryAPI:
+    def __init__(self, value, events=()):
+        self.item = copy.deepcopy(value)
+        self.events = list(events)
+        self.calls = []
+        self.reads = 0
+        self.race = False
+
+    def pages(self, path):
+        if path.endswith("/events"):
+            return iter(self.events)
+        raise AssertionError(path)
+
+    def request(self, method, path, payload=None):
+        self.calls.append((method, path, payload))
+        if method == "GET":
+            self.reads += 1
+            if self.race and self.reads == 2:
+                self.item["labels"].append({"name": "takeover:blocked"})
+            return copy.deepcopy(self.item)
+        if method == "POST" and path.endswith("/labels"):
+            self.item["labels"].extend({"name": value} for value in payload["labels"])
+        elif method == "DELETE":
+            from urllib.parse import unquote
+            label = unquote(path.rsplit("/", 1)[-1])
+            self.item["labels"] = [value for value in self.item["labels"] if value["name"] != label]
+        elif method == "POST" and path.endswith("/assignees"):
+            self.item["assignees"].extend({"login": value} for value in payload["assignees"])
+        else:
+            raise AssertionError((method, path, payload))
+        return copy.deepcopy(self.item)
+
+
+class TriageTests(unittest.TestCase):
+    def test_latest_state_wins_independent_of_event_delivery_order(self):
+        value = item(["bug", "takeover", "takeover:in-progress", "takeover:ready"])
+        history = [event(12, "labeled", "takeover:ready"), event(3, "labeled", "takeover:in-progress")]
+        self.assertEqual(triage.plan(value, history),
+                         {"add": [], "remove": ["takeover:in-progress"], "assign": False})
+
+    def test_a_state_joins_the_takeover_queue(self):
+        result = triage.plan(item(["takeover:blocked"]), [event(4, "labeled", "takeover:blocked")])
+        self.assertEqual(result["add"], ["takeover"])
+        self.assertEqual(result["remove"], [])
+
+    def test_removing_umbrella_clears_all_states(self):
+        history = [event(1, "labeled", "takeover:ready"), event(8, "unlabeled", "takeover")]
+        result = triage.plan(item(["bug", "takeover:ready"]), history)
+        self.assertEqual(result, {"add": [], "remove": ["takeover:ready"], "assign": False})
+
+    def test_newer_state_restarts_after_cancellation(self):
+        history = [event(8, "unlabeled", "takeover"), event(9, "labeled", "takeover:in-progress")]
+        result = triage.plan(item(["takeover:in-progress"]), history)
+        self.assertEqual(result["add"], ["takeover"])
+        self.assertEqual(result["remove"], [])
+
+    def test_queue_does_not_claim_work_started(self):
+        self.assertEqual(triage.plan(item(["takeover"]), []),
+                         {"add": [], "remove": [], "assign": False})
+
+    def test_takeover_ready_does_not_approve_or_merge(self):
+        api = MemoryAPI(item(["takeover", "takeover:ready"]), [event(1, "labeled", "takeover:ready")])
+        triage.reconcile(api, 7)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
+    def test_needs_dwayne_routes_issues_and_prs(self):
+        for pr in (False, True):
+            with self.subTest(pr=pr):
+                api = MemoryAPI(item(["needs-dwayne", "help wanted"], pr=pr, assignees=["Contributor"]))
+                triage.reconcile(api, 7)
+                self.assertEqual({value["login"] for value in api.item["assignees"]},
+                                 {"Contributor", "Dwayne1337"})
+
+    def test_takeover_decision_routes_without_general_label(self):
+        value = item(["takeover", "takeover:needs-dwayne"])
+        result = triage.plan(value, [event(1, "labeled", "takeover:needs-dwayne")])
+        self.assertTrue(result["assign"])
+        self.assertEqual(result["add"], [])
+
+    def test_existing_dwayne_assignment_is_idempotent(self):
+        result = triage.plan(item(["needs-dwayne"], assignees=["dwayne1337"]), [])
+        self.assertFalse(result["assign"])
+
+    def test_unrelated_labels_and_assignees_survive_transition(self):
+        api = MemoryAPI(item(["documentation", "takeover", "takeover:blocked", "takeover:needs-dwayne"],
+                             assignees=["OriginalAuthor"]),
+                        [event(4, "labeled", "takeover:blocked"),
+                         event(5, "labeled", "takeover:needs-dwayne")])
+        triage.reconcile(api, 7)
+        self.assertEqual({value["name"] for value in api.item["labels"]},
+                         {"documentation", "takeover", "takeover:needs-dwayne"})
+        self.assertEqual({value["login"] for value in api.item["assignees"]},
+                         {"OriginalAuthor", "Dwayne1337"})
+
+    def test_state_on_issue_is_removed_without_claiming_takeover(self):
+        result = triage.plan(item(["takeover", "takeover:needs-dwayne", "needs-dwayne"], pr=False), [])
+        self.assertEqual(result["remove"], ["takeover", "takeover:needs-dwayne"])
+        self.assertTrue(result["assign"])
+
+    def test_closed_items_are_untouched(self):
+        result = triage.plan(item(["takeover:blocked", "needs-dwayne"], state="closed"), [])
+        self.assertEqual(result, {"add": [], "remove": [], "assign": False})
+
+    def test_missing_history_does_not_guess_between_conflicting_states(self):
+        with self.assertRaises(ValueError):
+            triage.plan(item(["takeover:ready", "takeover:blocked"]), [])
+
+    def test_concurrent_human_edit_prevents_writes(self):
+        api = MemoryAPI(item(["needs-dwayne"]))
+        api.race = True
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            triage.reconcile(api, 7)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
+    def test_no_route_label_means_no_assignment(self):
+        self.assertFalse(triage.plan(item(["bug"], assignees=["Contributor"]), [])["assign"])
+
+    def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
+        payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}
+        self.assertEqual(triage.event_targets("issues", payload), [])
+        with self.assertRaises(ValueError):
+            triage.event_targets("issue_comment", {"comment": {"body": "/merge"}})
+
+    def test_events_accept_only_positive_numbers(self):
+        for invalid in ("--help", "../7", "1; touch /tmp/unwanted", "0", -1, True, None):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                triage.number(invalid)
+        self.assertEqual(triage.number("17"), 17)
+
+    def test_target_comes_from_item_not_untrusted_title(self):
+        payload = {"action": "labeled", "label": {"name": "needs-dwayne"},
+                   "issue": {"number": 7, "title": "$(ignored)"}}
+        self.assertEqual(triage.event_targets("issues", payload), [7])
+
+    def test_catalog_is_complete_and_valid(self):
+        labels = triage.read_catalog()
+        self.assertTrue(triage.STATES.issubset({entry["name"] for entry in labels}))
+        self.assertEqual(len(labels), len({entry["name"].casefold() for entry in labels}))
+
+    def test_bad_catalog_fails_before_any_api_write(self):
+        labels = triage.read_catalog()
+        for changed in (
+            labels + [dict(labels[0])],
+            [dict(labels[0], color="not-a-color")] + labels[1:],
+            [dict(labels[0], description="x" * 101)] + labels[1:],
+            [entry for entry in labels if entry["name"] != "needs-dwayne"],
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "labels.json"
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    triage.read_catalog(path)
+
+    def test_repository_cannot_inject_an_api_host_or_path(self):
+        for repository in ("https://attacker.invalid/repo", "owner/repo/../../user", "-H X:y", "o/r?x=1"):
+            with self.subTest(repository=repository), self.assertRaises(ValueError):
+                triage.GitHub(repository)
+
+
+if __name__ == "__main__":
+    unittest.main()

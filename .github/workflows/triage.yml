@@ -1,0 +1,60 @@
+name: Maintainer triage
+
+on:
+  pull_request_target:
+    types: [labeled, unlabeled]
+  issues:
+    types: [labeled, unlabeled]
+  push:
+    branches: [main]
+    paths:
+      - .github/labels.json
+      - .github/workflows/triage.yml
+      - scripts/github_triage.py
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Issue or PR number; leave blank to reconcile every open triage item
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  triage:
+    if: >-
+      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
+       startsWith(github.event.label.name, 'takeover:'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: triage-${{ github.event.pull_request.number || github.event.issue.number || inputs.number || 'catalog' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # Only reviewed policy from the default branch runs with this write token.
+      # Never checkout a contributor head, download its artifacts, or run its code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Synchronize managed label definitions
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/github_triage.py --sync-labels
+      - name: Reconcile takeover states and route maintainer decisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM_NUMBER: ${{ inputs.number }}
+        run: python3 scripts/github_triage.py --number "$ITEM_NUMBER"
