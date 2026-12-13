@@ -46,6 +46,10 @@ fn source_fingerprint(dl: &DownloadItem, url: &str, headers: &[(String, String)]
     crate::encoding::hex_lower(&Sha256::digest(identity))
 }
 
+fn final_url_digest(url: &str) -> String {
+    crate::encoding::hex_lower(&Sha256::digest(url.as_bytes()))
+}
+
 fn strong_etag(headers: &header::HeaderMap) -> Option<String> {
     headers
         .get(header::ETAG)?
@@ -300,8 +304,7 @@ impl DownloadManager {
             duration_ms: item.duration_ms,
             progress_owner: Some(owner),
         };
-        self.spawn_download(dl.clone(), stream_url, headers)?;
-        Ok(dl)
+        self.spawn_download(dl, stream_url, headers)
     }
 
     fn spawn_download(
@@ -309,7 +312,7 @@ impl DownloadManager {
         mut dl: DownloadItem,
         stream_url: String,
         headers: Vec<(String, String)>,
-    ) -> Result<()> {
+    ) -> Result<DownloadItem> {
         let (tx, mut rx) = watch::channel(DownloadControl::Running);
         {
             let mut active = self.active_cancels.lock().unwrap();
@@ -317,6 +320,23 @@ impl DownloadManager {
                 return Err(CinlumError::InvalidInput {
                     message: "This download is already queued or running.".into(),
                 });
+            }
+            // The resolved edition may have finished while metadata was loading.
+            // Recheck under the worker registry lock before replacing its row.
+            if let Some(completed) = self
+                .storage
+                .list_downloads(&dl.profile_id)?
+                .into_iter()
+                .find(|row| {
+                    row.id == dl.id
+                        && row.status == DownloadStatus::Completed
+                        && row
+                            .local_path
+                            .as_deref()
+                            .is_some_and(|path| Path::new(path).is_file())
+                })
+            {
+                return Ok(completed);
             }
             if active.len() >= MAX_QUEUED_DOWNLOADS {
                 return Err(CinlumError::InvalidInput {
@@ -326,6 +346,7 @@ impl DownloadManager {
             self.storage.upsert_download(&dl)?;
             active.insert(dl.id.clone(), tx);
         }
+        let queued = dl.clone();
         let registration = DownloadRegistration {
             id: dl.id.clone(),
             active: Arc::downgrade(&self.active_cancels),
@@ -362,9 +383,10 @@ impl DownloadManager {
                 .unwrap_or(0);
 
             let fingerprint = source_fingerprint(&dl, &stream_url, &headers);
-            let previous = match storage.download_resume_state(&dl.id, &dl.profile_id) {
+            let mut previous = match storage.download_resume_state(&dl.id, &dl.profile_id) {
                 Ok(previous) => previous.filter(|state| {
                     state.source_fingerprint == fingerprint
+                        && !state.final_url_digest.is_empty()
                         && existing_len > 0
                         && existing_len < state.total_bytes
                 }),
@@ -375,51 +397,74 @@ impl DownloadManager {
                     return;
                 }
             };
-            let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
-
-            let mut req = http
-                .get(&stream_url)
-                .header(header::ACCEPT_ENCODING, "identity");
-            for (k, v) in &headers {
-                req = req.header(k, v);
-            }
-            if let Some(state) = &previous {
-                req = req
-                    .header(header::RANGE, format!("bytes={}-", requested_offset))
-                    .header(header::IF_RANGE, &state.etag);
-            }
-
             dl.status = DownloadStatus::Downloading;
             persist_download(&storage, &dl, &rx);
+            let (resp, requested_offset) = loop {
+                let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
 
-            let response = tokio::select! {
-                biased;
-                _ = rx.changed() => {
-                    dl.status = DownloadStatus::Paused;
-                    persist_download(&storage, &dl, &rx);
-                    return;
+                let mut req = http
+                    .get(&stream_url)
+                    .header(header::ACCEPT_ENCODING, "identity");
+                for (k, v) in &headers {
+                    req = req.header(k, v);
                 }
-                response = req.send() => response,
-            };
-            let resp = match response {
-                Ok(r) if r.status().is_success() => r,
-                Ok(r) => {
-                    if r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                if let Some(state) = &previous {
+                    req = req
+                        .header(header::RANGE, format!("bytes={}-", requested_offset))
+                        .header(header::IF_RANGE, &state.etag);
+                }
+
+                let response = tokio::select! {
+                    biased;
+                    _ = rx.changed() => {
+                        dl.status = DownloadStatus::Paused;
+                        persist_download(&storage, &dl, &rx);
+                        return;
                     }
-                    dl.status = DownloadStatus::Failed;
-                    dl.error_message = Some(format!("HTTP {}", r.status()));
-                    persist_download(&storage, &dl, &rx);
-                    return;
-                }
-                Err(e) => {
-                    dl.status = DownloadStatus::Failed;
-                    dl.error_message = Some(e.without_url().to_string());
-                    persist_download(&storage, &dl, &rx);
-                    return;
-                }
-            };
+                    response = req.send() => response,
+                };
+                let resp = match response {
+                    Ok(r)
+                        if previous.as_ref().is_some_and(|old| {
+                            old.final_url_digest != final_url_digest(r.url().as_str())
+                        }) && matches!(
+                            r.status(),
+                            StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
+                        ) =>
+                    {
+                        // A redirect selected another resource. Never append its bytes
+                        // to the old prefix, even when both resources share an ETag.
+                        previous = None;
+                        if let Err(error) =
+                            storage.set_download_resume_state(&dl.id, &dl.profile_id, None)
+                        {
+                            dl.status = DownloadStatus::Failed;
+                            dl.error_message = Some(error.to_string());
+                            persist_download(&storage, &dl, &rx);
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(r) if r.status().is_success() => r,
+                    Ok(r) => {
+                        if r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        }
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(format!("HTTP {}", r.status()));
+                        persist_download(&storage, &dl, &rx);
+                        return;
+                    }
+                    Err(e) => {
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(e.without_url().to_string());
+                        persist_download(&storage, &dl, &rx);
+                        return;
+                    }
+                };
 
+                break (resp, requested_offset);
+            };
             let plan = match response_plan(
                 resp.status(),
                 resp.headers(),
@@ -457,6 +502,7 @@ impl DownloadManager {
                 .zip(plan.total_bytes.filter(|total| *total > 0))
                 .map(|(etag, total_bytes)| DownloadResumeState {
                     source_fingerprint: fingerprint,
+                    final_url_digest: final_url_digest(resp.url().as_str()),
                     etag: etag.clone(),
                     total_bytes,
                 });
@@ -556,7 +602,7 @@ impl DownloadManager {
             }
             persist_download(&storage, &dl, &rx);
         });
-        Ok(())
+        Ok(queued)
     }
 
     pub fn pause(&self, download_id: &str, profile_id: &str) {
@@ -747,6 +793,32 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn resolved_completed_edition_is_reused_unless_file_is_missing() {
+        let (dir, storage, manager) = setup();
+        let mut queued = item(dir.path(), &storage, "edition");
+        queued.id = scoped_download_id(&queued.profile_id, &queued.server_id, &queued.item_id, "A");
+        let mut completed = queued.clone();
+        completed.status = DownloadStatus::Completed;
+        let path = completed.local_path.as_ref().unwrap();
+        std::fs::write(path, b"keep").unwrap();
+        storage.upsert_download(&completed).unwrap();
+        let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+        let result = manager
+            .spawn_download(queued.clone(), server.url.clone(), vec![])
+            .unwrap();
+        assert_eq!(result.status, DownloadStatus::Completed);
+        assert!(manager.active_cancels.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), b"keep");
+        std::fs::remove_file(path).unwrap();
+        let retry = manager
+            .spawn_download(queued, server.url.clone(), vec![])
+            .unwrap();
+        assert_eq!(retry.status, DownloadStatus::Queued);
+        wait_idle(&manager).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+
+    #[tokio::test]
     async fn duplicate_enqueue_does_not_replace_the_active_cancellation_handle() {
         let (dir, storage, manager) = setup();
         let mut server = Server::new(b"").await;
@@ -890,6 +962,7 @@ mod lifecycle_tests {
                 &dl.profile_id,
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
                     etag: "\"etag\"".into(),
                     total_bytes: 10,
                 }),
@@ -936,6 +1009,7 @@ mod lifecycle_tests {
                 &dl.profile_id,
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
                     etag: "\"old-version\"".into(),
                     total_bytes: 100,
                 }),
@@ -969,6 +1043,7 @@ mod lifecycle_tests {
                 &dl.profile_id,
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
                     etag: "\"edition\"".into(),
                     total_bytes: 7,
                 }),
@@ -987,6 +1062,87 @@ mod lifecycle_tests {
             std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
             b"partial"
         );
+    }
+
+    #[tokio::test]
+    async fn redirected_resume_restarts_only_when_the_final_resource_changes() {
+        for destination in ["/a", "/b"] {
+            let (dir, storage, manager) = setup();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let url = format!("{base}/media");
+            let dl = item(dir.path(), &storage, "redirect");
+            std::fs::write(dl.local_path.as_ref().unwrap(), b"part").unwrap();
+            storage.upsert_download(&dl).unwrap();
+            storage
+                .set_download_resume_state(
+                    &dl.id,
+                    &dl.profile_id,
+                    Some(&DownloadResumeState {
+                        source_fingerprint: source_fingerprint(&dl, &url, &[]),
+                        final_url_digest: final_url_digest(&format!("{base}/a")),
+                        etag: "\"edition\"".into(),
+                        total_bytes: 7,
+                    }),
+                )
+                .unwrap();
+            let fixture = tokio::spawn(async move {
+                let requests = if destination == "/a" { 2 } else { 4 };
+                for index in 0..requests {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    let mut used = 0;
+                    while !request[..used].ends_with(b"\r\n\r\n") {
+                        let read = socket.read(&mut request[used..]).await.unwrap();
+                        assert!(read > 0);
+                        used += read;
+                    }
+                    let request = String::from_utf8_lossy(&request[..used]).to_ascii_lowercase();
+                    assert_eq!(request.contains("range: bytes=4-"), index < 2);
+                    assert_eq!(request.contains("if-range: \"edition\""), index < 2);
+                    let response = if index % 2 == 0 {
+                        assert!(request.starts_with("get /media "));
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        )
+                    } else {
+                        assert!(request.starts_with(&format!("get {destination} ")));
+                        if index == 1 {
+                            "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: 3\r\nContent-Range: bytes 4-6/7\r\nETag: \"edition\"\r\n\r\nial".into()
+                        } else {
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\nETag: \"edition\"\r\n\r\nchanged".into()
+                        }
+                    };
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            manager.spawn_download(dl.clone(), url, vec![]).unwrap();
+            wait_idle(&manager).await;
+            tokio::time::timeout(Duration::from_secs(2), fixture)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+                DownloadStatus::Completed
+            );
+            assert_eq!(
+                std::fs::read(dl.local_path.unwrap()).unwrap(),
+                if destination == "/a" {
+                    b"partial"
+                } else {
+                    b"changed"
+                }
+            );
+            let state = storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                state.final_url_digest,
+                final_url_digest(&format!("{base}{destination}"))
+            );
+        }
     }
 
     #[tokio::test]
@@ -1100,6 +1256,7 @@ mod lifecycle_tests {
     fn partial_response_requires_matching_offset_representation_and_length() {
         let previous = DownloadResumeState {
             source_fingerprint: "source".into(),
+            final_url_digest: "destination".into(),
             etag: "\"edition\"".into(),
             total_bytes: 10,
         };
@@ -1340,6 +1497,7 @@ mod lifecycle_tests {
                 &dl.profile_id,
                 Some(&DownloadResumeState {
                     source_fingerprint: "source".into(),
+                    final_url_digest: "destination".into(),
                     etag: "\"edition\"".into(),
                     total_bytes: 10,
                 }),
