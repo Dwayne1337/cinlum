@@ -1,4 +1,4 @@
-"""Passive cleanup fixtures. No client, relay or media server is started."""
+"""Passive watch party fixtures. No client, relay or media server is started."""
 
 import contextlib
 import importlib.util
@@ -13,7 +13,7 @@ party = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(party)
 
 
-class WatchPartyCleanupTests(unittest.TestCase):
+class WatchPartyTests(unittest.TestCase):
     def client(self, name):
         client = party.Client.__new__(party.Client)
         client.root = Path(name)
@@ -22,6 +22,62 @@ class WatchPartyCleanupTests(unittest.TestCase):
         client.process = mock.Mock()
         client.process.poll.return_value = None
         return client
+
+    @staticmethod
+    def playback(position, playing=True, item="one"):
+        return {"app": {"playback": {"item_id": item, "has_frame": True, "is_buffering": False,
+                                     "error": None, "position_ms": position, "is_playing": playing},
+                        "watch_together": {"phase": "playing" if playing else "paused"}}}
+
+    def test_wait_limits_each_request_and_rejects_late_match(self):
+        guest = self.client("guest")
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def command(action, timeout):
+            advance(.5)
+            return self.playback(1000, playing=now > 1)
+
+        guest.command.side_effect = command
+        with mock.patch.object(party.time, "monotonic", side_effect=lambda: now), \
+                mock.patch.object(party.time, "sleep", side_effect=advance), \
+                self.assertRaisesRegex(AssertionError, "late response"):
+            guest.wait(lambda s: s["playback"]["is_playing"], "late response", timeout=1)
+        self.assertEqual(guest.command.call_args_list,
+                         [mock.call("state", timeout=1), mock.call("state", timeout=.35)])
+        guest.state()
+        guest.command.assert_called_with("state", timeout=15)
+
+    def test_resume_requires_both_counters_to_advance_and_converge(self):
+        host, guest = self.client("host"), self.client("guest")
+        host.command.side_effect = [self.playback(p) for p in (1000, 1000, 1200, 1000, 3000, 3050)]
+        guest.command.side_effect = [self.playback(p) for p in (1100, 1100, 1100, 1300, 1500, 2900)]
+        with mock.patch.object(party.time, "sleep") as sleep:
+            party.wait_for_resume(host, guest)
+        self.assertEqual((host.command.call_count, guest.command.call_count), (6, 6))
+        self.assertEqual(sleep.call_count, 4)
+
+    def test_rejoin_waits_for_both_clients_before_each_guest_toggle(self):
+        host, guest = self.client("host"), self.client("guest")
+        actions = []
+        host.command.side_effect = [self.playback(0, playing, "two")
+                                    for playing in (False, True, False, False, True, True)]
+        flags = iter((True, True, True, False, False, True))
+
+        def command(action, **args):
+            if action == "state":
+                return self.playback(0, next(flags), "two")
+            actions.append((host.command.call_count, action, args))
+
+        guest.command.side_effect = command
+        with mock.patch.object(party.time, "sleep"):
+            party.verify_guest_controls(host, guest)
+        self.assertEqual(actions, [(2, "player_action", {"name": "play_pause"}),
+                                   (4, "player_action", {"name": "play_pause"})])
+        self.assertEqual(host.command.call_count, 6)
 
     def test_unresponsive_client_is_killed_and_reaped(self):
         client = self.client("guest")

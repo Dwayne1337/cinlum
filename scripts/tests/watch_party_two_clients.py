@@ -36,37 +36,30 @@ class Client:
             self.log.close()
             raise
 
-    def command(self, action, **args):
+    def command(self, action, *, timeout=15, **args):
+        deadline = time.monotonic() + timeout
         ident = time.time_ns()
         tmp = self.debug / 'command.tmp'
         tmp.write_text(json.dumps(dict(id=ident, action=action, **args)))
         tmp.replace(self.debug / 'command.json')
-        deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(f'{self.root.name} exited: {self.process.returncode}')
             try:
                 response = json.loads((self.debug / 'response.json').read_text())
-                if response.get('id') == ident:
+                if response.get('id') == ident and time.monotonic() < deadline:
                     assert response['ok'], response
                     return response.get('result')
             except (FileNotFoundError, json.JSONDecodeError):
                 pass
-            time.sleep(.05)
+            time.sleep(max(0, min(.05, deadline - time.monotonic())))
         raise TimeoutError(f'{self.root.name}: {action}')
 
-    def state(self):
-        return self.command('state')['app']
+    def state(self, timeout=15):
+        return self.command('state', timeout=timeout)['app']
 
     def wait(self, predicate, label, timeout=25):
-        deadline = time.monotonic() + timeout
-        state = None
-        while time.monotonic() < deadline:
-            state = self.state()
-            if predicate(state):
-                return state
-            time.sleep(.15)
-        raise AssertionError(f'{self.root.name}: {label}: {json.dumps(state)}')
+        return wait_states((self,), predicate, label, timeout)[0]
 
     def close(self):
         try:
@@ -84,6 +77,61 @@ class Client:
                     self.process.wait()
         finally:
             self.log.close()
+
+
+def wait_states(clients, predicate, label, timeout=25):
+    """Poll every client in the same round under one monotonic deadline."""
+    deadline = time.monotonic() + timeout
+    states = []
+    while time.monotonic() < deadline:
+        batch = []
+        for client in clients:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            batch.append(client.state(timeout=remaining))
+        if len(batch) != len(clients):
+            break
+        states = batch
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if predicate(*states):
+            return states
+        time.sleep(min(.15, remaining))
+    names = ', '.join(client.root.name for client in clients)
+    raise AssertionError(f'{names}: {label}: {json.dumps(states)}')
+
+
+def wait_for_resume(host, guest):
+    def playing(*states):
+        return all(ready(s) and s['playback']['is_playing']
+                   and (s.get('watch_together') or {}).get('phase') == 'playing' for s in states)
+
+    clients = host, guest
+    initial = wait_states(clients, playing, 'host resume propagated and relay released barrier')
+    start = [s['playback']['position_ms'] for s in initial]
+
+    def advanced(h, g):
+        if not playing(h, g):
+            return False
+        hp, gp = h['playback']['position_ms'], g['playback']['position_ms']
+        return hp > start[0] and gp > start[1] and abs(hp - gp) < 1500
+
+    wait_states(clients, advanced, 'both players advancing within 1.5 seconds')
+
+
+def verify_guest_controls(host, guest):
+    def both(playing, label):
+        def reached(*states):
+            return all(ready(s, 'two') and s['playback']['is_playing'] == playing for s in states)
+        wait_states((host, guest), reached, label)
+
+    both(True, 'both playing after rejoin')
+    guest.command('player_action', name='play_pause')
+    both(False, 'guest pause propagated')
+    guest.command('player_action', name='play_pause')
+    both(True, 'guest resume propagated')
 
 
 def cleanup(clients, server):
@@ -243,11 +291,7 @@ def main():
         passed('host-only guest cannot control playback', host, guest)
 
         host.command('player_action', name='play_pause')
-        guest.wait(lambda s: s['playback']['is_playing'] and s['watch_together']['phase'] == 'playing',
-                   'host resume propagated and relay released barrier')
-        time.sleep(2)
-        h, g = host.state()['playback'], guest.state()['playback']
-        assert abs(h['position_ms'] - g['position_ms']) < 1500, (h, g)
+        wait_for_resume(host, guest)
         passed('host resume advances both players within 1.5 seconds', host, guest)
         guest.command('wt_leave')
         guest.command('close_video')
@@ -282,11 +326,7 @@ def main():
         passed('guest leave and rejoin', host, guest)
         host.command('wt_configure', shared_control=True)
         guest.wait(lambda s: s['watch_together']['can_control'], 'shared control granted')
-        if guest.state()['playback']['is_playing']:
-            guest.command('player_action', name='play_pause')
-            host.wait(lambda s: not s['playback']['is_playing'], 'guest pause propagated')
-        guest.command('player_action', name='play_pause')
-        host.wait(lambda s: s['playback']['is_playing'], 'guest resume propagated')
+        verify_guest_controls(host, guest)
         passed('shared control: guest controls host playback', host, guest)
         host.command('wt_end')
         guest.wait(lambda s: not (s.get('watch_together') or {}).get('is_connected'), 'room ended')
