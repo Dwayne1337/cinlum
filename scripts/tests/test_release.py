@@ -263,6 +263,19 @@ class VersionGateTests(unittest.TestCase):
             self.run_cli("set", "3.1.0")
         self.assertEqual(self.mirror_state(), before)
 
+    def test_read_only_mirror_is_not_replaced_in_a_writable_directory(self):
+        project = self.root / "apps/apple/project.yml"
+        mode = project.stat().st_mode
+        project.chmod(0o444)
+        try:
+            before = self.mirror_state()
+            with mock.patch.object(version.os, "replace") as install, self.assertRaises(PermissionError):
+                self.run_cli("set", "3.1.0")
+            install.assert_not_called()
+            self.assertEqual(self.mirror_state(), before)
+        finally:
+            project.chmod(mode)
+
     def test_staging_failure_never_starts_installation(self):
         before = self.mirror_state()
         create = tempfile.NamedTemporaryFile

@@ -108,7 +108,12 @@ def install_edits(edits: dict[Path, str | None], *, output: str | None = None):
     try:
         for path, content in edits.items():
             if path.exists():
-                originals[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+                mode = stat.S_IMODE(path.stat().st_mode)
+                # A writable parent may permit replacing a read-only file, but
+                # restoring its original contents in place would then fail.
+                if not mode & 0o222 or not os.access(path, os.W_OK):
+                    raise PermissionError(f"Version file is not writable: {path}")
+                originals[path] = (path.read_bytes(), mode)
             if content is None:
                 continue
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
