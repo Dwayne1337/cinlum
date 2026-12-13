@@ -351,7 +351,7 @@ pub fn render_watch_together(
                         .child(primary_icon_button(
                             "wt-join-room-btn",
                             Some("icons/users.svg"),
-                            "Join Room",
+                            if this.secondary.pending_join.is_some() { "Joining…" } else { "Join Room" },
                             p,
                             |app, window, cx| app.wt_join_room(None, window, cx),
                             cx,
@@ -416,7 +416,17 @@ pub fn render_watch_together(
                                 .gap_2()
                                 .child(secondary_button(
                                     SharedString::from(format!("wt-rejoin-{key}")),
-                                    if relay.is_some() {
+                                    if this.secondary.pending_join.as_ref().is_some_and(|pending| {
+                                        pending
+                                            == &crate::state::RoomJoin::new(
+                                                &code,
+                                                relay.as_deref().unwrap_or(
+                                                    &this.settings.watch_together_relay_url,
+                                                ),
+                                            )
+                                    }) {
+                                        "Joining…"
+                                    } else if relay.is_some() {
                                         "Rejoin"
                                     } else {
                                         "Rejoin on current relay"

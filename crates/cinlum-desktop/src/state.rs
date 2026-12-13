@@ -194,6 +194,36 @@ pub enum Destination {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomJoin {
+    code: String,
+    relay: String,
+}
+
+impl RoomJoin {
+    pub fn new(code: &str, relay: &str) -> Self {
+        use cinlum_core::services::watch_together::{
+            normalize_owp_code, resolve_custom_relay_ws_url,
+        };
+        Self {
+            code: normalize_owp_code(code).unwrap_or_else(|| code.trim().into()),
+            relay: resolve_custom_relay_ws_url(relay)
+                .map_or_else(|| relay.trim().to_owned(), |entry| entry.url),
+        }
+    }
+}
+
+#[test]
+fn pending_join_matches_formatted_codes_and_equivalent_relays_only() {
+    let pending = RoomJoin::new("K7M-Q2X", "https://relay.invalid/");
+    assert_eq!(
+        pending,
+        RoomJoin::new("k7mq2x", "wss://relay.invalid/v1/ws")
+    );
+    assert_ne!(pending, RoomJoin::new("K7MQ2Y", "https://relay.invalid"));
+    assert_ne!(pending, RoomJoin::new("K7MQ2X", "https://other.invalid"));
+}
+
 /// The same room code can be reused on another relay or after reconnecting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomMedia {
@@ -1081,6 +1111,7 @@ pub struct SecondaryData {
     pub download_removal_errors: HashMap<String, String>,
     pub room_removal_errors: HashMap<u64, String>,
     pub sync_rules: Vec<SyncRule>,
+    pub pending_join: Option<RoomJoin>,
     pub wt_state: Option<WatchTogetherRoomState>,
     pub wt_recent: Vec<RecentWatchRoom>,
     pub admin_snapshot: Option<AdminDashboardSnapshot>,

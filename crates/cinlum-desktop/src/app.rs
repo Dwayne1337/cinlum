@@ -4615,6 +4615,7 @@ impl CinlumApp {
     // ---- Watch Together ----
 
     pub fn leave_room(&mut self, end: bool, cx: &mut Context<Self>) {
+        self.secondary.pending_join = None;
         self.room_generation = self.room_generation.wrapping_add(1);
         self.observed_media = None;
         if end {
@@ -4733,6 +4734,8 @@ impl CinlumApp {
                 return;
             }
         };
+        self.secondary.pending_join = None;
+        cx.notify();
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
         let profile_generation = self.profile_generation;
@@ -4785,7 +4788,13 @@ impl CinlumApp {
     ) {
         let code = code_override
             .unwrap_or_else(|| self.wt_room_code_input.read(cx).text().trim().to_string());
-        if code.is_empty() {
+        let join = crate::state::RoomJoin::new(
+            &code,
+            relay
+                .as_deref()
+                .unwrap_or(&self.settings.watch_together_relay_url),
+        );
+        if code.is_empty() || self.secondary.pending_join.as_ref() == Some(&join) {
             return;
         }
         let name = self
@@ -4809,6 +4818,8 @@ impl CinlumApp {
                 return;
             }
         };
+        self.secondary.pending_join = Some(join);
+        cx.notify();
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
         let profile_generation = self.profile_generation;
@@ -4821,9 +4832,12 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
-                if app.profile_generation != profile_generation
-                    || app.room_generation != request
-                    || !app.engine.wt_request_latest(reservation)
+                if app.profile_generation != profile_generation || app.room_generation != request {
+                    return;
+                }
+                app.secondary.pending_join = None;
+                cx.notify();
+                if !app.engine.wt_request_latest(reservation)
                     || (matches!(&res, Ok(Ok(_))) && !app.engine.wt_request_current(reservation))
                 {
                     return;
