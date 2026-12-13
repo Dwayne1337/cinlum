@@ -180,6 +180,11 @@ enum CompanionAction: Equatable {
     case toggle
     case seek(Int64)
 
+    static func permitsTransport(in room: WatchTogetherRoomState?, matches: (WatchTogetherRoomState) -> Bool) -> Bool {
+        guard let room, room.isConnected else { return true }
+        return room.canControl && matches(room)
+    }
+
     static func resolve(_ command: String, playing: Bool, position: Int64, duration: Int64) -> Self? {
         switch command {
         case "play" where !playing, "pause" where playing, "toggle": return .toggle

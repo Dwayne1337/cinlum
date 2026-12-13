@@ -583,10 +583,11 @@ final class AppState: ObservableObject {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 guard let self, !Task.isCancelled, self.profileRevision == revision else { return }
                 for command in self.engine.drainRemoteCommands() {
-                    guard VideoAuthority(self.engine.wtState()) != .guest else { continue }
+                    let room = self.engine.wtState()
                     if self.activeVideoSession != nil {
+                        guard CompanionAction.permitsTransport(in: room, matches: self.isCurrentMedia) else { continue }
                         self.videoCommands.send(command)
-                    } else {
+                    } else if VideoAuthority(room) != .guest {
                         self.musicPlayer.receiveRemote(command)
                     }
                 }

@@ -237,7 +237,12 @@ enum PlaybackFixtures {
         precondition(!epoch.isCurrent(room))
         room.relayUrl = ""
         precondition(VideoAuthority(nil).permitsAdvance && !VideoAuthority(room).permitsAdvance)
+        precondition(CompanionAction.permitsTransport(in: nil) { _ in false })
+        precondition(!CompanionAction.permitsTransport(in: room) { _ in true })
         room.canControl = true
+        room.sharedControl = true
+        precondition(CompanionAction.permitsTransport(in: room) { epoch.isCurrent($0) })
+        precondition(!CompanionAction.permitsTransport(in: room) { _ in false })
         precondition(!VideoAuthority(room).permitsAdvance)
         precondition(!VideoAuthority(room).permitsAutomaticSkip(matched: epoch))
         room.isHost = true
