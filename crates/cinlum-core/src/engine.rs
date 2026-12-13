@@ -1467,6 +1467,25 @@ impl CinlumEngine {
         Ok(result)
     }
 
+    pub async fn request_on_seerr_if_current(
+        &self,
+        profile_id: String,
+        payload: SeerrRequestPayload,
+        expected: &AppSettings,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let settings = self.storage.get_settings(&profile_id)?;
+        if settings.seerr_url != expected.seerr_url
+            || settings.seerr_api_key != expected.seerr_api_key
+            || settings.seerr_http_allowed_url != expected.seerr_http_allowed_url
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Seerr settings changed. Refresh this title before requesting it.".into(),
+            });
+        }
+        self.explore.seerr_request(&settings, &payload).await
+    }
+
     pub async fn request_on_seerr(&self, payload: SeerrRequestPayload) -> Result<()> {
         self.request_on_seerr_for_profile(self.storage.active_profile()?.id, payload)
             .await
@@ -2344,24 +2363,6 @@ impl CinlumEngine {
         payload: SeerrRequestPayload,
     ) -> Result<()> {
         let settings = self.storage.get_settings(&profile_id)?;
-        self.explore.seerr_request(&settings, &payload).await
-    }
-
-    pub async fn request_on_seerr_if_current(
-        &self,
-        profile_id: String,
-        payload: SeerrRequestPayload,
-        expected: &AppSettings,
-    ) -> Result<()> {
-        let settings = self.storage.get_settings(&profile_id)?;
-        if settings.seerr_url != expected.seerr_url
-            || settings.seerr_api_key != expected.seerr_api_key
-            || settings.seerr_http_allowed_url != expected.seerr_http_allowed_url
-        {
-            return Err(CinlumError::InvalidInput {
-                message: "Seerr settings changed. Refresh this title before requesting it.".into(),
-            });
-        }
         self.explore.seerr_request(&settings, &payload).await
     }
 
