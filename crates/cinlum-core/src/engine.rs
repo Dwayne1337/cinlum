@@ -1127,12 +1127,14 @@ impl CinlumEngine {
     pub async fn get_live_tv_lineup(&self) -> Result<LiveTvLineup> {
         let mut channels = Vec::new();
         let mut failed_server_ids = Vec::new();
+        let mut failed_dvr_keys = std::collections::HashMap::new();
         for server in self.list_servers()? {
             let id = server.id.clone();
             let result = match self.reachable_media_server(server).await {
                 Ok(s) if s.server_type == ServerType::Plex => {
                     self.plex.live_tv_lineup(&s).await.map(|lineup| {
                         failed_server_ids.extend(lineup.failed_server_ids);
+                        failed_dvr_keys.extend(lineup.failed_dvr_keys);
                         lineup.channels
                     })
                 }
@@ -1147,6 +1149,7 @@ impl CinlumEngine {
         Ok(LiveTvLineup {
             channels,
             failed_server_ids,
+            failed_dvr_keys,
         })
     }
 

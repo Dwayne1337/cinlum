@@ -4233,9 +4233,8 @@ impl CinlumApp {
                         match channels {
                             Ok(mut lineup) => {
                                 if !lineup.failed_server_ids.is_empty() {
-                                    lineup.channels.extend(app.secondary.live_channels.drain(..)
-                                        .filter(|row| lineup.failed_server_ids.contains(&row.server_id)));
-                                    app.secondary.live_refresh.error = Some("Some servers did not respond. Their previous channels are retained.".into());
+                                    lineup.retain_failed_channels(app.secondary.live_channels.drain(..));
+                                    app.secondary.live_refresh.error = Some("Some servers or tuners did not respond. Their previous channels are retained.".into());
                                 }
                                 app.secondary.live_channels = lineup.channels;
                             }

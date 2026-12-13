@@ -568,8 +568,7 @@ final class AppState: ObservableObject {
             dvr.apply(schedule)
             incompleteLineup = lineup?.failedServerIds.isEmpty != true
             if let lineup {
-                let failed = Set(lineup.failedServerIds)
-                liveChannels = lineup.channels + liveChannels.filter { failed.contains($0.serverId) }
+                liveChannels = lineup.retainingFailedChannels(from: liveChannels)
             }
         }
         return lineup?.channels ?? []

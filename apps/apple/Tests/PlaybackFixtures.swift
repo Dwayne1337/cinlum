@@ -153,6 +153,13 @@ enum PlaybackFixtures {
         var secondTuner = firstTuner
         secondTuner.dvrKey = 18
         precondition(Set((channels + [firstTuner, secondTuner]).map(\.scopedID)).count == 4)
+        let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]])
+        let cached = [firstTuner, secondTuner, channels[1]]
+        let merged = partial.retainingFailedChannels(from: cached)
+        precondition(merged == cached && partial.retainingFailedChannels(from: merged) == merged)
+        var empty = partial
+        empty.channels = []
+        precondition(empty.retainingFailedChannels(from: cached) == [secondTuner, channels[1]])
         let provider = ProgressOwner(profileId: "A", serverId: "A", account: "fixture")
         let downloads = ["HD", "UHD"].map {
             DownloadItem(id: $0, serverId: "A", itemId: "1", title: "Movie", subtitle: nil, mediaType: .movie,
@@ -531,12 +538,12 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         var playback: PreparedPlayback?
 
         func lineup() async -> LiveTvLineup {
-            if waitingLineup != nil { return LiveTvLineup(channels: [], failedServerIds: []) }
+            if waitingLineup != nil { return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:]) }
             return await withCheckedContinuation { waitingLineup = $0 }
         }
 
         func finishLink(_ channel: LiveTvChannel) {
-            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: []))
+            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: [], failedDvrKeys: [:]))
             waitingLineup = nil
         }
 

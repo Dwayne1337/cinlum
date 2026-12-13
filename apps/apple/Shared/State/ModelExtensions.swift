@@ -99,6 +99,16 @@ extension LiveTvChannel {
     var scopedID: [String] { [serverId, dvrKey.map(String.init) ?? "", id] }
 }
 
+extension LiveTvLineup {
+    func retainingFailedChannels(from cached: [LiveTvChannel]) -> [LiveTvChannel] {
+        let failed = Set(failedServerIds)
+        return channels + cached.filter { row in
+            guard let keys = failedDvrKeys[row.serverId] else { return failed.contains(row.serverId) }
+            return row.dvrKey.map(keys.contains) ?? false
+        }
+    }
+}
+
 extension DvrRecording {
     var scopedID: [String] { [serverId, id] }
 }

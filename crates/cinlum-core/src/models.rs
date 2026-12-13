@@ -434,6 +434,20 @@ pub struct LyricsLine {
 pub struct LiveTvLineup {
     pub channels: Vec<LiveTvChannel>,
     pub failed_server_ids: Vec<String>,
+    /// Present only for partially refreshed servers. A missing entry for a
+    /// failed server means none of its lineups could be refreshed.
+    pub failed_dvr_keys: std::collections::HashMap<String, Vec<u64>>,
+}
+
+impl LiveTvLineup {
+    pub fn retain_failed_channels(&mut self, cached: impl IntoIterator<Item = LiveTvChannel>) {
+        self.channels.extend(cached.into_iter().filter(|row| {
+            self.failed_dvr_keys.get(&row.server_id).map_or_else(
+                || self.failed_server_ids.contains(&row.server_id),
+                |keys| row.dvr_key.is_some_and(|key| keys.contains(&key)),
+            )
+        }));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

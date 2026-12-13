@@ -1528,6 +1528,8 @@ impl PlexClient {
         let dvr_json = self.get_json(server, "/livetv/dvrs").await?;
         let mut channels = Vec::new();
         let mut failure = None;
+        let mut refreshed = false;
+        let mut failed_keys = Vec::new();
         for dvr in dvr_json["MediaContainer"]["Dvr"]
             .as_array()
             .into_iter()
@@ -1545,9 +1547,11 @@ impl PlexClient {
                 Ok(json) => json,
                 Err(error) => {
                     failure = Some(error);
+                    failed_keys.extend(dvr_key);
                     continue;
                 }
             };
+            refreshed = true;
             if let Some(arr) = json["MediaContainer"]["Channel"].as_array() {
                 for ch in arr {
                     channels.push(LiveTvChannel {
@@ -1571,15 +1575,18 @@ impl PlexClient {
             }
         }
         let mut failed_server_ids = Vec::new();
+        let mut failed_dvr_keys = std::collections::HashMap::new();
         if let Some(error) = failure {
-            if channels.is_empty() {
+            if !refreshed {
                 return Err(error);
             }
             failed_server_ids.push(server.id.clone());
+            failed_dvr_keys.insert(server.id.clone(), failed_keys);
         }
         Ok(LiveTvLineup {
             channels,
             failed_server_ids,
+            failed_dvr_keys,
         })
     }
 
@@ -2924,11 +2931,14 @@ mod detail_loading_tests {
             ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
             ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
             ("GET /livetv/epg/channels?lineup=C ", "200 OK", r#"{"MediaContainer":{"Channel":[{"identifier":"c"},{"key":"a"}]}}"#),
+            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":3,"lineup":"B"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[]}}"#),
+            ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
             ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"}]}}"#),
             ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
-        let lineup = client.live_tv_lineup(&server).await.unwrap();
+        let mut lineup = client.live_tv_lineup(&server).await.unwrap();
         assert_eq!(lineup.failed_server_ids, std::slice::from_ref(&server.id));
         assert_eq!(
             lineup
@@ -2938,6 +2948,21 @@ mod detail_loading_tests {
                 .collect::<Vec<_>>(),
             [("a", Some(1)), ("c", Some(4)), ("a", Some(4))]
         );
+        let mut cached = lineup.channels.clone();
+        let mut stale = cached[0].clone();
+        stale.dvr_key = Some(3);
+        cached.push(stale);
+        for _ in 0..2 {
+            let mut next = lineup.clone();
+            next.retain_failed_channels(cached);
+            assert_eq!(next.channels.len(), 4);
+            assert_eq!(next.channels[3].dvr_key, Some(3));
+            cached = next.channels;
+        }
+        lineup = client.live_tv_lineup(&server).await.unwrap();
+        lineup.retain_failed_channels(cached);
+        assert_eq!(lineup.channels.len(), 1);
+        assert_eq!(lineup.channels[0].dvr_key, Some(3));
         let single = client.get_live_tv_channels(&server).await.unwrap();
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].dvr_key, Some(1));
