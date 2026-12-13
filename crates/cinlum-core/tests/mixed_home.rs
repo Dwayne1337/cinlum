@@ -81,12 +81,30 @@ async fn mixed_home_survives_restart_and_disconnect() {
             )
             .await
             .unwrap();
-        let mut response = reqwest::Client::new()
+        let mut response = reqwest::Client::builder()
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() > 10 {
+                    return attempt.error("Too many playback redirects");
+                }
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|url| url.origin() == attempt.url().origin())
+                {
+                    attempt.follow()
+                } else {
+                    attempt.error("Playback redirected to another origin")
+                }
+            }))
+            .build()
+            .unwrap()
             .get(session.stream_url)
             .timeout(std::time::Duration::from_secs(8))
             .header("Range", "bytes=0-63")
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .unwrap();
         assert!(
             response.status().is_success(),
@@ -98,6 +116,7 @@ async fn mixed_home_survives_restart_and_disconnect() {
             response
                 .chunk()
                 .await
+                .map_err(reqwest::Error::without_url)
                 .unwrap()
                 .is_some_and(|chunk| !chunk.is_empty())
         );
