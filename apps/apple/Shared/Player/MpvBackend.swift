@@ -338,6 +338,7 @@ final class MpvBackend {
         url: String,
         headers: [KeyValue],
         resumeMs: Int64,
+        paused: Bool,
         settings: AppSettings,
         initialAudioOrdinal: Int? = nil,
         initialSubtitleOrdinal: Int? = nil,
@@ -348,6 +349,7 @@ final class MpvBackend {
 
         // Configure mpv before initialization
         let defaults = settings.playbackDefaults
+        setOption(handle, "pause", paused ? "yes" : "no")
         setOption(handle, "speed", String(max(0.25, min(3, defaults.speed))))
         setOption(handle, "volume", String(min(1, max(0, defaults.volume)) * 100))
         setOption(handle, "audio-delay", String(Double(defaults.audioDelayMs) / 1000))

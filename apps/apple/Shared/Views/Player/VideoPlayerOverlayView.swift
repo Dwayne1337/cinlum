@@ -261,17 +261,19 @@ struct VideoPlayerOverlayView: View {
                 version: detail?.versions.first { $0.id == session.versionId },
                 isEpisode: item.mediaType == .episode,
                 durationMs: item.durationMs,
+                roomStart: { appState.roomStart(for: videoID) },
                 onProgress: reporter.report,
                 onEnded: {
-                    if appState.settings.autoPlayNext, let next = session.nextItem {
-                        Task {
-                            guard appState.videoID == videoID else { return }
-                            await appState.launchPlayback(serverId: next.serverId, itemId: next.id, item: next)
-                        }
+                    if appState.settings.autoPlayNext, let next = session.nextItem,
+                       VideoAuthority(appState.engine.wtState()).permitsAdvance {
+                        Task { await appState.advanceVideo(next, from: videoID) }
                     }
                 }
             )
             scheduleControlsHide()
+        }
+        .onChange(of: player.durationMs) { _, duration in
+            appState.publishOfflineDuration(duration, position: player.currentTimeMs, video: videoID)
         }
         .onReceive(appState.videoCommands) { command in
             guard appState.videoID == videoID, player.playbackError == nil else { return }
@@ -371,8 +373,9 @@ struct VideoPlayerOverlayView: View {
                         }
                         if let next = session.nextItem {
                             Button("Next: \(next.title)", systemImage: "forward.end.fill") {
-                                Task { await appState.launchPlayback(serverId: next.serverId, itemId: next.id, item: next) }
+                                Task { await appState.advanceVideo(next, from: videoID) }
                             }
+                            .disabled(!VideoAuthority(appState.watchTogetherState).permitsAdvance)
                         }
                         Button("Stream Info", systemImage: "info.circle") { showFileInfoSheet = true }
                     } label: {
@@ -691,12 +694,13 @@ struct VideoPlayerOverlayView: View {
             #if !os(iOS)
             if let next = session.nextItem {
                 Button {
-                    Task { await appState.launchPlayback(serverId: next.serverId, itemId: next.id, item: next) }
+                    Task { await appState.advanceVideo(next, from: videoID) }
                 } label: {
                     Image(systemName: "forward.end.fill").font(.system(size: CinlumLayout.tv(18, 34)))
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!VideoAuthority(appState.watchTogetherState).permitsAdvance)
                 .help("Next: \(next.title)")
             }
             #endif

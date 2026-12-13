@@ -106,14 +106,6 @@ extension LiveTvChannel {
     func requiresPlexTune(provider: ServerType) -> Bool { provider == .plex }
 }
 
-extension PlaybackSessionInfo {
-    // An offline session opened from Downloads has a local row ID. Only
-    // publish a provider edition when the core matched it explicitly.
-    func roomVersion(requested: String?) -> String? {
-        isOffline ? requested : versionId
-    }
-}
-
 extension DownloadItem {
     static func offlineSession(id: String, profile: String, rows: [Self],
                                readable: (URL) -> Bool) -> (Self, PlaybackSessionInfo)? {
@@ -126,6 +118,11 @@ extension DownloadItem {
             versionId: row.versionId ?? "offline", audioStreams: [], subtitleStreams: [], chapters: [], markers: [],
             resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil, progressOwner: row.progressOwner))
     }
+}
+
+extension PlaybackSessionInfo {
+    /// Legacy downloads have no provider edition. Never share the local row ID.
+    var shareableVersion: String? { isOffline && versionId == "offline" ? nil : versionId }
 }
 
 enum CompanionAction: Equatable {
@@ -167,11 +164,46 @@ struct RoomEpoch: Equatable {
     let code: String
     let peer: String
     let epoch: Int64
+    let server: String?
+    let item: String?
+    let version: String?
 
     init(_ room: WatchTogetherRoomState) {
         code = room.roomCode
         peer = room.selfPeerId
         epoch = room.mediaEpoch
+        server = room.cinlumServerId
+        item = room.cinlumItemId
+        version = room.cinlumVersionId
+    }
+
+    func isCurrent(_ room: WatchTogetherRoomState?) -> Bool {
+        guard let room, room.isConnected else { return false }
+        return self == RoomEpoch(room)
+    }
+}
+
+/// Changing the room's media requires host authority even with shared transport.
+enum VideoAuthority: Equatable {
+    case personal, host(RoomEpoch), guest
+
+    init(_ room: WatchTogetherRoomState?) {
+        guard let room, room.isConnected else { self = .personal; return }
+        self = room.isHost ? .host(RoomEpoch(room)) : .guest
+    }
+
+    var permitsAdvance: Bool { self != .guest }
+}
+
+struct RoomPlaybackStart: Equatable {
+    let position: Int64
+    let rate: Double
+    let playing: Bool
+
+    init(_ room: WatchTogetherRoomState, duration: Int64) {
+        position = localTarget(room.positionMs, offset: room.localOffsetMs, duration: duration)
+        rate = room.playbackRate
+        playing = room.isPlaying
     }
 }
 

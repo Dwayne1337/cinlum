@@ -78,6 +78,8 @@ final class AppState: ObservableObject {
     private var linkTask: Task<Void, Never>?
     private var launchID = UUID()
     private var matchedEpoch: RoomEpoch?
+    private var roomLaunchID: UUID?
+    private var pendingPublication: RoomEpoch?
     let roomUpdates = PassthroughSubject<WatchTogetherRoomState, Never>()
     let playerMessages = PassthroughSubject<String, Never>()
     private var switchingProfile = false
@@ -466,6 +468,7 @@ final class AppState: ObservableObject {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 guard let self, !Task.isCancelled, self.profileRevision == revision else { return }
                 for command in self.engine.drainRemoteCommands() {
+                    guard VideoAuthority(self.engine.wtState()) != .guest else { continue }
                     if self.activeVideoSession != nil {
                         self.videoCommands.send(command)
                     } else {
@@ -528,6 +531,12 @@ final class AppState: ObservableObject {
         await launchPlayback(serverId: channel.serverId, itemId: channel.id, live: channel)
     }
 
+    func advanceVideo(_ next: MediaItem, from current: UUID) async {
+        let authority = VideoAuthority(engine.wtState())
+        guard videoID == current, authority.permitsAdvance else { return }
+        await launchPlayback(serverId: next.serverId, itemId: next.id, item: next, advancing: authority)
+    }
+
     func launchPlayback(
         serverId: String,
         itemId: String,
@@ -536,10 +545,13 @@ final class AppState: ObservableObject {
         quality: TranscodeQuality? = nil,
         downloadID: String? = nil,
         live: LiveTvChannel? = nil,
-        roomEpoch: RoomEpoch? = nil
+        roomEpoch: RoomEpoch? = nil,
+        advancing: VideoAuthority? = nil
     ) async {
         let request = UUID()
         launchID = request
+        if roomEpoch != nil || advancing != nil { roomLaunchID = request }
+        defer { if roomLaunchID == request { roomLaunchID = nil } }
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
             if let item, item.mediaType == .track {
@@ -576,13 +588,22 @@ final class AppState: ObservableObject {
             }
             guard request == launchID, !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
             let session = prepared.session
-            guard let resolvedItem = prepared.detail?.item ?? offlineItem ?? item ?? downloadedItem(serverId, itemId) else {
+            if session.isOffline, offlineItem == nil {
+                let row = downloads.first {
+                    $0.serverId == serverId && $0.itemId == itemId && $0.status == .completed &&
+                    $0.localPath.map { URL(fileURLWithPath: $0).standardizedFileURL } == URL(string: session.streamUrl)?.standardizedFileURL
+                }
+                if let row { offlineItem = downloadedItem(serverId, itemId, row: row) }
+            }
+            guard var resolvedItem = prepared.detail?.item ?? item ?? offlineItem else {
                 errorBanner = "This download is no longer available."
                 return
             }
+            if let offlineItem, offlineItem.durationMs > 0 { resolvedItem.durationMs = offlineItem.durationMs }
             let room = engine.wtState()
+            if let advancing, !advancing.permitsAdvance || advancing != VideoAuthority(room) { return }
             if let roomEpoch {
-                guard let room, room.isConnected, RoomEpoch(room) == roomEpoch else { return }
+                guard let room, roomEpoch.isCurrent(room) else { return }
                 guard room.matches(resolvedItem, version: session.versionId, allowTitle: true) else {
                     reportMismatch()
                     return
@@ -603,10 +624,15 @@ final class AppState: ObservableObject {
 
             // If hosting a Watch Together room, share this media with the room
             matchedEpoch = nil
+            pendingPublication = nil
             if let wt = room, wt.isConnected {
-                if wt.isHost {
-                    engine.wtSetMedia(item: resolvedItem, versionId: session.roomVersion(requested: versionId),
-                                      positionMs: session.resumePositionMs)
+                if wt.isHost && roomEpoch == nil {
+                    if session.isOffline && resolvedItem.durationMs <= 0 {
+                        pendingPublication = RoomEpoch(wt)
+                    } else {
+                        engine.wtSetMedia(item: resolvedItem, versionId: session.shareableVersion,
+                                          positionMs: session.resumePositionMs)
+                    }
                 } else if roomEpoch != nil || wt.matches(resolvedItem, version: session.versionId) {
                     matchedEpoch = RoomEpoch(wt)
                     engine.wtReportStatus(playerState: "ready", matchState: "matched")
@@ -622,19 +648,18 @@ final class AppState: ObservableObject {
                 remainingSecs: max(0, (resolvedItem.durationMs - session.resumePositionMs) / 1000)
             )
         } catch {
-            guard request == launchID, !Task.isCancelled else { return }
+            guard request == launchID, !Task.isCancelled, roomEpoch?.isCurrent(engine.wtState()) != false else { return }
             errorBanner = "Playback failed: \(error.userFacingMessage)"
         }
     }
 
-    private func downloadedItem(_ serverId: String, _ itemId: String, row: DownloadItem? = nil) -> MediaItem? {
-        guard let download = row ?? downloads.first(where: { $0.serverId == serverId && $0.itemId == itemId && $0.status == .completed }) else { return nil }
+    private func downloadedItem(_ serverId: String, _ itemId: String, row download: DownloadItem) -> MediaItem {
         let server = servers.first(where: { $0.id == serverId })
         return MediaItem(
             libraryTitle: nil, id: itemId, serverId: serverId, serverName: server?.name ?? "Offline",
             serverType: server?.serverType ?? .plex, mediaType: download.mediaType, title: download.title,
             sortTitle: nil, subtitle: download.subtitle, summary: nil, tagline: nil, year: nil,
-            contentRating: nil, rating: nil, audienceRating: nil, durationMs: 0, viewOffsetMs: 0,
+            contentRating: nil, rating: nil, audienceRating: nil, durationMs: download.durationMs, viewOffsetMs: 0,
             isWatched: false, isFavorite: false, thumbUrl: download.thumbUrl, artUrl: nil,
             clearLogoUrl: nil, parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil,
             indexNumber: nil, parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil,
@@ -649,6 +674,7 @@ final class AppState: ObservableObject {
         launchID = UUID()
         videoID = UUID()
         videoReporter = nil
+        pendingPublication = nil
         matchedEpoch = nil
         activeVideoSession = nil
         activeVideoItem = nil
@@ -670,13 +696,29 @@ final class AppState: ObservableObject {
         await refreshAll()
     }
 
+    func publishOfflineDuration(_ duration: Int64, position: Int64, video: UUID) {
+        guard duration > 0, videoID == video, let pendingPublication,
+              var item = activeVideoItem, let session = activeVideoSession, session.isOffline else { return }
+        self.pendingPublication = nil
+        guard let room = engine.wtState(), room.isHost, pendingPublication.isCurrent(room) else { return }
+        item.durationMs = duration
+        activeVideoItem = item
+        engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: position)
+    }
+
+    func roomStart(for video: UUID) -> RoomPlaybackStart? {
+        guard videoID == video, remoteForeground, let matchedEpoch, let room = engine.wtState(),
+              matchedEpoch.isCurrent(room), isCurrentMedia(room) else { return nil }
+        return RoomPlaybackStart(room, duration: activeVideoItem?.durationMs ?? 0)
+    }
+
     var canControlRoom: Bool {
         guard let room = engine.wtState(), room.isConnected, room.canControl else { return false }
         return isCurrentMedia(room)
     }
 
     private func isCurrentMedia(_ room: WatchTogetherRoomState) -> Bool {
-        guard let item = activeVideoItem, let session = activeVideoSession else { return false }
+        guard pendingPublication == nil, let item = activeVideoItem, let session = activeVideoSession else { return false }
         return room.matches(item, version: session.versionId, allowTitle: matchedEpoch == RoomEpoch(room))
     }
 
@@ -690,6 +732,9 @@ final class AppState: ObservableObject {
         let request = UUID()
         launchID = request
         let epoch = RoomEpoch(room)
+        guard epoch.isCurrent(engine.wtState()) else { return }
+        roomLaunchID = request
+        defer { if roomLaunchID == request { roomLaunchID = nil } }
         if let sid = room.cinlumServerId, let iid = room.cinlumItemId, servers.contains(where: { $0.id == sid }) {
             await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch)
             return
@@ -697,7 +742,7 @@ final class AppState: ObservableObject {
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
         guard !query.isEmpty else { reportMismatch(); return }
         let results = try? await engine.searchAllServers(query: query)
-        guard launchID == request, !Task.isCancelled, engine.wtState().map(RoomEpoch.init) == epoch else { return }
+        guard launchID == request, !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
         guard let results, let match = room.bestCopy(in: results.movies + results.episodes) else {
             reportMismatch()
             return
@@ -831,6 +876,9 @@ final class AppState: ObservableObject {
     }
 
     func stopWatchTogetherPolling() {
+        if roomLaunchID == launchID { launchID = UUID() }
+        roomLaunchID = nil
+        pendingPublication = nil
         matchedEpoch = nil
         wtPollTask?.cancel()
         wtPollTask = nil

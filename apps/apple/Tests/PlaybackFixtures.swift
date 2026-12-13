@@ -60,9 +60,13 @@ enum PlaybackFixtures {
         let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in true }
         precondition(offline?.1.progressOwner == provider && offline?.1.versionId == "edition-UHD")
         precondition(offline?.0.durationMs == 120_000)
+        precondition(offline?.1.shareableVersion == "edition-UHD")
+        var legacy = downloads[0]
+        legacy.versionId = nil
+        legacy.durationMs = 0
+        let old = DownloadItem.offlineSession(id: legacy.id, profile: "A", rows: [legacy]) { _ in true }
+        precondition(old != nil && old?.1.shareableVersion == nil)
         precondition(offline?.1.streamUrl == "file:///Media/My%20UHD.mp4" && offline?.1.isOffline == true)
-        precondition(offline?.1.roomVersion(requested: nil) == nil)
-        precondition(offline?.1.roomVersion(requested: "provider-version") == "provider-version")
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "B", rows: downloads) { _ in true } == nil)
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in false } == nil)
         func action(_ command: String, playing: Bool = false) -> CompanionAction? {
@@ -127,6 +131,27 @@ enum PlaybackFixtures {
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
         let epoch = RoomEpoch(room)
+        precondition(VideoAuthority(nil).permitsAdvance && !VideoAuthority(room).permitsAdvance)
+        room.canControl = true
+        precondition(!VideoAuthority(room).permitsAdvance)
+        room.isHost = true
+        precondition(VideoAuthority(room).permitsAdvance)
+        room.isHost = false
+        room.isConnected = false
+        precondition(!epoch.isCurrent(room))
+        room.isConnected = true
+        room.roomCode = "Another"
+        precondition(!epoch.isCurrent(room))
+        room.roomCode = "Room"
+        room.positionMs = 500
+        room.localOffsetMs = 250
+        room.playbackRate = 1.5
+        let start = RoomPlaybackStart(room, duration: 100_000)
+        precondition(start.position == 750 && !start.playing && start.rate == 1.5)
+        precondition(epoch.isCurrent(room))
+        room.cinlumVersionId = "sd"
+        precondition(!epoch.isCurrent(room))
+        room.cinlumVersionId = "hd"
         room.mediaEpoch += 1
         room.currentExternalIds?.tmdb = "43"
         precondition(RoomEpoch(room) != epoch && room.bestCopy(in: [movie]) == nil)

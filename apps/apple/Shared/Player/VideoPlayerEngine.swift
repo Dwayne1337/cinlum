@@ -64,6 +64,7 @@ final class VideoPlayerEngine: ObservableObject {
     private var pendingHLS: URL?
     private var preferredURL: URL?
     private var initialSeekPending = false
+    private var roomStart: (() -> RoomPlaybackStart?)?
     @Published private(set) var avAudio: AVMediaSelectionGroup?
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
     @Published private(set) var usingHLS = false
@@ -108,10 +109,19 @@ final class VideoPlayerEngine: ObservableObject {
         isEpisode: Bool = false,
         audioOnly: Bool = false,
         durationMs: Int64 = 0,
+        roomStart: (() -> RoomPlaybackStart?)? = nil,
         onProgress: @escaping (Int64, Int64, String) -> Void,
         onEnded: @escaping () -> Void
     ) {
         stop()
+        var session = session
+        var settings = settings
+        let start = roomStart?()
+        if let start {
+            settings.playbackDefaults.speed = start.rate
+            session.resumePositionMs = start.position
+            self.roomStart = roomStart
+        }
         self.serverMarkers = session.markers
         self.currentChapters = session.chapters
         self.episodePlayback = isEpisode
@@ -141,7 +151,7 @@ final class VideoPlayerEngine: ObservableObject {
         avPlayer.isMuted = isMuted
         audioDelayMs = defaults.audioDelayMs
         subtitleDelayMs = defaults.subtitleDelayMs
-        currentTimeMs = session.resumePositionMs > 3000 ? session.resumePositionMs : 0
+        currentTimeMs = start?.position ?? (session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
         self.durationMs = durationMs
         let container = (session.container ?? "").lowercased()
         let video = version?.videoCodec?.lowercased() ?? ""
@@ -155,7 +165,7 @@ final class VideoPlayerEngine: ObservableObject {
         } else {
             preferredURL = direct
         }
-        isPlaying = true
+        isPlaying = start?.playing ?? true
         #if os(macOS)
         if LibMpvLoader.shared.isAvailable {
             let initialAudioIdx = session.audioStreams.filter { !$0.isExternal }.firstIndex(where: { $0.id == self.selectedAudioId })
@@ -170,6 +180,7 @@ final class VideoPlayerEngine: ObservableObject {
                 url: session.streamUrl,
                 headers: session.headers,
                 resumeMs: session.resumePositionMs,
+                paused: !isPlaying,
                 settings: settings,
                 initialAudioOrdinal: initialAudioIdx,
                 initialSubtitleOrdinal: initialSubIdx,
@@ -177,7 +188,6 @@ final class VideoPlayerEngine: ObservableObject {
             ) {
                 usesMpvBackend = true
                 backendName = "libmpv (VideoToolbox)"
-                isPlaying = true
                 startMpvPolling()
                 showToast(session.isOffline ? "Offline • libmpv" : (session.isDirectPlay ? "Direct Play • libmpv" : "Transcode • libmpv"))
                 return
@@ -197,11 +207,10 @@ final class VideoPlayerEngine: ObservableObject {
             let sound = AVAudioSession.sharedInstance()
             try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
             try? sound.setActive(true)
-            if mpvBackend.start(session: session, settings: settings, muted: isMuted, audioOnly: self.audioOnly) {
+            if mpvBackend.start(session: session, settings: settings, muted: isMuted, paused: !isPlaying, audioOnly: self.audioOnly) {
                 usesMpvBackend = true
                 usingHLS = false
                 backendName = "libmpv"
-                isPlaying = true
                 if !self.audioOnly {
                     mpvBackend.fit(videoFit)
                     setZoom(videoZoom, notify: false)
@@ -271,6 +280,13 @@ final class VideoPlayerEngine: ObservableObject {
                 guard let self, self.avPlayer.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    if let start = self.roomStart?() {
+                        self.currentTimeMs = start.position
+                        self.initialSeekPending = start.position > 0
+                        self.playbackSpeed = start.rate
+                        self.isPlaying = start.playing
+                    }
+                    self.roomStart = nil
                     if self.initialSeekPending {
                         await self.avPlayer.seek(to: CMTime(value: self.currentTimeMs, timescale: 1000))
                         guard self.avPlayer.currentItem === item else { return }
@@ -386,6 +402,14 @@ final class VideoPlayerEngine: ObservableObject {
                     return
                 }
                 guard self.mpvBackend.ready else { return }
+                if let start = self.roomStart?() {
+                    self.seek(toMs: start.position)
+                    self.playbackSpeed = start.rate
+                    self.mpvBackend.setDouble("speed", start.rate)
+                    self.mpvBackend.setFlag("pause", !start.playing)
+                    self.isPlaying = start.playing
+                }
+                self.roomStart = nil
                 if let posSec = self.mpvBackend.getDouble("time-pos"), posSec.isFinite {
                     self.currentTimeMs = max(0, Int64(posSec * 1000))
                 }
@@ -551,6 +575,7 @@ final class VideoPlayerEngine: ObservableObject {
     // MARK: - Playback Controls
 
     func togglePlayPause() {
+        roomStart = nil
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
             if hasNotifiedEnded { seek(toMs: 0) }
@@ -769,6 +794,7 @@ final class VideoPlayerEngine: ObservableObject {
         mpvPollTimer = nil
         clearAVObservers()
         avSession = nil
+        roomStart = nil
         preferredURL = nil
         pendingHLS = nil
         if durationMs > 0 && !hasNotifiedEnded && lastReportedMs >= 0 {

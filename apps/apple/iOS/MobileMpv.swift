@@ -11,7 +11,7 @@ final class MobileMpv {
     private var expectsAudio = false
     private var externalSubtitle: String?
 
-    func start(session: PlaybackSessionInfo, settings: AppSettings, muted: Bool,
+    func start(session: PlaybackSessionInfo, settings: AppSettings, muted: Bool, paused: Bool,
                audioOnly: Bool = false) -> Bool {
         stop()
         guard let url = URL(string: session.streamUrl),
@@ -34,6 +34,7 @@ final class MobileMpv {
         option("network-timeout", "12")
         option("demuxer-max-bytes", "64MiB")
         option("demuxer-max-back-bytes", "12MiB")
+        option("pause", paused ? "yes" : "no")
         option("mute", muted ? "yes" : "no")
         option("volume", String(min(1, max(0, settings.playbackDefaults.volume)) * 100))
         option("keep-open", "yes")
