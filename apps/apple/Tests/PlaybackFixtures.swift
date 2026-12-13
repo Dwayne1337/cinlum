@@ -381,6 +381,7 @@ enum PlaybackFixtures {
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
         checkWatchedResults(movie)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
+        try await checkPublication(room: room, movie: movie, session: offline!.1)
         var legacyRoom = room
         legacyRoom.currentKind = nil
         legacyRoom.currentExternalIds?.plexGuid = nil
@@ -759,6 +760,16 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     var room: WatchTogetherRoomState?
     override func wtState() -> WatchTogetherRoomState? { room }
+    override func wtSetOffset(offsetMs: Int64) { room?.localOffsetMs = offsetMs }
+    var publications = [Int64]()
+    override func wtSetMediaForEpoch(roomCode: String, relayUrl: String, selfPeerId: String, mediaEpoch: Int64,
+                                     item: MediaItem, versionId: String?, positionMs: Int64) throws -> Bool {
+        precondition(roomCode == room?.roomCode && relayUrl == room?.relayUrl &&
+            selfPeerId == room?.selfPeerId && mediaEpoch == room?.mediaEpoch)
+        publications.append(positionMs)
+        if publications.count == 1 { return false }
+        throw CinlumError.InvalidInput(message: "Stale publication")
+    }
     var lastStatus: (player: String, match: String?)?
     var polls = 0
     override func wtDrainEvents() -> [WatchTogetherEvent] {
@@ -826,6 +837,29 @@ extension PlaybackFixtures {
     }
 
     @MainActor
+    private static func checkPublication(room: WatchTogetherRoomState, movie: MediaItem, session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        engine.room = room
+        engine.room?.isHost = true
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        let detail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
+                                 directors: [], extras: [], related: [], children: [], trackerScores: [])
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        await state.playMedia(movie)
+        state.updateRoomPlayer(.ready, duration: 100_000, position: 10_000, video: state.videoID)
+        state.sampleRoomPosition(60_000, video: state.videoID)
+        state.sampleRoomPosition(99_000, video: UUID())
+        state.startWatchTogetherPolling()
+        for _ in 0..<200 {
+            if engine.polls >= 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        state.stopWatchTogetherPolling()
+        precondition(engine.polls >= 2 && engine.publications == [10_000, 60_000])
+    }
+
+    @MainActor
     private static func checkRoomFallback(room: WatchTogetherRoomState, movie: MediaItem, session: PlaybackSessionInfo) async throws {
         let engine = FeedFixtureEngine(noHandle: .init())
         engine.room = room
@@ -842,6 +876,19 @@ extension PlaybackFixtures {
         let attempted = await engine.responses.attempted
         precondition(attempted == ["B", "A"] && state.activeVideoItem == movie && state.errorBanner == nil)
         state.updateRoomPlayer(.ready, duration: 100_000, position: 0, video: state.videoID)
+        var corrections = [Int64]()
+        engine.room?.positionMs = 30_000
+        let observer = state.roomUpdates.sink { update in
+            let position = corrections.last ?? 30_000
+            if let target = update.seekTarget(position: position, duration: 100_000) { corrections.append(target) }
+        }
+        state.adjustRoomOffset(500, in: room)
+        let poll = RoomUpdate(room: engine.room!)
+        precondition(poll.seekTarget(position: 30_000, duration: 100_000) == nil)
+        precondition(poll.seekTarget(position: 20_000, duration: 100_000) == 30_500)
+        state.adjustRoomOffset(nil, in: room)
+        observer.cancel()
+        precondition(corrections == [30_500, 30_000])
         state.setRemoteForeground(false)
         precondition(engine.lastStatus?.player == "idle" && engine.lastStatus?.match == "matched")
         state.setRemoteForeground(true)

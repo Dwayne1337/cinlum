@@ -294,6 +294,9 @@ struct VideoPlayerOverlayView: View {
             )
             scheduleControlsHide()
         }
+        .onReceive(player.$currentTimeMs) { position in
+            appState.sampleRoomPosition(position, video: videoID)
+        }
         .onChange(of: player.roomPhase) { _, phase in
             appState.updateRoomPlayer(phase, duration: player.durationMs, position: player.currentTimeMs, video: videoID)
         }
@@ -315,11 +318,13 @@ struct VideoPlayerOverlayView: View {
         .onReceive(appState.playerMessages) { message in
             if appState.videoID == videoID { player.showToast(message) }
         }
-        .onReceive(appState.roomUpdates) { room in
+        .onReceive(appState.roomUpdates) { update in
+            let room = update.room
             guard scenePhase != .background, appState.videoID == videoID, player.roomPhase == .ready,
                   appState.transport(in: room).followsUpdates(sleepExpired: player.sleepExpired) else { return }
-            let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: player.durationMs)
-            if abs(target - max(0, player.currentTimeMs)) > 1500 { player.seek(toMs: target) }
+            if let target = update.seekTarget(position: player.currentTimeMs, duration: player.durationMs) {
+                player.seek(toMs: target)
+            }
             if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
             if room.isPlaying != player.isPlaying { player.togglePlayPause() }
         }

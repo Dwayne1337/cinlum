@@ -156,7 +156,7 @@ final class AppState: ObservableObject {
     private var pendingPublication: RoomPublication?
     private var roomPlayerPhase: RoomPlayerPhase = .opening
     private var pendingPosition: Int64 = 0
-    let roomUpdates = PassthroughSubject<WatchTogetherRoomState, Never>()
+    let roomUpdates = PassthroughSubject<RoomUpdate, Never>()
     let playerMessages = PassthroughSubject<String, Never>()
     private var switchingProfile = false
     @Published private(set) var videoID = UUID()
@@ -984,6 +984,20 @@ final class AppState: ObservableObject {
         await refreshAll(afterWrite: true)
     }
 
+    func sampleRoomPosition(_ position: Int64, video: UUID) {
+        guard pendingPublication?.video == video, videoID == video else { return }
+        pendingPosition = position
+    }
+
+    func adjustRoomOffset(_ delta: Int64?, in displayedRoom: WatchTogetherRoomState) {
+        let epoch = RoomEpoch(displayedRoom)
+        guard let current = engine.wtState(), epoch.isCurrent(current) else { return }
+        engine.wtSetOffset(offsetMs: delta.map { current.localOffsetMs + $0 } ?? 0)
+        watchTogetherState = engine.wtState()
+        guard let room = watchTogetherState, epoch.isCurrent(room), isCurrentMedia(room) else { return }
+        roomUpdates.send(RoomUpdate(room: room, offsetChanged: true))
+    }
+
     func updateRoomPlayer(_ phase: RoomPlayerPhase, duration: Int64, position: Int64, video: UUID) {
         guard videoID == video, activeVideoSession != nil else { return }
         guard phase != roomPlayerPhase || pendingPublication != nil else { return }
@@ -1014,13 +1028,20 @@ final class AppState: ObservableObject {
                 return
             }
             guard pending.beginAttempt(room: room, currentVideo: videoID, polling: polling) else { return }
-            if engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: pendingPosition) {
-                pendingPublication = nil
-            } else {
-                pendingPublication = pending
-                if pending.exhausted {
-                    playerMessages.send("Could not share this video. Reopen it to try again.")
+            let epoch = pending.epoch
+            do {
+                if try engine.wtSetMediaForEpoch(roomCode: epoch.code, relayUrl: epoch.relay, selfPeerId: epoch.peer,
+                    mediaEpoch: epoch.epoch, item: item, versionId: session.shareableVersion, positionMs: pendingPosition) {
+                    pendingPublication = nil
+                } else {
+                    pendingPublication = pending
+                    if pending.exhausted {
+                        playerMessages.send("Could not share this video. Reopen it to try again.")
+                    }
                 }
+            } catch {
+                pendingPublication = nil
+                playerMessages.send(error.userFacingMessage)
             }
         } else if let matchedEpoch {
             reportRoomPhase(phase, epoch: matchedEpoch)
@@ -1228,7 +1249,7 @@ final class AppState: ObservableObject {
                         self.matchedEpoch = epoch
                         self.reconcileRoomPlayer()
                     }
-                    self.roomUpdates.send(room)
+                    self.roomUpdates.send(RoomUpdate(room: room))
                 } else if previous != epoch && !room.isHost && room.currentTitle != nil {
                     self.reportMismatch(epoch)
                 }

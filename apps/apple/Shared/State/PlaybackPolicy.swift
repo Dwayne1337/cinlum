@@ -395,6 +395,16 @@ enum RoomTransport {
     var permitsChanges: Bool { self != .follower }
 }
 
+struct RoomUpdate {
+    let room: WatchTogetherRoomState
+    var offsetChanged = false
+
+    func seekTarget(position: Int64, duration: Int64) -> Int64? {
+        let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: duration)
+        return offsetChanged || abs(target - max(0, position)) > 1500 ? target : nil
+    }
+}
+
 struct RoomPlaybackStart: Equatable {
     let position: Int64
     let rate: Double

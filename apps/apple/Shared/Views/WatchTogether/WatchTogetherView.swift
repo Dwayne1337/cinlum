@@ -302,9 +302,9 @@ struct WatchTogetherView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("-500") { adjustOffset(-500, in: room) }.buttonStyle(.bordered)
-                    Button("0") { adjustOffset(nil, in: room) }.buttonStyle(.bordered)
-                    Button("+500") { adjustOffset(500, in: room) }.buttonStyle(.bordered)
+                    Button("-500") { appState.adjustRoomOffset(-500, in: room) }.buttonStyle(.bordered)
+                    Button("0") { appState.adjustRoomOffset(nil, in: room) }.buttonStyle(.bordered)
+                    Button("+500") { appState.adjustRoomOffset(500, in: room) }.buttonStyle(.bordered)
                 }
                 .padding(14)
                 .background(surfaceColor, in: RoundedRectangle(cornerRadius: 12))
@@ -370,12 +370,6 @@ struct WatchTogetherView: View {
                 }
             }
         }
-    }
-
-    private func adjustOffset(_ delta: Int64?, in displayedRoom: WatchTogetherRoomState) {
-        guard let current = appState.engine.wtState(), RoomEpoch(displayedRoom).isCurrent(current) else { return }
-        appState.engine.wtSetOffset(offsetMs: delta.map { current.localOffsetMs + $0 } ?? 0)
-        appState.watchTogetherState = appState.engine.wtState()
     }
 
     private func loadRecentRooms() {
