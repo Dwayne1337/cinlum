@@ -3822,9 +3822,7 @@ impl CinlumApp {
         self.search_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         self.secondary.search_query = query.clone();
         self.secondary.search_results = None;
-        self.secondary.catalog_search.clear();
-        self.secondary.catalog_search_loading = false;
-        self.secondary.catalog_search_error = None;
+        self.secondary.clear_catalog_search();
         self.secondary.search_error = None;
         self.secondary.search_loading = !query.is_empty();
         cx.notify();
@@ -4252,6 +4250,7 @@ impl CinlumApp {
                     return;
                 }
                 app.secondary.explore_loading = false;
+                app.secondary.suggestions_failed = !matches!(&response, Ok(Ok(_)));
                 match response {
                     Ok(Ok(result)) => {
                         if let Some(ids) = app.secondary.accept_explore(result, revision) {
@@ -4284,6 +4283,7 @@ impl CinlumApp {
             return;
         }
         let generation = self.search_generation;
+        let config = self.seerr_requests.generation;
         self.secondary.catalog_search_loading = true;
         self.secondary.catalog_search_error = None;
         cx.notify();
@@ -4294,7 +4294,7 @@ impl CinlumApp {
                 .spawn(async move { engine.search_catalog(query).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.search_generation != generation {
+                if app.search_generation != generation || app.seerr_requests.generation != config {
                     return;
                 }
                 app.secondary.catalog_search_loading = false;
@@ -5979,6 +5979,7 @@ impl CinlumApp {
         }
         if self.seerr_requests.update_settings(&self.settings) {
             self.secondary.catalog_request_busy = false;
+            self.secondary.clear_catalog_search();
             for view in self.catalog_views.values_mut() {
                 view.detail.item.seerr_status = None;
             }

@@ -123,7 +123,9 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
         }
         if !suggestions && !this.secondary.explore_loading {
             content = content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
-                if this.servers.is_empty() {
+                if this.secondary.suggestions_failed {
+                    "Could not refresh suggestions. Try Refresh again."
+                } else if this.servers.is_empty() {
                     "Connect a media server to browse suggestions and search your libraries."
                 } else {
                     "No suggestions available."

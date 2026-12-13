@@ -1155,6 +1155,7 @@ pub struct SecondaryData {
     pub explore_loading: bool,
     pub explore_loaded: bool,
     pub explore_error: Option<String>,
+    pub suggestions_failed: bool,
     pub catalog_request_busy: bool,
     pub live_channels: Vec<LiveTvChannel>,
     pub dvr_recordings: Vec<DvrRecording>,
@@ -1246,6 +1247,12 @@ impl SecondaryData {
         }
     }
 
+    pub fn clear_catalog_search(&mut self) {
+        self.catalog_search.clear();
+        self.catalog_search_loading = false;
+        self.catalog_search_error = None;
+    }
+
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         self.watchlist_revision = self.watchlist_revision.wrapping_add(1);
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
@@ -1269,6 +1276,7 @@ impl SecondaryData {
         result: cinlum_core::ExploreResult,
         revision: u64,
     ) -> Option<HashSet<String>> {
+        self.suggestions_failed = result.failed_row_ids.iter().any(|id| id != WATCHLIST);
         let failed = result.failed_row_ids.iter().any(|id| id == WATCHLIST);
         self.explore_error =
             failed.then(|| "Could not refresh your Plex Watchlist. Try again.".into());
@@ -1295,6 +1303,28 @@ impl SecondaryData {
 }
 
 #[test]
+fn discover_and_watchlist_failures_clear_independently_on_retry() {
+    let mut data = SecondaryData::default();
+    for (failed, suggestions, watchlist) in [
+        (vec!["plex-trending"], true, false),
+        (vec![WATCHLIST], false, true),
+        (vec![WATCHLIST, "seerr-trending"], true, true),
+        (vec![], false, false),
+    ] {
+        data.accept_explore(
+            cinlum_core::ExploreResult {
+                configured: true,
+                rows: vec![],
+                failed_row_ids: failed.into_iter().map(String::from).collect(),
+            },
+            0,
+        );
+        assert_eq!(data.suggestions_failed, suggestions);
+        assert_eq!(data.explore_error.is_some(), watchlist);
+    }
+}
+
+#[test]
 fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     let mut data = SecondaryData::default();
     let item: CatalogItem = serde_json::from_value(serde_json::json!({
@@ -1309,6 +1339,15 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     };
     assert!(data.accept_explore(failed.clone(), 0).is_none());
     assert!(!data.explore_loaded && data.explore_error.is_some());
+    data.catalog_search.push(item.clone());
+    data.catalog_search_loading = true;
+    data.catalog_search_error = Some("old provider".into());
+    data.clear_catalog_search();
+    assert!(
+        data.catalog_search.is_empty()
+            && !data.catalog_search_loading
+            && data.catalog_search_error.is_none()
+    );
     data.update_watchlist(item);
     let loaded = cinlum_core::ExploreResult {
         rows: data.explore_rows.clone(),
