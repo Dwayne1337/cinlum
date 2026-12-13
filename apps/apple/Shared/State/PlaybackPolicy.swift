@@ -6,6 +6,12 @@ struct PlaybackOwner: Equatable {
     let profileID: String
     let serverID: String
     let itemID: String
+    let provider: ProgressOwner?
+
+    var verifiedProvider: ProgressOwner? {
+        guard let provider, provider.profileId == profileID, provider.serverId == serverID else { return nil }
+        return provider
+    }
 }
 
 /// Preserve callback order even if the last periodic write is still in flight
@@ -24,9 +30,14 @@ final class PlaybackReporter {
 
     convenience init(owner: PlaybackOwner, engine: CinlumEngine) {
         self.init(owner: owner) { owner, position, duration, state in
-            try? await engine.reportProgressForProfile(profileId: owner.profileID, serverId: owner.serverID,
-                itemId: owner.itemID, positionMs: position, durationMs: duration, state: state)
+            guard let provider = owner.verifiedProvider else { return }
+            try? await engine.reportPlaybackProgress(owner: provider, itemId: owner.itemID,
+                positionMs: position, durationMs: duration, state: state)
         }
+    }
+
+    func finish() async {
+        await pending?.value
     }
 
     func report(_ position: Int64, _ duration: Int64, _ state: String) {
@@ -112,8 +123,8 @@ extension DownloadItem {
         guard readable(url) else { return nil }
         return (row, PlaybackSessionInfo(streamUrl: url.absoluteString, hlsStreamUrl: nil,
             container: url.pathExtension, isDirectPlay: true, isOffline: true, headers: [],
-            versionId: row.id, audioStreams: [], subtitleStreams: [], chapters: [], markers: [],
-            resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil))
+            versionId: row.versionId ?? "offline", audioStreams: [], subtitleStreams: [], chapters: [], markers: [],
+            resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil, progressOwner: row.progressOwner))
     }
 }
 

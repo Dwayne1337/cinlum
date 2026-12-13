@@ -174,7 +174,6 @@ final class MusicPlayerEngine: ObservableObject {
         let requestID = loadID
         preparingTrack = true
         defer { if requestID == loadID { preparingTrack = false } }
-        let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId, itemID: track.id), engine: engine)
         lyrics = []
         playbackError = nil
         do {
@@ -186,6 +185,8 @@ final class MusicPlayerEngine: ObservableObject {
                     serverId: track.serverId, itemId: track.id, versionId: nil, quality: .original)
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
+            let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId,
+                itemID: track.id, provider: session.progressOwner), engine: engine)
             let preferences = try engine.getSettings()
             session.streamUrl = preferences.audioQuality.musicURL(session.streamUrl, provider: track.serverType,
                 offline: session.isOffline)

@@ -216,7 +216,7 @@ struct PlaybackCheck: View {
             if CommandLine.arguments.contains("--local-audio") {
                 session = PlaybackSessionInfo(streamUrl: sample.item, hlsStreamUrl: nil, container: key,
                     isDirectPlay: true, isOffline: true, headers: [], versionId: "local", audioStreams: [],
-                    subtitleStreams: [], chapters: [], markers: [], resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil)
+                    subtitleStreams: [], chapters: [], markers: [], resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil, progressOwner: nil)
                 version = nil
             } else {
                 let prepared = try await state.engine.preparePlayback(serverId: sample.server, itemId: sample.item,

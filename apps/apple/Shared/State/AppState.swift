@@ -594,10 +594,9 @@ final class AppState: ObservableObject {
             }
             musicPlayer.yieldToVideo()
             videoID = request
-            let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id)
-            videoReporter = live == nil && resolvedItem.mediaType != .channel
-                ? PlaybackReporter(owner: owner, engine: engine)
-                : PlaybackReporter(owner: owner) { _, _, _, _ in }
+            let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id,
+                provider: live == nil && resolvedItem.mediaType != .channel ? session.progressOwner : nil)
+            videoReporter = PlaybackReporter(owner: owner, engine: engine)
             activeVideoDetail = prepared.detail
             activeVideoItem = resolvedItem
             activeVideoSession = session
@@ -663,7 +662,12 @@ final class AppState: ObservableObject {
         if watchTogetherState?.isConnected == true {
             engine.wtReportStatus(playerState: "idle", matchState: nil)
         }
-        Task { await refreshAll() }
+    }
+
+    func finishVideo(_ reporter: PlaybackReporter) async {
+        await reporter.finish()
+        guard activeVideoSession == nil, activeProfile?.id == reporter.owner.profileID else { return }
+        await refreshAll()
     }
 
     var canControlRoom: Bool {

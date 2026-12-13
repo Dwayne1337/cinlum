@@ -303,6 +303,7 @@ struct VideoPlayerOverlayView: View {
             #endif
             hideTask?.cancel()
             player.stop()
+            Task { await appState.finishVideo(reporter) }
         }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
