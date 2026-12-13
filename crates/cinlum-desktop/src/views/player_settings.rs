@@ -355,7 +355,11 @@ pub fn render_panel(
                         format!("quality-{quality:?}"),
                         label.into(),
                         None,
-                        v.quality == quality,
+                        v.quality == quality
+                            && v.error.is_none()
+                            && v.player
+                                .as_ref()
+                                .is_some_and(|player| v.transitioning || !player.is_loading()),
                         p,
                         move |app, window, cx| app.video_change_quality(quality, None, window, cx),
                         cx,

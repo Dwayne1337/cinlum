@@ -400,13 +400,13 @@ impl CinlumApp {
                 .partition_point(|c| c.start_ms <= v.current_time_ms)
                 .saturating_sub(1);
             let target = if delta < 0
-                && v.current_time_ms
-                    - v.session
+                && v.current_time_ms.saturating_sub(
+                    v.session
                         .chapters
                         .get(index)
                         .map(|c| c.start_ms)
-                        .unwrap_or(0)
-                    > 3_000
+                        .unwrap_or(0),
+                ) > 3_000
             {
                 v.session.chapters.get(index)
             } else {
@@ -599,10 +599,14 @@ impl CinlumApp {
             // Animate even when the paused video is not producing frames.
             cx.notify();
         }
-        if !self.can_control_video()
+        if self
+            .active_video
+            .as_ref()
+            .is_some_and(|v| v.sleep_deadline.is_some())
+            && !self.can_control_video()
             && let Some(v) = &mut self.active_video
-            && v.sleep_deadline.take().is_some()
         {
+            v.sleep_deadline = None;
             Self::set_video_toast(v, "Sleep timer canceled because room control changed");
             cx.notify();
         }
@@ -935,10 +939,7 @@ impl CinlumApp {
 
 impl CinlumApp {
     pub fn can_control_video(&self) -> bool {
-        self.secondary
-            .wt_state
-            .as_ref()
-            .is_none_or(|r| !r.is_connected || r.can_control)
+        crate::state::RoomMedia::permits_launch(None, self.engine.wt_state().as_ref())
     }
     pub fn run_player_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {

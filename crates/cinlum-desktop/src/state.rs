@@ -73,7 +73,27 @@ impl RoomMedia {
     }
 
     pub fn is_current(&self, room: Option<&WatchTogetherRoomState>) -> bool {
-        room.is_some_and(|room| room.is_connected && *self == Self::from_room(room))
+        room.is_some_and(|room| {
+            room.is_connected
+                && self.relay == room.relay_url
+                && self.code == room.room_code
+                && self.peer == room.self_peer_id
+                && self.epoch == room.media_epoch
+                && self.server == room.cinlum_server_id
+                && self.item == room.cinlum_item_id
+                && self.version == room.cinlum_version_id
+                && self.title == room.current_title
+        })
+    }
+
+    pub fn permits_launch(
+        request: Option<&Self>,
+        current: Option<&WatchTogetherRoomState>,
+    ) -> bool {
+        match request {
+            Some(media) => media.is_current(current),
+            None => current.is_none_or(|room| !room.is_connected || room.can_control),
+        }
     }
 
     pub fn matches_session(&self, item: &MediaItem, session: &PlaybackSessionInfo) -> bool {
@@ -953,6 +973,12 @@ mod tests {
         assert!(matching_room_item(&room, &results).is_none());
         room.current_episode = Some(1);
         let launch = RoomMedia::from_room(&room);
+        assert!(RoomMedia::permits_launch(Some(&launch), Some(&room)));
+        assert!(!RoomMedia::permits_launch(None, Some(&room)));
+        assert!(!RoomMedia::permits_launch(Some(&launch), None));
+        assert!(RoomMedia::permits_launch(None, None));
+        room.can_control = true;
+        assert!(RoomMedia::permits_launch(None, Some(&room)));
         assert!(launch.is_current(Some(&room)));
         assert!(!launch.is_current(None));
         let mut changed = room.clone();

@@ -961,7 +961,11 @@ impl CinlumApp {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
         self.servers = self.engine.list_servers().unwrap_or_default();
         self.profiles = self.engine.list_profiles().unwrap_or_default();
-        self.active_profile = self.engine.active_profile().ok();
+        // Keep ownership of any playing timeline until the successful profile
+        // switch callback has submitted its final progress.
+        if !self.profile_loading {
+            self.active_profile = self.engine.active_profile().ok();
+        }
 
         if self.servers.is_empty() {
             self.libraries.clear();
@@ -2129,6 +2133,7 @@ impl CinlumApp {
                     .as_ref()
                     .filter(|v| {
                         self.playback_restore.is_some()
+                            && version_id.as_ref() == Some(&v.session.version_id)
                             && v.item.id == item.id
                             && v.item.server_id == item.server_id
                     })
@@ -2193,6 +2198,12 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if room_media.is_none() && !self.can_control_video() {
+            self.playback_restore = None;
+            self.error_banner = Some("The host controls room playback.".into());
+            cx.notify();
+            return;
+        }
         self.cancel_opening_video();
         self.stop_audio(cx);
         // A saved library can wait; don't compete with starting a video for server bandwidth.
@@ -2291,10 +2302,7 @@ impl CinlumApp {
                     return;
                 }
                 let current = app.engine.wt_state();
-                if room_media
-                    .as_ref()
-                    .is_some_and(|media| !media.is_current(current.as_ref()))
-                {
+                if !RoomMedia::permits_launch(room_media.as_ref(), current.as_ref()) {
                     app.resume_after_failed_transition(was_playing);
                     cx.notify();
                     return;
@@ -2474,12 +2482,8 @@ impl CinlumApp {
         let Some(opening) = &self.opening_video else {
             return;
         };
-        if opening
-            .video
-            .room_media
-            .as_ref()
-            .is_some_and(|media| !media.is_current(self.engine.wt_state().as_ref()))
-        {
+        let current = self.engine.wt_state();
+        if !RoomMedia::permits_launch(opening.video.room_media.as_ref(), current.as_ref()) {
             self.cancel_opening_video();
             cx.notify();
             return;
@@ -2827,7 +2831,8 @@ impl CinlumApp {
         }
         if let Some(v) = &mut self.active_video {
             let target = crate::playback::bounded_seek(
-                v.current_time_ms + (delta_secs * 1000.0) as i64,
+                v.current_time_ms
+                    .saturating_add((delta_secs * 1000.0) as i64),
                 v.duration_ms,
             );
             v.dismissed_skips.clear();
@@ -2913,6 +2918,14 @@ impl CinlumApp {
     }
 
     pub fn video_select_subtitle(&mut self, stream: Option<MediaStream>, cx: &mut Context<Self>) {
+        if let Some(opening) = &mut self.opening_video
+            && stream.is_none()
+        {
+            opening.video.selected_subtitle_id = None;
+            if let Some(player) = &opening.video.player {
+                player.select_subtitle_track(None, None);
+            }
+        }
         if let Some(v) = &mut self.active_video {
             v.selected_subtitle_id = stream.as_ref().map(|s| s.id.clone());
             v.show_sub_menu = false;
@@ -3084,11 +3097,11 @@ impl CinlumApp {
     }
 
     pub fn audio_toggle_play_pause(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = &mut self.active_audio {
+        if let Some(a) = &mut self.active_audio
+            && let Some(p) = &a.player
+        {
             let next_pause = a.is_playing;
-            if let Some(p) = &a.player {
-                p.set_flag("pause", next_pause);
-            }
+            p.set_flag("pause", next_pause);
             a.is_playing = !next_pause;
             cx.notify();
         }

@@ -82,14 +82,7 @@ impl CinlumApp {
             return;
         }
         let commands = self.engine.drain_remote_commands();
-        if self.profile_loading || commands.is_empty() {
-            return;
-        }
-        if self
-            .engine
-            .wt_state()
-            .is_some_and(|room| room.is_connected && !room.can_control)
-        {
+        if self.profile_loading || commands.is_empty() || !self.can_control_video() {
             return;
         }
         for command in commands {
