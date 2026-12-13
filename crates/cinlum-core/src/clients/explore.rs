@@ -578,6 +578,13 @@ fn require_request_created(status: reqwest::StatusCode) -> Result<()> {
     }
 }
 
+fn seerr_title(value: &Value) -> Option<&str> {
+    ["title", "name"]
+        .into_iter()
+        .filter_map(|field| value[field].as_str())
+        .find(|text| !text.trim().is_empty())
+}
+
 fn parse_seerr_results(resp: &Value) -> Vec<CatalogItem> {
     resp["results"]
         .as_array()
@@ -612,11 +619,7 @@ fn parse_seerr_results(resp: &Value) -> Vec<CatalogItem> {
                         } else {
                             MediaType::Movie
                         },
-                        title: r["title"]
-                            .as_str()
-                            .or_else(|| r["name"].as_str())
-                            .unwrap_or("Untitled")
-                            .to_string(),
+                        title: seerr_title(r).unwrap_or("Untitled").to_string(),
                         year: r["releaseDate"]
                             .as_str()
                             .or_else(|| r["firstAirDate"].as_str())
@@ -866,6 +869,9 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
             Some("Seerr did not return the requested title. Please retry.".into());
         return;
     };
+    if seerr_title(value).is_none() {
+        item.title = std::mem::take(&mut detail.item.title);
+    }
     item.id = seed.id.clone();
     item.source = seed.source;
     item.in_watchlist = seed.in_watchlist;
@@ -1330,6 +1336,18 @@ mod browse_tests {
         detail.item.summary = Some("Plex summary".into());
         detail.item.year = Some(1999);
         detail.item.rating = Some(8.5);
+        merge_seerr_detail(
+            &mut detail,
+            &seed,
+            "movie",
+            &json!({"id":42,"title":"  ","name":"New title"}),
+        );
+        assert_eq!(detail.item.title, "New title");
+        for sparse in [json!({"id":42}), json!({"id":42,"title":" ","name":" "})] {
+            merge_seerr_detail(&mut detail, &seed, "movie", &sparse);
+            assert_eq!(detail.item.title, "New title");
+            assert!(detail.metadata_error.is_none());
+        }
         for sparse in [
             json!({"id":42,"title":"Movie","overview":null,"releaseDate":"","voteAverage":null}),
             json!({"id":42,"title":"Movie","overview":"  ","releaseDate":"0000","voteAverage":0}),
