@@ -1037,6 +1037,12 @@ pub enum DeepLinkAction {
     },
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MediaCopySearch {
+    pub matches: Vec<MediaItem>,
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct SearchResults {
     #[serde(default)]

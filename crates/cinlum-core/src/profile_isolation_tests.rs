@@ -578,33 +578,47 @@ async fn catalog_and_secondary_refreshes_distinguish_empty_from_unavailable() {
     assert!(engine.remove_server("fixture-server".into()).is_err());
     assert_eq!(engine.list_servers().unwrap().len(), 1);
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut online = server(&profile.id, "online", ServerType::Jellyfin);
     online.id = "online".into();
     online.base_url = format!("http://{}", listener.local_addr().unwrap());
     engine.add_manual_server(online).unwrap();
     let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
-        let body =
-            r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Fixture","ProviderIds":{"Tmdb":"1"}}]}"#;
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
+        // Both the catalog and copy picker search by title and provider ID.
+        for _ in 0..4 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            assert!(
+                request.contains("SearchTerm=Fixture") || request.contains("AnyProviderIdEquals=")
+            );
+            let body = r#"{"TotalRecordCount":1,"Items":[{"Id":"1","Type":"Movie","Name":"Fixture","ProviderIds":{"Tmdb":"1"}}]}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
                 )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
+                .await
+                .unwrap();
+        }
     });
     let (detail, complete) = engine.get_catalog_detail_with_lookup(seed).await.unwrap();
-    task.await.unwrap();
     assert!(!complete);
     assert_eq!(detail.local_items.len(), 1);
+    let copies = engine
+        .lookup_media_copies(detail.local_items[0].clone())
+        .await
+        .unwrap();
+    assert!(!copies.complete);
+    assert_eq!(copies.matches.len(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

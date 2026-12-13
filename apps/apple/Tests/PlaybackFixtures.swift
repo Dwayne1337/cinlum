@@ -364,6 +364,10 @@ enum PlaybackFixtures {
         let missingCopies = await PlaybackVersion.otherCopies(of: movie, preview: preview, engine: copyEngine)
         precondition(missingCopies.authoritative && missingCopies.details.isEmpty &&
                      missingCopies.failed == Set(preview.alternateCopies.map(\.scopedID)))
+        var partialMovie = movie
+        partialMovie.id = "partial"
+        let partialLookup = await PlaybackVersion.otherCopies(of: partialMovie, preview: nil, engine: copyEngine)
+        precondition(!partialLookup.authoritative)
         let music = MusicPlayerEngine()
         var track = movie
         track.mediaType = .track
@@ -780,7 +784,9 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let item = await responses.playback?.detail?.item else { return [] }
         return [item]
     }
-    override func findMediaCopies(item: MediaItem) async throws -> [MediaItem] { [] }
+    override func lookupMediaCopies(item: MediaItem) async throws -> MediaCopySearch {
+        MediaCopySearch(matches: [], complete: item.id != "partial")
+    }
     override func getMediaDetail(serverId: String, itemId: String) async throws -> MediaDetail {
         if itemId == "delay" { return await responses.album() }
         guard let detail = await responses.playback?.detail else { throw CinlumError.NotFound(message: "Missing fixture") }
@@ -864,6 +870,10 @@ extension PlaybackFixtures {
         let stillGone = sources.begin()
         sources.replaceCopies(CopyLookup(), primary: movie.scopedID, request: stillGone)
         sources.replaceCopies(CopyLookup(details: [detail]), primary: movie.scopedID, request: inFlight)
+        precondition(sources.values.map(\.item) == [watched])
+        var lateFirstRead = detail
+        lateFirstRead.item.serverId = "not-previously-listed"
+        sources.replaceCopies(CopyLookup(details: [lateFirstRead]), primary: movie.scopedID, request: inFlight)
         precondition(sources.values.map(\.item) == [watched])
         let restored = sources.begin()
         sources.publish(detail, request: restored)

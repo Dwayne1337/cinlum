@@ -12,6 +12,8 @@ struct DetailSources {
     private(set) var values = [MediaDetail]()
     private var sequence = 0
     private var published = [String: Int]()
+    private var latestListing = 0
+    private var listed = Set<String>()
 
     mutating func begin() -> Int {
         sequence += 1
@@ -20,6 +22,7 @@ struct DetailSources {
 
     mutating func publish(_ detail: MediaDetail, request: Int) {
         let key = detail.item.scopedID
+        guard request >= latestListing || listed.contains(key) else { return }
         guard published[key, default: 0] <= request else { return }
         published[key] = request
         if let index = values.firstIndex(where: { $0.item.scopedID == key }) {
@@ -30,8 +33,11 @@ struct DetailSources {
     }
 
     mutating func replaceCopies(_ copies: CopyLookup, primary: String, request: Int) {
-        if copies.authoritative {
+        if copies.authoritative && request >= latestListing {
             let present = copies.failed.union(copies.details.map { $0.item.scopedID })
+            // A late first read may refer to a copy we have never published.
+            latestListing = request
+            listed = present.union([primary])
             // Advance previous removals too. An older replacement may still
             // be reading a copy that two consecutive listings both omitted.
             let removed = Set(published.compactMap { key, order in
@@ -117,8 +123,8 @@ struct PlaybackVersion: Identifiable {
     /// Home can include a subset of the copies found across libraries.
     static func otherCopies(of item: MediaItem, preview: MediaItem?, engine: CinlumEngine) async -> CopyLookup {
         guard item.mediaType == .movie else { return CopyLookup() }
-        let matches = try? await engine.findMediaCopies(item: item)
-        let refs = copyReferences(item: item, preview: preview, matches: matches ?? [])
+        let lookup = try? await engine.lookupMediaCopies(item: item)
+        let refs = copyReferences(item: item, preview: preview, matches: lookup?.matches ?? [])
         return await withTaskGroup(of: (Int, MediaDetail?).self) { group in
             for (index, ref) in refs.enumerated() {
                 guard !Task.isCancelled else { break }
@@ -134,7 +140,7 @@ struct PlaybackVersion: Identifiable {
             }
             let details = results.sorted { $0.0 < $1.0 }.map(\.1)
             let failed = Set(refs.map(\.scopedID)).subtracting(details.map { $0.item.scopedID })
-            return CopyLookup(details: details, failed: failed, authoritative: matches != nil)
+            return CopyLookup(details: details, failed: failed, authoritative: lookup?.complete == true)
         }
     }
 }

@@ -1329,6 +1329,20 @@ impl CinlumEngine {
         Ok(self.get_catalog_detail_with_lookup(seed).await?.0)
     }
 
+    /// Detail refreshes may add partial matches, but only a complete lookup
+    /// can remove an edition already offered to the viewer.
+    pub async fn lookup_media_copies(&self, item: MediaItem) -> Result<MediaCopySearch> {
+        Ok(self
+            .lookup_local_titles(
+                self.list_servers()?,
+                item.media_type,
+                &item.external_ids,
+                &item.title,
+                item.year,
+            )
+            .await)
+    }
+
     pub async fn find_media_copies(&self, item: MediaItem) -> Result<Vec<MediaItem>> {
         let results = self.search_all_servers(item.title.clone()).await?;
         Ok(results
@@ -2380,9 +2394,28 @@ impl CinlumEngine {
             recommendations: vec![],
             local_items: vec![],
         });
+        let local = self
+            .lookup_local_titles(
+                servers,
+                seed.media_type,
+                &detail.item.external_ids,
+                &seed.title,
+                seed.year,
+            )
+            .await;
+        detail.local_items = local.matches;
+        Ok((detail, local.complete))
+    }
+
+    async fn lookup_local_titles(
+        &self,
+        servers: Vec<ServerConnection>,
+        kind: MediaType,
+        ids: &ExternalIds,
+        title: &str,
+        year: Option<i32>,
+    ) -> MediaCopySearch {
         use futures_util::{StreamExt, stream};
-        let ids = &detail.item.external_ids;
-        let title = &seed.title;
         let lookups = stream::iter(servers)
             .map(|server| async move {
                 if server.server_type != ServerType::Plex {
@@ -2411,12 +2444,12 @@ impl CinlumEngine {
         let matches = lookups
             .into_iter()
             .flat_map(|(items, _)| items)
-            .filter(|m| {
-                crate::services::versions::matches_title(seed.media_type, ids, title, seed.year, m)
-            })
+            .filter(|m| crate::services::versions::matches_title(kind, ids, title, year, m))
             .collect();
-        detail.local_items = dedup::deduplicate_continue_watching(matches);
-        Ok((detail, complete))
+        MediaCopySearch {
+            matches: dedup::deduplicate_continue_watching(matches),
+            complete,
+        }
     }
 
     pub fn library_cache_revision(
