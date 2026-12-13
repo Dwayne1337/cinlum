@@ -316,7 +316,9 @@ pub fn render_panel(
             }
         }
         PlayerPanel::Quality => {
-            if v.session.is_offline {
+            if v.item.media_type == cinlum_core::MediaType::Channel {
+                rows.push(note(p, "Live channel · tuner quality"));
+            } else if v.session.is_offline {
                 rows.push(note(p, "Downloaded file · original quality"));
             } else {
                 if let Some(detail) = &v.detail

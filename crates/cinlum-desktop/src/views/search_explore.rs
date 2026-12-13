@@ -213,7 +213,7 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                     .child("Searching remaining servers…"),
             );
         }
-        if total == 0 && !this.secondary.search_loading {
+        if total == 0 && !this.secondary.search_loading && results.failed_servers.is_empty() {
             content = content.child(
                 div()
                     .text_size(px(15.0))
@@ -353,7 +353,7 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
     if items.is_empty() {
         page = page.child(div().py(px(48.0)).text_color(p.text_muted)
             .child(if this.secondary.explore_loading { "Loading your watchlist…" }
-                else { "Your watchlist is empty. Save titles from Search or a title’s details to find them here." }));
+                else if !this.servers.iter().any(|s| s.server_type == cinlum_core::ServerType::Plex) { "Connect a Plex server to use Watchlist." } else { "Your watchlist is empty. Save titles from Search or a title’s details to find them here." }));
     } else {
         page = page.child(
             div()
@@ -395,7 +395,17 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 )),
         );
 
-    if this.secondary.live_channels.is_empty() {
+    if let Some(error) = &this.secondary.live_refresh.error {
+        page = page.child(div().text_color(p.warning).child(format!(
+            "Could not refresh channels. Try Refresh again. {error}"
+        )));
+    } else if this.secondary.live_refresh.loading() {
+        page = page.child(div().text_color(p.text_muted).child("Loading channels…"));
+    }
+    if this.secondary.live_channels.is_empty()
+        && !this.secondary.live_refresh.loading()
+        && this.secondary.live_refresh.error.is_none()
+    {
         page = page.child(
             div()
                 .p(px(36.0))
@@ -410,11 +420,9 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
             .live_channels
             .iter()
             .map(|ch| {
-                let sid = ch.server_id.clone();
-                let cid = ch.id.clone();
-                let title = ch.name.clone();
+                let channel = ch.clone();
                 div()
-                    .id(SharedString::from(format!("ch-{}", ch.id)))
+                    .id(SharedString::from(format!("ch-{}-{}", ch.server_id, ch.id)))
                     .p(px(14.0))
                     .rounded(px(12.0))
                     .bg(p.surface)
@@ -426,7 +434,7 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                     .justify_between()
                     .cursor_pointer()
                     .on_click(cx.listener(move |app, _, window, cx| {
-                        app.play_by_id(sid.clone(), cid.clone(), title.clone(), window, cx);
+                        app.play_channel(channel.clone(), window, cx);
                     }))
                     .child(
                         div()

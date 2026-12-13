@@ -683,7 +683,35 @@ pub struct PlexAuthFlow {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct Refresh {
+    generation: u64,
+    pending: usize,
+    pub error: Option<String>,
+}
+
+impl Refresh {
+    pub fn start(&mut self, requests: usize) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = requests;
+        self.error = None;
+        self.generation
+    }
+    pub fn finish(&mut self, generation: u64) -> bool {
+        if self.generation != generation || self.pending == 0 {
+            return false;
+        }
+        self.pending -= 1;
+        true
+    }
+    pub fn loading(&self) -> bool {
+        self.pending != 0
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct SecondaryData {
+    pub playlist_refresh: Refresh,
+    pub live_refresh: Refresh,
     pub playlists: Vec<MediaItem>,
     pub explore_rows: Vec<CatalogRow>,
     pub catalog_search: Vec<CatalogItem>,
@@ -971,6 +999,19 @@ pub enum PlayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_waits_for_every_current_response() {
+        let mut refresh = Refresh::default();
+        let old = refresh.start(1);
+        let current = refresh.start(2);
+        assert!(refresh.finish(current));
+        assert!(!refresh.finish(old));
+        assert!(refresh.loading());
+        assert!(refresh.finish(current));
+        assert!(!refresh.loading());
+        assert!(!refresh.finish(current));
+    }
 
     #[test]
     fn room_search_requires_a_playable_unambiguous_match() {

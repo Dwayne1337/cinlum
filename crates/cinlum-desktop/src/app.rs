@@ -76,7 +76,7 @@ pub struct CinlumApp {
     pub server_statuses: Vec<ServerStatus>,
     pub libraries: Vec<LibrarySection>,
     pub all_hubs: Vec<Hub>,
-    pub is_refreshing_home: bool,
+    pub home_refresh: crate::state::Refresh,
     server_home_snapshots: HashMap<String, cinlum_core::ServerHomeSnapshot>,
 
     pub library_view: LibraryViewState,
@@ -290,7 +290,7 @@ impl CinlumApp {
                     player.stop_immediately();
                 }
                 drop(v.player);
-                if dur > 0 {
+                if dur > 0 && v.item.media_type != MediaType::Channel {
                     Some((v.item.server_id, v.item.id, pos, dur))
                 } else {
                     None
@@ -384,7 +384,7 @@ impl CinlumApp {
             server_statuses: Vec::new(),
             libraries: Vec::new(),
             all_hubs: Vec::new(),
-            is_refreshing_home: false,
+            home_refresh: Default::default(),
             server_home_snapshots: HashMap::new(),
             library_view: LibraryViewState::default(),
             detail_view: DetailViewState::default(),
@@ -813,7 +813,12 @@ impl CinlumApp {
             }
         }
 
-        if let Some((sid, iid, pos, dur, state)) = report_payload {
+        if let Some((sid, iid, pos, dur, state)) = report_payload
+            && self
+                .active_video
+                .as_ref()
+                .is_some_and(|v| v.item.media_type != MediaType::Channel)
+        {
             let engine = Arc::clone(&self.engine);
             let profile_id = self
                 .active_profile
@@ -981,16 +986,16 @@ impl CinlumApp {
             self.active_profile = self.engine.active_profile().ok();
         }
 
+        let refresh = self.home_refresh.start(self.servers.len());
         if self.servers.is_empty() {
             self.libraries.clear();
             self.all_hubs.clear();
             self.server_statuses.clear();
-            self.is_refreshing_home = false;
+
             cx.notify();
             return;
         }
 
-        self.is_refreshing_home = true;
         cx.notify();
 
         let profile_id = self.active_profile.as_ref().map(|p| p.id.clone());
@@ -1008,7 +1013,9 @@ impl CinlumApp {
                     .spawn(async move { eng.get_server_home(sid).await })
                     .await;
                 let _ = weak.update(cx, |app, cx| {
-                    if app.active_profile.as_ref().map(|p| p.id.clone()) != profile_id {
+                    if !app.home_refresh.finish(refresh)
+                        || app.active_profile.as_ref().map(|p| p.id.clone()) != profile_id
+                    {
                         return;
                     }
                     if !app
@@ -1040,7 +1047,7 @@ impl CinlumApp {
                         }
                     }
                     app.rebuild_aggregated_home();
-                    app.is_refreshing_home = false;
+
                     cx.notify();
                 });
             })
@@ -1123,6 +1130,15 @@ impl CinlumApp {
             return;
         }
         self.selection = destination;
+        if let Destination::Library {
+            server_id,
+            library_id,
+        } = &self.selection
+            && (self.library_view.server_id != *server_id
+                || self.library_view.library_id != *library_id)
+        {
+            self.open_library(server_id.clone(), library_id.clone(), cx);
+        }
         if let Destination::ServerControls { server_id } = &self.selection {
             if self.can_manage_server(server_id) {
                 self.secondary.admin_status = None;
@@ -2207,7 +2223,7 @@ impl CinlumApp {
         &mut self,
         item: MediaItem,
         version_id: Option<String>,
-        offline: Option<cinlum_core::PlaybackSessionInfo>,
+        prepared: Option<cinlum_core::PlaybackSessionInfo>,
         room_media: Option<RoomMedia>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2295,7 +2311,7 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let (detail, mut session) = match offline {
+                    let (detail, mut session) = match prepared {
                         Some(session) => (None, session),
                         None => {
                             engine
@@ -2602,7 +2618,9 @@ impl CinlumApp {
             .active_video
             .as_mut()
             .and_then(|v| v.current_frame.take());
-        if let Some(v) = &self.active_video {
+        if let Some(v) = &self.active_video
+            && v.item.media_type != MediaType::Channel
+        {
             let engine = self.engine.clone();
             let profile = self
                 .active_profile
@@ -2633,7 +2651,10 @@ impl CinlumApp {
         if let Some(wt) = &self.secondary.wt_state
             && wt.is_connected
         {
-            if video.room_media.is_none() && wt.can_control {
+            if video.room_media.is_none()
+                && wt.can_control
+                && video.item.media_type != MediaType::Channel
+            {
                 self.engine.wt_set_media(
                     video.item.clone(),
                     (!video.session.is_offline).then(|| video.session.version_id.clone()),
@@ -2705,7 +2726,7 @@ impl CinlumApp {
             if let Some(old_frame) = v.current_frame.take() {
                 let _ = window.drop_image(old_frame);
             }
-            if v.duration_ms > 0 {
+            if v.duration_ms > 0 && v.item.media_type != MediaType::Channel {
                 let engine = Arc::clone(&self.engine);
                 let sid = v.item.server_id.clone();
                 let iid = v.item.id.clone();
@@ -2785,7 +2806,7 @@ impl CinlumApp {
             v.toast_expires_at = None;
             v.show_controls = true;
             v.last_interaction = Instant::now();
-            if v.duration_ms > 0 {
+            if v.duration_ms > 0 && v.item.media_type != MediaType::Channel {
                 report = Some((
                     v.item.server_id.clone(),
                     v.item.id.clone(),
@@ -3580,14 +3601,20 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile_generation = self.profile_generation;
+        let refresh = self.secondary.playlist_refresh.start(1);
+        cx.notify();
         cx.spawn(async move |weak, cx| {
             let res = tk.spawn(async move { engine.get_playlists().await }).await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation
+                    || !app.secondary.playlist_refresh.finish(refresh)
+                {
                     return;
                 }
-                if let Ok(Ok(pl)) = res {
-                    app.secondary.playlists = pl;
+                match res {
+                    Ok(Ok(pl)) => app.secondary.playlists = pl,
+                    Ok(Err(e)) => app.secondary.playlist_refresh.error = Some(e.to_string()),
+                    Err(e) => app.secondary.playlist_refresh.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -3714,25 +3741,103 @@ impl CinlumApp {
         .detach();
     }
 
+    pub fn play_channel(
+        &mut self,
+        channel: cinlum_core::LiveTvChannel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .servers
+            .iter()
+            .any(|s| s.id == channel.server_id && s.server_type == ServerType::Plex)
+        {
+            self.play_by_id(channel.server_id, channel.id, channel.name, window, cx);
+            return;
+        }
+        if !self.can_control_video() {
+            self.error_banner = Some("The host controls room playback.".into());
+            cx.notify();
+            return;
+        }
+        self.cancel_opening_video();
+        if let Some(v) = &self.active_video
+            && v.transitioning
+        {
+            self.resume_after_failed_transition(v.is_playing);
+        }
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        let generation = self.playback_generation;
+        let engine = self.engine.clone();
+        let tk = self.tokio.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = tk
+                .spawn(async move { engine.tune_plex_channel(channel).await })
+                .await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                if app.playback_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok(prepared)) => {
+                        if let Some(detail) = prepared.detail {
+                            app.play_video(
+                                detail.item,
+                                None,
+                                Some(prepared.session),
+                                None,
+                                window,
+                                cx,
+                            );
+                        } else {
+                            app.error_banner =
+                                Some("Plex did not return a playable channel.".into());
+                        }
+                    }
+                    Ok(Err(e)) => app.error_banner = Some(format!("Could not tune channel: {e}")),
+                    Err(e) => app.error_banner = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn load_live_tv(&mut self, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile_generation = self.profile_generation;
+        let refresh = self.secondary.live_refresh.start(1);
+        cx.notify();
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let ch = engine.get_live_tv_channels().await.unwrap_or_default();
-                    let dvr = engine.get_dvr_recordings().await.unwrap_or_default();
+                    let ch = engine.get_live_tv_channels().await;
+                    let dvr = engine.get_dvr_recordings().await;
                     (ch, dvr)
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation
+                    || !app.secondary.live_refresh.finish(refresh)
+                {
                     return;
                 }
-                if let Ok((ch, dvr)) = res {
-                    app.secondary.live_channels = ch;
-                    app.secondary.dvr_recordings = dvr;
+                match res {
+                    Ok((channels, recordings)) => {
+                        match channels {
+                            Ok(ch) => app.secondary.live_channels = ch,
+                            Err(e) => app.secondary.live_refresh.error = Some(e.to_string()),
+                        }
+                        match recordings {
+                            Ok(dvr) => app.secondary.dvr_recordings = dvr,
+                            Err(e) => {
+                                app.error_banner =
+                                    Some(format!("Could not refresh recordings: {e}"))
+                            }
+                        }
+                    }
+                    Err(e) => app.secondary.live_refresh.error = Some(e.to_string()),
                 }
                 cx.notify();
             });
@@ -4668,7 +4773,11 @@ impl CinlumApp {
     }
 
     pub fn remove_server(&mut self, server_id: String, cx: &mut Context<Self>) {
-        let _ = self.engine.remove_server(server_id.clone());
+        if let Err(error) = self.engine.remove_server(server_id.clone()) {
+            self.error_banner = Some(format!("Could not remove server: {error}"));
+            cx.notify();
+            return;
+        }
         self.server_home_snapshots.remove(&server_id);
         self.refresh_all(cx);
         self.rebuild_aggregated_home();
@@ -4879,7 +4988,7 @@ impl CinlumApp {
                 .as_ref()
                 .map(|p| p.id.clone())
                 .unwrap_or_default();
-            if video.duration_ms > 0 {
+            if video.duration_ms > 0 && video.item.media_type != MediaType::Channel {
                 let engine = Arc::clone(&self.engine);
                 let sid = video.item.server_id.clone();
                 let iid = video.item.id.clone();

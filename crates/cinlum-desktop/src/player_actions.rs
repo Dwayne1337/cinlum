@@ -457,7 +457,7 @@ impl CinlumApp {
         let Some(v) = &self.active_video else {
             return;
         };
-        if v.session.is_offline {
+        if v.session.is_offline || v.item.media_type == MediaType::Channel {
             return;
         }
         self.playback_restore = Some(PlaybackRestore {

@@ -64,7 +64,7 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         .text_size(px(16.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(if this.is_refreshing_home {
+                        .child(if this.home_refresh.loading() {
                             "Loading your libraries..."
                         } else {
                             "No Home Sections Visible"

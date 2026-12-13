@@ -393,32 +393,45 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     cx,
                 )),
         )
-        .child(if cards.is_empty() {
-            div()
-                .p(px(40.0))
-                .rounded(px(14.0))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(icon_svg("icons/list-music.svg", 28.0, p.text_subtle))
-                .child(
-                    div()
-                        .text_color(p.text_muted)
-                        .child("No playlists found on your connected servers."),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(16.0))
-                .children(cards)
-                .into_any_element()
+        .when_some(this.secondary.playlist_refresh.error.clone(), |el, err| {
+            el.child(div().text_color(p.warning).child(format!(
+                "Could not refresh playlists. Try Refresh again. {err}"
+            )))
         })
+        .when(this.secondary.playlist_refresh.loading(), |el| {
+            el.child(div().text_color(p.text_muted).child("Loading playlists…"))
+        })
+        .child(
+            if cards.is_empty()
+                && !this.secondary.playlist_refresh.loading()
+                && this.secondary.playlist_refresh.error.is_none()
+            {
+                div()
+                    .p(px(40.0))
+                    .rounded(px(14.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(icon_svg("icons/list-music.svg", 28.0, p.text_subtle))
+                    .child(
+                        div()
+                            .text_color(p.text_muted)
+                            .child("No playlists found on your connected servers."),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(16.0))
+                    .children(cards)
+                    .into_any_element()
+            },
+        )
         .into_any_element()
 }
 
