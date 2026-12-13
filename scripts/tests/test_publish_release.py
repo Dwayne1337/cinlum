@@ -128,6 +128,60 @@ class PublicationTests(unittest.TestCase):
             self.run_release(event="schedule")
         self.assertEqual(self.repo.published, [])
 
+    def test_schedule_rechecks_draft_then_uncached_tag_then_hold_before_patch(self):
+        calls = mock.Mock()
+        calls.attach_mock(self.gh, "gh")
+        calls.attach_mock(self.paused, "hold")
+        for method in ("draft", "release", "clear_tag_cache", "tag_sha", "publish"):
+            wrapped = mock.Mock(wraps=getattr(self.repo, method))
+            setattr(self.repo, method, wrapped)
+            calls.attach_mock(wrapped, method)
+
+        self.run_release(event="schedule")
+        self.assertEqual([call[0] for call in calls.mock_calls], [
+            "hold", "gh", "gh", "gh", "draft", "hold",
+            "release", "clear_tag_cache", "tag_sha", "hold", "publish",
+        ])
+        self.repo.tag_sha.assert_called_once_with(self.repo.candidate["tag"])
+
+    def test_hold_observed_after_tag_lookup_leaves_draft_unpublished(self):
+        def read_tag(name):
+            self.paused.return_value = True
+            return self.repo.tags[name]
+
+        self.repo.tag_sha = read_tag
+        with self.assertRaisesRegex(publish.ScheduledNightlySkipped, "remains a draft"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.repo.published, [])
+
+    def test_changes_after_final_hold_is_sampled_are_outside_the_verified_reads(self):
+        # The variables response can already be in transit when another writer
+        # changes state. The PATCH is separate and carries no tag or hold check.
+        for change in ("tag", "draft", "hold"):
+            with self.subTest(change=change):
+                self.repo = Repository()
+                self.paused.reset_mock()
+                held = False
+                tag = self.repo.candidate["tag"]
+
+                def read_hold(*_):
+                    nonlocal held
+                    sampled = held
+                    if self.paused.call_count == 3:
+                        if change == "tag":
+                            self.repo.tags[tag] = "d" * 40
+                        elif change == "draft":
+                            self.repo.item["body"] = "edited during final hold read"
+                        else:
+                            held = True
+                    return sampled
+
+                self.paused.side_effect = read_hold
+                self.run_release(event="schedule")
+                self.assertEqual(self.paused.call_count, 3)
+                self.assertEqual(len(self.repo.published), 1)
+                self.assertEqual(self.repo.published[0]["id"], self.repo.item["id"])
+
     def test_stable_rechecks_tested_nightly_after_upload(self):
         self.directory = self.directory / "stable"
         self.directory.mkdir()
