@@ -30,6 +30,8 @@ env:
   RUSTUP_TOOLCHAIN: '1.100.1'
   CARGO_INCREMENTAL: '0'
   PYTHONUTF8: '1'
+  # Shared runner IPs can hit Central's rate limit before Gradle resolves its plugins.
+  CINLUM_CI_CENTRAL_MIRROR: 'true'
 
 jobs:
   dependency-audit:
