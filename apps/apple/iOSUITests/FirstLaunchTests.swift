@@ -26,15 +26,17 @@ final class FirstLaunchTests: XCTestCase {
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
 
-        // The same suite exercises both the phone's tab bar and the tablet layout.
-        let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        let settings = tablet ? app.descendants(matching: .any)["Settings"].firstMatch : app.tabBars.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
+        // The iPad sidebar exposes both the row text and its decorative icon as "Home".
+        let destinations = UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts : app.tabBars.buttons
+        func selectDestination(_ title: String) {
+            let destination = destinations[title]
+            XCTAssertTrue(destination.waitForExistence(timeout: 5))
+            XCTAssertTrue(destination.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            destination.tap()
+        }
+        selectDestination("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        let home = tablet ? app.descendants(matching: .any)["Home"].firstMatch : app.tabBars.buttons["Home"]
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        home.tap()
+        selectDestination("Home")
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
