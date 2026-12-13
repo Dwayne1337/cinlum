@@ -196,14 +196,68 @@ impl LibraryCache {
 }
 
 pub enum LoadEvent {
+    Invalidated,
     Cached(Snapshot),
     Fresh(Snapshot),
     Failed(String),
     Finished,
 }
 
+impl LoadEvent {
+    pub fn at_revision(self, started: u64, current: u64) -> Self {
+        if started == current {
+            self
+        } else {
+            Self::Invalidated
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn watched_change_rejects_late_disk_and_memory_publication() {
+        let storage = cinlum_core::storage::Storage::open(":memory:").unwrap();
+        let scope = scope("shows");
+        let mut memory = LibraryCache::default();
+        let snapshot = snapshot(&["pilot"]);
+        let page = cinlum_core::LibraryPage {
+            total_count: snapshot.total_count,
+            items: snapshot.items.as_ref().clone(),
+        };
+        let old = storage.library_cache_revision(&scope);
+        storage
+            .expire_library_cache(&scope.server_id, &scope.profile_id)
+            .unwrap();
+        assert_eq!(
+            storage
+                .save_library_if_current(&scope, &page, 10, old)
+                .unwrap(),
+            None
+        );
+        let current = storage.library_cache_revision(&scope);
+        assert!(matches!(
+            LoadEvent::Fresh(snapshot.clone()).at_revision(old, current),
+            LoadEvent::Invalidated
+        ));
+        assert!(
+            storage
+                .save_library_if_current(&scope, &page, 20, current)
+                .unwrap()
+                .is_some()
+        );
+        if let LoadEvent::Fresh(value) =
+            LoadEvent::Fresh(snapshot).at_revision(current, storage.library_cache_revision(&scope))
+        {
+            memory.insert(&scope, value);
+        }
+        assert_eq!(memory.saved_at(&scope), Some(100));
+        assert_eq!(
+            storage.cached_library(&scope).unwrap().unwrap().saved_at,
+            20
+        );
+    }
+
     use super::*;
     fn scope(key: &str) -> LibraryCacheScope {
         LibraryCacheScope {

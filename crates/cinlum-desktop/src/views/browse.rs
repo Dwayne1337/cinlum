@@ -502,6 +502,8 @@ pub fn catalog_actions(
             .is_some_and(|s| !s.is_empty());
     if allow_request
         && seerr
+        && view.lookup_complete
+        && !view.loading
         && detail.local_items.is_empty()
         && !matches!(
             item.seerr_status.as_deref(),
@@ -514,6 +516,8 @@ pub fn catalog_actions(
             .and_then(|s| s.parse::<i64>().ok())
         && (item.media_type != MediaType::Show || !detail.seasons.is_empty())
     {
+        let lookup_id = view.lookup_id;
+        let key = key.to_owned();
         let payload = SeerrRequestPayload {
             tmdb_id: id,
             media_type: item.media_type,
@@ -533,7 +537,9 @@ pub fn catalog_actions(
                 "Request"
             },
             p,
-            move |app, _, cx| app.request_seerr(payload.clone(), title.clone(), cx),
+            move |app, _, cx| {
+                app.request_seerr(&key, lookup_id, payload.clone(), title.clone(), cx)
+            },
             cx,
         ));
     }

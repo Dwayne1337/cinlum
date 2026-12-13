@@ -764,8 +764,40 @@ pub struct PersonViewState {
     pub error: Option<String>,
 }
 
+#[derive(Default)]
+pub struct SeerrRequests {
+    pub revision: u64,
+    pending: HashMap<(String, cinlum_core::MediaType, i64), u64>,
+}
+impl SeerrRequests {
+    pub fn accepted(&mut self, profile: String, kind: cinlum_core::MediaType, id: i64) {
+        self.revision = self.revision.wrapping_add(1);
+        self.pending.insert((profile, kind, id), self.revision);
+    }
+    pub fn reconcile(
+        &mut self,
+        profile: &str,
+        kind: cinlum_core::MediaType,
+        id: i64,
+        started: u64,
+        fresh: bool,
+        status: &mut Option<String>,
+    ) {
+        let key = (profile.to_owned(), kind, id);
+        if let Some(&accepted) = self.pending.get(&key) {
+            if started >= accepted && fresh {
+                self.pending.remove(&key);
+            } else {
+                *status = Some("Pending".into());
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CatalogViewState {
+    pub lookup_complete: bool,
+    pub lookup_id: u64,
     pub detail: cinlum_core::CatalogDetail,
     pub loading: bool,
     pub error: Option<String>,
@@ -1017,6 +1049,26 @@ pub enum PlayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_seerr_request_survives_older_and_failed_lookups() {
+        use cinlum_core::MediaType::{Movie, Show};
+        let mut requests = SeerrRequests::default();
+        let before = requests.revision;
+        requests.accepted("p".into(), Movie, 42);
+        let mut status = None;
+        requests.reconcile("other", Movie, 42, before, true, &mut status);
+        requests.reconcile("p", Show, 42, before, true, &mut status);
+        assert!(status.is_none());
+        requests.reconcile("p", Movie, 42, before, true, &mut status);
+        assert_eq!(status.as_deref(), Some("Pending"));
+        status = None;
+        requests.reconcile("p", Movie, 42, requests.revision, false, &mut status);
+        assert_eq!(status.as_deref(), Some("Pending"));
+        status = Some("Available".into());
+        requests.reconcile("p", Movie, 42, requests.revision, true, &mut status);
+        assert_eq!(status.as_deref(), Some("Available"));
+    }
 
     #[test]
     fn refresh_waits_for_every_current_response() {

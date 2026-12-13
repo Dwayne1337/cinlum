@@ -148,6 +148,8 @@ pub struct CinlumApp {
     pub home_scroll: gpui::ScrollHandle,
     pub row_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
     pub person_views: HashMap<String, crate::state::PersonViewState>,
+    catalog_lookup_id: u64,
+    seerr_requests: crate::state::SeerrRequests,
     pub catalog_views: HashMap<String, crate::state::CatalogViewState>,
     pub detail_copy_groups: HashMap<(String, String), Vec<cinlum_core::ServerCopyRef>>,
 
@@ -416,6 +418,8 @@ impl CinlumApp {
             home_scroll: Default::default(),
             row_scrolls: Default::default(),
             person_views: HashMap::new(),
+            catalog_lookup_id: 0,
+            seerr_requests: Default::default(),
             catalog_views: HashMap::new(),
             detail_copy_groups: HashMap::new(),
             settings,
@@ -1359,6 +1363,7 @@ impl CinlumApp {
         let preview_version = artwork.version();
         let runtime = self.tokio.clone();
         let prefetch_first_page = !self.library_view.has_snapshot;
+        let revision = engine.library_cache_revision(&scope);
         let job_scope = scope.clone();
         let load_disk = memory.is_none() && !same_view;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -1404,18 +1409,19 @@ impl CinlumApp {
                     let saved_at = now_seconds();
                     let snapshot = tokio::task::spawn_blocking(move || {
                         let bytes = engine
-                            .save_cached_library(&job_scope, &page, saved_at)
-                            .unwrap_or(page.items.len().saturating_mul(2048));
-                        Snapshot {
+                            .save_cached_library_if_current(&job_scope, &page, saved_at, revision)
+                            .unwrap_or_else(|_| Some(page.items.len().saturating_mul(2048)))?;
+                        Some(Snapshot {
                             items: Arc::new(page.items),
                             total_count: page.total_count,
                             saved_at,
                             bytes,
-                        }
+                        })
                     })
                     .await;
                     if let Ok(snapshot) = snapshot {
-                        let _ = sender.send(LoadEvent::Fresh(snapshot));
+                        let _ =
+                            sender.send(snapshot.map_or(LoadEvent::Invalidated, LoadEvent::Fresh));
                     } else {
                         let _ = sender.send(LoadEvent::Failed(
                             "Couldn't finish loading the library.".into(),
@@ -1438,7 +1444,13 @@ impl CinlumApp {
                         {
                             return false;
                         }
-                        match event {
+                        match event.at_revision(revision, app.engine.library_cache_revision(&scope))
+                        {
+                            LoadEvent::Invalidated => {
+                                app.library_cache.expire_server(&scope.server_id);
+                                app.refresh_library(cx);
+                                return false;
+                            }
                             LoadEvent::Cached(snapshot) => {
                                 app.library_cache.insert(&scope, snapshot.clone());
                                 app.show_library_snapshot(&snapshot, true);
@@ -1984,6 +1996,8 @@ impl CinlumApp {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
             self.catalog_views.entry(key.clone()).or_insert_with(|| {
                 crate::state::CatalogViewState {
+                    lookup_complete: false,
+                    lookup_id: 0,
                     detail: cinlum_core::CatalogDetail {
                         metadata_error: None,
                         item,
@@ -2066,6 +2080,9 @@ impl CinlumApp {
                     d.item.is_watched = next;
                 }
                 app.library_cache.expire_server(&item.server_id);
+                if app.library_view.server_id == item.server_id {
+                    app.pending_library_snapshot = None;
+                }
                 app.refresh_all(cx);
             });
         })
@@ -3366,9 +3383,25 @@ impl CinlumApp {
         {
             return;
         }
+        self.catalog_lookup_id = self.catalog_lookup_id.wrapping_add(1);
+        let lookup_id = self.catalog_lookup_id;
+        let revision = self.seerr_requests.revision;
+        let generation = self.profile_generation;
+        let configured = self
+            .settings
+            .seerr_url
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+            && self
+                .settings
+                .seerr_api_key
+                .as_ref()
+                .is_some_and(|s| !s.is_empty());
         self.catalog_views.insert(
             key.clone(),
             crate::state::CatalogViewState {
+                lookup_complete: false,
+                lookup_id,
                 detail: cinlum_core::CatalogDetail {
                     metadata_error: None,
                     item: item.clone(),
@@ -3388,18 +3421,37 @@ impl CinlumApp {
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         cx.spawn(async move |weak, cx| {
             let response = tk
-                .spawn(async move { engine.get_catalog_detail(item).await })
+                .spawn(async move { engine.get_catalog_detail_with_lookup(item).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.active_profile.as_ref().map(|p| p.id.clone()) != profile {
+                if app.profile_generation != generation
+                    || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
+                {
                     return;
                 }
                 if let Some(view) = app.catalog_views.get_mut(&key) {
+                    if view.lookup_id != lookup_id {
+                        return;
+                    }
                     view.loading = false;
                     match response {
-                        Ok(Ok(mut detail)) => {
+                        Ok(Ok((mut detail, complete))) => {
+                            view.lookup_complete = complete;
+                            let tmdb = detail.item.external_ids.tmdb.as_ref().and_then(|id| id.parse().ok());
+                            if let (Some(profile), Some(id)) = (&profile, tmdb) {
+                                app.seerr_requests.reconcile(
+                                    profile,
+                                    detail.item.media_type,
+                                    id,
+                                    revision,
+                                    configured && detail.metadata_error.is_none(),
+                                    &mut detail.item.seerr_status,
+                                );
+                            }
                             detail.item.in_watchlist = view.detail.item.in_watchlist;
-                            view.error = detail.metadata_error.clone();
+                            view.error = detail.metadata_error.clone().or_else(|| {
+                                (!complete).then(|| "Some libraries could not be checked. Reopen this title to retry.".into())
+                            });
                             view.detail = detail;
                         }
                         Ok(Err(e)) => view.error = Some(e.to_string()),
@@ -3602,11 +3654,28 @@ impl CinlumApp {
 
     pub fn request_seerr(
         &mut self,
+        key: &str,
+        lookup_id: u64,
         payload: SeerrRequestPayload,
         title: String,
         cx: &mut Context<Self>,
     ) {
-        if self.secondary.catalog_request_busy {
+        let Some(profile) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
+            return;
+        };
+        let submitted = profile.clone();
+        let id = payload.tmdb_id;
+        if self.secondary.catalog_request_busy
+            || !self.catalog_views.get(key).is_some_and(|v| {
+                v.lookup_id == lookup_id
+                    && v.lookup_complete
+                    && v.detail.local_items.is_empty()
+                    && !matches!(
+                        v.detail.item.seerr_status.as_deref(),
+                        Some("Available" | "Pending" | "Processing")
+                    )
+            })
+        {
             return;
         }
         self.secondary.catalog_request_busy = true;
@@ -3618,14 +3687,21 @@ impl CinlumApp {
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
-                .spawn(async move { engine.request_on_seerr(payload).await })
+                .spawn(async move {
+                    engine
+                        .request_on_seerr_for_profile(submitted, payload)
+                        .await
+                })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation
+                    || app.active_profile.as_ref().is_none_or(|p| p.id != profile)
+                {
                     return;
                 }
                 app.secondary.catalog_request_busy = false;
                 if matches!(&res, Ok(Ok(()))) {
+                    app.seerr_requests.accepted(profile, media_type, id);
                     for view in app.catalog_views.values_mut() {
                         if view.detail.item.external_ids.tmdb.as_deref() == Some(&media_id)
                             && view.detail.item.media_type == media_type
