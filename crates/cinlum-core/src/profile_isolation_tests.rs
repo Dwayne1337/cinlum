@@ -1277,6 +1277,84 @@ fn pending_resume_requires_matching_timeline_and_restarts_at_eof() {
 }
 
 #[tokio::test]
+async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (_data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut user = server("default", "A", ServerType::Jellyfin);
+    user.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(user.clone()).unwrap();
+    engine
+        .storage
+        .stage_watch_timeline(&(&user).into(), "1", 2500, false, Some(8000))
+        .unwrap();
+    let serve = async {
+        for request in 0..6 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let detail = line.starts_with("GET /Users/A/Items/1 ");
+            assert!(
+                detail || line.contains("/SpecialFeatures ") || line.contains("/Similar?"),
+                "{line}"
+            );
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            if request == 0 {
+                assert!(detail);
+                let (synced, event) = tokio::join!(
+                    engine.sync_offline_watch_states(),
+                    watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+                );
+                assert_eq!(synced.unwrap(), 1);
+                assert_eq!(event["PositionTicks"], 25_000_000);
+            }
+            let body = if detail {
+                r#"{"Id":"1","Type":"Movie","Name":"Film","UserData":{"PlaybackPositionTicks":10000000}}"#
+            } else {
+                "[]"
+            };
+            reader
+                .get_mut()
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let play = async {
+        for expected in [2500, 1000] {
+            let session = engine
+                .start_playback_session(
+                    user.id.clone(),
+                    "1".into(),
+                    None,
+                    TranscodeQuality::Original,
+                )
+                .await
+                .unwrap();
+            assert_eq!(session.resume_position_ms, expected);
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(serve, play);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
     for kind in [ServerType::Jellyfin, ServerType::Emby] {
         let (_data, engine) = engine();

@@ -2421,10 +2421,25 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        match server.server_type {
+        // Reconnect can deliver and remove the checkpoint while this request
+        // is in flight. Keep it for this response only. Session preparation
+        // still checks for a newer pending position after resolving episodes.
+        let pending = self
+            .storage
+            .pending_resume_position(&server.into(), item_id)
+            .ok()
+            .flatten();
+        let mut detail = match server.server_type {
             ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
             _ => self.jellyfin.get_detail(server, item_id).await,
+        }?;
+        if let Some(position) = pending
+            && detail.item.id == item_id
+            && matches!(self.storage.item_watch_update_id(server, item_id), Ok(None))
+        {
+            detail.item.view_offset_ms = position;
         }
+        Ok(detail)
     }
 
     pub async fn get_media_overview(
