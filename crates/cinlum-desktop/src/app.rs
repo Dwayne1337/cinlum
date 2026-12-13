@@ -4380,11 +4380,7 @@ impl CinlumApp {
     }
 
     pub fn requesting_seerr(&self, kind: MediaType, id: i64) -> bool {
-        self.secondary.catalog_request_busy
-            || self
-                .active_profile
-                .as_ref()
-                .is_some_and(|profile| self.seerr_requests.submitting(&profile.id, kind, id))
+        self.secondary.catalog_request_busy || self.seerr_requests.submitting(kind, id)
     }
 
     pub fn request_seerr(&mut self, key: &str, lookup_id: u64, cx: &mut Context<Self>) {
@@ -4419,8 +4415,6 @@ impl CinlumApp {
         };
         self.secondary.catalog_request_busy = true;
         cx.notify();
-        let media_id = payload.tmdb_id.to_string();
-        let media_type = payload.media_type;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile_generation = self.profile_generation;
@@ -4430,32 +4424,13 @@ impl CinlumApp {
                     engine
                         .request_on_seerr_if_current(submitted, payload, &expected)
                         .await
-                        .map(|()| expected)
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                app.seerr_requests.release(target);
+                app.seerr_requests.finish(target, matches!(res, Ok(Ok(()))));
                 cx.notify();
                 if app.active_profile.as_ref().is_none_or(|p| p.id != profile) {
                     return;
-                }
-                // A round trip can recreate the same detail while the POST
-                // runs. Retain its acceptance only for the confirmed service.
-                if let Ok(Ok(expected)) = &res
-                    && app.seerr_requests.matches_settings(expected)
-                {
-                    app.seerr_requests.accepted(profile, media_type, id);
-                    for view in app.catalog_views.values_mut() {
-                        if view.detail.item.external_ids.tmdb.as_deref() == Some(&media_id)
-                            && view.detail.item.media_type == media_type
-                            && !matches!(
-                                view.detail.item.seerr_status.as_deref(),
-                                Some("Available" | "Processing")
-                            )
-                        {
-                            view.detail.item.seerr_status = Some("Pending".into());
-                        }
-                    }
                 }
                 if app.profile_generation != profile_generation
                     || app.seerr_requests.generation != config

@@ -1595,57 +1595,81 @@ pub struct PersonViewState {
     pub error: Option<String>,
 }
 
+// Exact remote identity is private to the in-memory request tracker. Never
+// log or serialize it. Different local profiles can share one destination.
+#[derive(Default, PartialEq, Eq, Hash)]
+struct SeerrService {
+    endpoint: String,
+    api_key: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SeerrTarget {
-    profile: String,
-    address: String,
+    service: Arc<SeerrService>,
     kind: cinlum_core::MediaType,
     id: i64,
+}
+
+struct SeerrSubmission {
+    profile: String,
+    started: u64,
+    observed: bool,
 }
 
 #[derive(Default)]
 pub struct SeerrRequests {
     revision: u64,
     pub generation: u64,
-    saved: (Option<String>, Option<String>, Option<String>),
+    saved_url: Option<String>,
+    allowed_url: Option<String>,
+    service: Arc<SeerrService>,
     known_status: HashMap<(String, cinlum_core::MediaType, i64), (u64, Option<String>)>,
-    in_flight: HashSet<SeerrTarget>,
+    in_flight: HashMap<SeerrTarget, SeerrSubmission>,
+    accepted: HashMap<(String, SeerrTarget), u64>,
 }
 impl SeerrRequests {
-    fn target(&self, profile: &str, kind: cinlum_core::MediaType, id: i64) -> SeerrTarget {
-        let address = self
-            .saved
-            .0
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .trim_end_matches('/');
+    fn target(&self, kind: cinlum_core::MediaType, id: i64) -> SeerrTarget {
         SeerrTarget {
-            profile: profile.to_owned(),
-            address: address.to_owned(),
+            service: Arc::clone(&self.service),
             kind,
             id,
         }
     }
 
-    pub fn submitting(&self, profile: &str, kind: cinlum_core::MediaType, id: i64) -> bool {
-        self.in_flight.contains(&self.target(profile, kind, id))
+    pub fn submitting(&self, kind: cinlum_core::MediaType, id: i64) -> bool {
+        self.in_flight.contains_key(&self.target(kind, id))
     }
 
-    // Unlike cached statuses, a submitted POST outlives profile and service
-    // switches. Reserve the original destination until its own task finishes.
     pub fn reserve(
         &mut self,
         profile: &str,
         kind: cinlum_core::MediaType,
         id: i64,
     ) -> Option<SeerrTarget> {
-        let target = self.target(profile, kind, id);
-        self.in_flight.insert(target.clone()).then_some(target)
+        let target = self.target(kind, id);
+        let std::collections::hash_map::Entry::Vacant(slot) = self.in_flight.entry(target.clone())
+        else {
+            return None;
+        };
+        self.revision = self.revision.wrapping_add(1);
+        slot.insert(SeerrSubmission {
+            profile: profile.to_owned(),
+            started: self.revision,
+            observed: false,
+        });
+        Some(target)
     }
 
-    pub fn release(&mut self, target: SeerrTarget) {
-        self.in_flight.remove(&target);
+    pub fn finish(&mut self, target: SeerrTarget, success: bool) {
+        if let Some(submission) = self.in_flight.remove(&target)
+            && success
+            && !submission.observed
+        {
+            // Acceptance belongs to the submitter even if they navigated
+            // away, switched profiles or switched services during the POST.
+            self.accepted
+                .insert((submission.profile, target), submission.started);
+        }
     }
 
     pub fn for_settings(settings: &AppSettings) -> Self {
@@ -1655,19 +1679,18 @@ impl SeerrRequests {
     }
 
     pub fn matches_settings(&self, settings: &AppSettings) -> bool {
-        self.saved.0 == settings.seerr_url
-            && self.saved.1 == settings.seerr_api_key
-            && self.saved.2 == settings.seerr_http_allowed_url
+        self.saved_url == settings.seerr_url
+            && self.service.api_key == settings.seerr_api_key
+            && self.allowed_url == settings.seerr_http_allowed_url
     }
 
     pub fn configured(&self) -> bool {
-        self.saved
-            .0
+        self.saved_url
             .as_ref()
             .is_some_and(|url| !url.trim().is_empty())
             && self
-                .saved
-                .1
+                .service
+                .api_key
                 .as_ref()
                 .is_some_and(|key| !key.trim().is_empty())
     }
@@ -1676,11 +1699,20 @@ impl SeerrRequests {
         if self.matches_settings(settings) {
             return false;
         }
-        self.saved = (
-            settings.seerr_url.clone(),
-            settings.seerr_api_key.clone(),
-            settings.seerr_http_allowed_url.clone(),
-        );
+        self.saved_url.clone_from(&settings.seerr_url);
+        self.allowed_url
+            .clone_from(&settings.seerr_http_allowed_url);
+        let address = self
+            .saved_url
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/');
+        let endpoint = format!("{address}/api/v1/request");
+        self.service = Arc::new(SeerrService {
+            endpoint: reqwest::Url::parse(&endpoint).map_or(endpoint, |url| url.into()),
+            api_key: settings.seerr_api_key.clone(),
+        });
         self.generation = self.generation.wrapping_add(1);
         self.known_status.clear();
         true
@@ -1704,11 +1736,6 @@ impl SeerrRequests {
         self.revision
     }
 
-    pub fn accepted(&mut self, profile: String, kind: cinlum_core::MediaType, id: i64) {
-        self.revision = self.revision.wrapping_add(1);
-        self.known_status
-            .insert((profile, kind, id), (self.revision, Some("Pending".into())));
-    }
     pub fn reconcile(
         &mut self,
         profile: &str,
@@ -1718,6 +1745,30 @@ impl SeerrRequests {
         fresh: bool,
         status: &mut Option<String>,
     ) {
+        let target = self.target(kind, id);
+        // Remember the observation on the submission itself so view eviction
+        // cannot let a late callback overwrite an authoritative read.
+        if fresh
+            && let Some(submission) = self.in_flight.get_mut(&target)
+            && submission.profile == profile
+            && started > submission.started
+        {
+            submission.observed = true;
+        }
+
+        let owner = (profile.to_owned(), target);
+        if let Some(accepted) = self.accepted.get_mut(&owner) {
+            // A missing status immediately after acceptance can be read lag.
+            // Once Seerr reports the status, normal reads can clear it again.
+            if !fresh || started < *accepted || status.is_none() {
+                if fresh {
+                    *accepted = (*accepted).max(started);
+                }
+                *status = Some("Pending".into());
+                return;
+            }
+            self.accepted.remove(&owner);
+        }
         let key = (profile.to_owned(), kind, id);
         // Plex Discover and Seerr have independent views of the same title.
         // A fresh read can finish before an older one in the other view.
@@ -1829,6 +1880,9 @@ impl CatalogViewState {
             || !self.lookup_complete
             || !self.detail.local_items.is_empty()
             || self.seerr_generation != Some(requests.generation)
+            || requests
+                .accepted
+                .contains_key(&(profile.to_owned(), requests.target(item.media_type, id)))
             || matches!(status, Some("Available" | "Pending" | "Processing"))
             || (item.media_type == cinlum_core::MediaType::Show && self.detail.seasons.is_empty())
         {
@@ -2089,24 +2143,114 @@ mod tests {
         use cinlum_core::MediaType::{Movie, Show};
         let mut settings = AppSettings {
             seerr_url: Some("https://a.invalid/".into()),
+            seerr_api_key: Some("fixture".into()),
             ..Default::default()
         };
         let mut requests = SeerrRequests::for_settings(&settings);
         let first = requests.reserve("A", Movie, 42).unwrap();
-        let other_profile = requests.reserve("B", Movie, 42).unwrap();
-        settings.seerr_url = Some("https://b.invalid".into());
+        assert!(requests.reserve("B", Movie, 42).is_none());
+        settings.seerr_api_key = Some("other".into());
+        requests.update_settings(&settings);
+        let other_account = requests.reserve("B", Movie, 42).unwrap();
+        settings.seerr_api_key = Some("fixture".into());
+        settings.seerr_url = Some("https://a.invalid/proxy".into());
         requests.update_settings(&settings);
         let other_service = requests.reserve("A", Movie, 42).unwrap();
+        settings.seerr_url = Some("https://A.invalid:443".into());
+        requests.update_settings(&settings);
+        requests.finish(other_service, false);
+        requests.finish(other_account, false);
+        assert!(requests.submitting(Movie, 42));
+        assert!(requests.reserve("B", Movie, 42).is_none());
+        assert!(!requests.submitting(Show, 42));
+        assert!(!requests.submitting(Movie, 43));
+        requests.finish(first, false);
+        assert!(requests.accepted.is_empty());
+        assert!(requests.reserve("B", Movie, 42).is_some());
+    }
+
+    #[test]
+    fn seerr_post_does_not_override_a_newer_authoritative_read() {
+        use cinlum_core::MediaType::Movie;
+        for status in [
+            None,
+            Some("Processing".to_owned()),
+            Some("Available".to_owned()),
+        ] {
+            let mut requests = SeerrRequests::default();
+            let post = requests.reserve("p", Movie, 42).unwrap();
+            let read = requests.begin_read();
+            requests.reconcile("p", Movie, 42, read, true, &mut status.clone());
+            requests.finish(post, true);
+            assert!(requests.accepted.is_empty());
+            let mut actual = None;
+            requests.reconcile("p", Movie, 42, read, false, &mut actual);
+            assert_eq!(actual, status);
+        }
+
+        let mut requests = SeerrRequests::default();
+        let post = requests.reserve("p", Movie, 42).unwrap();
+        let read = requests.begin_read();
+        requests.reconcile("p", Movie, 42, read, true, &mut None);
+        requests.retain_catalog_statuses(&HashMap::new());
+        requests.finish(post, true);
+        assert!(requests.accepted.is_empty());
+    }
+
+    #[test]
+    fn seerr_acceptance_survives_eviction_only_for_the_submitted_profile_and_service() {
+        use cinlum_core::MediaType::Movie;
+        let mut settings = AppSettings {
+            seerr_url: Some("https://a.invalid/".into()),
+            seerr_api_key: Some("fixture".into()),
+            ..Default::default()
+        };
+        let mut requests = SeerrRequests::for_settings(&settings);
+        let post = requests.reserve("p", Movie, 42).unwrap();
+        requests.retain_catalog_statuses(&HashMap::new());
+        settings.seerr_url = Some("https://b.invalid".into());
+        requests.update_settings(&settings);
+        requests.finish(post, true);
+        requests.retain_catalog_statuses(&HashMap::new());
+        let read = requests.begin_read();
+        let mut status = None;
+        requests.reconcile("p", Movie, 42, read, true, &mut status);
+        assert!(status.is_none());
+
         settings.seerr_url = Some("https://a.invalid".into());
         requests.update_settings(&settings);
-        requests.release(other_service);
-        requests.release(other_profile);
-        assert!(requests.submitting("A", Movie, 42));
-        assert!(requests.reserve("A", Movie, 42).is_none());
-        assert!(!requests.submitting("A", Show, 42));
-        assert!(!requests.submitting("A", Movie, 43));
-        requests.release(first);
-        assert!(requests.reserve("A", Movie, 42).is_some());
+        let mut view = CatalogViewState::new(
+            serde_json::from_value(serde_json::json!({
+                "id":"a","source":"Seerr","media_type":"Movie","title":"Movie",
+                "external_ids":{"tmdb":"42"},"in_watchlist":false,"matched_local_items":[]
+            }))
+            .unwrap(),
+        );
+        let read = requests.begin_read();
+        view.begin_lookup(read);
+        view.loading = false;
+        view.accept_lookup(view.detail.clone(), true, &requests);
+        assert!(view.requestable_id(read, &requests, "p").is_none());
+        assert_eq!(view.requestable_id(read, &requests, "other"), Some(42));
+        requests.reconcile("p", Movie, 42, read, true, &mut status);
+        assert_eq!(status.as_deref(), Some("Pending"));
+        requests.retain_catalog_statuses(&HashMap::new());
+        assert!(view.requestable_id(read, &requests, "p").is_none());
+
+        let confirmed = requests.begin_read();
+        requests.reconcile(
+            "p",
+            Movie,
+            42,
+            confirmed,
+            true,
+            &mut Some("Processing".into()),
+        );
+        assert!(requests.accepted.is_empty());
+        assert!(view.requestable_id(read, &requests, "p").is_none());
+        let cleared = requests.begin_read();
+        requests.reconcile("p", Movie, 42, cleared, true, &mut None);
+        assert_eq!(view.requestable_id(read, &requests, "p"), Some(42));
     }
 
     #[test]
@@ -2114,7 +2258,11 @@ mod tests {
         use cinlum_core::MediaType::{Movie, Show};
         let mut requests = SeerrRequests::default();
         let before = requests.begin_read();
-        requests.accepted("p".into(), Movie, 42);
+        let post = requests.reserve("p", Movie, 42).unwrap();
+        let during = requests.begin_read();
+        requests.reconcile("p", Movie, 42, during, false, &mut None);
+        requests.reconcile("other", Movie, 42, during, true, &mut None);
+        requests.finish(post, true);
         let mut status = None;
         requests.reconcile("other", Movie, 42, before, true, &mut status);
         requests.reconcile("p", Show, 42, before, true, &mut status);
@@ -2250,14 +2398,22 @@ mod tests {
     }
 
     #[test]
-    fn changed_seerr_settings_retire_pending_requests_and_late_results() {
+    fn changed_seerr_settings_retire_lookup_results() {
         let mut settings = AppSettings {
             seerr_url: Some("https://a.invalid".into()),
             ..Default::default()
         };
         let mut requests = SeerrRequests::for_settings(&settings);
         let original = requests.generation;
-        requests.accepted("p".into(), cinlum_core::MediaType::Movie, 42);
+        let read = requests.begin_read();
+        requests.reconcile(
+            "p",
+            cinlum_core::MediaType::Movie,
+            42,
+            read,
+            true,
+            &mut Some("Pending".into()),
+        );
         assert!(!requests.update_settings(&settings));
         assert_eq!(requests.generation, original);
         assert_eq!(requests.known_status.len(), 1);
