@@ -141,7 +141,7 @@ impl ProgressQueue {
     }
 }
 
-fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) {
+fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) -> bool {
     let mut item = video.item.clone();
     item.duration_ms = video.duration_ms;
     let version = &video.session.version_id;
@@ -149,7 +149,7 @@ fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) {
         item,
         (!version.is_empty() && version != "offline").then(|| version.clone()),
         video.current_time_ms,
-    );
+    )
 }
 
 pub struct CinlumApp {
@@ -772,8 +772,10 @@ impl CinlumApp {
                 let room = self.engine.wt_state();
                 if pending.is_current(room.as_ref())
                     && room.is_some_and(|r| r.is_host && r.can_control)
+                    && !publish_room_video(&self.engine, v)
                 {
-                    publish_room_video(&self.engine, v);
+                    self.error_banner = Some("Could not share this video with the room.".into());
+                    cx.notify();
                 }
             }
             v.is_playing = st.is_playing;
@@ -2725,7 +2727,10 @@ impl CinlumApp {
                     && video.duration_ms > 0
                     && video.player.as_ref().is_some_and(|p| !p.is_loading())
                 {
-                    publish_room_video(&self.engine, &video);
+                    if !publish_room_video(&self.engine, &video) {
+                        self.error_banner =
+                            Some("Could not share this video with the room.".into());
+                    }
                 } else {
                     video.pending_publication = Some(RoomMedia::from_room(wt));
                 }
@@ -4122,7 +4127,7 @@ impl CinlumApp {
             let res = tk
                 .spawn(async move {
                     if let Some(relay) = relay {
-                        engine.wt_rejoin_room(code, relay, display).await
+                        engine.wt_rejoin_room(code, relay, display, false).await
                     } else {
                         engine.wt_join_room(code, display, false).await
                     }

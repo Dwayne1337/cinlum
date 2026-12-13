@@ -368,6 +368,9 @@ pub fn render_watch_together(
                     let code = r.code.clone();
                     let relay = r.relay_url.clone();
                     let code_del = r.code.clone();
+                    let relay_del = r.relay_url.clone();
+                    let profile = this.active_profile.as_ref().map(|p| p.id.as_str());
+                    let key = recent_room_key(profile, &r.code, r.relay_url.as_deref());
                     div()
                         .p(px(12.0))
                         .rounded(px(10.0))
@@ -402,7 +405,7 @@ pub fn render_watch_together(
                                 .flex()
                                 .gap_2()
                                 .child(secondary_button(
-                                    SharedString::from(format!("wt-rejoin-{}", r.code)),
+                                    SharedString::from(format!("wt-rejoin-{key}")),
                                     if relay.is_some() {
                                         "Rejoin"
                                     } else {
@@ -420,11 +423,18 @@ pub fn render_watch_together(
                                     cx,
                                 ))
                                 .child(icon_only_button(
-                                    SharedString::from(format!("wt-delrec-{}", r.code)),
+                                    SharedString::from(format!("wt-delrec-{key}")),
                                     "icons/trash.svg",
                                     p,
                                     move |app, _, cx| {
-                                        let _ = app.engine.wt_remove_recent_room(code_del.clone());
+                                        if let Err(error) = app.engine.wt_remove_recent_room(
+                                            code_del.clone(),
+                                            relay_del.clone(),
+                                        ) {
+                                            app.error_banner = Some(format!(
+                                                "Could not remove recent room: {error}"
+                                            ));
+                                        }
                                         app.sync_wt_state(cx);
                                     },
                                     cx,
@@ -452,4 +462,21 @@ pub fn render_watch_together(
     }
 
     page.into_any_element()
+}
+
+// Keep relay URLs out of GPUI identifiers, including any private query values.
+fn recent_room_key(profile: Option<&str>, code: &str, relay: Option<&str>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (profile, code, relay).hash(&mut hasher);
+    hasher.finish()
+}
+
+#[test]
+fn recent_room_controls_distinguish_relays_profiles_and_legacy_rows() {
+    let key = |profile, relay| recent_room_key(Some(profile), "ABCDEF", relay);
+    let first = key("one", Some("relay-a"));
+    assert_ne!(first, key("one", Some("relay-b")));
+    assert_ne!(first, key("one", None));
+    assert_ne!(first, key("two", Some("relay-a")));
 }

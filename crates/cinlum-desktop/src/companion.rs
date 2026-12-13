@@ -106,7 +106,18 @@ impl CinlumApp {
         if self.remote_pairing.is_none() {
             return;
         }
-        let commands = self.engine.drain_remote_commands();
+        let commands = match self.engine.try_drain_remote_commands() {
+            Ok(commands) => commands,
+            Err(error) => {
+                self.stop_remote();
+                self.settings.companion_remote_enabled = false;
+                self.error_banner = Some(format!(
+                    "Companion Remote stopped: {error}. Turn it on again to retry."
+                ));
+                cx.notify();
+                return;
+            }
+        };
         if self.profile_loading || commands.is_empty() {
             return;
         }
@@ -161,15 +172,7 @@ pub(crate) mod tests {
 
         let data = tempfile::tempdir().unwrap();
         let engine = cinlum_core::CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
-        let port = std::net::TcpListener::bind("0.0.0.0:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let code = engine
-            .configure_companion_remote(true, port)
-            .unwrap()
-            .unwrap();
+        let (port, code) = engine.start_ephemeral_companion_remote().unwrap();
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -197,7 +200,7 @@ pub(crate) mod tests {
                             .await
                             .unwrap();
                         loop {
-                            let batch = engine.drain_remote_commands();
+                            let batch = engine.try_drain_remote_commands().unwrap();
                             if let [received] = batch.as_slice() {
                                 assert!(apply_audio_command(
                                     player,
