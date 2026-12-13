@@ -156,11 +156,23 @@ enum PlaybackFixtures {
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
         let epoch = RoomEpoch(room)
+        precondition(RoomPlayerPhase(opened: false, buffering: false, failed: false).status.player == "idle")
+        precondition(RoomPlayerPhase(opened: true, buffering: true, failed: false).status.player == "idle")
+        precondition(RoomPlayerPhase(opened: true, buffering: false, failed: false).status.player == "ready")
+        let failed = RoomPlayerPhase(opened: true, buffering: false, failed: true).status
+        precondition(failed.player == "idle" && failed.match == "unmatched")
+        precondition(VideoAuthority(nil).permitsAutomaticSkip(matched: nil))
+        room.relayUrl = "ws://different.invalid"
+        precondition(!epoch.isCurrent(room))
+        room.relayUrl = ""
         precondition(VideoAuthority(nil).permitsAdvance && !VideoAuthority(room).permitsAdvance)
         room.canControl = true
         precondition(!VideoAuthority(room).permitsAdvance)
+        precondition(!VideoAuthority(room).permitsAutomaticSkip(matched: epoch))
         room.isHost = true
         precondition(VideoAuthority(room).permitsAdvance)
+        precondition(VideoAuthority(room).permitsAutomaticSkip(matched: epoch))
+        precondition(!VideoAuthority(room).permitsAutomaticSkip(matched: nil))
         room.isHost = false
         room.isConnected = false
         precondition(!epoch.isCurrent(room))
@@ -190,6 +202,13 @@ enum PlaybackFixtures {
         movie.mediaType = .episode
         movie.indexNumber = 2
         precondition(!room.matches(movie))
+        movie.indexNumber = nil
+        room.currentSeason = 3
+        room.currentSeriesTitle = "Series"
+        precondition(room.matches(movie, version: "hd"))
+        precondition(!room.matches(movie, version: "sd"))
+        room.cinlumItemId = "other"
+        precondition(!room.matches(movie, version: "hd", allowTitle: true))
         var profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "A", itemID: "track", provider: provider)
         precondition(owner.verifiedProvider == provider)

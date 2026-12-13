@@ -82,6 +82,8 @@ final class AppState: ObservableObject {
     private var matchedEpoch: RoomEpoch?
     private var roomLaunchID: UUID?
     private var pendingPublication: RoomEpoch?
+    private var roomPlayerPhase: RoomPlayerPhase = .opening
+    private var pendingPosition: Int64 = 0
     let roomUpdates = PassthroughSubject<WatchTogetherRoomState, Never>()
     let playerMessages = PassthroughSubject<String, Never>()
     private var switchingProfile = false
@@ -442,6 +444,7 @@ final class AppState: ObservableObject {
     func setRemoteForeground(_ foreground: Bool) {
         remoteForeground = foreground
         reconcileRemote()
+        if activeVideoSession != nil { reconcileRoomPlayer() }
     }
 
     private func reconcileRemote(savingSettings: Bool = false) {
@@ -597,7 +600,7 @@ final class AppState: ObservableObject {
             guard request == launchID, !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
             let session = prepared.session
             if session.isOffline, offlineItem == nil {
-                let row = downloads.first {
+                let row = try engine.listDownloads().first {
                     $0.serverId == serverId && $0.itemId == itemId && $0.status == .completed &&
                     $0.localPath.map { URL(fileURLWithPath: $0).standardizedFileURL } == URL(string: session.streamUrl)?.standardizedFileURL
                 }
@@ -633,17 +636,15 @@ final class AppState: ObservableObject {
             // If hosting a Watch Together room, share this media with the room
             matchedEpoch = nil
             pendingPublication = nil
+            roomPlayerPhase = .opening
+            pendingPosition = session.resumePositionMs
             if let wt = room, wt.isConnected {
                 if wt.isHost && roomEpoch == nil {
-                    if session.isOffline && resolvedItem.durationMs <= 0 {
-                        pendingPublication = RoomEpoch(wt)
-                    } else {
-                        engine.wtSetMedia(item: resolvedItem, versionId: session.shareableVersion,
-                                          positionMs: session.resumePositionMs)
-                    }
+                    pendingPublication = RoomEpoch(wt)
+                    reconcileRoomPlayer()
                 } else if roomEpoch != nil || wt.matches(resolvedItem, version: session.versionId) {
                     matchedEpoch = RoomEpoch(wt)
-                    engine.wtReportStatus(playerState: "ready", matchState: "matched")
+                    reconcileRoomPlayer()
                 } else {
                     engine.wtReportStatus(playerState: "idle", matchState: "unmatched")
                 }
@@ -657,6 +658,7 @@ final class AppState: ObservableObject {
             )
         } catch {
             guard request == launchID, !Task.isCancelled, roomEpoch?.isCurrent(engine.wtState()) != false else { return }
+            if let roomEpoch { reportRoomPhase(.failed, epoch: roomEpoch) }
             errorBanner = "Playback failed: \(error.userFacingMessage)"
         }
     }
@@ -704,14 +706,39 @@ final class AppState: ObservableObject {
         await refreshAll()
     }
 
-    func publishOfflineDuration(_ duration: Int64, position: Int64, video: UUID) {
-        guard duration > 0, videoID == video, let pendingPublication,
-              var item = activeVideoItem, let session = activeVideoSession, session.isOffline else { return }
-        self.pendingPublication = nil
-        guard let room = engine.wtState(), room.isHost, pendingPublication.isCurrent(room) else { return }
-        item.durationMs = duration
-        activeVideoItem = item
-        engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: position)
+    func updateRoomPlayer(_ phase: RoomPlayerPhase, duration: Int64, position: Int64, video: UUID) {
+        guard videoID == video, activeVideoSession != nil else { return }
+        guard phase != roomPlayerPhase || pendingPublication != nil else { return }
+        roomPlayerPhase = phase
+        pendingPosition = position
+        if pendingPublication != nil, duration > 0 { activeVideoItem?.durationMs = duration }
+        reconcileRoomPlayer()
+    }
+
+    private func reportRoomPhase(_ phase: RoomPlayerPhase, epoch: RoomEpoch) {
+        guard epoch.isCurrent(engine.wtState()) else { return }
+        let status = phase.status
+        _ = engine.wtReportStatusForEpoch(roomCode: epoch.code, mediaEpoch: epoch.epoch,
+                                          playerState: status.player, matchState: status.match)
+    }
+
+    private func reconcileRoomPlayer() {
+        let phase: RoomPlayerPhase = remoteForeground ? roomPlayerPhase : .opening
+        if let pending = pendingPublication {
+            guard let room = engine.wtState(), room.isHost, pending.isCurrent(room),
+                  let item = activeVideoItem, let session = activeVideoSession else {
+                pendingPublication = nil
+                return
+            }
+            guard phase == .ready, !session.isOffline || item.durationMs > 0 else {
+                reportRoomPhase(phase == .failed ? .failed : .opening, epoch: pending)
+                return
+            }
+            pendingPublication = nil
+            engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: pendingPosition)
+        } else if let matchedEpoch {
+            reportRoomPhase(phase, epoch: matchedEpoch)
+        }
     }
 
     func roomStart(for video: UUID) -> RoomPlaybackStart? {
@@ -723,6 +750,13 @@ final class AppState: ObservableObject {
     var canControlRoom: Bool {
         guard let room = engine.wtState(), room.isConnected, room.canControl else { return false }
         return isCurrentMedia(room)
+    }
+
+    func permitsAutomaticSkip(video: UUID) -> Bool {
+        guard remoteForeground, videoID == video else { return false }
+        let room = engine.wtState()
+        return VideoAuthority(room).permitsAutomaticSkip(matched: matchedEpoch) &&
+            (room?.isConnected != true || canControlRoom)
     }
 
     private func isCurrentMedia(_ room: WatchTogetherRoomState) -> Bool {
@@ -743,7 +777,9 @@ final class AppState: ObservableObject {
         guard epoch.isCurrent(engine.wtState()) else { return }
         roomLaunchID = request
         defer { if roomLaunchID == request { roomLaunchID = nil } }
-        if let sid = room.cinlumServerId, let iid = room.cinlumItemId, servers.contains(where: { $0.id == sid }) {
+        if let sid = room.cinlumServerId, let iid = room.cinlumItemId,
+           servers.contains(where: { $0.id == sid }) ||
+            (try? engine.completedDownload(serverId: sid, itemId: iid, versionId: room.cinlumVersionId)) != nil {
             await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch)
             return
         }
@@ -873,8 +909,15 @@ final class AppState: ObservableObject {
                 let epoch = RoomEpoch(room)
                 defer { previous = epoch }
                 guard self.activeVideoSession != nil else { continue }
+                if let pending = self.pendingPublication {
+                    if pending == epoch { continue }
+                    self.pendingPublication = nil
+                }
                 if self.isCurrentMedia(room) {
-                    self.matchedEpoch = epoch
+                    if self.matchedEpoch != epoch {
+                        self.matchedEpoch = epoch
+                        self.reconcileRoomPlayer()
+                    }
                     self.roomUpdates.send(room)
                 } else if previous != epoch && !room.isHost && room.currentTitle != nil {
                     self.reportMismatch()

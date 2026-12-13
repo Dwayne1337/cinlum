@@ -191,6 +191,7 @@ extension ExternalIds {
 }
 
 struct RoomEpoch: Equatable {
+    let relay: String
     let code: String
     let peer: String
     let epoch: Int64
@@ -199,6 +200,7 @@ struct RoomEpoch: Equatable {
     let version: String?
 
     init(_ room: WatchTogetherRoomState) {
+        relay = room.relayUrl
         code = room.roomCode
         peer = room.selfPeerId
         epoch = room.mediaEpoch
@@ -213,6 +215,22 @@ struct RoomEpoch: Equatable {
     }
 }
 
+enum RoomPlayerPhase: Equatable {
+    case opening, ready, failed
+
+    init(opened: Bool, buffering: Bool, failed: Bool) {
+        self = failed ? .failed : (opened && !buffering ? .ready : .opening)
+    }
+
+    var status: (player: String, match: String) {
+        switch self {
+        case .opening: return ("idle", "matched")
+        case .ready: return ("ready", "matched")
+        case .failed: return ("idle", "unmatched")
+        }
+    }
+}
+
 /// Changing the room's media requires host authority even with shared transport.
 enum VideoAuthority: Equatable {
     case personal, host(RoomEpoch), guest
@@ -223,6 +241,14 @@ enum VideoAuthority: Equatable {
     }
 
     var permitsAdvance: Bool { self != .guest }
+
+    func permitsAutomaticSkip(matched: RoomEpoch?) -> Bool {
+        switch self {
+        case .personal: return true
+        case .host(let epoch): return epoch == matched
+        case .guest: return false
+        }
+    }
 }
 
 struct RoomPlaybackStart: Equatable {
@@ -241,15 +267,18 @@ extension WatchTogetherRoomState {
     func matches(_ item: MediaItem, version: String? = nil, allowTitle: Bool = false) -> Bool {
         let ids = currentExternalIds?.compare(to: item.externalIds) ?? .unavailable
         guard ids != .conflict else { return false }
+        let exact = cinlumServerId == item.serverId && cinlumItemId == item.id
         if currentKind == "movie", item.mediaType != .movie { return false }
         if currentKind == "episode" {
             guard item.mediaType == .episode else { return false }
-            if let series = currentSeriesTitle, item.grandparentTitle?.caseInsensitiveCompare(series) != .orderedSame { return false }
-            if let season = currentSeason, season != item.parentIndexNumber { return false }
-            if let episode = currentEpisode, episode != item.indexNumber { return false }
+            // Download rows can omit series metadata. Known conflicts still disqualify an exact ID.
+            if let series = currentSeriesTitle, (!exact || item.grandparentTitle != nil),
+               item.grandparentTitle?.caseInsensitiveCompare(series) != .orderedSame { return false }
+            if let season = currentSeason, (!exact || item.parentIndexNumber != nil), season != item.parentIndexNumber { return false }
+            if let episode = currentEpisode, (!exact || item.indexNumber != nil), episode != item.indexNumber { return false }
         }
         if let year = currentYear, let local = item.year, year != local { return false }
-        if cinlumServerId == item.serverId, cinlumItemId == item.id {
+        if exact {
             if let version, let expected = cinlumVersionId { return version == expected }
             return true
         }

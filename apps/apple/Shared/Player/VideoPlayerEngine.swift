@@ -20,6 +20,10 @@ import SwiftUI
 final class VideoPlayerEngine: ObservableObject {
     @Published var isPlaying = false
     @Published var isBuffering = true
+    @Published private var opened = false
+    var roomPhase: RoomPlayerPhase {
+        RoomPlayerPhase(opened: opened, buffering: isBuffering, failed: playbackError != nil)
+    }
     @Published var currentTimeMs: Int64 = 0
     @Published var durationMs: Int64 = 0
     @Published var volume: Double = 1.0
@@ -93,6 +97,8 @@ final class VideoPlayerEngine: ObservableObject {
     private var currentSettings: AppSettings?
     private var onProgressReport: ((Int64, Int64, String) -> Void)?
     private var onEnded: (() -> Void)?
+    private var permitsAutoSkip: (() -> Bool)?
+    private var onAutoSkip: ((Int64) -> Void)?
 
     static var computeShaders: Bool {
         #if os(iOS)
@@ -115,6 +121,8 @@ final class VideoPlayerEngine: ObservableObject {
         durationMs: Int64 = 0,
         roomStart: (() -> RoomPlaybackStart?)? = nil,
         preferredTracks: ScopedTrackPref? = nil,
+        permitsAutoSkip: (() -> Bool)? = nil,
+        onAutoSkip: ((Int64) -> Void)? = nil,
         onProgress: @escaping (Int64, Int64, String) -> Void,
         onEnded: @escaping () -> Void
     ) {
@@ -140,6 +148,8 @@ final class VideoPlayerEngine: ObservableObject {
         self.currentSettings = settings
         self.onProgressReport = onProgress
         self.onEnded = onEnded
+        self.permitsAutoSkip = permitsAutoSkip
+        self.onAutoSkip = onAutoSkip
         self.hasNotifiedEnded = false
         self.playbackError = nil
         self.isBuffering = true
@@ -254,6 +264,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     private func startAVItem(_ url: URL, session: PlaybackSessionInfo, restarting: Bool = false) {
         clearAVObservers()
+        opened = false
         playbackError = nil
         isBuffering = true
         avPlayer.volume = Float(volume)
@@ -324,6 +335,7 @@ final class VideoPlayerEngine: ObservableObject {
                     let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
                     guard self.avPlayer.currentItem === item else { return }
                     self.restoreAVTracks(item: item, audio: audio, subtitles: subtitles)
+                    self.opened = true
                     if self.isPlaying {
                         self.avPlayer.rate = Float(self.playbackSpeed)
                     } else {
@@ -467,6 +479,7 @@ final class VideoPlayerEngine: ObservableObject {
                     return
                 }
                 guard self.mpvBackend.ready else { return }
+                if !self.opened { self.opened = true }
                 if let start = self.roomStart?() {
                     self.seek(toMs: start.position)
                     self.playbackSpeed = start.rate
@@ -600,7 +613,7 @@ final class VideoPlayerEngine: ObservableObject {
             autoSkipCountdown = nil
             return
         }
-        guard isPlaying, !isBuffering else {
+        guard isPlaying, !isBuffering, permitsAutoSkip?() != false else {
             markerEnteredAt = nil
             autoSkipCountdown = nil
             return
@@ -608,7 +621,10 @@ final class VideoPlayerEngine: ObservableObject {
         if markerEnteredAt == nil { markerEnteredAt = Date() }
         let remaining = Double(settings.autoSkipDelaySeconds ?? 5) - Date().timeIntervalSince(markerEnteredAt ?? Date())
         autoSkipCountdown = max(0, Int(ceil(remaining)))
-        if remaining <= 0 { skipActiveMarker() }
+        if remaining <= 0 {
+            skipActiveMarker()
+            onAutoSkip?(currentTimeMs)
+        }
     }
 
     #if os(macOS) || os(iOS)
@@ -853,6 +869,7 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     func stop() {
+        opened = false
         sleepTimer?.invalidate()
         sleepTimer = nil
         mpvPollTimer?.invalidate()
@@ -867,6 +884,8 @@ final class VideoPlayerEngine: ObservableObject {
         }
         onProgressReport = nil
         onEnded = nil
+        permitsAutoSkip = nil
+        onAutoSkip = nil
         activeMarker = nil
         observedMarker = nil
         dismissedMarker = nil

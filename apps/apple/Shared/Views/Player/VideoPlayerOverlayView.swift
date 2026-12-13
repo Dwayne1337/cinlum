@@ -266,6 +266,12 @@ struct VideoPlayerOverlayView: View {
                 durationMs: item.durationMs,
                 roomStart: { appState.roomStart(for: videoID) },
                 preferredTracks: preference,
+                permitsAutoSkip: { appState.permitsAutomaticSkip(video: videoID) },
+                onAutoSkip: { position in
+                    if appState.videoID == videoID, appState.canControlRoom {
+                        appState.engine.wtSeek(positionMs: position)
+                    }
+                },
                 onProgress: reporter.report,
                 onEnded: {
                     if appState.settings.autoPlayNext, let next = session.nextItem,
@@ -276,8 +282,11 @@ struct VideoPlayerOverlayView: View {
             )
             scheduleControlsHide()
         }
+        .onChange(of: player.roomPhase) { _, phase in
+            appState.updateRoomPlayer(phase, duration: player.durationMs, position: player.currentTimeMs, video: videoID)
+        }
         .onChange(of: player.durationMs) { _, duration in
-            appState.publishOfflineDuration(duration, position: player.currentTimeMs, video: videoID)
+            appState.updateRoomPlayer(player.roomPhase, duration: duration, position: player.currentTimeMs, video: videoID)
         }
         .onReceive(appState.videoCommands) { command in
             guard appState.videoID == videoID, player.playbackError == nil else { return }
@@ -292,7 +301,7 @@ struct VideoPlayerOverlayView: View {
             if appState.videoID == videoID { player.showToast(message) }
         }
         .onReceive(appState.roomUpdates) { room in
-            guard appState.videoID == videoID, !player.isBuffering, player.playbackError == nil else { return }
+            guard appState.videoID == videoID, player.roomPhase == .ready else { return }
             let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: player.durationMs)
             if abs(target - max(0, player.currentTimeMs)) > 1500 { player.seek(toMs: target) }
             if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
