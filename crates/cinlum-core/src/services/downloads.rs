@@ -1331,6 +1331,87 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn partial_cleanup_commits_only_missing_files_and_retains_shared_rows() {
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let mut first = item(dir.path(), &storage, "a-first");
+        first.status = DownloadStatus::Completed;
+        first.profile_id = profile.id.clone();
+        let mut failed = first.clone();
+        failed.id = "b-failed".into();
+        failed.local_path = Some(dir.path().join("b-failed").to_string_lossy().into());
+        let mut shared = first.clone();
+        shared.id = "shared".into();
+        shared.local_path = Some(dir.path().join("shared").to_string_lossy().into());
+        let mut other = shared.clone();
+        other.id = "other".into();
+        other.profile_id = storage.active_profile().unwrap().id;
+        for row in [&first, &failed, &shared, &other] {
+            storage.upsert_download(row).unwrap();
+        }
+        let first_path = first.local_path.as_ref().unwrap();
+        let failed_path = failed.local_path.as_ref().unwrap();
+        let shared_path = shared.local_path.as_ref().unwrap();
+        std::fs::write(first_path, b"first").unwrap();
+        std::fs::create_dir(failed_path).unwrap();
+        std::fs::write(shared_path, b"shared").unwrap();
+        assert!(manager.delete_profile(&profile.id).is_err());
+        assert!(!Path::new(first_path).exists());
+        assert!(!storage.owns_download(&first.id, &profile.id).unwrap());
+        assert!(storage.owns_download(&failed.id, &profile.id).unwrap());
+        assert!(storage.owns_download(&shared.id, &profile.id).unwrap());
+        assert!(
+            storage
+                .list_profiles()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == profile.id)
+        );
+        std::fs::remove_dir(failed_path).unwrap();
+        manager.delete_profile(&profile.id).unwrap();
+        assert!(storage.list_downloads(&profile.id).unwrap().is_empty());
+        assert_eq!(std::fs::read(shared_path).unwrap(), b"shared");
+        assert!(storage.owns_download(&other.id, &other.profile_id).unwrap());
+    }
+
+    #[test]
+    fn restart_reconciles_interrupted_profile_cleanup_without_unlinking_survivors() {
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let db_path = dir.path().join("downloads.sqlite3");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        for name in ["gone", "survived"] {
+            let mut dl = item(dir.path(), &storage, name);
+            dl.profile_id = profile.id.clone();
+            dl.status = DownloadStatus::Completed;
+            storage.upsert_download(&dl).unwrap();
+            db.execute(
+                "INSERT INTO pending_profile_cleanup VALUES (?1,?2)",
+                rusqlite::params![dl.id, dl.local_path],
+            )
+            .unwrap();
+            if name == "survived" {
+                std::fs::write(dl.local_path.unwrap(), b"kept").unwrap();
+            }
+        }
+        drop(db);
+        drop(manager);
+        drop(storage);
+        let reopened = Storage::open(db_path).unwrap();
+        let remaining = reopened.list_downloads(&profile.id).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].item_id, "survived");
+        assert_eq!(
+            std::fs::read(remaining[0].local_path.as_ref().unwrap()).unwrap(),
+            b"kept"
+        );
+    }
+
+    #[test]
     fn removal_failure_keeps_retryable_profile_and_download() {
         let (dir, storage, manager) = setup();
         let mut dl = item(dir.path(), &storage, "retry");

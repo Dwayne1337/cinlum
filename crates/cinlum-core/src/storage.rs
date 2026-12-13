@@ -109,7 +109,7 @@ impl Storage {
         if let Some(parent) = db_path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(db_path)?;
+        let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -317,6 +317,11 @@ impl Storage {
             download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE ON UPDATE CASCADE,
             source_fingerprint TEXT NOT NULL, etag TEXT NOT NULL,
             total_bytes INTEGER NOT NULL CHECK(total_bytes > 0));")?;
+        // A filesystem unlink cannot participate in a SQLite rollback. Journal
+        // only the identity and path, never a copy of the media.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS pending_profile_cleanup (
+            download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            local_path TEXT NOT NULL);")?;
         // Pre-existing downloads remain playable. Never infer their owner
         // from the account that happens to be connected during migration.
         if !conn.query_row(
@@ -359,6 +364,7 @@ impl Storage {
                 COMMIT;",
             )?;
         }
+        Self::reconcile_profile_cleanup(&mut conn)?;
         let storage = Self {
             conn: Mutex::new(conn),
             library_revisions: Mutex::default(),
@@ -542,19 +548,76 @@ impl Storage {
         Ok(())
     }
 
+    fn reconcile_profile_cleanup(db: &mut Connection) -> Result<()> {
+        let tx = db.transaction()?;
+        let pending = {
+            let mut query =
+                tx.prepare("SELECT download_id, local_path FROM pending_profile_cleanup")?;
+            query
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, path) in pending {
+            // A missing file confirms cleanup. Keep the row for retry on
+            // permission errors or when the file is still present.
+            if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                tx.execute(
+                    "DELETE FROM downloads WHERE id=?1 AND local_path=?2",
+                    params![id, path],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM pending_profile_cleanup WHERE download_id=?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
         let mut db = self.conn.lock().unwrap();
-        let conn = db.transaction()?;
+        let journal = db.transaction()?;
         let paths = {
-            let mut query = conn.prepare(
-                "SELECT DISTINCT local_path FROM downloads
-                WHERE profile_id=?1 AND local_path IS NOT NULL",
+            let mut query = journal.prepare(
+                "SELECT DISTINCT local_path FROM downloads AS d
+                 WHERE profile_id=?1 AND local_path IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM downloads AS other
+                     WHERE other.local_path=d.local_path AND other.profile_id<>?1
+                 ) ORDER BY local_path",
             )?;
             query
                 .query_map([profile_id], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        for path in &paths {
+            // A queued or paused download may not have opened its file yet.
+            let existed = std::fs::symlink_metadata(path).is_ok();
+            journal.execute(
+                "INSERT OR REPLACE INTO pending_profile_cleanup(download_id, local_path)
+                SELECT id, local_path FROM downloads
+                WHERE profile_id=?1 AND local_path=?2 AND (?3 OR status='completed')",
+                params![profile_id, path, existed],
+            )?;
+        }
+        journal.commit()?;
+        let result = Self::remove_profile_data(&mut db, profile_id, paths);
+        if result.is_err() {
+            Self::reconcile_profile_cleanup(&mut db)?;
+        }
+        result
+    }
+
+    fn remove_profile_data(
+        db: &mut Connection,
+        profile_id: &str,
+        paths: Vec<String>,
+    ) -> Result<()> {
+        let conn = db.transaction()?;
         for table in [
             "downloads",
             "servers",
@@ -581,8 +644,8 @@ impl Storage {
         if active_count == 0 {
             conn.execute("UPDATE profiles SET is_active = 1 WHERE is_default=1", [])?;
         }
-        // Finish SQL before unlinking files. On failure every ownership row
-        // rolls back, so retry can finish even if earlier paths are already gone.
+        // SQL failures before this point leave all files intact. Commit
+        // cascades the journal away; rollback restores it for reconciliation.
         for path in paths {
             Self::remove_unreferenced_file(&conn, &path)?;
         }
