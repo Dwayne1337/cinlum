@@ -91,6 +91,24 @@ class PublicationTests(unittest.TestCase):
             self.run_release(event="schedule")
         self.assertEqual(self.repo.published, [])
 
+    def test_exact_draft_is_read_again_after_the_last_hold_check(self):
+        def change_during_read(*_):
+            if self.paused.call_count == 2:
+                self.repo.item["assets"][-1]["id"] = 991
+            return False
+
+        self.paused.side_effect = change_during_read
+        with self.assertRaisesRegex(ValueError, "Draft changed before publication"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.repo.published, [])
+
+    def test_unexpected_publication_result_is_reported_without_retry(self):
+        for update in ({"id": 99}, {"tag_name": "v1.0.0"}, {"draft": True}, {"prerelease": False}):
+            self.repo.publish = mock.Mock(return_value={**self.repo.item, "draft": False, **update})
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "Unexpected publication response"):
+                self.run_release()
+            self.repo.publish.assert_called_once_with(self.repo.item)
+
     def test_unpaused_schedule_publishes(self):
         self.run_release(event="schedule")
         self.assertEqual(self.paused.call_count, 2)
@@ -103,6 +121,7 @@ class PublicationTests(unittest.TestCase):
             self.repo.data.remove(self.repo.item)
             del self.repo.tags[manifest["tag"]]
             self.repo.draft = mock.Mock(return_value=self.repo.item)
+            self.repo.release = mock.Mock(return_value=self.repo.item)
             env = {"GITHUB_EVENT_NAME": "schedule" if channel == "nightly" else "workflow_dispatch",
                    "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": self.repo.repository,
                    "GITHUB_SHA": manifest["workflow_commit"], "RELEASE_SHA": manifest["commit"],

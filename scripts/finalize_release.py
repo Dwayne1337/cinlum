@@ -97,6 +97,20 @@ class FinalizationRepository(GitHubRepository):
         return parse_json(result.stdout)
 
 
+def finish_verified_draft(repository, snapshot: dict, *, publish: bool) -> None:
+    tag = snapshot["tag_name"]
+    final = repository.release(snapshot["id"])
+    if draft_snapshot(final, tag) != snapshot:
+        raise ValueError("Draft changed before publication; inspect it again before publishing")
+    if publish:
+        result = repository.publish(final)
+        if (not isinstance(result, dict) or type(result.get("id")) is not int
+                or result["id"] != snapshot["id"]
+                or result.get("tag_name") != tag or result.get("draft") is not False
+                or result.get("prerelease") is not snapshot["prerelease"]):
+            raise ValueError("Unexpected publication response; inspect GitHub before any retry")
+
+
 def download_verified(repository, asset: dict, target: Path) -> str:
     repository.download(asset, target)
     if target.stat().st_size != asset["size"]:
@@ -213,15 +227,7 @@ def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
     repository.clear_tag_cache()
     validate_publication(repository, manifest, existing_draft=current)
     validate_manifest_signer(repository, manifest)
-    final = repository.release(release["id"])
-    if draft_snapshot(final, tag) != snapshot:
-        raise ValueError("Draft changed before publication; inspect it again before publishing")
-    if publish:
-        result = repository.publish(final)
-        if (not isinstance(result, dict) or result.get("id") != release["id"]
-                or result.get("tag_name") != tag or result.get("draft") is not False
-                or result.get("prerelease") is not release["prerelease"]):
-            raise ValueError("Unexpected publication response; inspect GitHub before any retry")
+    finish_verified_draft(repository, snapshot, publish=publish)
     return manifest
 
 

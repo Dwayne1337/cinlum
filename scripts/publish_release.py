@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 from android_signing import validate_manifest_signer
-from finalize_release import (FinalizationRepository, draft_snapshot, parse_json, sha256_file,
+from finalize_release import (FinalizationRepository, draft_snapshot, finish_verified_draft, parse_json,
+                              sha256_file,
                               verify_artifact_inventory)
 from release_channel import MANIFEST, ScheduledNightlySkipped, validate_publication
 from release_notes import verify_notes
@@ -79,7 +80,7 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     if publish:
         if event == "schedule" and nightly_paused(repo, reader):
             raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; release remains a draft")
-        repository.publish(draft)
+        finish_verified_draft(repository, snapshot, publish=True)
     gh("release", "view", tag, "--repo", repo)
 
 
