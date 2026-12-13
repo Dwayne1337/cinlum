@@ -697,12 +697,9 @@ impl CinlumApp {
             }
             if let Some(error) = &st.error {
                 if v.error.is_none()
-                    && v.room_media
-                        .as_ref()
-                        .is_some_and(|media| media.is_current(self.engine.wt_state().as_ref()))
+                    && let Some(media) = &v.room_media
                 {
-                    self.engine
-                        .wt_report_status("idle".into(), Some("unmatched".into()));
+                    media.report(&self.engine, "idle", Some("unmatched"));
                 }
                 v.error = Some(format!("Playback failed: {error}"));
                 v.is_playing = false;
@@ -2354,7 +2351,6 @@ impl CinlumApp {
                     Ok(Ok((resolved_item, detail, mut session, restore))) => {
                         if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
                             if room.cinlum_server_id.as_ref() == Some(&resolved_item.server_id)
-                                && !session.is_offline
                                 && room
                                     .cinlum_version_id
                                     .as_ref()
@@ -2363,8 +2359,9 @@ impl CinlumApp {
                                 app.resume_after_failed_transition(was_playing);
                                 app.error_banner =
                                     Some("The room’s selected version is unavailable.".into());
-                                app.engine
-                                    .wt_report_status("idle".into(), Some("unmatched".into()));
+                                if let Some(media) = &room_media {
+                                    media.report(&app.engine, "idle", Some("unmatched"));
+                                }
                                 cx.notify();
                                 return;
                             }
@@ -2423,9 +2420,8 @@ impl CinlumApp {
                         if (app.active_video.is_some() || room_media.is_some())
                             && let Err(error) = &loaded
                         {
-                            if room_media.is_some() {
-                                app.engine
-                                    .wt_report_status("idle".into(), Some("unmatched".into()));
+                            if let Some(media) = &room_media {
+                                media.report(&app.engine, "idle", Some("unmatched"));
                             }
                             app.resume_after_failed_transition(was_playing);
                             app.error_banner = Some(format!("Playback failed: {error}"));
@@ -2512,18 +2508,16 @@ impl CinlumApp {
                         }
                     }
                     Ok(Err(e)) => {
-                        if room_media.is_some() {
-                            app.engine
-                                .wt_report_status("idle".into(), Some("unmatched".into()));
+                        if let Some(media) = &room_media {
+                            media.report(&app.engine, "idle", Some("unmatched"));
                         }
                         app.resume_after_failed_transition(was_playing);
                         app.error_banner = Some(format!("Playback failed: {e}"));
                         cx.notify();
                     }
                     Err(e) => {
-                        if room_media.is_some() {
-                            app.engine
-                                .wt_report_status("idle".into(), Some("unmatched".into()));
+                        if let Some(media) = &room_media {
+                            media.report(&app.engine, "idle", Some("unmatched"));
                         }
                         app.resume_after_failed_transition(was_playing);
                         app.error_banner = Some(format!("Playback task error: {e}"));
@@ -2553,9 +2547,8 @@ impl CinlumApp {
             return;
         }
         if let Some(error) = stats.error {
-            if opening.video.room_media.is_some() {
-                self.engine
-                    .wt_report_status("idle".into(), Some("unmatched".into()));
+            if let Some(media) = &opening.video.room_media {
+                media.report(&self.engine, "idle", Some("unmatched"));
             }
             self.error_banner = Some(format!("Playback failed: {error}"));
             self.cancel_opening_video();
@@ -2647,14 +2640,16 @@ impl CinlumApp {
                 && wt.can_control
                 && video.item.media_type != MediaType::Channel
             {
-                if video.duration_ms > 0 {
+                if video.error.is_none()
+                    && video.duration_ms > 0
+                    && video.player.as_ref().is_some_and(|p| !p.is_loading())
+                {
                     publish_room_video(&self.engine, &video);
                 } else {
                     video.pending_publication = Some(RoomMedia::from_room(wt));
                 }
-            } else if video.room_media.is_some() {
-                self.engine
-                    .wt_report_status("ready".into(), Some("matched".into()));
+            } else if let Some(media) = &video.room_media {
+                media.report(&self.engine, "ready", Some("matched"));
             }
         }
 
@@ -2674,7 +2669,10 @@ impl CinlumApp {
         self.initialize_player_controls(restore, window, cx);
         if let Some(room) = self.secondary.wt_state.as_ref().filter(|r| r.is_connected)
             && let Some(video) = &mut self.active_video
-            && video.room_media.is_some()
+            && video
+                .room_media
+                .as_ref()
+                .is_some_and(|m| m.is_current(Some(room)))
         {
             video.speed = room.playback_rate;
             video.is_playing = room.is_playing;
@@ -2724,13 +2722,8 @@ impl CinlumApp {
                 player.stop_immediately();
             }
             drop(v.player);
-            if self
-                .secondary
-                .wt_state
-                .as_ref()
-                .is_some_and(|r| r.is_connected)
-            {
-                self.engine.wt_report_status("idle".into(), None);
+            if let Some(media) = &v.room_media {
+                media.report(&self.engine, "idle", None);
             }
             self.engine.clear_discord_presence();
             self.refresh_all(cx);
@@ -3881,9 +3874,8 @@ impl CinlumApp {
                     && video.player.as_ref().is_some_and(|p| !p.is_loading())
                     && media.matches_session(&video.item, &video.session)
                 {
+                    media.report(&self.engine, "ready", Some("matched"));
                     video.room_media = Some(media);
-                    self.engine
-                        .wt_report_status("ready".into(), Some("matched".into()));
                 } else if !room.is_host {
                     self.open_wt_room_media(room.clone(), window, cx);
                 }
@@ -4079,14 +4071,19 @@ impl CinlumApp {
                         app.play_video(item, version, None, Some(media), window, cx)
                     }
                     Ok(Ok(None)) => {
-                        app.engine
-                            .wt_report_status("idle".into(), Some("unmatched".into()));
+                        media.report(&app.engine, "idle", Some("unmatched"));
                         app.error_banner = Some(
                             "Room media could not be matched uniquely in your libraries.".into(),
                         );
                     }
-                    Ok(Err(error)) => app.error_banner = Some(error.to_string()),
-                    Err(error) => app.error_banner = Some(error.to_string()),
+                    Ok(Err(error)) => {
+                        media.report(&app.engine, "idle", Some("unmatched"));
+                        app.error_banner = Some(error.to_string());
+                    }
+                    Err(error) => {
+                        media.report(&app.engine, "idle", Some("unmatched"));
+                        app.error_banner = Some(error.to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -4906,13 +4903,8 @@ impl CinlumApp {
             }
             drop(video.player);
             self.engine.clear_discord_presence();
-            if self
-                .secondary
-                .wt_state
-                .as_ref()
-                .is_some_and(|room| room.is_connected)
-            {
-                self.engine.wt_report_status("idle".into(), None);
+            if let Some(media) = &video.room_media {
+                media.report(&self.engine, "idle", None);
             }
         }
     }
