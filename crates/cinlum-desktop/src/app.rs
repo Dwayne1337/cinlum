@@ -93,8 +93,35 @@ fn observe_timeline(confirmed: &mut Option<i64>, stats: &crate::mpv::MpvPlayback
     first
 }
 
+// mpv keeps EOF set while the final frame is visible. Once the stop has
+// consumed the clock, only actual playback can begin a new session.
+fn observe_video_clock(
+    confirmed: &mut Option<i64>,
+    ended: &mut bool,
+    stats: &crate::mpv::MpvPlaybackStats,
+) -> bool {
+    if *ended && !stats.running {
+        return false;
+    }
+    let started = observe_timeline(confirmed, stats);
+    if started {
+        *ended = false;
+    }
+    started
+}
+
+fn consume_video_eof(confirmed: &mut Option<i64>, ended: &mut bool, duration: i64) -> Option<i64> {
+    let position = confirmed.take()?;
+    *ended = true;
+    Some(if duration > 0 { duration } else { position })
+}
+
 impl Progress {
     fn video(v: &ActiveVideoState, state: &'static str) -> Option<Self> {
+        Self::video_at(v, state, v.confirmed_ms?)
+    }
+
+    fn video_at(v: &ActiveVideoState, state: &'static str, position: i64) -> Option<Self> {
         if v.item.media_type == MediaType::Channel
             || (v.duration_ms <= 0 && !matches!(state, "started" | "stopped"))
         {
@@ -103,7 +130,7 @@ impl Progress {
         Some(Self {
             owner: v.session.progress_owner.clone()?,
             item: v.item.id.clone(),
-            position: v.confirmed_ms?,
+            position,
             duration: v.duration_ms,
             state,
         })
@@ -942,7 +969,8 @@ impl CinlumApp {
                 .saturating_add(st.cache_duration_ms)
                 .min(v.duration_ms);
 
-            if observe_timeline(&mut v.confirmed_ms, &st) {
+            if observe_video_clock(&mut v.confirmed_ms, &mut v.ended_notified, &st) {
+                v.last_reported_ms = -1;
                 video_start = Progress::video(v, "started");
             }
             // Report immediately when duration becomes known, then every 10s
@@ -1019,12 +1047,11 @@ impl CinlumApp {
             }
 
             // End of playback
-            if st.eof_reached && st.error.is_none() && !v.ended_notified && v.duration_ms > 0 {
-                v.ended_notified = true;
-                if v.confirmed_ms.is_some() {
-                    v.confirmed_ms = Some(v.duration_ms);
-                }
-                report_payload = Progress::video(v, "stopped");
+            if st.eof_reached
+                && let Some(position) =
+                    consume_video_eof(&mut v.confirmed_ms, &mut v.ended_notified, v.duration_ms)
+            {
+                report_payload = Progress::video_at(v, "stopped", position);
                 if can_advance
                     && self.settings.auto_play_next
                     && !v.sleep_at_end
@@ -1122,7 +1149,7 @@ impl CinlumApp {
                 a.last_reported_ms = a.current_time_ms;
                 audio_report = Progress::audio(a, if a.is_playing { "playing" } else { "paused" });
             }
-            if st.eof_reached && a.duration_ms > 0 {
+            if st.eof_reached && (a.duration_ms > 0 || a.confirmed_ms.is_some()) {
                 advance_audio = true;
             }
             if changed {
@@ -6554,6 +6581,54 @@ mod progress_tests {
         stats.duration_ms = 60_000;
         assert!(!super::observe_timeline(&mut confirmed, &stats));
         assert_eq!(confirmed, Some(60_000));
+    }
+
+    #[test]
+    fn consumed_eof_stays_silent_until_a_running_replay() {
+        let mut confirmed = None;
+        let mut ended = false;
+        let mut stats = crate::mpv::MpvPlaybackStats {
+            running: true,
+            timeline_ms: Some(200),
+            duration_ms: 1000,
+            ..Default::default()
+        };
+        for duration in [1000, 0] {
+            stats.duration_ms = duration;
+            stats.running = true;
+            stats.eof_reached = false;
+            assert!(super::observe_video_clock(
+                &mut confirmed,
+                &mut ended,
+                &stats
+            ));
+            assert!(!ended);
+            stats.running = false;
+            stats.eof_reached = true;
+            assert!(!super::observe_video_clock(
+                &mut confirmed,
+                &mut ended,
+                &stats
+            ));
+            assert_eq!(
+                super::consume_video_eof(&mut confirmed, &mut ended, duration),
+                Some(if duration > 0 { duration } else { 200 })
+            );
+            for eof in [true, true, false] {
+                stats.eof_reached = eof;
+                assert!(!super::observe_video_clock(
+                    &mut confirmed,
+                    &mut ended,
+                    &stats
+                ));
+                assert_eq!(confirmed, None);
+                assert!(ended);
+                assert_eq!(
+                    super::consume_video_eof(&mut confirmed, &mut ended, duration),
+                    None
+                );
+            }
+        }
     }
 
     #[tokio::test]
