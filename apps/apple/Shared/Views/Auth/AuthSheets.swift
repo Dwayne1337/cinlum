@@ -375,9 +375,11 @@ struct AddServerSheet: View {
         cancelAuth()
         errorMessage = nil
         let revision = appState.profileRevision
+        isConnecting = true
         authTask = Task {
+            // cancelAuth resets this flag itself. A cancelled task no longer owns the form.
+            defer { if !Task.isCancelled { isConnecting = false } }
             do {
-                isConnecting = true
                 let srv = try await appState.engine.connectJellyfinOrEmby(
                     baseUrl: serverUrl,
                     username: username,

@@ -130,7 +130,7 @@ struct AdminDashboardView: View {
             }
         }
         .sheet(item: $editingUser) { user in
-            if let snap = snapshot {
+            if let snap = snapshot, snap.sharedServersLoaded, snap.shareableSectionsLoaded {
                 EditUserAccessSheet(serverId: snap.serverId, user: user, sections: snap.shareableSections) { msg in
                     statusBanner = msg
                     Task { await refresh() }
@@ -147,11 +147,17 @@ struct AdminDashboardView: View {
             }
         }
         .sheet(isPresented: $showCreateUserSheet) {
-            if let snap = snapshot {
+            if let snap = snapshot, snap.shareableSectionsLoaded {
                 CreateManagedUserSheet(serverId: snap.serverId, sections: snap.shareableSections) { msg in
                     statusBanner = msg
                     Task { await refresh() }
                 }
+            } else {
+                VStack(spacing: 16) {
+                    Text("Could not load shareable libraries. Retry before creating a profile.")
+                    Button("Retry") { Task { await refresh() } }.disabled(isLoading)
+                    Button("Cancel") { showCreateUserSheet = false }
+                }.padding()
             }
         }
         .alert("Empty Library Trash?", isPresented: Binding(
@@ -466,6 +472,10 @@ struct AdminDashboardView: View {
                 .tint(accentColor)
             }
 
+            if !snap.sharedServersLoaded || !snap.shareableSectionsLoaded {
+                Text("Library access could not be loaded. Retry before editing access.")
+                Button("Retry") { Task { await refresh() } }.disabled(isLoading)
+            }
             VStack(spacing: 10) {
                 ForEach(snap.users, id: \.userId) { user in
                     let sharedCount = user.sections.filter(\.isShared).count
@@ -487,6 +497,8 @@ struct AdminDashboardView: View {
                             HStack(spacing: 8) {
                                 if user.isAdmin {
                                     Text("Full Owner Access • All Libraries")
+                                } else if !snap.sharedServersLoaded || !snap.shareableSectionsLoaded {
+                                    Text("Library access unavailable")
                                 } else if totalCount > 0 {
                                     Text("\(sharedCount) / \(totalCount) Libraries Shared")
                                     if user.allowSync { Text("• Downloads") }
@@ -519,6 +531,7 @@ struct AdminDashboardView: View {
                                         .background(.white.opacity(0.08), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(!snap.sharedServersLoaded || !snap.shareableSectionsLoaded)
                             }
 
                             if user.isManaged {
@@ -915,7 +928,7 @@ private struct CreateManagedUserSheet: View {
             SecureField("Plex PIN (4 digits, optional)", text: $pin).cinlumFieldStyle()
 
             if sections.isEmpty {
-                Text("No shareable Plex libraries found. Refresh the dashboard and try again.")
+                Text("This server has no shareable Plex libraries.")
             } else {
                 Text("INITIAL LIBRARY ACCESS").font(.caption.bold()).foregroundStyle(.secondary)
                 ScrollView {
