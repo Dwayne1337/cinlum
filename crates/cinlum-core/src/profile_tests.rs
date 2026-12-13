@@ -400,12 +400,54 @@ fn legacy_database_migration_preserves_local_servers_and_invalidates_unscoped_ho
         INSERT INTO profiles(id,name,is_active) VALUES('default','Default',1);
         CREATE TABLE servers(id TEXT PRIMARY KEY,name TEXT NOT NULL,server_type TEXT NOT NULL,base_url TEXT NOT NULL,alternate_urls_json TEXT NOT NULL DEFAULT '[]',access_token TEXT NOT NULL,user_id TEXT,machine_id TEXT NOT NULL,is_owned INTEGER NOT NULL DEFAULT 1,profile_id TEXT NOT NULL);
         INSERT INTO servers(id,name,server_type,base_url,access_token,machine_id,profile_id) VALUES('j','Local','jellyfin','http://localhost','test','j','default');
-        CREATE TABLE home_cache(server_id TEXT PRIMARY KEY,json TEXT NOT NULL);
-        INSERT INTO home_cache VALUES('j','{}');").unwrap();
+        CREATE TABLE home_cache(server_id TEXT PRIMARY KEY,json TEXT NOT NULL);").unwrap();
+    let mut snapshot = ServerHomeSnapshot {
+        server: ServerConnection {
+            id: "j".into(),
+            name: "Local".into(),
+            server_type: ServerType::Jellyfin,
+            base_url: "http://localhost".into(),
+            alternate_urls: vec![],
+            access_token: "test".into(),
+            user_id: None,
+            machine_id: "j".into(),
+            is_owned: true,
+            is_online: true,
+            profile_id: "default".into(),
+        },
+        libraries: vec![],
+        hubs: vec![],
+        error: Some("legacy".into()),
+    };
+    c.execute(
+        "INSERT INTO home_cache VALUES('j',?1)",
+        [serde_json::to_string(&snapshot).unwrap()],
+    )
+    .unwrap();
     drop(c);
     let e = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
     assert_eq!(e.list_servers().unwrap()[0].id, "j");
-    assert!(e.get_cached_home().unwrap().is_empty());
+    let migrated = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        migrated
+            .query_row("SELECT count(*) FROM home_cache", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    snapshot.error = None;
+    e.storage.save_home(&snapshot).unwrap();
+    assert_eq!(
+        migrated
+            .query_row(
+                "SELECT profile_id FROM home_cache WHERE server_id='j'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "default"
+    );
+    assert!(e.storage.cached_home("j").unwrap().unwrap().error.is_none());
     let second = e.create_profile("Other".into(), None, None, None).unwrap();
     let mut server = e.list_servers().unwrap()[0].clone();
     server.profile_id = second.id.clone();
@@ -414,6 +456,7 @@ fn legacy_database_migration_preserves_local_servers_and_invalidates_unscoped_ho
     assert_eq!(e.list_servers().unwrap()[0].access_token, "test");
     e.switch_profile(second.id, None).unwrap();
     assert_eq!(e.list_servers().unwrap()[0].access_token, "other");
+    assert!(e.storage.cached_home("j").unwrap().is_none());
 }
 
 #[tokio::test]
@@ -598,4 +641,27 @@ async fn linking_accounts_preserves_other_sources_and_remembers_each_member() {
     e.remove_server(second_id).unwrap();
     assert_eq!(e.linked_plex_accounts().unwrap().len(), 1);
     assert!(e.storage.get_server("jf-local").is_ok());
+}
+
+#[test]
+fn rejected_subtitle_opacity_preserves_saved_profile_settings() {
+    let data = tempfile::tempdir().unwrap();
+    let engine = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+    let mut settings = AppSettings {
+        accent_hex: "#102030".into(),
+        subtitle_bg_opacity: 0.76,
+        ..Default::default()
+    };
+    engine.save_settings(settings.clone()).unwrap();
+    settings.accent_hex = "#908070".into();
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        settings.subtitle_bg_opacity = invalid;
+        assert!(matches!(
+            engine.save_settings(settings.clone()),
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        let stored = engine.get_settings().unwrap();
+        assert_eq!(stored.accent_hex, "#102030");
+        assert_eq!(stored.subtitle_bg_opacity, 0.76);
+    }
 }

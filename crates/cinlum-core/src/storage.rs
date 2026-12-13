@@ -949,7 +949,9 @@ impl Storage {
         let mut settings = settings.clone();
         settings.playback_defaults = settings.playback_defaults.normalized();
         if !settings.subtitle_bg_opacity.is_finite() {
-            settings.subtitle_bg_opacity = AppSettings::default().subtitle_bg_opacity;
+            return Err(CinlumError::InvalidInput {
+                message: "Subtitle background opacity must be finite.".into(),
+            });
         }
         let json = serde_json::to_string_pretty(&settings)?;
         conn.execute(
