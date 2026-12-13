@@ -2353,10 +2353,16 @@ impl CinlumEngine {
             detail = self.playback_detail_for_server(&server, &ep.id).await?;
         }
 
-        let version_id = version_id.or_else(|| {
-            crate::services::versions::preferred_version(&detail.versions).map(|v| v.id.clone())
-        });
-        let mut session = self.video_session(&server, &detail, version_id.as_deref(), quality)?;
+        let version = match version_id.as_deref() {
+            Some(id) => Some(detail.versions.iter().find(|v| v.id == id).ok_or_else(|| {
+                CinlumError::NotFound {
+                    message: "This edition is no longer available.".into(),
+                }
+            })?),
+            None => crate::services::versions::preferred_version(&detail.versions),
+        };
+        let mut session =
+            self.video_session(&server, &detail, version.map(|v| v.id.as_str()), quality)?;
 
         // Resolve next episode if this is an episode
         if detail.item.media_type == MediaType::Episode
@@ -3150,6 +3156,35 @@ mod home_tests {
             .await
             .unwrap();
         let detail = detail.unwrap();
+        assert!(matches!(
+            engine
+                .prepare_video_playback(
+                    "plex".into(),
+                    "movie".into(),
+                    Some("removed".into()),
+                    TranscodeQuality::Original
+                )
+                .await,
+            Err(CinlumError::NotFound { .. })
+        ));
+        let connection = engine.storage.get_server("plex").unwrap();
+        assert!(matches!(
+            engine.plex.build_playback_session(
+                &connection,
+                &detail,
+                Some("removed"),
+                TranscodeQuality::Original
+            ),
+            Err(CinlumError::NotFound { .. })
+        ));
+        assert_eq!(
+            engine
+                .plex
+                .build_playback_session(&connection, &detail, None, TranscodeQuality::Original)
+                .unwrap()
+                .version_id,
+            "1"
+        );
         assert_eq!(detail.item.library_title.as_deref(), Some("Movies"));
         assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=2&"));
         for (kind, key) in [

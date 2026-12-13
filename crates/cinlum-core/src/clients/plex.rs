@@ -1160,9 +1160,16 @@ impl PlexClient {
         version_id: Option<&str>,
         quality: TranscodeQuality,
     ) -> Result<PlaybackSessionInfo> {
-        let media_index = version_id
-            .and_then(|vid| detail.versions.iter().position(|v| v.id == vid))
-            .unwrap_or(0);
+        let media_index = match version_id {
+            Some(id) => detail
+                .versions
+                .iter()
+                .position(|v| v.id == id)
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "This edition is no longer available.".into(),
+                })?,
+            None => 0,
+        };
         let version = detail
             .versions
             .get(media_index)
@@ -2773,6 +2780,44 @@ pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: 
 mod detail_loading_tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    fn fixture_server(base_url: String) -> ServerConnection {
+        ServerConnection {
+            id: "s".into(),
+            name: "Test".into(),
+            server_type: ServerType::Plex,
+            base_url,
+            alternate_urls: vec![],
+            access_token: "fixture".into(),
+            user_id: None,
+            machine_id: "m".into(),
+            is_owned: true,
+            is_online: true,
+            profile_id: "p".into(),
+        }
+    }
+
+    #[test]
+    fn equal_resolution_labels_prefer_video_width_then_server_order() {
+        let media = |id, label: &str, width| {
+            serde_json::json!({
+                "id":id, "videoResolution":label, "Part":[{"Stream":[
+                    {"streamType":1, "width":width}, {"streamType":2, "width":9000}
+                ]}]
+            })
+        };
+        let versions = parse_plex_versions(
+            &fixture_server("http://fixture".into()),
+            &serde_json::json!({"Media":[media(1,"4k",3840), media(2,"4k",4096),
+                media(3,"2160p",4096), media(4,"1080",5120)]}),
+        );
+        assert_eq!(
+            crate::services::versions::preferred_version(&versions)
+                .unwrap()
+                .id,
+            "2"
+        );
+    }
 
     #[tokio::test]
     async fn split_headers_are_read_until_complete() {

@@ -28,7 +28,17 @@ pub fn preferred_version(versions: &[MediaVersion]) -> Option<&MediaVersion> {
                         })
                         .max()
                         .unwrap_or_default(),
-                    label => (label, 0),
+                    label => (
+                        label,
+                        version
+                            .streams
+                            .iter()
+                            .filter(|s| s.kind == crate::StreamKind::Video)
+                            .filter_map(|s| s.width)
+                            .max()
+                            .unwrap_or_default()
+                            .max(0),
+                    ),
                 },
                 std::cmp::Reverse(*index),
             )
