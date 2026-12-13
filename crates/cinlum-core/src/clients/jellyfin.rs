@@ -12,6 +12,14 @@ pub struct HubRefresh {
     pub failed_feed: Option<(&'static str, CinlumError)>,
 }
 
+enum CatalogQuery<'a> {
+    Filtered(&'a str),
+    EmbyCatalog {
+        title: &'a str,
+        ids: &'a ExternalIds,
+    },
+}
+
 pub struct JellyfinClient {
     http: Client,
     device_id: String,
@@ -751,20 +759,34 @@ impl JellyfinClient {
         })
         .collect::<Vec<_>>()
         .join(",");
-        let exact = async {
-            if providers.is_empty() || server.server_type != ServerType::Jellyfin {
-                // A title search alone cannot exclude translated matches on Emby.
-                return (Vec::new(), providers.is_empty());
-            }
-            self.catalog_pages(
-                server,
-                uid,
-                &format!("AnyProviderIdEquals={}", urlencoding(&providers)),
-            )
-            .await
-        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let title_search =
+            self.catalog_pages(server, uid, CatalogQuery::Filtered(&by_title), deadline);
+        if providers.is_empty() {
+            return title_search.await;
+        }
+        if server.server_type == ServerType::Emby {
+            // Emby lacks Jellyfin's provider-ID filter. Keep title matches
+            // even if the bounded catalog scan fails or runs out of time.
+            let (mut items, title_complete) = title_search.await;
+            let (catalog, complete) = self
+                .catalog_pages(
+                    server,
+                    uid,
+                    CatalogQuery::EmbyCatalog { title, ids },
+                    deadline,
+                )
+                .await;
+            let seen: std::collections::HashSet<_> =
+                items.iter().map(|item| item.id.clone()).collect();
+            items.extend(catalog.into_iter().filter(|item| !seen.contains(&item.id)));
+            return (items, title_complete && complete);
+        }
+
+        let filter = format!("AnyProviderIdEquals={}", urlencoding(&providers));
+        let exact = self.catalog_pages(server, uid, CatalogQuery::Filtered(&filter), deadline);
         let ((mut items, exact_complete), (by_title, title_complete)) =
-            tokio::join!(exact, self.catalog_pages(server, uid, &by_title));
+            tokio::join!(exact, title_search);
         items.extend(by_title);
         (items, exact_complete && title_complete)
     }
@@ -773,17 +795,26 @@ impl JellyfinClient {
         &self,
         server: &ServerConnection,
         uid: &str,
-        filter: &str,
+        query: CatalogQuery<'_>,
+        deadline: tokio::time::Instant,
     ) -> (Vec<MediaItem>, bool) {
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut expected = None;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let (filter, fields, limit) = match query {
+            CatalogQuery::Filtered(filter) => (
+                format!("{filter}&"),
+                "Overview,MediaSources,ProviderIds",
+                40,
+            ),
+            // Omit expanded media sources when scanning up to 5,000 titles.
+            CatalogQuery::EmbyCatalog { .. } => (String::new(), "ProviderIds", 500),
+        };
         // Keep partial matches on timeouts, unstable pages or excessive result sets.
         for _ in 0..10 {
             let path = format!(
-                "/Users/{uid}/Items?{filter}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,MediaSources,ProviderIds&Limit=40&StartIndex={}",
-                items.len()
+                "/Users/{uid}/Items?{filter}Recursive=true&IncludeItemTypes=Movie,Series&Fields={fields}&Limit={limit}&StartIndex={}",
+                seen.len()
             );
             let Ok(Ok(response)) =
                 tokio::time::timeout_at(deadline, self.get_json(server, &path)).await
@@ -793,23 +824,50 @@ impl JellyfinClient {
             let Some(page) = response["Items"].as_array() else {
                 break;
             };
-            let mut consistent = true;
-            if let Some(total) = response["TotalRecordCount"].as_u64() {
-                consistent = expected.is_none_or(|prior| total == prior);
-                expected = Some(total);
+            let cap = match query {
+                CatalogQuery::Filtered(_) => page.len(),
+                CatalogQuery::EmbyCatalog { .. } => limit,
+            };
+            let mut consistent = page.len() <= cap;
+            if let Some(total) = response.get("TotalRecordCount") {
+                consistent &= total
+                    .as_u64()
+                    .is_some_and(|count| expected.is_none_or(|prior| count == prior));
+                expected = total.as_u64();
             }
-            for value in page {
+            for value in page.iter().take(cap) {
                 let item = parse_jf_item(server, value);
-                if item.id.is_empty() || !seen.insert(item.id.clone()) {
+                if item.id.trim().is_empty() || !seen.insert(item.id.clone()) {
                     consistent = false;
                     continue;
                 }
+                if let CatalogQuery::EmbyCatalog { title, ids } = query {
+                    if !matches!(item.media_type, MediaType::Movie | MediaType::Show)
+                        || value["Name"]
+                            .as_str()
+                            .is_none_or(|name| name.trim().is_empty())
+                        || value.get("ProviderIds").is_some_and(|ids| !ids.is_object())
+                    {
+                        consistent = false;
+                    }
+                    // The engine applies the seed's media type and year after
+                    // merging all servers. Avoid holding unrelated rows here.
+                    if !crate::services::versions::matches_title(
+                        item.media_type,
+                        ids,
+                        title,
+                        None,
+                        &item,
+                    ) {
+                        continue;
+                    }
+                }
                 items.push(item);
             }
-            if !consistent || expected.is_some_and(|total| total < items.len() as u64) {
+            if !consistent || expected.is_some_and(|total| total < seen.len() as u64) {
                 break;
             }
-            if expected == Some(items.len() as u64) || (page.is_empty() && expected.is_none()) {
+            if expected == Some(seen.len() as u64) || (page.is_empty() && expected.is_none()) {
                 return (items, true);
             }
             if page.is_empty() {
@@ -1460,7 +1518,7 @@ mod authentication_tests {
     use super::*;
 
     async fn responses(
-        rows: Vec<(&'static str, u16, &'static str)>,
+        rows: Vec<(&'static str, u16, impl AsRef<str> + Send + 'static)>,
     ) -> (ServerConnection, tokio::task::JoinHandle<()>) {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1473,6 +1531,7 @@ mod authentication_tests {
         .unwrap();
         let task = tokio::spawn(async move {
             for (prefix, status, body) in rows {
+                let body = body.as_ref();
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(3), listener.accept())
                         .await
@@ -1489,28 +1548,102 @@ mod authentication_tests {
     }
 
     #[tokio::test]
-    async fn emby_title_search_preserves_matches_but_cannot_exclude_provider_ids() {
-        let path = "GET /Users/user/Items?SearchTerm=Title";
-        let empty = (path, 200, r#"{"Items":[],"TotalRecordCount":0}"#);
+    async fn emby_catalog_finds_translations_and_confirms_absence_after_exhaustion() {
+        let title = "GET /Users/user/Items?SearchTerm=Title";
+        let first = "GET /Users/user/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&Limit=500&StartIndex=0 ";
+        let second = "GET /Users/user/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds&Limit=500&StartIndex=1 ";
+        let empty = (title, 200, r#"{"Items":[],"TotalRecordCount":0}"#);
+        let unrelated = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Different","ProviderIds":{"Tmdb":"1"}}],"TotalRecordCount":2}"#;
+        let translated = r#"{"Items":[{"Id":"2","Type":"Movie","Name":"Titre","ProviderIds":{"Tmdb":"42"}}],"TotalRecordCount":2}"#;
         let (mut server, task) = responses(vec![
             empty,
-            (
-                path,
-                200,
-                r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Title"}],"TotalRecordCount":1}"#,
-            ),
+            (first, 200, unrelated),
+            (second, 200, translated),
+            empty,
+            (first, 200, unrelated),
+            (second, 200, translated),
             empty,
         ])
         .await;
         server.server_type = ServerType::Emby;
         let client = JellyfinClient::new("test".into());
-        let mut ids: ExternalIds = serde_json::from_value(json!({"imdb":"tt42"})).unwrap();
+        let mut ids: ExternalIds = serde_json::from_value(json!({"tmdb":"42"})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Titre");
+        ids.tmdb = Some("99".into());
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(items.is_empty() && complete);
+        ids.tmdb = None;
+        assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn emby_keeps_unique_matches_on_failed_or_unstable_scans() {
+        let title = "GET /Users/user/Items?SearchTerm=Title";
+        let scan = "GET /Users/user/Items?Recursive=true&";
+        let matched = (
+            title,
+            200,
+            r#"{"Items":[{"Id":"1","Name":"Title","Type":"Movie"}],"TotalRecordCount":1}"#,
+        );
+        let page = (
+            scan,
+            200,
+            r#"{"Items":[{"Id":"1","Name":"Title","Type":"Movie"},{"Id":"2","Name":"Titre","Type":"Movie","ProviderIds":{"Imdb":"tt42"}}],"TotalRecordCount":3}"#,
+        );
+        let (mut server, task) = responses(vec![
+            matched,
+            page,
+            (scan, 503, ""),
+            matched,
+            page,
+            page,
+            matched,
+            page,
+            (scan, 200, r#"{"Items":[]}"#),
+        ])
+        .await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({"imdb":"tt42"})).unwrap();
+        for _ in 0..3 {
+            let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+            assert!(!complete);
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["1", "2"]
+            );
+        }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn emby_catalog_does_not_confirm_absence_at_the_page_cap() {
+        let empty = (
+            "GET /Users/user/Items?SearchTerm=Title",
+            200,
+            r#"{"Items":[],"TotalRecordCount":0}"#.to_owned(),
+        );
+        let mut rows = vec![empty.clone()];
+        rows.extend((1..=10).map(|id| (
+            "GET /Users/user/Items?Recursive=true&", 200,
+            json!({"Items":[{"Id":id.to_string(),"Name":"Other","Type":"Movie"}],"TotalRecordCount":11}).to_string()
+        )));
+        // A subsequent title search must be next, without an eleventh scan page.
+        rows.push(empty);
+        let (mut server, task) = responses(rows).await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let mut ids: ExternalIds = serde_json::from_value(json!({"tmdb":"42"})).unwrap();
         let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
         assert!(items.is_empty() && !complete);
-        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
-        assert_eq!(items[0].id, "1");
-        assert!(!complete);
-        ids.imdb = None;
+        ids.tmdb = None;
         assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
         task.await.unwrap();
     }
