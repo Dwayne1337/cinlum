@@ -795,6 +795,7 @@ mod lifecycle_tests {
             .unwrap();
         let mut shared = item(dir.path(), &storage, "shared");
         shared.profile_id = profile.id.clone();
+        shared.status = DownloadStatus::Completed;
         shared.local_path = original.local_path.clone();
         storage.upsert_download(&shared).unwrap();
         let mut dl = item(dir.path(), &storage, "running");
@@ -803,9 +804,29 @@ mod lifecycle_tests {
             .spawn_download(dl.clone(), server.url.clone(), vec![])
             .unwrap();
         server.wait_ready().await;
+        let permits = manager
+            .slots
+            .acquire_many((MAX_CONCURRENT_DOWNLOADS - 1) as u32)
+            .await
+            .unwrap();
+        let mut queued = item(dir.path(), &storage, "queued");
+        queued.profile_id = profile.id.clone();
+        manager
+            .spawn_download(queued.clone(), server.url.clone(), vec![])
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(manager.slots.available_permits(), 0);
+        let mut finished = item(dir.path(), &storage, "complete");
+        finished.profile_id = profile.id.clone();
+        finished.status = DownloadStatus::Completed;
+        std::fs::write(finished.local_path.as_ref().unwrap(), b"completed").unwrap();
+        storage.upsert_download(&finished).unwrap();
         let control = manager.active_cancels.lock().unwrap()[&dl.id].subscribe();
         manager.delete_profile(&profile.id).unwrap();
+        drop(permits);
         wait_idle(&manager).await;
+        assert!(!Path::new(queued.local_path.as_ref().unwrap()).exists());
+        assert!(!Path::new(finished.local_path.as_ref().unwrap()).exists());
         let path = Path::new(dl.local_path.as_ref().unwrap());
         assert!(
             open_download_destination(path, 0, control.clone())

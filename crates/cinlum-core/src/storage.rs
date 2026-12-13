@@ -300,6 +300,9 @@ impl Storage {
             conn: Mutex::new(conn),
         };
         storage.ensure_default_profile()?;
+        // Linked Plex server IDs already scope owner, Home member and machine.
+        // Persist that stable scope for connections written before this migration.
+        storage.conn.lock().unwrap().execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
         storage.migrate_download_ids()?;
         Ok(storage)
     }
@@ -722,7 +725,7 @@ impl Storage {
         for server in servers {
             tx.execute("INSERT INTO servers(id,name,server_type,base_url,alternate_urls_json,access_token,user_id,machine_id,is_owned,profile_id,linked_owner)
                 VALUES(?1,?2,'plex',?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![server.id,server.name,server.base_url,serde_json::to_string(&server.alternate_urls)?,server.access_token,server.user_id,server.machine_id,server.is_owned,local,owner.id])?;
+                params![server.id,server.name,server.base_url,serde_json::to_string(&server.alternate_urls)?,server.access_token,member.id,server.machine_id,server.is_owned,local,owner.id])?;
         }
         tx.commit()?;
         Ok(())

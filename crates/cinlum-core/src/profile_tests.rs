@@ -336,7 +336,7 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
 
 #[test]
 fn legacy_plex_migration_keeps_only_the_unlocked_member_in_default() {
-    for active in ["owner", "child", "locked"] {
+    for (active, available) in [("owner", true), ("child", true), ("child", false)] {
         let data = tempfile::tempdir().unwrap();
         let db = rusqlite::Connection::open(data.path().join("cinlum.sqlite3")).unwrap();
         db.execute_batch("CREATE TABLE profiles(id TEXT PRIMARY KEY,name TEXT NOT NULL,avatar_url TEXT,plex_home_uuid TEXT,pin_hash TEXT,is_active INTEGER NOT NULL DEFAULT 0);
@@ -348,8 +348,19 @@ fn legacy_plex_migration_keeps_only_the_unlocked_member_in_default() {
             CREATE TABLE servers(id TEXT,name TEXT,server_type TEXT,base_url TEXT,alternate_urls_json TEXT,access_token TEXT,user_id TEXT,machine_id TEXT,is_owned INTEGER,profile_id TEXT,PRIMARY KEY(id,profile_id));
             INSERT INTO servers SELECT 'plex','Movies','plex','http://localhost','[]',id,NULL,'machine',1,id FROM profiles;
             INSERT INTO servers SELECT 'local','TV','jellyfin','http://localhost','[]',id,NULL,'other',1,id FROM profiles;").unwrap();
-        db.execute("UPDATE profiles SET is_active=1 WHERE id=?1", [active])
-            .unwrap();
+        db.execute(
+            "ALTER TABLE profiles ADD COLUMN plex_available INTEGER NOT NULL DEFAULT 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE profiles SET is_active=1,plex_available=?2 WHERE id=?1",
+                rusqlite::params![active, available]
+            )
+            .unwrap(),
+            1
+        );
         drop(db);
         for _ in 0..2 {
             let e = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
@@ -362,7 +373,7 @@ fn legacy_plex_migration_keeps_only_the_unlocked_member_in_default() {
             assert!(e.storage.cached_home("plex").unwrap().is_none());
             let links = e.linked_plex_accounts().unwrap();
             let servers = e.list_servers().unwrap();
-            if active == "locked" {
+            if !available {
                 assert!(links.is_empty() && servers.is_empty());
             } else {
                 assert_eq!(servers.len(), 2);

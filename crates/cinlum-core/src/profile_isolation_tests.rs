@@ -339,3 +339,36 @@ async fn live_success_and_concurrent_replays_cannot_restore_an_old_position() {
             .is_empty()
     );
 }
+
+#[test]
+fn managed_plex_refresh_preserves_watch_ownership_but_manual_refresh_does_not() {
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let mut member = profile.clone();
+    member.id = "member".into();
+    let mut plex = server(&profile.id, "old", ServerType::Plex);
+    plex.user_id = None;
+    let manual = crate::storage::watch_account(&plex);
+    let link = |connection: &ServerConnection| {
+        engine.storage.commit_plex_link(PlexLinkUpdate {
+            local: &profile.id,
+            owner: &profile,
+            account_token: "fixture",
+            member: &member,
+            member_token: "fixture",
+            servers: std::slice::from_ref(connection),
+            expected_revision: None,
+        })
+    };
+    link(&plex).unwrap();
+    engine
+        .storage
+        .enqueue_offline_watch_state(&profile.id, &plex.id, "movie", 5, false)
+        .unwrap();
+    plex.access_token = "new".into();
+    assert_ne!(manual, crate::storage::watch_account(&plex));
+    link(&plex).unwrap();
+    let replay = engine.offline_watch_replay(&profile.id).unwrap();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].1.access_token, "new");
+}
