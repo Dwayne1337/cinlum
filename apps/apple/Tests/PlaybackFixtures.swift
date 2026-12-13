@@ -483,9 +483,20 @@ enum PlaybackFixtures {
         }
         first.report(30, 100, "playing")
         while release == nil { await Task.yield() }
+        let loading = PlaybackReporter.beginResumeRead()
         first.report(35, 100, "stopped")
+        func position(_ read: PlaybackReporter.ResumeRead, account: String = "fixture", item: String = "track") -> Int64 {
+            var session = offline!.1
+            session.progressOwner = ProgressOwner(profileId: "A", serverId: "A", account: account)
+            session.resumePositionMs = 30
+            read.apply(to: &session, profile: "A", server: "A", item: item)
+            return session.resumePositionMs
+        }
+        precondition(position(loading) == 35 && position(PlaybackReporter.beginResumeRead()) == 35)
+        precondition(position(loading, account: "other") == 30 && position(loading, item: "other") == 30)
         let watched = PlaybackReporter.enqueueWatchedChange {
             written.append(0)
+            PlaybackReporter.watchedChanged(provider: provider, item: "track")
             return true
         }
         let reopened = PlaybackReporter(owner: owner) { _, position, _, _ in written.append(position) }
@@ -498,6 +509,12 @@ enum PlaybackFixtures {
         await first.finish()
         let updated = await watched.value
         precondition(updated && written == [30, 35, 0, 60])
+        precondition(position(loading) == 60 && position(PlaybackReporter.beginResumeRead()) == 30)
+        PlaybackReporter.watchedChanged(provider: provider, item: "track")
+        precondition(position(loading) == 0)
+        reopened.report(100, 100, "stopped")
+        precondition(position(PlaybackReporter.beginResumeRead()) == 0)
+        await reopened.finish()
 
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)

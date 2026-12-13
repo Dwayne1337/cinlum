@@ -199,8 +199,10 @@ final class MusicPlayerEngine: ObservableObject {
             if let offlineSession {
                 session = offlineSession
             } else {
+                let resume = PlaybackReporter.beginResumeRead()
                 session = try await engine.startPlaybackSession(
                     serverId: track.serverId, itemId: track.id, versionId: nil, quality: .original)
+                resume.apply(to: &session, profile: owner, server: track.serverId, item: track.id)
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
             let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId,

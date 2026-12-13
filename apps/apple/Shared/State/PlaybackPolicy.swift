@@ -16,7 +16,7 @@ enum PlaybackEndState {
 
 /// Capture progress ownership before starting asynchronous playback. Reports
 /// from the retired player can finish after a successful profile switch.
-struct PlaybackOwner: Equatable {
+struct PlaybackOwner: Hashable {
     let profileID: String
     let serverID: String
     let itemID: String
@@ -37,6 +37,36 @@ final class PlaybackReporter {
     }
     private static var sessions: [Session] = []
     private static var tail: Task<Void, Never>?
+    // A Stop can still be waiting behind another provider call when a new
+    // session opens. Keep its position through any overlapping preparation,
+    // even if the write finishes before the resolved episode is known.
+    @MainActor
+    final class ResumeRead {
+        fileprivate var positions: [PlaybackOwner: Int64] = [:]
+
+        func apply(to session: inout PlaybackSessionInfo, profile: String, server: String, item: String) {
+            let key = PlaybackOwner(profileID: profile, serverID: server, itemID: item, provider: session.progressOwner)
+            if let position = positions[key] { session.resumePositionMs = position }
+        }
+    }
+
+    private static let reads = NSHashTable<ResumeRead>.weakObjects()
+    private static var queued: [PlaybackOwner: (id: UUID, position: Int64)] = [:]
+
+    static func beginResumeRead() -> ResumeRead {
+        let read = ResumeRead()
+        read.positions = queued.mapValues { $0.position }
+        reads.add(read)
+        return read
+    }
+
+    static func watchedChanged(provider: ProgressOwner, item: String) {
+        let key = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId, itemID: item, provider: provider)
+        // Older callbacks have drained. A queued position now belongs to a later callback.
+        guard queued[key] == nil else { return }
+        for read in reads.allObjects { read.positions[key] = 0 }
+    }
+
     private var superseded = false
     private(set) var hasStarted = false
     typealias Writer = (PlaybackOwner, Int64, Int64, String) async -> Void
@@ -95,10 +125,17 @@ final class PlaybackReporter {
                 if earlier.owner == owner { earlier.superseded = true }
             }
         }
+        let id = UUID()
+        if state != "started", duration > 0, position >= 0 {
+            let resume = position >= duration ? 0 : position
+            Self.queued[owner] = (id, resume)
+            for read in Self.reads.allObjects { read.positions[owner] = resume }
+        }
         let previous = Self.tail
         let task = Task { [owner, write] in
             await previous?.value
             await write(owner, position, duration, state)
+            if Self.queued[owner]?.id == id { Self.queued[owner] = nil }
         }
         Self.tail = task
         pending = task

@@ -690,6 +690,7 @@ final class AppState: ObservableObject {
             guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
             do {
                 try await engine.setWatchedForOwner(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+                PlaybackReporter.watchedChanged(provider: action.owner, item: item.id)
                 return action.revision == profileRevision
             } catch {
                 if action.revision == profileRevision { errorBanner = error.userFacingMessage }
@@ -780,6 +781,7 @@ final class AppState: ObservableObject {
             }
             // Prepare once: a show or season can resolve to a different item.
             // Use that episode for the player, progress and Watch Together.
+            let resume = PlaybackReporter.beginResumeRead()
             let prepared: PreparedPlayback
             var offlineItem: MediaItem?
             if let downloadID {
@@ -809,7 +811,7 @@ final class AppState: ObservableObject {
                     versionId: versionId, quality: quality ?? settings.transcodeQuality)
             }
             guard request == launchID, playbackScenes.accepts(scene), !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
-            let session = prepared.session
+            var session = prepared.session
             if session.isOffline, offlineItem == nil {
                 let row = try engine.listDownloads().first {
                     $0.serverId == serverId && $0.itemId == itemId && $0.status == .completed &&
@@ -833,11 +835,15 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
+                resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }
             if activeVideoSession != nil { retiringVideo.send(videoID) }
             musicPlayer.yieldToVideo()
+            if live == nil && resolvedItem.mediaType != .channel {
+                resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
+            }
             playbackScenes.present(in: scene)
             videoID = request
             let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id,
