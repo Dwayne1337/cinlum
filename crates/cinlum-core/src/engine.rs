@@ -2011,9 +2011,7 @@ impl CinlumEngine {
                 .find(|s| s.server_type == ServerType::Plex)
                 .map(|s| s.access_token.as_str())
         });
-        let metadata = self.explore.catalog_detail(&seed, &settings, token);
-        let search = self.search_all_servers(seed.title.clone());
-        let (metadata, search) = tokio::join!(metadata, search);
+        let metadata = self.explore.catalog_detail(&seed, &settings, token).await;
         let mut detail = metadata.unwrap_or_else(|error| CatalogDetail {
             metadata_error: Some(error.to_string()),
             item: seed.clone(),
@@ -2023,25 +2021,42 @@ impl CinlumEngine {
             recommendations: vec![],
             local_items: vec![],
         });
-        let complete = search
-            .as_ref()
-            .is_ok_and(|results| results.failed_servers.is_empty());
-        if let Ok(search) = search {
-            detail.local_items = search
-                .movies
-                .into_iter()
-                .chain(search.shows)
-                .filter(|m| {
-                    crate::services::versions::matches_title(
-                        seed.media_type,
-                        &detail.item.external_ids,
-                        &seed.title,
-                        seed.year,
-                        m,
-                    )
-                })
-                .collect();
-        }
+        use futures_util::{StreamExt, stream};
+        let ids = &detail.item.external_ids;
+        let title = &seed.title;
+        let lookups = stream::iter(servers)
+            .map(|server| async move {
+                if server.server_type != ServerType::Plex {
+                    return self.jellyfin.catalog_candidates(&server, title, ids).await;
+                }
+                let Ok(server) = self.reachable_media_server(server).await else {
+                    return (vec![], false);
+                };
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    self.plex.search_with_completion(&server, title),
+                )
+                .await
+                {
+                    Ok(Ok((results, complete))) => (
+                        results.movies.into_iter().chain(results.shows).collect(),
+                        complete,
+                    ),
+                    _ => (vec![], false),
+                }
+            })
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let complete = lookups.iter().all(|(_, complete)| *complete);
+        let matches = lookups
+            .into_iter()
+            .flat_map(|(items, _)| items)
+            .filter(|m| {
+                crate::services::versions::matches_title(seed.media_type, ids, title, seed.year, m)
+            })
+            .collect();
+        detail.local_items = dedup::deduplicate_continue_watching(matches);
         Ok((detail, complete))
     }
 
@@ -2776,6 +2791,52 @@ mod home_tests {
                 .len(),
             1
         );
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_lookup_keeps_partial_matches_and_requires_exhaustion() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server).unwrap();
+        let fixture = tokio::spawn(async move {
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if request.contains("AnyProviderIdEquals=Imdb.tt42") {
+                    serde_json::json!({"Items":[{"Id":"translated","Name":"Titre","Type":"Movie","ProviderIds":{"Imdb":"tt42"}}],"TotalRecordCount":1})
+                } else if request.contains("StartIndex=40") {
+                    if call < 3 { serde_json::json!({"Items":[],"TotalRecordCount":41}) }
+                    else { serde_json::json!({"Items":[{"Id":"41","Type":"Movie","Name":"Title"}],"TotalRecordCount":41}) }
+                } else {
+                    assert!(request.contains("SearchTerm=Title"));
+                    let items = (0..40).map(|i| serde_json::json!({"Id":i.to_string(),"Name":"Similar","Type":"Movie"})).collect::<Vec<_>>();
+                    serde_json::json!({"Items":items,"TotalRecordCount":41})
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let seed: CatalogItem = serde_json::from_value(serde_json::json!({
+            "id":"42","source":"Seerr","media_type":"Movie","title":"Title",
+            "external_ids":{"imdb":"tt42"},"in_watchlist":false,"matched_local_items":[]
+        }))
+        .unwrap();
+        let (partial, complete) = engine
+            .get_catalog_detail_with_lookup(seed.clone())
+            .await
+            .unwrap();
+        assert!(!complete);
+        assert_eq!(partial.local_items[0].id, "translated");
+        let (full, complete) = engine.get_catalog_detail_with_lookup(seed).await.unwrap();
+        assert!(complete);
+        assert!(full.local_items.iter().any(|item| item.id == "41"));
         fixture.await.unwrap();
     }
 

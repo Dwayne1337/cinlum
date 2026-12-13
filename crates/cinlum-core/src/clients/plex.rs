@@ -1081,6 +1081,14 @@ impl PlexClient {
     }
 
     pub async fn search(&self, server: &ServerConnection, query: &str) -> Result<SearchResults> {
+        Ok(self.search_with_completion(server, query).await?.0)
+    }
+
+    pub(crate) async fn search_with_completion(
+        &self,
+        server: &ServerConnection,
+        query: &str,
+    ) -> Result<(SearchResults, bool)> {
         let path = format!(
             "/hubs/search?query={}&limit=80&includeGuids=1",
             urlencoding(query)
@@ -1094,7 +1102,9 @@ impl PlexClient {
             music: vec![],
             people: vec![],
         };
+        let mut complete = json["MediaContainer"]["size"] == 0;
         if let Some(hubs) = json["MediaContainer"]["Hub"].as_array() {
+            complete = true;
             for h in hubs {
                 let kind = h["type"].as_str().unwrap_or("");
                 if kind == "actor" || kind == "director" {
@@ -1117,6 +1127,14 @@ impl PlexClient {
                     continue;
                 }
                 if let Some(metas) = h["Metadata"].as_array() {
+                    if metas.len() >= 80
+                        || plex_flag(&h["more"])
+                        || h["totalSize"]
+                            .as_u64()
+                            .is_some_and(|total| total > metas.len() as u64)
+                    {
+                        complete = false;
+                    }
                     for m in metas {
                         let item = parse_plex_item(server, m);
                         match item.media_type {
@@ -1132,7 +1150,7 @@ impl PlexClient {
                 }
             }
         }
-        Ok(results)
+        Ok((results, complete))
     }
 
     pub fn build_playback_session(

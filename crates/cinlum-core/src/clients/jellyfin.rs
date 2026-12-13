@@ -708,6 +708,97 @@ impl JellyfinClient {
         })
     }
 
+    // General search is intentionally capped. A catalog lookup also needs
+    // evidence that there were no more pages before it may report absence.
+    pub(crate) async fn catalog_candidates(
+        &self,
+        server: &ServerConnection,
+        title: &str,
+        ids: &ExternalIds,
+    ) -> (Vec<MediaItem>, bool) {
+        let Ok(uid) = self.user_id(server) else {
+            return (vec![], false);
+        };
+        let by_title = format!("SearchTerm={}", urlencoding(title));
+        let providers = [
+            ("Imdb", &ids.imdb),
+            ("Tmdb", &ids.tmdb),
+            ("Tvdb", &ids.tvdb),
+        ]
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let id = id.as_deref()?.trim();
+            (!id.is_empty()).then(|| format!("{name}.{id}"))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+        let exact = async {
+            if providers.is_empty() || server.server_type != ServerType::Jellyfin {
+                return (Vec::new(), true);
+            }
+            self.catalog_pages(
+                server,
+                uid,
+                &format!("AnyProviderIdEquals={}", urlencoding(&providers)),
+            )
+            .await
+        };
+        let ((mut items, exact_complete), (by_title, title_complete)) =
+            tokio::join!(exact, self.catalog_pages(server, uid, &by_title));
+        items.extend(by_title);
+        (items, exact_complete && title_complete)
+    }
+
+    async fn catalog_pages(
+        &self,
+        server: &ServerConnection,
+        uid: &str,
+        filter: &str,
+    ) -> (Vec<MediaItem>, bool) {
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut expected = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        // Keep partial matches on timeouts, unstable pages or excessive result sets.
+        for _ in 0..10 {
+            let path = format!(
+                "/Users/{uid}/Items?{filter}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,MediaSources,ProviderIds&Limit=40&StartIndex={}",
+                items.len()
+            );
+            let Ok(Ok(response)) =
+                tokio::time::timeout_at(deadline, self.get_json(server, &path)).await
+            else {
+                break;
+            };
+            let Some(page) = response["Items"].as_array() else {
+                break;
+            };
+            let mut consistent = true;
+            if let Some(total) = response["TotalRecordCount"].as_u64() {
+                consistent = expected.is_none_or(|prior| total == prior);
+                expected = Some(total);
+            }
+            for value in page {
+                let item = parse_jf_item(server, value);
+                if item.id.is_empty() || !seen.insert(item.id.clone()) {
+                    consistent = false;
+                    continue;
+                }
+                items.push(item);
+            }
+            if !consistent || expected.is_some_and(|total| total < items.len() as u64) {
+                break;
+            }
+            if expected == Some(items.len() as u64) || (page.is_empty() && expected.is_none()) {
+                return (items, true);
+            }
+            if page.is_empty() {
+                break;
+            }
+        }
+        (items, false)
+    }
+
     pub async fn search(&self, server: &ServerConnection, query: &str) -> Result<SearchResults> {
         let uid = self.user_id(server)?;
         let path = format!(
