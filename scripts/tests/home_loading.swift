@@ -27,6 +27,7 @@ struct HomeLoadingCheck {
                 precondition(configuration(invalid) == nil, "Invalid fixture configuration accepted")
             }
         }
+        try await PlaybackFixtures.run()
         // A Plex decision must refer to the exact playlist session, including
         // the selected version and percent-encoded metadata path.
         let playlist = URL(string: address + "/prefix/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F1&mediaIndex=1&session=old&X-Plex-Session-Identifier=old&directStream=1&directStreamAudio=1&X-Plex-Token=x%2By%3D")!
