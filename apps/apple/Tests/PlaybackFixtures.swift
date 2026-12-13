@@ -402,6 +402,25 @@ enum PlaybackFixtures {
             cinlumVersionId: "hd", currentTitle: "Movie", currentYear: 2020, currentDurationMs: 100_000,
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
+        for kind: String? in ["movie", nil] {
+            var host = room
+            host.currentKind = kind
+            host.currentYear = nil
+            var candidate = movie
+            candidate.year = nil
+            precondition(host.bestCopy(in: [candidate]) == candidate, "Verified external IDs need no year")
+            host.currentExternalIds = nil
+            precondition(host.bestCopy(in: [candidate]) == nil && host.bestCopy(in: [movie]) == nil)
+            host.currentYear = 2020
+            precondition(host.bestCopy(in: [candidate]) == nil && host.bestCopy(in: [movie]) == movie)
+            candidate.year = 1999
+            precondition(host.bestCopy(in: [candidate]) == nil)
+            for year: Int32 in [0, -1] {
+                host.currentYear = year
+                candidate.year = year
+                precondition(host.bestCopy(in: [candidate]) == nil)
+            }
+        }
         checkWatchedResults(movie)
         try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)

@@ -494,6 +494,12 @@ extension WatchTogetherRoomState {
         if ids == .verified { return true }
         guard allowTitle, let title = currentTitle, !title.isEmpty,
               item.title.caseInsensitiveCompare(title) == .orderedSame else { return false }
+        // A unique title alone cannot distinguish remakes. Exact copies
+        // and corroborated external IDs have already matched above.
+        if item.mediaType == .movie {
+            guard let year = currentYear, year > 0 else { return false }
+            return item.year == year
+        }
         return currentKind != "episode" || (currentSeriesTitle != nil && currentSeason != nil && currentEpisode != nil)
     }
 
