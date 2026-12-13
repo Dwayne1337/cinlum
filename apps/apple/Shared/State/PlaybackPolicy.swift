@@ -378,7 +378,32 @@ extension AudioQualityPreset {
     }
 }
 
+/// Only the last absolute seek belongs to a pending load.
+struct MpvStartupSeek {
+    private var pending: [String]?
+
+    mutating func deferIfLoading(_ args: [String], ready: Bool) -> Bool {
+        guard !ready, args.first == "seek" else { return false }
+        pending = args
+        return true
+    }
+
+    mutating func take() -> [String]? {
+        defer { pending = nil }
+        return pending
+    }
+}
+
 enum PlaybackOutput {
+    static func trackOptions(audio: [MediaStream], audioOnly: Bool) -> [String: String] {
+        var options = audioOnly ? ["vid": "no"] : [:]
+        let embedded = audio.filter { !$0.isExternal }
+        if let index = embedded.firstIndex(where: { $0.isSelected }) {
+            options["aid"] = String(index + 1)
+        }
+        return options
+    }
+
     static func audioFilter(stereo: Bool, boost: Bool, normalize: Bool) -> String? {
         var filters = [String]()
         // Raise the center mix coefficient from -3 dB to unity before normalization.

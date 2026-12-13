@@ -77,7 +77,19 @@ enum SkipMarkers {
     }
 
     static func active(at position: Int64, markers: [MediaMarker], settings: AppSettings) -> MediaMarker? {
-        markers.first { position >= $0.startMs && position < $0.endMs && settings.skipMode(for: $0.kind) != .disabled }
+        var dismissed = Set<MediaMarker>()
+        return active(at: position, markers: markers, settings: settings, dismissed: &dismissed)
+    }
+
+    static func active(at position: Int64, markers: [MediaMarker], settings: AppSettings,
+                       dismissed: inout Set<MediaMarker>) -> MediaMarker? {
+        func containsPosition(_ marker: MediaMarker) -> Bool {
+            position >= marker.startMs && position < marker.endMs
+        }
+        dismissed = dismissed.filter(containsPosition)
+        return markers.first {
+            containsPosition($0) && !dismissed.contains($0) && settings.skipMode(for: $0.kind) != .disabled
+        }
     }
 
     private static func matches(_ text: String, _ pattern: String) -> Bool {

@@ -327,6 +327,7 @@ final class MpvBackend {
     private var mpv: OpaquePointer?
     let glLayer = MpvOpenGLLayer()
 
+    private var startupSeek = MpvStartupSeek()
     private var pendingURL: String?
     private var pendingSubtitle: String?
     private var started = ContinuousClock.now
@@ -439,6 +440,7 @@ final class MpvBackend {
             case 7 where event.data?.load(as: Int32.self) == 4: return true // END_FILE_REASON_ERROR
             case 8: // file loaded
                 ready = true
+                if let seek = startupSeek.take() { command(seek) }
                 if let sub = pendingSubtitle, !sub.isEmpty { command(["sub-add", sub, "select"]) }
                 pendingSubtitle = nil
             default: break
@@ -458,6 +460,7 @@ final class MpvBackend {
     @discardableResult
     func command(_ args: [String], reply: UInt64 = 0) -> Bool {
         guard let mpv else { return false }
+        if startupSeek.deferIfLoading(args, ready: ready) { return true }
         let cStrings = args.map { strdup($0) }
         defer { cStrings.forEach { free($0) } }
         var ptrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
@@ -519,6 +522,7 @@ final class MpvBackend {
     func stop() {
         pendingURL = nil
         pendingSubtitle = nil
+        startupSeek = MpvStartupSeek()
         ready = false
         glLayer.teardown()
         if let handle = mpv {

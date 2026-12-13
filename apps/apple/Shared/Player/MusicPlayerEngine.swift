@@ -264,7 +264,7 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     func receiveRemote(_ command: String) {
-        guard currentTrack != nil, playbackError == nil else { return }
+        guard currentTrack != nil, playbackError == nil || command == "play" else { return }
         switch CompanionAction.resolve(command, playing: isPlaying, position: currentTimeMs, duration: durationMs) {
         case .toggle: togglePlayPause()
         case .seek(let target): seek(toMs: target)

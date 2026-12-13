@@ -89,7 +89,7 @@ final class VideoPlayerEngine: ObservableObject {
     private var embeddedChaptersLoaded = false
     private var chapterChecks = 0
     private var observedMarker: MediaMarker?
-    private var dismissedMarker: MediaMarker?
+    private var dismissedMarkers = Set<MediaMarker>()
     private var markerEnteredAt: Date?
     private var audioStreams: [MediaStream] = []
     private var subtitleStreams: [MediaStream] = []
@@ -296,7 +296,7 @@ final class VideoPlayerEngine: ObservableObject {
         #endif
         avPlayer.replaceCurrentItem(with: item)
         setupAVObservers(item)
-        monitorStall(item)
+        if isPlaying { monitorStall(item) }
         avStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self, self.avPlayer.currentItem === item else { return }
@@ -606,13 +606,12 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     private func updateActiveMarker(settings: AppSettings) {
-        let found = SkipMarkers.active(at: currentTimeMs, markers: markers, settings: settings)
+        let found = SkipMarkers.active(at: currentTimeMs, markers: markers, settings: settings, dismissed: &dismissedMarkers)
         if found != observedMarker {
             observedMarker = found
-            dismissedMarker = nil
             markerEnteredAt = nil
         }
-        guard let marker = found, marker != dismissedMarker else {
+        guard let marker = found else {
             activeMarker = nil
             autoSkipCountdown = nil
             return
@@ -684,7 +683,13 @@ final class VideoPlayerEngine: ObservableObject {
         // During Plex preflight and the initial seek there is no playing item
         // to pause. Keep intent until the ready callback can apply it.
         guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {
-            if avSession != nil && playbackError == nil { isPlaying.toggle() }
+            guard avSession != nil, playbackError == nil else { return }
+            isPlaying.toggle()
+            if isPlaying, let item = avPlayer.currentItem {
+                monitorStall(item)
+            } else {
+                stallTask?.cancel()
+            }
             return
         }
         if isPlaying {
@@ -833,7 +838,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     func skipActiveMarker() {
         guard let m = activeMarker else { return }
-        dismissedMarker = m
+        dismissedMarkers.insert(m)
         activeMarker = nil
         autoSkipCountdown = nil
         seek(toMs: m.endMs)
@@ -841,7 +846,7 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     func dismissSkipMarker() {
-        dismissedMarker = activeMarker
+        if let activeMarker { dismissedMarkers.insert(activeMarker) }
         activeMarker = nil
         autoSkipCountdown = nil
     }
@@ -908,7 +913,7 @@ final class VideoPlayerEngine: ObservableObject {
         onAutoSkip = nil
         activeMarker = nil
         observedMarker = nil
-        dismissedMarker = nil
+        dismissedMarkers.removeAll()
         markerEnteredAt = nil
         autoSkipCountdown = nil
         currentTimeMs = 0

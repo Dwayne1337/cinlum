@@ -157,6 +157,22 @@ enum PlaybackFixtures {
             externalUrl: nil, bitrate: nil, channels: nil, width: nil, height: nil)
         var commentary = streamEN
         commentary.id = "commentary"
+        var mainAudio = streamEN
+        mainAudio.isDefault = true
+        commentary.isSelected = true
+        let tracks = [mainAudio, commentary]
+        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: true) == ["vid": "no", "aid": "2"])
+        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: false) == ["aid": "2"])
+        var startup = MpvStartupSeek()
+        let seek = ["seek", "9", "absolute"]
+        precondition(!startup.deferIfLoading(["loadfile", "fixture"], ready: false))
+        precondition(startup.deferIfLoading(["seek", "4", "absolute"], ready: false))
+        precondition(startup.deferIfLoading(seek, ready: false))
+        precondition(startup.take() == seek && startup.take() == nil)
+        precondition(!startup.deferIfLoading(seek, ready: true))
+        precondition(startup.deferIfLoading(seek, ready: false))
+        startup = MpvStartupSeek()
+        precondition(startup.take() == nil)
         precondition(NativeTrack.identities([german, english], streams: [streamEN]) == ["av-option:de", "main"])
         precondition(NativeTrack.identities([english], streams: [streamEN, commentary]) == ["av-option:en"])
         precondition(NativeTrack.identities([english, english], streams: [streamEN]) == [nil, nil])
@@ -355,6 +371,18 @@ enum PlaybackFixtures {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
         }
         let intro = chapter("Intro", 0, 30_000)
+        let recap = MediaMarker(kind: .recap, startMs: 0, endMs: 60_000)
+        let opening = MediaMarker(kind: .intro, startMs: 30_000, endMs: 45_000)
+        var dismissed = Set<MediaMarker>()
+        func active(_ position: Int64) -> MediaMarker? {
+            SkipMarkers.active(at: position, markers: [recap, opening], settings: settings, dismissed: &dismissed)
+        }
+        precondition(active(35_000) == recap)
+        dismissed.insert(recap)
+        precondition(active(35_000) == opening)
+        dismissed.insert(opening)
+        precondition(active(36_000) == nil && active(45_000) == nil)
+        precondition(active(35_000) == opening && active(60_000) == nil && active(35_000) == recap)
         let late = MediaMarker(kind: .intro, startMs: 120_000, endMs: 130_000)
         let valid = MediaMarker(kind: .intro, startMs: 100, endMs: 10_000)
         precondition(SkipMarkers.resolve(chapters: [intro], markers: [late], durationMs: 120_000,
@@ -570,6 +598,19 @@ extension PlaybackFixtures {
         let first = UUID(), second = UUID()
         state.connectScene(first)
         state.connectScene(second)
+        let remote = MusicPlayerEngine()
+        var retries = 0
+        remote.willPlay = { retries += 1 }
+        remote.playbackError = "Failed"
+        remote.receiveRemote("play")
+        precondition(retries == 0)
+        remote.queue = [track]
+        remote.durationMs = 30_000
+        remote.receiveRemote("seek_forward")
+        precondition(remote.currentTimeMs == 0)
+        remote.receiveRemote("play")
+        precondition(retries == 1)
+        remote.stop()
         state.musicPlayer.configure(engine: engine)
         state.musicPlayer.profileID = state.activeProfile?.id
         var video = detail

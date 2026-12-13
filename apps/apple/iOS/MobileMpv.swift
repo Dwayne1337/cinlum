@@ -53,9 +53,10 @@ final class MobileMpv {
             option("start", String(Double(session.resumePositionMs) / 1000))
         }
         option("speed", String(max(0.25, min(3, settings.playbackDefaults.speed))))
-        if audioOnly {
-            option("vid", "no")
-        } else {
+        for (name, value) in PlaybackOutput.trackOptions(audio: session.audioStreams, audioOnly: audioOnly) {
+            option(name, value)
+        }
+        if !audioOnly {
             layer = CAMetalLayer()
             layer.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
             layer.framebufferOnly = true
@@ -78,8 +79,6 @@ final class MobileMpv {
             option("sub-pos", String(settings.playbackDefaults.subtitlePosition))
             option("audio-delay", String(Double(settings.playbackDefaults.audioDelayMs) / 1000))
             option("sub-delay", String(Double(settings.playbackDefaults.subtitleDelayMs) / 1000))
-            let embedded = session.audioStreams.filter { !$0.isExternal }
-            if let i = embedded.firstIndex(where: { $0.isSelected }) { option("aid", String(i + 1)) }
             let subs = session.subtitleStreams.filter { !$0.isExternal }
             option("sid", subs.firstIndex(where: { $0.isSelected }).map { String($0 + 1) } ?? "no")
         }
