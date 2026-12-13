@@ -1238,6 +1238,19 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn pause_download_for_deletion(
+        &self,
+        download_id: &str,
+        profile_id: &str,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE downloads SET status='paused'
+             WHERE id=?1 AND profile_id=?2 AND status IN ('queued','downloading')",
+            params![download_id, profile_id],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_download(&self, download_id: &str, profile_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

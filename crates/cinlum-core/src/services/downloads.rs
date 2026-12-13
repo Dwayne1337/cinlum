@@ -625,12 +625,35 @@ impl DownloadManager {
         }
     }
 
+    fn retire_worker(
+        &self,
+        tx: &watch::Sender<DownloadControl>,
+        download_id: &str,
+        profile_id: &str,
+    ) -> Result<()> {
+        // Persist a resumable state outside the deletion transaction. The watch
+        // write lock excludes persist_download until the old worker is permanently
+        // retired. Its registration still blocks replacements until it exits.
+        let mut result = Ok(());
+        tx.send_if_modified(|state| {
+            result = self
+                .storage
+                .pause_download_for_deletion(download_id, profile_id);
+            if result.is_err() {
+                return false;
+            }
+            *state = DownloadControl::Deleted;
+            true
+        });
+        result
+    }
+
     pub(crate) fn delete_profile(&self, profile_id: &str) -> Result<()> {
         self.storage.require_deletable_profile(profile_id)?;
         let active = self.active_cancels.lock().unwrap();
         for row in self.storage.list_downloads(profile_id)? {
             if let Some(tx) = active.get(&row.id) {
-                tx.send_replace(DownloadControl::Deleted);
+                self.retire_worker(tx, &row.id, profile_id)?;
             }
         }
         self.storage.delete_profile(profile_id)
@@ -642,7 +665,7 @@ impl DownloadManager {
             return Ok(());
         }
         if let Some(tx) = active.get(download_id) {
-            tx.send_replace(DownloadControl::Deleted);
+            self.retire_worker(tx, download_id, profile_id)?;
         }
         self.storage.remove_download(download_id, profile_id)
     }
@@ -918,6 +941,117 @@ mod lifecycle_tests {
         assert_eq!(
             std::fs::read(original.local_path.unwrap()).unwrap(),
             b"keep"
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_delete_rollback_leaves_running_and_queued_downloads_retryable() {
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let mut stalled = Server::new(b"").await;
+        let mut running = item(dir.path(), &storage, "running");
+        running.profile_id = profile.id.clone();
+        manager
+            .spawn_download(running.clone(), stalled.url.clone(), vec![])
+            .unwrap();
+        stalled.wait_ready().await;
+        let stale = manager.active_cancels.lock().unwrap()[&running.id].subscribe();
+        let permits = manager
+            .slots
+            .acquire_many((MAX_CONCURRENT_DOWNLOADS - 1) as u32)
+            .await
+            .unwrap();
+        let mut queued = item(dir.path(), &storage, "queued");
+        queued.profile_id = profile.id.clone();
+        manager
+            .spawn_download(queued.clone(), stalled.url.clone(), vec![])
+            .unwrap();
+        tokio::task::yield_now().await;
+        let mut complete = item(dir.path(), &storage, "complete");
+        complete.profile_id = profile.id.clone();
+        complete.status = DownloadStatus::Completed;
+        std::fs::write(complete.local_path.as_ref().unwrap(), b"keep").unwrap();
+        storage.upsert_download(&complete).unwrap();
+        let status = |id: &str| {
+            storage
+                .list_downloads(&profile.id)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(&running.id), DownloadStatus::Downloading);
+        assert_eq!(status(&queued.id), DownloadStatus::Queued);
+
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON profiles BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(manager.delete_profile(&profile.id).is_err());
+        assert_eq!(status(&running.id), DownloadStatus::Paused);
+        assert_eq!(status(&queued.id), DownloadStatus::Paused);
+        assert_eq!(status(&complete.id), DownloadStatus::Completed);
+        assert_eq!(
+            std::fs::read(complete.local_path.as_ref().unwrap()).unwrap(),
+            b"keep"
+        );
+        assert!(*stale.borrow() == DownloadControl::Deleted);
+        // Retirement keeps the registration until the old worker has exited.
+        assert!(
+            manager
+                .spawn_download(running.clone(), stalled.url.clone(), vec![])
+                .is_err()
+        );
+        drop(permits);
+        wait_idle(&manager).await;
+        db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+
+        for row in [&running, &queued] {
+            let fresh = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+            manager
+                .spawn_download(row.clone(), fresh.url.clone(), vec![])
+                .unwrap();
+            wait_idle(&manager).await;
+            persist_download(&storage, &running, &stale);
+            assert_eq!(status(&row.id), DownloadStatus::Completed);
+            assert_eq!(
+                std::fs::read(row.local_path.as_ref().unwrap()).unwrap(),
+                b"new"
+            );
+        }
+        manager.delete_profile(&profile.id).unwrap();
+        assert!(storage.list_downloads(&profile.id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_pause_write_leaves_the_worker_controllable() {
+        let (dir, storage, manager) = setup();
+        let mut stalled = Server::new(b"").await;
+        let mut dl = item(dir.path(), &storage, "running");
+        dl.profile_id = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap()
+            .id;
+        manager
+            .spawn_download(dl.clone(), stalled.url.clone(), vec![])
+            .unwrap();
+        stalled.wait_ready().await;
+        let control = manager.active_cancels.lock().unwrap()[&dl.id].subscribe();
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_pause BEFORE UPDATE OF status ON downloads
+            WHEN NEW.status='paused' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        assert!(manager.delete_profile(&dl.profile_id).is_err());
+        assert!(*control.borrow() == DownloadControl::Running);
+        db.execute_batch("DROP TRIGGER reject_pause").unwrap();
+        manager.pause(&dl.id, &dl.profile_id);
+        wait_idle(&manager).await;
+        assert_eq!(
+            storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+            DownloadStatus::Paused
         );
     }
 
