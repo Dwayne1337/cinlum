@@ -25,11 +25,13 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 - **Your servers, together.** Connect Plex, Jellyfin, and Emby, with profiles and a combined library experience.
 - **Native on every screen.** A desktop interface, a touch interface, and an Apple TV interface built for their platforms.
 - **Playback with control.** Desktop playback uses mpv, with audio tracks and subtitles. macOS adds its native rendering path and optional shader processing; Windows and Linux currently use software rendering. iPhone and iPad use MPVKit for original media and AVFoundation for compatibility streams.
-- **More than a play button.** Desktop includes downloads, Watch Together, companion remote controls, and library administration where your server permissions allow them.
+- **More than a play button.** Desktop includes downloads, Watch Together, and library administration where your server permissions allow them.
 - **An app that fits your setup.** System, light, dark, and OLED appearances, with preferences remembered per profile.
 - **Open source.** The app is GPL-3.0-only. The source, build scripts, dependency credits, and release process live here.
 
 Features vary by platform. Android currently covers profiles, server selection, Home, libraries, search, details, administration, and Media3 playback. Downloads and Watch Together are not yet part of the Android app.
+
+Companion Remote is unavailable in this build. Its core service is retained for development, but playback command integration is unfinished and the apps do not start its listener.
 
 ## Install
 

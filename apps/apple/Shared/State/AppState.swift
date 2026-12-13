@@ -36,6 +36,7 @@ final class AppState: ObservableObject {
     @Published var selection: SidebarDestination? = .home
     @Published var profiles: [UserProfile] = []
     @Published var activeProfile: UserProfile?
+    @Published private(set) var profileRevision = UUID()
     @Published var profileAvatarRevision = UUID()
     @Published var servers: [ServerConnection] = []
     @Published var plexAccounts: [LinkedPlexAccount] = []
@@ -151,9 +152,6 @@ final class AppState: ObservableObject {
 
     func bootstrap() async {
         refreshLocalState()
-        if settings.companionRemoteEnabled {
-            engine.setCompanionRemoteEnabled(enabled: true, port: settings.companionRemotePort)
-        }
         if activeProfile == nil && !profiles.isEmpty {
             showProfileSwitcher = true
         } else if servers.isEmpty && profiles.count == 1 {
@@ -174,8 +172,15 @@ final class AppState: ObservableObject {
     }
 
     func refreshLocalState() {
+        let previousProfile = activeProfile?.id
         profiles = (try? engine.listProfiles()) ?? []
         activeProfile = try? engine.activeProfile()
+        if previousProfile != activeProfile?.id {
+            profileRevision = UUID()
+            watchTogetherState = nil
+            wtPollTask?.cancel()
+            wtPollTask = nil
+        }
         plexAccounts = (try? engine.linkedPlexAccounts()) ?? []
         let nextServers = (try? engine.listServers()) ?? []
         if !nextServers.elementsEqual(servers, by: { $0.id == $1.id && $0.accessToken == $1.accessToken && $0.baseUrl == $1.baseUrl }) || activeProfile?.id != homeProfileId {
@@ -200,6 +205,8 @@ final class AppState: ObservableObject {
         if let s = try? engine.getSettings() {
             settings = s
         }
+        settings.companionRemoteEnabled = false
+        engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
     }
 
     func canManageServer(_ id: String) -> Bool {
@@ -374,12 +381,10 @@ final class AppState: ObservableObject {
     }
 
     func saveSettings() {
+        settings.companionRemoteEnabled = false
+        engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
         do {
             try engine.saveSettings(settings: settings)
-            engine.setCompanionRemoteEnabled(
-                enabled: settings.companionRemoteEnabled,
-                port: settings.companionRemotePort
-            )
         } catch {
             errorBanner = "Failed to save settings: \(error.userFacingMessage)"
         }

@@ -14,6 +14,18 @@ use std::sync::Arc;
 mod plex_links;
 pub use plex_links::PlexLink;
 
+#[derive(Clone)]
+struct ProfileContext {
+    id: String,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct ProfileSession {
+    revision: u64,
+    pending_plex_pin: Option<(i64, ProfileContext)>,
+}
+
 #[derive(uniffi::Object)]
 pub struct CinlumEngine {
     storage: Arc<Storage>,
@@ -26,6 +38,7 @@ pub struct CinlumEngine {
     remote: CompanionRemoteService,
     data_dir: PathBuf,
     profile_switch: tokio::sync::Mutex<()>,
+    profile_session: std::sync::Mutex<ProfileSession>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -49,6 +62,7 @@ impl CinlumEngine {
             remote: CompanionRemoteService::new(),
             data_dir: dir,
             profile_switch: tokio::sync::Mutex::new(()),
+            profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
     }
 
@@ -135,7 +149,13 @@ impl CinlumEngine {
     }
 
     pub fn switch_profile(&self, identifier: String, pin: Option<String>) -> Result<UserProfile> {
-        self.storage.switch_profile(&identifier, pin.as_deref())
+        let mut session = self.profile_session.lock().unwrap();
+        let previous = self.storage.active_profile()?.id;
+        let profile = self.storage.switch_profile(&identifier, pin.as_deref())?;
+        if previous != profile.id {
+            self.retire_profile_session(&mut session);
+        }
+        Ok(profile)
     }
 
     pub async fn switch_profile_authenticated(
@@ -184,13 +204,22 @@ impl CinlumEngine {
     }
 
     pub fn delete_profile(&self, profile_id: String) -> Result<()> {
-        self.storage.delete_profile(&profile_id)
+        let mut session = self.profile_session.lock().unwrap();
+        let previous = self.storage.active_profile().ok().map(|p| p.id);
+        self.storage.delete_profile(&profile_id)?;
+        if previous != self.storage.active_profile().ok().map(|p| p.id) {
+            self.retire_profile_session(&mut session);
+        }
+        Ok(())
     }
 
     // ---- Auth & Server Management ----
 
     pub async fn plex_start_pin_auth(&self) -> Result<PlexPinAuth> {
-        self.plex.create_pin().await
+        let context = self.profile_context()?;
+        let pin = self.plex.create_pin().await?;
+        self.remember_plex_pin(pin.pin_id, context)?;
+        Ok(pin)
     }
 
     pub async fn discover_local_jellyfin_servers(&self) -> Result<Vec<DiscoveredServer>> {
@@ -693,47 +722,37 @@ impl CinlumEngine {
         let server = self
             .storage
             .get_server_for_profile(&server_id, &profile_id)?;
-        let is_paused = state != "playing";
-        let res = match server.server_type {
-            ServerType::Plex => {
-                self.plex
-                    .report_progress(&server, &item_id, position_ms, duration_ms, &state)
-                    .await
-            }
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin
-                    .report_progress(&server, &item_id, position_ms, is_paused)
-                    .await
-            }
-        };
+        let res = self
+            .send_progress(&server, &item_id, position_ms, duration_ms, &state)
+            .await;
         if res.is_err() {
             // Queue for offline sync-back on reconnect
             let is_watched = duration_ms > 0 && position_ms * 100 / duration_ms >= 90;
-            let _ = self.storage.enqueue_offline_watch_state(
+            self.storage.enqueue_offline_watch_state(
                 &profile_id,
                 &server_id,
                 &item_id,
                 position_ms,
                 is_watched,
-            );
+            )?;
         }
         Ok(())
     }
 
     pub async fn sync_offline_watch_states(&self) -> Result<i32> {
         let profile = self.storage.active_profile()?;
-        let entries = self.storage.take_offline_watch_queue(&profile.id)?;
+        // Resolve every connection before yielding. Later profile or account
+        // changes must not replace the identity that owns an existing update.
+        let entries = self.offline_watch_replay(&profile.id)?;
         let mut synced = 0;
-        for (id, server_id, item_id, position_ms, is_watched) in entries {
-            let ok = if is_watched {
-                self.set_watched(server_id, item_id, true).await.is_ok()
+        for ((id, _, item_id, position_ms, is_watched), server) in entries {
+            let result = if is_watched {
+                self.send_watched(&server, &item_id, true).await
             } else {
-                self.report_progress(server_id, item_id, position_ms, 0, "stopped".into())
+                self.send_progress(&server, &item_id, position_ms, 0, "stopped")
                     .await
-                    .is_ok()
             };
-            if ok {
-                let _ = self.storage.delete_offline_watch_entry(id);
+            if self.acknowledge_offline_watch_state(id, result)? {
                 synced += 1;
             }
         }
@@ -747,16 +766,7 @@ impl CinlumEngine {
         watched: bool,
     ) -> Result<()> {
         let server = self.storage.get_server(&server_id)?;
-        match server.server_type {
-            ServerType::Plex => self.plex.set_watched(&server, &item_id, watched).await,
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin.set_watched(&server, &item_id, watched).await
-            }
-        }?;
-        let _ = self
-            .storage
-            .expire_library_cache(&server_id, &server.profile_id);
-        Ok(())
+        self.send_watched(&server, &item_id, watched).await
     }
 
     pub async fn set_favorite(
@@ -1135,16 +1145,31 @@ impl CinlumEngine {
         item: MediaItem,
         version_id: Option<String>,
     ) -> Result<DownloadItem> {
-        let profile = self.storage.active_profile()?;
+        let profile = self.profile_context()?;
         let session = self
             .start_playback_session(
                 item.server_id.clone(),
                 item.id.clone(),
-                version_id,
+                version_id.clone(),
                 TranscodeQuality::Original,
             )
             .await?;
-        let settings = self.get_settings()?;
+        let profile_session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&profile_session, &profile)?;
+        if session.is_offline {
+            return self
+                .storage
+                .find_completed_download(
+                    &profile.id,
+                    &item.server_id,
+                    &item.id,
+                    version_id.as_deref(),
+                )?
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The downloaded file is no longer available.".into(),
+                });
+        }
+        let settings = self.storage.get_settings(&profile.id)?;
         let dl_dir = if settings.download_directory.is_empty() {
             self.data_dir.join("downloads").join(&profile.id)
         } else {
@@ -1155,8 +1180,14 @@ impl CinlumEngine {
             .into_iter()
             .map(|kv| (kv.key, kv.value))
             .collect();
-        self.downloads
-            .enqueue(&item, session.stream_url, headers, dl_dir, profile.id)
+        self.downloads.enqueue(
+            &item,
+            session.stream_url,
+            headers,
+            dl_dir,
+            profile.id,
+            &session.version_id,
+        )
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
@@ -1165,11 +1196,14 @@ impl CinlumEngine {
     }
 
     pub fn pause_download(&self, download_id: String) {
-        self.downloads.pause(&download_id);
+        if let Ok(profile) = self.storage.active_profile() {
+            self.downloads.pause(&download_id, &profile.id);
+        }
     }
 
     pub fn delete_download(&self, download_id: String) -> Result<()> {
-        self.downloads.cancel_and_delete(&download_id)
+        let profile = self.storage.active_profile()?;
+        self.downloads.cancel_and_delete(&download_id, &profile.id)
     }
 
     pub fn upsert_sync_rule(&self, rule: SyncRule) -> Result<()> {
@@ -1192,20 +1226,17 @@ impl CinlumEngine {
         display_name: String,
         shared_control: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let settings = self.get_settings()?;
+        let (context, settings, generation) = self.begin_profile_room()?;
         let state = self
             .watch_together
-            .create_room(
+            .create_room_for_generation(
                 settings.watch_together_relay_url,
                 display_name,
                 shared_control,
+                generation,
             )
             .await?;
-        if let Ok(profile) = self.storage.active_profile() {
-            let _ = self
-                .storage
-                .upsert_recent_watch_room(&profile.id, &state.room_code, None);
-        }
+        self.record_recent_room(&context, &state.room_code, None)?;
         Ok(state)
     }
 
@@ -1215,23 +1246,18 @@ impl CinlumEngine {
         display_name: String,
         create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let settings = self.get_settings()?;
+        let (context, settings, generation) = self.begin_profile_room()?;
         let state = self
             .watch_together
-            .join_room(
+            .join_room_for_generation(
                 settings.watch_together_relay_url,
                 room_code,
                 display_name,
                 create_if_missing,
+                generation,
             )
             .await?;
-        if let Ok(profile) = self.storage.active_profile() {
-            let _ = self.storage.upsert_recent_watch_room(
-                &profile.id,
-                &state.room_code,
-                state.current_title.as_deref(),
-            );
-        }
+        self.record_recent_room(&context, &state.room_code, state.current_title.as_deref())?;
         Ok(state)
     }
 
@@ -1346,7 +1372,9 @@ impl CinlumEngine {
 
     pub fn set_companion_remote_enabled(&self, enabled: bool, port: u16) {
         if enabled {
-            self.remote.start(port);
+            // This core API is retained for integrations that supply a runtime.
+            // Application controls remain unavailable until playback consumes it.
+            let _ = self.remote.start(port);
         } else {
             self.remote.stop();
         }
@@ -1632,10 +1660,12 @@ impl CinlumEngine {
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
         let profile = self.storage.active_profile()?;
         // Check offline downloaded file first
-        if let Some(dl) = self
-            .storage
-            .find_completed_download(&profile.id, &server_id, &item_id)?
-            && let Some(local_path) = dl.local_path
+        if let Some(dl) = self.storage.find_completed_download(
+            &profile.id,
+            &server_id,
+            &item_id,
+            version_id.as_deref(),
+        )? && let Some(local_path) = dl.local_path
         {
             return Ok((
                 None,
@@ -1759,6 +1789,164 @@ impl CinlumEngine {
         }
     }
 }
+
+impl CinlumEngine {
+    fn profile_context(&self) -> Result<ProfileContext> {
+        let session = self.profile_session.lock().unwrap();
+        Ok(ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        })
+    }
+
+    fn require_profile_context(
+        &self,
+        session: &ProfileSession,
+        context: &ProfileContext,
+    ) -> Result<()> {
+        if session.revision != context.revision || self.storage.active_profile()?.id != context.id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn retire_profile_session(&self, session: &mut ProfileSession) {
+        session.revision = session.revision.wrapping_add(1);
+        session.pending_plex_pin = None;
+        self.remote.stop();
+        self.watch_together.leave_room();
+    }
+
+    fn remember_plex_pin(&self, pin_id: i64, context: ProfileContext) -> Result<()> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &context)?;
+        // A new sign-in replaces the previous pending attempt in this engine.
+        session.pending_plex_pin = Some((pin_id, context));
+        Ok(())
+    }
+
+    fn pending_plex_context(&self, pin_id: i64) -> Result<ProfileContext> {
+        let session = self.profile_session.lock().unwrap();
+        let context = session
+            .pending_plex_pin
+            .as_ref()
+            .filter(|(pending, _)| *pending == pin_id)
+            .map(|(_, context)| context)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "This Plex sign-in expired. Please start again.".into(),
+            })?;
+        self.require_profile_context(&session, context)?;
+        Ok(context.clone())
+    }
+
+    fn finish_plex_pin(&self, pin_id: i64, context: &ProfileContext) -> Result<()> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        if !session
+            .pending_plex_pin
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == pin_id)
+        {
+            return Err(CinlumError::Auth {
+                message: "This Plex sign-in expired. Please start again.".into(),
+            });
+        }
+        session.pending_plex_pin = None;
+        Ok(())
+    }
+
+    fn offline_watch_replay(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<(crate::storage::OfflineWatchEntry, ServerConnection)>> {
+        let mut replay = Vec::new();
+        for entry in self.storage.take_offline_watch_queue(profile_id)? {
+            match self.storage.get_server_for_profile(&entry.1, profile_id) {
+                Ok(server) => replay.push((entry, server)),
+                Err(CinlumError::NotFound { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(replay)
+    }
+
+    async fn send_progress(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        position_ms: i64,
+        duration_ms: i64,
+        state: &str,
+    ) -> Result<()> {
+        match server.server_type {
+            ServerType::Plex => {
+                self.plex
+                    .report_progress(server, item_id, position_ms, duration_ms, state)
+                    .await
+            }
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin
+                    .report_progress(server, item_id, position_ms, state != "playing")
+                    .await
+            }
+        }
+    }
+
+    async fn send_watched(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        watched: bool,
+    ) -> Result<()> {
+        match server.server_type {
+            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.set_watched(server, item_id, watched).await
+            }
+        }?;
+        let _ = self
+            .storage
+            .expire_library_cache(&server.id, &server.profile_id);
+        Ok(())
+    }
+
+    fn acknowledge_offline_watch_state(&self, id: i64, result: Result<()>) -> Result<bool> {
+        if result.is_err() {
+            return Ok(false);
+        }
+        self.storage.delete_offline_watch_entry(id)?;
+        Ok(true)
+    }
+
+    fn begin_profile_room(&self) -> Result<(ProfileContext, AppSettings, u64)> {
+        let session = self.profile_session.lock().unwrap();
+        let context = ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        };
+        let settings = self.storage.get_settings(&context.id)?;
+        let generation = self.watch_together.begin_room();
+        Ok((context, settings, generation))
+    }
+
+    fn record_recent_room(
+        &self,
+        context: &ProfileContext,
+        code: &str,
+        title: Option<&str>,
+    ) -> Result<()> {
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        self.storage
+            .upsert_recent_watch_room(&context.id, code, title)
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_isolation_tests.rs"]
+mod profile_isolation_tests;
 
 #[cfg(test)]
 mod home_tests {

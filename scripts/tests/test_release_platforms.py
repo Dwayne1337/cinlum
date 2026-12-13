@@ -90,7 +90,10 @@ class SelectionTests(unittest.TestCase):
                     path = root / f"Cinlum-{data['version']}-{kind}{suffix}"
                     path.write_bytes(kind.encode())
                     filenames[kind] = path
-                manifest = release.finalize(root, data)
+                identity = ({"schema_version": 1, "certificate_sha256": "a" * 64,
+                             "apk_sha256": release.digest(filenames["android"])}
+                            if "android" in expected else None)
+                manifest = release.finalize(root, data, identity)
                 self.assertEqual(set(item["kind"] for item in manifest["artifacts"]), expected)
                 self.assertEqual(manifest["platforms"], selection)
                 checksums = (root / "SHA256SUMS").read_text().splitlines()

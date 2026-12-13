@@ -5,6 +5,10 @@
 /docs/CODERABBIT.md @Dwayne1337
 /scripts/pr_metadata.py @Dwayne1337
 /scripts/github_triage.py @Dwayne1337
+/scripts/release*.py @Dwayne1337
+/scripts/finalize_release.py @Dwayne1337
+/scripts/android_signing.py @Dwayne1337
 /scripts/ci/ @Dwayne1337
+/docs/RELEASING.md @Dwayne1337
 /docs/TRIAGE.md @Dwayne1337
 /docs/dependency-health.md @Dwayne1337

@@ -41,6 +41,7 @@ pub struct CinlumApp {
     pub settings_tab: SettingsTab,
     pub settings_scroll: gpui::ScrollHandle,
     pub search_generation: u64,
+    profile_generation: u64,
     search_task: Option<gpui::Task<()>>,
     pub library_generation: u64,
     library_load_abort: Option<tokio::task::AbortHandle>,
@@ -142,7 +143,9 @@ impl CinlumApp {
         cx: &mut Context<Self>,
     ) -> Self {
         velorra::stabilize_window_resize(window);
-        let settings = engine.get_settings().unwrap_or_default();
+        let mut settings = engine.get_settings().unwrap_or_default();
+        settings.companion_remote_enabled = false;
+        engine.set_companion_remote_enabled(false, settings.companion_remote_port);
         set_palette(cx, palette_for_window(&settings, window));
         let theme_owner = cx.entity().downgrade();
         let appearance_sub = observe_system_theme(window, move |window, cx| {
@@ -335,6 +338,7 @@ impl CinlumApp {
             settings_tab: SettingsTab::General,
             settings_scroll: gpui::ScrollHandle::new(),
             search_generation: 0,
+            profile_generation: 0,
             search_task: None,
             library_generation: 0,
             library_load_abort: None,
@@ -914,6 +918,9 @@ impl CinlumApp {
         self.profiles = self.engine.list_profiles().unwrap_or_default();
         self.active_profile = self.engine.active_profile().ok();
         self.settings = self.engine.get_settings().unwrap_or_default();
+        self.settings.companion_remote_enabled = false;
+        self.engine
+            .set_companion_remote_enabled(false, self.settings.companion_remote_port);
 
         if self.servers.is_empty() {
             self.libraries.clear();
@@ -3476,11 +3483,15 @@ impl CinlumApp {
         let allow_all = self.wt_allow_everyone;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move { engine.wt_create_room(display, allow_all).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 match res {
                     Ok(Ok(room)) => app.secondary.wt_state = Some(room),
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
@@ -3516,11 +3527,15 @@ impl CinlumApp {
         };
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move { engine.wt_join_room(code, display, false).await })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 match res {
                     Ok(Ok(room)) => {
                         app.secondary.wt_state = Some(room.clone());
@@ -4162,6 +4177,7 @@ impl CinlumApp {
     }
 
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
+        self.profile_generation = self.profile_generation.wrapping_add(1);
         self.server_home_snapshots.clear();
         self.detail_cache.clear();
         self.libraries.clear();
@@ -4348,6 +4364,7 @@ impl CinlumApp {
     }
 
     fn stop_profile_playback(&mut self, cx: &mut Context<Self>) {
+        self.profile_generation = self.profile_generation.wrapping_add(1);
         self.stop_audio(cx);
         self.playback_generation = self.playback_generation.wrapping_add(1);
         self.video_return_from_pip(cx);
@@ -4454,6 +4471,9 @@ impl CinlumApp {
     }
 
     pub fn persist_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.companion_remote_enabled = false;
+        self.engine
+            .set_companion_remote_enabled(false, self.settings.companion_remote_port);
         let _ = self.engine.save_settings(self.settings.clone());
         cx.notify();
     }

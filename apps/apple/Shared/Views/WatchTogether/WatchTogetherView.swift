@@ -48,6 +48,12 @@ struct WatchTogetherView: View {
             }
             loadRecentRooms()
         }
+        .onChange(of: appState.profileRevision) { _, _ in
+            isBusy = false
+            errorMessage = nil
+            displayName = appState.activeProfile?.name ?? PlatformDevice.defaultDisplayName
+            loadRecentRooms()
+        }
     }
 
     // MARK: - Lobby (Create / Join / Recent Rooms)
@@ -361,39 +367,45 @@ struct WatchTogetherView: View {
     private func createRoom() {
         isBusy = true
         errorMessage = nil
+        let revision = appState.profileRevision
         Task {
+            defer { if revision == appState.profileRevision { isBusy = false } }
             do {
                 let state = try await appState.engine.wtCreateRoom(
                     displayName: displayName.isEmpty ? "Host" : displayName,
                     sharedControl: sharedControl
                 )
+                guard revision == appState.profileRevision else { return }
                 appState.watchTogetherState = state
                 appState.startWatchTogetherPolling()
                 loadRecentRooms()
             } catch {
+                guard revision == appState.profileRevision else { return }
                 errorMessage = error.userFacingMessage
             }
-            isBusy = false
         }
     }
 
     private func joinRoom(code: String, createIfMissing: Bool) {
         isBusy = true
         errorMessage = nil
+        let revision = appState.profileRevision
         Task {
+            defer { if revision == appState.profileRevision { isBusy = false } }
             do {
                 let state = try await appState.engine.wtJoinRoom(
                     roomCode: code,
                     displayName: displayName.isEmpty ? "Guest" : displayName,
                     createIfMissing: createIfMissing
                 )
+                guard revision == appState.profileRevision else { return }
                 appState.watchTogetherState = state
                 appState.startWatchTogetherPolling()
                 loadRecentRooms()
             } catch {
+                guard revision == appState.profileRevision else { return }
                 errorMessage = error.userFacingMessage
             }
-            isBusy = false
         }
     }
 }

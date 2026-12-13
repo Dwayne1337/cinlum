@@ -12,6 +12,7 @@ pub struct ExploreClient {
 impl ExploreClient {
     pub fn new() -> Self {
         let http = Client::builder()
+            .redirect(super::http_policy::credential_redirect_policy())
             .timeout(Duration::from_secs(15))
             .build()
             .expect("reqwest client");

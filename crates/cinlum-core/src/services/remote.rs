@@ -44,19 +44,20 @@ impl CompanionRemoteService {
         }
     }
 
-    pub fn start(&self, port: u16) {
+    pub fn start(&self, port: u16) -> Result<(), tokio::runtime::TryCurrentError> {
         let mut session = self.session.lock().unwrap();
         if session
             .as_ref()
             .is_some_and(|s| !s.stopped && !s.task.is_finished())
         {
-            return;
+            return Ok(());
         }
+        let runtime = tokio::runtime::Handle::try_current()?;
         session.take();
         let commands = Arc::new(Mutex::new(VecDeque::new()));
         let queue = commands.clone();
         let listener_lifetime = self.listener_lifetime.clone();
-        let task = tokio::spawn(async move {
+        let task = runtime.spawn(async move {
             // Every generation holds the same lease until its listener drops.
             // This also covers repeated stop/start calls that cancel an
             // intermediate generation before it ever starts running.
@@ -70,6 +71,7 @@ impl CompanionRemoteService {
             task,
             stopped: false,
         });
+        Ok(())
     }
 
     pub fn stop(&self) {
@@ -152,6 +154,13 @@ mod tests {
     use super::*;
     use tokio::net::TcpStream;
 
+    #[test]
+    fn starting_without_a_runtime_returns_an_error_without_a_session() {
+        let service = CompanionRemoteService::new();
+        assert!(service.start(0).is_err());
+        assert!(service.session.lock().unwrap().is_none());
+    }
+
     async fn start_fixture() -> (CompanionRemoteService, std::net::SocketAddr) {
         // Match production's bind address; clients still connect over loopback.
         let listener = TcpListener::bind(("0.0.0.0", 0)).await.unwrap();
@@ -223,7 +232,7 @@ mod tests {
         client.next().await.unwrap().unwrap();
         for _ in 0..10 {
             service.stop();
-            service.start(addr.port());
+            service.start(addr.port()).unwrap();
         }
         tokio::time::timeout(Duration::from_secs(1), wait_for_hello(addr))
             .await

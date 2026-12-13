@@ -287,7 +287,22 @@ impl WatchTogetherService {
         display_name: String,
         shared_control: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let generation = self.close_room("leave");
+        let generation = self.begin_room();
+        self.create_room_for_generation(custom_relay_url, display_name, shared_control, generation)
+            .await
+    }
+
+    pub(crate) fn begin_room(&self) -> u64 {
+        self.close_room("leave")
+    }
+
+    pub(crate) async fn create_room_for_generation(
+        &self,
+        custom_relay_url: String,
+        display_name: String,
+        shared_control: bool,
+        generation: u64,
+    ) -> Result<WatchTogetherRoomState> {
         let relays = self.get_relays(&custom_relay_url).await;
         if relays.is_empty() {
             return Err(CinlumError::Network {
@@ -308,10 +323,19 @@ impl WatchTogetherService {
         let state = self
             .connect_and_handshake(winner, handshake, generation)
             .await?;
-        if shared_control {
-            self.set_shared_control(true);
+        let session = self.session.lock().unwrap();
+        let internals = self.internals.lock().unwrap();
+        if internals.generation != generation {
+            return Err(CinlumError::Auth {
+                message: "The room request was cancelled.".into(),
+            });
         }
-        Ok(self.current_state().unwrap_or(state))
+        if shared_control && let Some(session) = session.as_ref() {
+            let _ = session
+                .outbound
+                .try_send(json!({"type": "setControl", "mode": "everyone"}).to_string());
+        }
+        Ok(internals.state.clone().unwrap_or(state))
     }
 
     pub async fn join_room(
@@ -321,7 +345,25 @@ impl WatchTogetherService {
         display_name: String,
         create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let generation = self.close_room("leave");
+        let generation = self.begin_room();
+        self.join_room_for_generation(
+            custom_relay_url,
+            room_code,
+            display_name,
+            create_if_missing,
+            generation,
+        )
+        .await
+    }
+
+    pub(crate) async fn join_room_for_generation(
+        &self,
+        custom_relay_url: String,
+        room_code: String,
+        display_name: String,
+        create_if_missing: bool,
+        generation: u64,
+    ) -> Result<WatchTogetherRoomState> {
         let normalized = normalize_owp_code(&room_code).ok_or_else(|| CinlumError::InvalidInput {
             message: "Room code must be 6 characters from the Open Watch Party alphabet (e.g. K7M-Q2X)".into(),
         })?;

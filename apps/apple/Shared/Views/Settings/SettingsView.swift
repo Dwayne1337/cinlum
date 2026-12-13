@@ -796,8 +796,8 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     #endif
-                    settingsRow(title: "Cinlum Companion Remote", subtitle: "Allow mobile devices to control playback") {
-                        Toggle("", isOn: $appState.settings.companionRemoteEnabled).labelsHidden()
+                    settingsRow(title: "Cinlum Companion Remote", subtitle: "Unavailable in this build") {
+                        Toggle("", isOn: .constant(false)).labelsHidden().disabled(true)
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "Watch Together Relay", subtitle: "Custom or public Open Watch Party relay URL", stacked: true) {

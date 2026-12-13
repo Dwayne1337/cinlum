@@ -1146,22 +1146,12 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 ),
                 setting_row(
                     "Companion Remote Server",
-                    "Accept LAN playback remote control commands",
-                    toggle_button(
-                        "set-companion",
-                        this.settings.companion_remote_enabled,
-                        p,
-                        |app, _, cx| {
-                            app.settings.companion_remote_enabled =
-                                !app.settings.companion_remote_enabled;
-                            app.engine.set_companion_remote_enabled(
-                                app.settings.companion_remote_enabled,
-                                app.settings.companion_remote_port,
-                            );
-                            app.persist_settings(cx);
-                        },
-                        cx,
-                    ),
+                    "Unavailable in this build",
+                    div()
+                        .text_sm()
+                        .text_color(p.text)
+                        .child("Unavailable")
+                        .into_any_element(),
                     p,
                 ),
                 div()

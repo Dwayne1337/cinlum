@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 pub struct PlexLink {
     storage: std::sync::Weak<Storage>,
     local_profile: String,
+    profile_revision: u64,
+    expected_link_revision: Option<String>,
     owner: UserProfile,
     account_token: String,
     members: Vec<UserProfile>,
@@ -25,11 +27,15 @@ impl PlexLink {
 #[uniffi::export(async_runtime = "tokio")]
 impl CinlumEngine {
     pub async fn poll_plex_link(&self, pin_id: i64) -> Result<Option<Arc<PlexLink>>> {
-        let local = self.storage.active_profile()?;
+        let context = self.pending_plex_context(pin_id)?;
         let Some(token) = self.plex.poll_pin(pin_id).await? else {
             return Ok(None);
         };
-        self.prepare_plex_link(local.id, token).await.map(Some)
+        let link = self
+            .prepare_plex_link_for_context(context.clone(), token, None)
+            .await?;
+        self.finish_plex_pin(pin_id, &context)?;
+        Ok(Some(link))
     }
 
     pub fn linked_plex_accounts(&self) -> Result<Vec<LinkedPlexAccount>> {
@@ -38,9 +44,11 @@ impl CinlumEngine {
     }
 
     pub async fn edit_plex_link(&self, owner_id: String) -> Result<Arc<PlexLink>> {
-        let local = self.storage.active_profile()?;
-        let token = self.storage.link_account_token(&local.id, &owner_id)?;
-        let link = self.prepare_plex_link(local.id, token).await?;
+        let context = self.profile_context()?;
+        let (token, revision) = self.storage.link_account_session(&context.id, &owner_id)?;
+        let link = self
+            .prepare_plex_link_for_context(context, token, Some(revision))
+            .await?;
         if link.owner.id != owner_id {
             return Err(CinlumError::Auth {
                 message: "Plex account changed. Please sign in again.".into(),
@@ -56,12 +64,18 @@ impl CinlumEngine {
         pin: Option<String>,
     ) -> Result<()> {
         let _guard = self.profile_switch.lock().await;
-        if !link.storage.ptr_eq(&Arc::downgrade(&self.storage))
-            || self.storage.active_profile()?.id != link.local_profile
-        {
+        if !link.storage.ptr_eq(&Arc::downgrade(&self.storage)) {
             return Err(CinlumError::Auth {
                 message: "Your session changed. Please reconnect.".into(),
             });
+        }
+        let context = ProfileContext {
+            id: link.local_profile.clone(),
+            revision: link.profile_revision,
+        };
+        {
+            let session = self.profile_session.lock().unwrap();
+            self.require_profile_context(&session, &context)?;
         }
         let member = link
             .members
@@ -102,22 +116,43 @@ impl CinlumEngine {
             );
             server.is_owned &= member.id == link.owner.id;
         }
-        self.storage.commit_plex_link(
-            &link.local_profile,
-            &link.owner,
-            &link.account_token,
-            member,
-            &token,
-            &servers,
-        )
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &context)?;
+        self.storage
+            .commit_plex_link(crate::storage::PlexLinkUpdate {
+                local: &link.local_profile,
+                owner: &link.owner,
+                account_token: &link.account_token,
+                member,
+                member_token: &token,
+                servers: &servers,
+                expected_revision: link.expected_link_revision.as_deref(),
+            })
     }
 }
 
 impl CinlumEngine {
+    #[cfg(test)]
     pub(super) async fn prepare_plex_link(
         &self,
         local_profile: String,
         account_token: String,
+    ) -> Result<Arc<PlexLink>> {
+        let context = self.profile_context()?;
+        if context.id != local_profile {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        self.prepare_plex_link_for_context(context, account_token, None)
+            .await
+    }
+
+    async fn prepare_plex_link_for_context(
+        &self,
+        context: ProfileContext,
+        account_token: String,
+        expected_link_revision: Option<String>,
     ) -> Result<Arc<PlexLink>> {
         let owner = self.plex.account_identity(&account_token).await?;
         let members = self.plex.get_home_users(&account_token).await?;
@@ -126,9 +161,13 @@ impl CinlumEngine {
                 message: "Plex returned no profiles. Please sign in again.".into(),
             });
         }
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &context)?;
         Ok(Arc::new(PlexLink {
             storage: Arc::downgrade(&self.storage),
-            local_profile,
+            local_profile: context.id,
+            profile_revision: context.revision,
+            expected_link_revision,
             owner,
             account_token,
             members,

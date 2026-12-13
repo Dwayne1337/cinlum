@@ -1,5 +1,6 @@
 mod connection_cache;
 pub mod explore;
+pub(crate) mod http_policy;
 pub mod jellyfin;
 pub mod plex;
 

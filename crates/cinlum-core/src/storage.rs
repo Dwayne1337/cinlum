@@ -4,6 +4,7 @@ use crate::models::{
     ServerConnection, ServerType, SyncRule, UserProfile,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -16,6 +17,39 @@ type StoredProfileRow = (
 );
 /// Queue ID, server ID, item ID, playback position and watched state.
 pub type OfflineWatchEntry = (i64, String, String, i64, bool);
+
+pub struct PlexLinkUpdate<'a> {
+    pub local: &'a str,
+    pub owner: &'a UserProfile,
+    pub account_token: &'a str,
+    pub member: &'a UserProfile,
+    pub member_token: &'a str,
+    pub servers: &'a [ServerConnection],
+    pub expected_revision: Option<&'a str>,
+}
+
+pub(crate) struct DownloadResumeState {
+    pub source_fingerprint: String,
+    pub etag: String,
+    pub total_bytes: u64,
+}
+
+pub(crate) fn scoped_download_id(
+    profile_id: &str,
+    server_id: &str,
+    item_id: &str,
+    version_id: &str,
+) -> String {
+    let mut hash = Sha256::new();
+    for component in [profile_id, server_id, item_id, version_id] {
+        hash.update((component.len() as u64).to_le_bytes());
+        hash.update(component.as_bytes());
+    }
+    format!(
+        "download-v2:{}",
+        crate::encoding::hex_lower(&hash.finalize())
+    )
+}
 
 /// Apple platforms supply their own accessible Application Support or Caches root.
 pub fn apple_data_directory(root: &Path) -> PathBuf {
@@ -161,8 +195,20 @@ impl Storage {
             profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
             owner_id TEXT NOT NULL, account_name TEXT NOT NULL, account_token TEXT NOT NULL,
             member_id TEXT NOT NULL, member_name TEXT NOT NULL, member_token TEXT NOT NULL,
+            revision TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(profile_id, owner_id));",
         )?;
+        let has_link_revision: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('plex_links') WHERE name='revision'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_link_revision {
+            conn.execute(
+                "ALTER TABLE plex_links ADD COLUMN revision TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         let linked: bool = conn.query_row(
             "SELECT count(*) > 0 FROM pragma_table_info('servers') WHERE name='linked_owner'",
             [],
@@ -198,10 +244,15 @@ impl Storage {
             profile_id TEXT NOT NULL, server_id TEXT NOT NULL, cache_key TEXT NOT NULL,
             json TEXT NOT NULL, bytes INTEGER NOT NULL, saved_at INTEGER NOT NULL, accessed_at INTEGER NOT NULL,
             PRIMARY KEY(profile_id, server_id, cache_key));")?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS download_resume (
+            download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            source_fingerprint TEXT NOT NULL, etag TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL CHECK(total_bytes > 0));")?;
         let storage = Self {
             conn: Mutex::new(conn),
         };
         storage.ensure_default_profile()?;
+        storage.migrate_download_ids()?;
         Ok(storage)
     }
 
@@ -524,11 +575,16 @@ impl Storage {
     }
 
     pub fn link_account_token(&self, local: &str, owner: &str) -> Result<String> {
+        self.link_account_session(local, owner)
+            .map(|(token, _)| token)
+    }
+
+    pub fn link_account_session(&self, local: &str, owner: &str) -> Result<(String, String)> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.query_row(
-            "SELECT account_token FROM plex_links WHERE profile_id=?1 AND owner_id=?2",
+            "SELECT account_token,revision FROM plex_links WHERE profile_id=?1 AND owner_id=?2",
             params![local, owner],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
 
@@ -542,15 +598,16 @@ impl Storage {
             params![server.id,server.profile_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
     }
 
-    pub fn commit_plex_link(
-        &self,
-        local: &str,
-        owner: &UserProfile,
-        account_token: &str,
-        member: &UserProfile,
-        member_token: &str,
-        servers: &[ServerConnection],
-    ) -> Result<()> {
+    pub fn commit_plex_link(&self, update: PlexLinkUpdate<'_>) -> Result<()> {
+        let PlexLinkUpdate {
+            local,
+            owner,
+            account_token,
+            member,
+            member_token,
+            servers,
+            expected_revision,
+        } = update;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let active: bool = tx.query_row(
@@ -562,6 +619,18 @@ impl Storage {
             return Err(CinlumError::Auth {
                 message: "The active profile changed. Please reconnect.".into(),
             });
+        }
+        if let Some(revision) = expected_revision {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM plex_links WHERE profile_id=?1 AND owner_id=?2 AND revision=?3)",
+                params![local, owner.id, revision],
+                |r| r.get(0),
+            )?;
+            if !current {
+                return Err(CinlumError::Auth {
+                    message: "This Plex connection changed. Reopen its account settings.".into(),
+                });
+            }
         }
         for table in ["home_cache", "library_cache"] {
             tx.execute(
@@ -576,8 +645,8 @@ impl Storage {
             "DELETE FROM servers WHERE profile_id=?1 AND linked_owner=?2",
             params![local, owner.id],
         )?;
-        tx.execute("INSERT OR REPLACE INTO plex_links(profile_id,owner_id,account_name,account_token,member_id,member_name,member_token)
-            VALUES(?1,?2,?3,?4,?5,?6,?7)",params![local,owner.id,owner.name,account_token,member.id,member.name,member_token])?;
+        tx.execute("INSERT OR REPLACE INTO plex_links(profile_id,owner_id,account_name,account_token,member_id,member_name,member_token,revision)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![local,owner.id,owner.name,account_token,member.id,member.name,member_token,uuid::Uuid::new_v4().to_string()])?;
         for server in servers {
             tx.execute("INSERT INTO servers(id,name,server_type,base_url,alternate_urls_json,access_token,user_id,machine_id,is_owned,profile_id,linked_owner)
                 VALUES(?1,?2,'plex',?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -768,6 +837,37 @@ impl Storage {
 
     // ---- Downloads ----
 
+    fn migrate_download_ids(&self) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let legacy = {
+            let mut query = tx.prepare(
+                "SELECT id, profile_id, server_id, item_id FROM downloads WHERE id NOT LIKE 'download-v2:%'",
+            )?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (old_id, profile, server, item) in legacy {
+            // Legacy rows did not record the edition. Keep their files available
+            // for default offline playback, without claiming an explicit edition.
+            let id = scoped_download_id(&profile, &server, &item, "");
+            tx.execute(
+                "UPDATE downloads SET id=?1 WHERE id=?2",
+                params![id, old_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn upsert_download(&self, item: &DownloadItem) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let media_type_json = serde_json::to_string(&item.media_type)?;
@@ -778,7 +878,7 @@ impl Storage {
             DownloadStatus::Completed => "completed",
             DownloadStatus::Failed => "failed",
         };
-        conn.execute(
+        let changed = conn.execute(
             "INSERT INTO downloads (id, server_id, item_id, title, subtitle, media_type_json, thumb_url, status, progress, downloaded_bytes, total_bytes, local_path, error_message, profile_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET
@@ -787,7 +887,10 @@ impl Storage {
                 downloaded_bytes = excluded.downloaded_bytes,
                 total_bytes = excluded.total_bytes,
                 local_path = excluded.local_path,
-                error_message = excluded.error_message",
+                error_message = excluded.error_message
+             WHERE downloads.profile_id = excluded.profile_id
+               AND downloads.server_id = excluded.server_id
+               AND downloads.item_id = excluded.item_id",
             params![
                 item.id,
                 item.server_id,
@@ -805,6 +908,11 @@ impl Storage {
                 item.profile_id
             ],
         )?;
+        if changed != 1 {
+            return Err(CinlumError::InvalidInput {
+                message: "Download identity does not match its stored owner and media item.".into(),
+            });
+        }
         Ok(())
     }
 
@@ -852,10 +960,14 @@ impl Storage {
         profile_id: &str,
         server_id: &str,
         item_id: &str,
+        version_id: Option<&str>,
     ) -> Result<Option<DownloadItem>> {
+        let selected =
+            version_id.map(|version| scoped_download_id(profile_id, server_id, item_id, version));
         Ok(self.list_downloads(profile_id)?.into_iter().find(|d| {
             d.server_id == server_id
                 && d.item_id == item_id
+                && selected.as_ref().is_none_or(|id| &d.id == id)
                 && d.status == DownloadStatus::Completed
                 && d.local_path
                     .as_ref()
@@ -864,20 +976,96 @@ impl Storage {
         }))
     }
 
-    pub fn remove_download(&self, download_id: &str) -> Result<()> {
+    pub(crate) fn owns_download(&self, download_id: &str, profile_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let local_path: Option<String> = conn
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND profile_id=?2)",
+            params![download_id, profile_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn download_resume_state(
+        &self,
+        download_id: &str,
+        profile_id: &str,
+    ) -> Result<Option<DownloadResumeState>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
             .query_row(
-                "SELECT local_path FROM downloads WHERE id = ?1",
-                params![download_id],
+                "SELECT r.source_fingerprint,r.etag,r.total_bytes FROM download_resume r
+             JOIN downloads d ON d.id=r.download_id WHERE d.id=?1 AND d.profile_id=?2",
+                params![download_id, profile_id],
+                |row| {
+                    Ok(DownloadResumeState {
+                        source_fingerprint: row.get(0)?,
+                        etag: row.get(1)?,
+                        total_bytes: row.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn set_download_resume_state(
+        &self,
+        download_id: &str,
+        profile_id: &str,
+        state: Option<&DownloadResumeState>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(state) = state {
+            let total = i64::try_from(state.total_bytes)
+                .ok()
+                .filter(|total| *total > 0)
+                .ok_or_else(|| CinlumError::InvalidInput {
+                    message: "Invalid download length.".into(),
+                })?;
+            conn.execute(
+                "INSERT INTO download_resume(download_id,source_fingerprint,etag,total_bytes)
+                 SELECT ?1,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND profile_id=?2)
+                 ON CONFLICT(download_id) DO UPDATE SET source_fingerprint=excluded.source_fingerprint,
+                 etag=excluded.etag,total_bytes=excluded.total_bytes",
+                params![download_id,profile_id,state.source_fingerprint,state.etag,total],
+            )?;
+        } else {
+            conn.execute(
+                "DELETE FROM download_resume WHERE download_id=?1 AND EXISTS
+                 (SELECT 1 FROM downloads WHERE id=?1 AND profile_id=?2)",
+                params![download_id, profile_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_download(&self, download_id: &str, profile_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let local_path: Option<String> = tx
+            .query_row(
+                "SELECT local_path FROM downloads WHERE id = ?1 AND profile_id = ?2",
+                params![download_id, profile_id],
                 |r| r.get(0),
             )
             .optional()?
             .flatten();
-        if let Some(p) = local_path {
+        tx.execute(
+            "DELETE FROM downloads WHERE id = ?1 AND profile_id = ?2",
+            params![download_id, profile_id],
+        )?;
+        let shared = if let Some(path) = &local_path {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM downloads WHERE local_path=?1)",
+                [path],
+                |row| row.get::<_, bool>(0),
+            )?
+        } else {
+            false
+        };
+        tx.commit()?;
+        if let Some(p) = local_path.filter(|_| !shared) {
             let _ = std::fs::remove_file(p);
         }
-        conn.execute("DELETE FROM downloads WHERE id = ?1", params![download_id])?;
         Ok(())
     }
 

@@ -304,7 +304,7 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
     return candidate
 
 
-def validate_publication(repository, candidate: dict) -> None:
+def validate_publication(repository, candidate: dict, *, existing_draft: dict | None = None) -> None:
     """Recheck mutable release state while the publication job holds its lock."""
     channel = candidate.get("channel")
     tag = candidate.get("tag", "")
@@ -327,8 +327,15 @@ def validate_publication(repository, candidate: dict) -> None:
         raise ValueError("Candidate version and tag do not match its release identity")
     if not repository.is_ancestor(commit, workflow_commit):
         raise ValueError("Candidate source is not an ancestor of its reviewed main workflow")
-    if repository.tag_exists(tag):
-        raise ValueError(f"Tag {tag} already exists; start a fresh release run")
+    if existing_draft is None:
+        if repository.tag_exists(tag):
+            raise ValueError(f"Tag {tag} already exists; start a fresh release run")
+    elif (type(existing_draft.get("id")) is not int or existing_draft["id"] <= 0
+          or existing_draft.get("draft") is not True or existing_draft.get("published_at") is not None
+          or existing_draft.get("tag_name") != tag
+          or existing_draft.get("prerelease") is not (channel == "nightly")
+          or repository.tag_sha(tag) != commit):
+        raise ValueError("Existing draft or its tag differs from the inspected release identity")
     releases = repository.releases()
     stable = published(releases, "stable")
     if stable:

@@ -1,0 +1,350 @@
+"""Exercise existing-draft publication with passive bytes and mocked GitHub state."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import finalize_release as FINALIZE
+import release_channel as CHANNEL
+
+A, B, C, D = (character * 40 for character in "abcd")
+
+
+def digest(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=7, published=False,
+                    manifest_updates=None):
+    platforms = platforms or (["macos"] if channel == "nightly" else list(CHANNEL.ALL_OS))
+    version = "3.0.0" if channel == "stable" else f"3.0.0-nightly.20261213.{build}"
+    manifest = {
+        "name": "Cinlum", "channel": channel, "tag": "v" + version, "version": version,
+        "base_version": "3.0.0", "source_version": "3.0.0", "commit": B, "workflow_commit": C,
+        "date": "20261213", "build": build, "platforms": platforms,
+        "source_nightly": "v3.0.0-nightly.20261213.101" if channel == "stable" else "",
+        "source_nightly_platforms": ["macos"] if channel == "stable" else [],
+    }
+    if "android" in platforms:
+        manifest["android_signing_certificate_sha256"] = "e" * 64
+    contents, entries = {}, []
+    for kind in sorted(CHANNEL.expected_kinds(manifest)):
+        suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
+        name = f"Cinlum-{version}-{kind}{suffix}"
+        value = ("test-only passive fixture: " + kind).encode()
+        contents[name] = value
+        entries.append({"file": name, "kind": kind, "bytes": len(value), "sha256": digest(value)})
+    manifest["artifacts"] = entries
+    manifest.update(manifest_updates or {})
+    contents[FINALIZE.MANIFEST] = (json.dumps(manifest, indent=2) + "\n").encode()
+    contents[FINALIZE.CHECKSUMS] = "".join(
+        f"{digest(value)}  {name}\n" for name, value in sorted(contents.items())
+    ).encode()
+    assets = [{"id": identifier * 20 + index, "name": name, "size": len(value),
+               "digest": "sha256:" + digest(value), "state": "uploaded",
+               "created_at": "2026-12-13T01:00:00Z", "updated_at": "2026-12-13T01:00:00Z"}
+              for index, (name, value) in enumerate(contents.items(), 1)]
+    release = {"id": identifier, "tag_name": "v" + version, "name": "Cinlum " + version,
+               "body": "Reviewed changes and contributors", "target_commitish": B,
+               "prerelease": channel == "nightly", "draft": not published,
+               "published_at": "2026-12-13T01:30:00Z" if published else None,
+               "updated_at": "2026-12-13T01:00:00Z", "assets": assets}
+    return release, manifest, {asset["id"]: contents[asset["name"]] for asset in assets}
+
+
+class Repository:
+    repository = "owner/repo"
+    root = Path.cwd()
+
+    def __init__(self, *, channel="nightly", platforms=None, manifest_updates=None):
+        self.item, self.candidate, self.contents = release_fixture(
+            channel=channel, platforms=platforms, manifest_updates=manifest_updates)
+        self.data = [self.item]
+        self.manifests = {self.item["id"]: self.candidate}
+        self.tags = {self.item["tag_name"]: B}
+        self.published, self.downloaded, self.events = [], [], []
+        if channel == "stable":
+            self.add_published(build=101, identifier=8)
+
+    def add_published(self, **kwargs):
+        item, manifest, contents = release_fixture(published=True, **kwargs)
+        self.data.append(item)
+        self.manifests[item["id"]] = manifest
+        self.contents.update(contents)
+        self.tags[item["tag_name"]] = B
+        return item
+
+    def releases(self):
+        return copy.deepcopy(self.data)
+
+    def draft(self, tag):
+        return copy.deepcopy(next(item for item in self.data if item["tag_name"] == tag))
+
+    def release(self, identifier):
+        return copy.deepcopy(next(item for item in self.data if item["id"] == identifier))
+
+    def tag_exists(self, tag):
+        return tag in self.tags
+
+    def tag_sha(self, tag):
+        return self.tags[tag]
+
+    def clear_tag_cache(self):
+        self.events.append("clear tags")
+
+    def is_ancestor(self, older, newer):
+        history = [A, B, C, D]
+        return older in history and newer in history and history.index(older) <= history.index(newer)
+
+    def source_version(self, sha):
+        return "3.0.0"
+
+    def manifest(self, release):
+        return copy.deepcopy(self.manifests[release["id"]])
+
+    def download(self, asset, target):
+        self.downloaded.append(asset["name"])
+        target.write_bytes(self.contents[asset["id"]])
+
+    def publish(self, release):
+        self.events.append("publish")
+        self.published.append(copy.deepcopy(release))
+        return {**release, "draft": False, "published_at": "2026-12-13T03:00:00Z"}
+
+    @property
+    def inspected(self):
+        asset = next(asset for asset in self.item["assets"] if asset["name"] == FINALIZE.MANIFEST)
+        return digest(self.contents[asset["id"]])
+
+
+class FinalizeTests(unittest.TestCase):
+    def finish(self, repository, **kwargs):
+        return FINALIZE.finalize(repository, repository.item["tag_name"], repository.inspected,
+                                 main_sha=D, publish=True, verify=kwargs.pop("verify", mock.Mock()), **kwargs)
+
+    def test_partial_nightly_and_full_stable_publish_exact_existing_draft(self):
+        for channel in ("nightly", "stable"):
+            with self.subTest(channel=channel):
+                repository = Repository(channel=channel)
+                before = copy.deepcopy(repository.item)
+                verify = mock.Mock()
+                self.assertEqual(self.finish(repository, verify=verify), repository.candidate)
+                self.assertEqual(repository.published, [before])
+                self.assertEqual(repository.item, before)
+                self.assertEqual(set(repository.downloaded), {asset["name"] for asset in before["assets"]})
+                self.assertEqual(verify.call_count, len(before["assets"]))
+
+    def test_check_only_does_not_publish(self):
+        repository = Repository()
+        FINALIZE.finalize(repository, repository.item["tag_name"], repository.inspected,
+                          main_sha=D, verify=mock.Mock())
+        self.assertEqual(repository.published, [])
+
+    def test_wrong_inspected_digest_stops_before_package_download_or_publish(self):
+        repository = Repository()
+        with self.assertRaisesRegex(ValueError, "maintainer inspected"):
+            FINALIZE.finalize(repository, repository.item["tag_name"], "0" * 64,
+                              main_sha=D, publish=True, verify=mock.Mock())
+        self.assertEqual(repository.downloaded, [FINALIZE.MANIFEST])
+        self.assertEqual(repository.published, [])
+
+    def test_missing_extra_duplicate_and_incomplete_assets_are_rejected(self):
+        for mode in ("missing", "extra", "duplicate", "uploading", "unhashed"):
+            repository = Repository()
+            if mode == "missing":
+                repository.item["assets"].pop(0)
+            elif mode == "extra":
+                repository.item["assets"].append({**repository.item["assets"][0], "id": 999, "name": "extra.zip"})
+            elif mode == "duplicate":
+                repository.item["assets"].append(copy.deepcopy(repository.item["assets"][0]))
+            elif mode == "uploading":
+                repository.item["assets"][0]["state"] = "starter"
+            else:
+                repository.item["assets"][0].pop("digest")
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.finish(repository)
+            self.assertEqual(repository.published, [])
+
+    def test_changed_package_bytes_and_checksums_are_rejected(self):
+        for name in (None, FINALIZE.CHECKSUMS):
+            repository = Repository()
+            asset = next((asset for asset in repository.item["assets"] if asset["name"] == name),
+                         repository.item["assets"][0])
+            repository.contents[asset["id"]] = b"x" * asset["size"]
+            if name == FINALIZE.CHECKSUMS:
+                asset["digest"] = "sha256:" + digest(repository.contents[asset["id"]])
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.finish(repository)
+            self.assertEqual(repository.published, [])
+
+    def test_missing_attestation_and_download_error_never_publish(self):
+        for mode in ("attestation", "download"):
+            repository = Repository()
+            verifier = mock.Mock(side_effect=ValueError("missing attestation")) if mode == "attestation" else mock.Mock()
+            if mode == "download":
+                repository.download = mock.Mock(side_effect=ValueError("GitHub unavailable"))
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.finish(repository, verify=verifier)
+            self.assertEqual(repository.published, [])
+
+    def test_published_wrong_channel_or_moved_tag_is_rejected(self):
+        for mode in ("published", "channel", "tag"):
+            repository = Repository()
+            if mode == "published":
+                repository.item.update(draft=False, published_at="2026-12-13T03:00:00Z")
+            elif mode == "channel":
+                repository.item["prerelease"] = False
+            else:
+                repository.tags[repository.item["tag_name"]] = C
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.finish(repository)
+            self.assertEqual(repository.published, [])
+
+    def test_source_version_and_reviewed_main_ancestry_are_required(self):
+        for update in ({"source_version": "9.0.0"}, {"workflow_commit": "e" * 40}):
+            repository = Repository(manifest_updates=update)
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                self.finish(repository)
+            self.assertEqual(repository.published, [])
+        repository = Repository()
+        with self.assertRaisesRegex(ValueError, "current reviewed main history"):
+            FINALIZE.finalize(repository, repository.item["tag_name"], repository.inspected,
+                              main_sha=B, publish=True, verify=mock.Mock())
+
+    def test_draft_or_tag_changed_during_verification_is_rejected(self):
+        for mode in ("asset", "notes", "tag"):
+            repository = Repository()
+            def change(*_):
+                if mode == "asset":
+                    repository.item["assets"][0]["id"] = 999
+                elif mode == "notes":
+                    repository.item["body"] = "Changed after inspection began"
+                else:
+                    repository.tags[repository.item["tag_name"]] = C
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.finish(repository, verify=change)
+            self.assertEqual(repository.published, [])
+
+    def test_newer_publication_while_verifying_blocks_stale_draft(self):
+        repository = Repository()
+        def advance(*_):
+            if len(repository.data) == 1:
+                repository.add_published(build=303, identifier=9)
+        with self.assertRaisesRegex(ValueError, "newer release build"):
+            self.finish(repository, verify=advance)
+        self.assertEqual(repository.published, [])
+
+    def test_selected_nightly_changed_while_verifying_blocks_stable(self):
+        repository = Repository(channel="stable")
+        def change(*_):
+            source = repository.data[1]
+            repository.tags[source["tag_name"]] = C
+            repository.manifests[source["id"]]["commit"] = C
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            self.finish(repository, verify=change)
+        self.assertEqual(repository.published, [])
+
+    def test_android_history_guard_runs_after_verification_before_publish(self):
+        repository = Repository(platforms=["android"])
+        events = repository.events
+        def verify(*_):
+            events.append("verify")
+        def signer(*_):
+            events.append("signer")
+        with mock.patch.object(FINALIZE, "validate_manifest_signer", side_effect=signer):
+            self.finish(repository, verify=verify)
+        self.assertLess(events.index("verify"), events.index("signer"))
+        self.assertLess(events.index("signer"), events.index("publish"))
+        repository = Repository(platforms=["android"])
+        with mock.patch.object(FINALIZE, "validate_manifest_signer", side_effect=ValueError("wrong key")):
+            with self.assertRaisesRegex(ValueError, "wrong key"):
+                self.finish(repository)
+        self.assertEqual(repository.published, [])
+
+    def test_ordinary_release_still_rejects_an_existing_tag(self):
+        repository = Repository()
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            CHANNEL.validate_publication(repository, repository.candidate)
+
+
+class AttestationAndAPITests(unittest.TestCase):
+    def test_both_predicates_are_bound_to_original_main_workflow_and_manifest(self):
+        repository = Repository()
+        def response(args, **_):
+            predicate = args[args.index("--predicate-type") + 1]
+            statement = {"predicateType": predicate, "subject": [{"digest": {"sha256": "f" * 64}}],
+                         "predicate": repository.candidate if predicate == FINALIZE.PREDICATE else {}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([{"verificationResult": {"statement": statement}}]))
+        with mock.patch.object(FINALIZE.subprocess, "run", side_effect=response) as run:
+            FINALIZE.verify_attestations(repository, Path("passive.zip"), repository.candidate, "f" * 64)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            args = call.args[0]
+            for flag, value in (("--signer-workflow", "owner/repo/.github/workflows/release.yml"),
+                                ("--signer-digest", C), ("--source-digest", C),
+                                ("--source-ref", "refs/heads/main"), ("--repo", "owner/repo")):
+                self.assertEqual(args[args.index(flag) + 1], value)
+            self.assertIn("--deny-self-hosted-runners", args)
+            self.assertNotIn("--bundle", args)
+
+    def test_invalid_or_unrelated_verified_statement_is_rejected(self):
+        repository = Repository()
+        for output in ("[]", json.dumps([{"verificationResult": {"statement": {
+                "predicateType": FINALIZE.PROVENANCE, "subject": [{"digest": {"sha256": "0" * 64}}]}}}])):
+            with self.subTest(output=output), mock.patch.object(FINALIZE.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, output)):
+                with self.assertRaises(ValueError):
+                    FINALIZE.verify_attestations(repository, Path("passive.zip"), repository.candidate, "f" * 64)
+
+    def test_custom_predicate_must_equal_entire_inspected_manifest(self):
+        repository = Repository()
+        def response(args, **_):
+            predicate = args[args.index("--predicate-type") + 1]
+            statement = {"predicateType": predicate, "subject": [{"digest": {"sha256": "f" * 64}}],
+                         "predicate": {**repository.candidate, "commit": A}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([{"verificationResult": {"statement": statement}}]))
+        with mock.patch.object(FINALIZE.subprocess, "run", side_effect=response), self.assertRaises(ValueError):
+            FINALIZE.verify_attestations(repository, Path("passive.zip"), repository.candidate, "f" * 64)
+
+    def test_publish_only_patches_existing_release_visibility_and_channel(self):
+        repository = FINALIZE.FinalizationRepository("owner/repo")
+        for channel in ("nightly", "stable"):
+            release, _, _ = release_fixture(channel=channel)
+            with mock.patch.object(FINALIZE.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, json.dumps({**release, "draft": False}))) as run:
+                repository.publish(release)
+            args, kwargs = run.call_args
+            self.assertEqual(args[0], ["gh", "api", "--method", "PATCH", "repos/owner/repo/releases/7", "--input", "-"])
+            self.assertEqual(json.loads(kwargs["input"]), {"draft": False, "prerelease": channel == "nightly",
+                                                           "make_latest": "false" if channel == "nightly" else "true"})
+
+    def test_cli_publication_refuses_non_main_and_non_manual_context(self):
+        for event, ref in (("workflow_dispatch", "refs/heads/feature"), ("pull_request", "refs/heads/main")):
+            arguments = ["finalize_release.py", "--tag", "v3.0.0", "--manifest-sha256", "0" * 64,
+                         "--main-sha", D, "--publish"]
+            with self.subTest(event=event, ref=ref), mock.patch.object(sys, "argv", arguments), \
+                    mock.patch.dict(FINALIZE.os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_SHA": D}), \
+                    mock.patch.object(FINALIZE, "finalize") as finalize, self.assertRaises(ValueError):
+                FINALIZE.main()
+            finalize.assert_not_called()
+
+    def test_duplicate_json_and_checksum_entries_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate JSON"):
+            FINALIZE.parse_json('{"build": 1, "build": 2}')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "SHA256SUMS"
+            path.write_text(("0" * 64 + "  file.zip\n") * 2, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate release checksum"):
+                FINALIZE.verify_checksums(path, {"file.zip": "0" * 64})
+
+
+if __name__ == "__main__":
+    unittest.main()

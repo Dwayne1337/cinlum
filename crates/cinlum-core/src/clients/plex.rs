@@ -11,6 +11,7 @@ use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
 pub struct PlexClient {
     http: Client,
+    external_http: Client,
     client_id: String,
     connections: ConnectionCache,
     account_base: String,
@@ -19,6 +20,7 @@ pub struct PlexClient {
 impl PlexClient {
     pub fn new(client_id: String) -> Self {
         let http = Client::builder()
+            .redirect(super::http_policy::credential_redirect_policy())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(12))
             .user_agent(format!(
@@ -27,8 +29,17 @@ impl PlexClient {
             ))
             .build()
             .expect("reqwest client");
+        // Public lyric resources may use CDNs. Keep their redirects independent
+        // from the credentialed provider client and never send a URL referrer.
+        let external_http = Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(12))
+            .referer(false)
+            .build()
+            .expect("external resource HTTP client");
         Self {
             http,
+            external_http,
             client_id,
             connections: ConnectionCache::default(),
             account_base: "https://plex.tv".into(),
@@ -1376,14 +1387,14 @@ impl PlexClient {
         if let Some(stream) = lyric_stream
             && let Some(url) = &stream.external_url
         {
-            let text = self
-                .http
-                .get(url)
-                .headers(self.base_headers(Some(&server.access_token)))
-                .send()
-                .await?
-                .text()
-                .await?;
+            let request = if super::http_policy::same_http_origin(&server.base_url, url) {
+                self.http
+                    .get(url)
+                    .headers(self.base_headers(Some(&server.access_token)))
+            } else {
+                self.external_http.get(url)
+            };
+            let text = request.send().await?.error_for_status()?.text().await?;
             return Ok(crate::services::lyrics::parse_lyrics(&text));
         }
         Ok(Vec::new())

@@ -269,7 +269,14 @@ jobs:
           test -n "$CINLUM_ANDROID_KEY_PASSWORD"
           cd apps/android
           ./gradlew --no-daemon :app:assembleRelease
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Verify the established Android update identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .release-tools/scripts/android_signing.py inspect-apk
+          --apk apps/android/app/build/outputs/apk/release/app-release.apk
+          --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          --output "$RUNNER_TEMP/android-signing.json"
       - name: Package signed APK
         run: python3 .release-tools/scripts/release.py --root . package android
       - name: Remove temporary signing material
@@ -279,6 +286,12 @@ jobs:
         with:
           name: release-android
           path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-signing-identity
+          path: ${{ runner.temp }}/android-signing.json
           if-no-files-found: error
           retention-days: 7
 
@@ -360,6 +373,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       WORKFLOW_SHA: ${{ github.sha }}
       PUBLISH_RELEASE: ${{ github.event_name == 'schedule' || inputs.publish }}
+      HAS_ANDROID: ${{ needs.prepare.outputs.has_android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -380,10 +394,20 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+      - name: Download verified Android signer metadata
+        if: needs.prepare.outputs.has_android == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: android-signing-identity
+          path: ${{ runner.temp }}/android-signing
       - name: Verify exactly the selected platform/source artifacts and write checksums
         run: |
           python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
-          python3 .release-tools/scripts/release.py --root . finalize
+          if [ "$HAS_ANDROID" = true ]; then
+            python3 .release-tools/scripts/release.py --root . finalize --android-signing-identity "$RUNNER_TEMP/android-signing/android-signing.json"
+          else
+            python3 .release-tools/scripts/release.py --root . finalize
+          fi
           cd dist
           sha256sum --check SHA256SUMS
       - name: Generate changes and contributor credits
@@ -421,6 +445,8 @@ jobs:
           # immutable tags, platform coverage, and build ordering before tagging.
           subprocess.run([sys.executable, ".release-tools/scripts/release_channel.py", "--root", ".",
                           "validate-publication", "--metadata", "release-version.json"], check=True)
+          subprocess.run([sys.executable, ".release-tools/scripts/android_signing.py", "verify-history",
+                          "--manifest", "dist/release-manifest.json"], check=True)
           gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
           args = ["release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
                   "--target", sha, "--title", f"Cinlum {manifest['version']}", "--notes-file", "release-notes.md"]

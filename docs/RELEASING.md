@@ -24,7 +24,7 @@ Release runs stamp a disposable checkout, including VERSION and every platform m
 
 The build number is the workflow run number multiplied by 100 plus the attempt that prepares the candidate. Rerunning only failed jobs reuses that frozen candidate and build number; rerunning preparation selects a new one. Attempts 100 and above are refused. Build numbers increase across all releases, including nightlies without Android, so a later Android build can keep its upgrade code increasing.
 
-Publication is serialized across both channels and refuses a build number at or below one already published. It rechecks current release state immediately before publication, including stable version/source ordering and the selected nightly's tag, manifest, and complete uploaded asset set. If an old run finishes after a newer release, start a fresh run. Do not manually publish an older draft after a newer build; Android can reject that downgrade.
+Publication is serialized across both channels and refuses a build number at or below one already published. It rechecks current release state immediately before publication, including stable version/source ordering and the selected nightly's tag, manifest, and complete uploaded asset set. If an old run finishes after a newer release, start a fresh run. Use **Publish inspected release draft** for a draft retained for testing; GitHub's manual **Publish release** button does not run these checks.
 
 ## Nightly releases
 
@@ -70,6 +70,32 @@ gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stabl
 ~~~
 
 Change publish to true only when you intend the workflow to make the completed release public. Dispatching from a branch other than main is rejected, and an existing release tag is never overwritten.
+
+## Publish a tested existing draft
+
+When a release was created with **Publish** off, keep that exact draft for testing. Download its packages, matching source, `release-manifest.json`, and `SHA256SUMS`; verify the checksums and attestations, inspect the release notes, and test every selected platform. Record the SHA-256 of the manifest you inspected:
+
+~~~bash
+# macOS; on Linux, use sha256sum release-manifest.json
+shasum -a 256 release-manifest.json
+~~~
+
+1. Open **Actions → Publish inspected release draft → Run workflow** and select **main**.
+2. Enter the exact draft **tag**, whether nightly or stable.
+3. Paste the 64-character lowercase **manifest_sha256** from the manifest you tested.
+4. Run the workflow to verify and publish those existing assets.
+
+~~~bash
+gh workflow run finalize-release.yml --repo Dwayne1337/cinlum --ref main \
+  -f tag=v3.0.0-nightly.20261212.101 \
+  -f manifest_sha256=PASTE_THE_64_CHARACTER_HASH_YOU_VERIFIED
+~~~
+
+This workflow downloads existing assets by their GitHub IDs. It verifies the complete selected asset set, file sizes, GitHub asset digests, every package checksum, the inspected manifest digest, and both signed attestation predicates for every file. The attestations must come from Cinlum's original `release.yml` at the recorded main workflow revision; the custom predicate must equal the inspected manifest, including its application commit and Android signer when present. The original source and workflow revisions must remain in the dispatch commit's reviewed main history. Missing hashes or attestations fail verification; an older incompatible draft needs a fresh release run.
+
+Under the same publication lock as new releases, it then rechecks the exact draft, tag, notes and asset identities, current build/version/source ordering, the selected nightly for stable promotion, and the retained Android update identity. It makes the existing draft public without rebuilding, replacing assets, regenerating notes, moving its tag, or changing the tested platform selection. Nightlies remain prereleases and never become Latest; stable becomes Latest.
+
+An incomplete, changed, or superseded draft is refused. Inspect a changed draft again, or create a fresh release if its identity or ordering is no longer valid. Do not edit the draft during finalization. Repository administrators can still edit or publish through GitHub outside the workflow lock; use this workflow as the supported publication path and retain repository access controls.
 
 ## Changes and contributors
 
@@ -118,7 +144,7 @@ Android release signing uses four repository secrets:
 
 Use one persistent release key for both channels. Losing it prevents ordinary upgrades to previously installed APKs. Keep its recovery copy outside Git in a secure place. When Android is selected, the workflow decodes the key only into the runner's temporary directory, never prints it, and deletes that temporary file even when the build fails. A missing key or an unsigned APK fails a release that includes Android. Nightlies without Android skip the signing job and do not require these secrets; every stable release requires them.
 
-Pull-request CI has no signing credentials and can build an unsigned Android release for compilation checks. Android signatures are verified before release packaging.
+Pull-request CI has no signing credentials and can build an unsigned Android release for compilation checks. Android signatures are verified before release packaging. The build records the single signer's public SHA-256 certificate fingerprint, bound to the exact APK digest; publication verifies that binding and includes the fingerprint in the attested release manifest. The first published Android release establishes this update identity. Every later Android build and final publication must match all retained published Android manifests, including when the latest release is for another OS. Missing historical identity or a different key fails closed. Retain the published Android manifests: repository administrators can delete or change release history, so this check does not replace secure key recovery or repository access control. Key rotation or multiple APK signers require a separately reviewed Android upgrade strategy; replacing signing secrets is not an update migration.
 
 macOS archives currently use an ad-hoc signature, without Developer ID notarization. Windows builds currently have no Authenticode certificate. The release notes and installation guide state this explicitly. Do not describe those builds as notarized or store-signed.
 
@@ -130,7 +156,7 @@ Desktop archives use a separately installed libmpv runtime; they do not bundle a
 
 A failure before publication creates no public release. A failure during upload leaves a draft for inspection. Tags and assets are never force-updated or overwritten automatically.
 
-If a draft exists, inspect its exact commit and assets before deciding how to recover. Do not rerun with a moved tag. A published stable tag must never be reused; fix the issue in a new patch version. A fresh nightly run creates a new unique prerelease.
+If a draft exists, inspect its exact commit and assets before deciding how to recover. A complete, still-current draft can be published through **Publish inspected release draft** after testing; a partial upload or failed attestation must be replaced by a fresh release run. Do not rerun with a moved tag. A published stable tag must never be reused; fix the issue in a new patch version. A fresh nightly run creates a new unique prerelease.
 
 Delete an abandoned draft/tag only as a deliberate maintainer decision after verifying that it was never published or used; the workflow will not do this for you.
 
@@ -144,4 +170,4 @@ Standard GitHub-hosted compute is free for public repositories. Larger runners, 
 
 ## Maintainer verification
 
-For a first release or a workflow change, pause scheduled nightlies and start with a manual nightly draft. Download its artifacts, verify SHA256SUMS and attestations, test every selected platform build, and inspect the source archive's rebuild instructions. Check the manifest's platform list and release notes against the actual downloads. Publish the verified nightly only while its build number is newer than every published release, then promote that published nightly to a stable draft and test its full set of packages before publication. Resume scheduled nightlies when ready. Stable publication remains an explicit maintainer decision even while new nightly builds continue.
+For a first release or a workflow change, pause scheduled nightlies and start with a manual nightly draft. Download its artifacts, verify SHA256SUMS and attestations, test every selected platform build, and inspect the source archive's rebuild instructions. Check the manifest's platform list and release notes against the actual downloads. Use **Publish inspected release draft** with that manifest's digest to publish the tested nightly, then promote that published nightly to a stable draft and test its full set of packages before finalizing it through the same workflow. Resume scheduled nightlies when ready. Stable publication remains an explicit maintainer decision even while new nightly builds continue.

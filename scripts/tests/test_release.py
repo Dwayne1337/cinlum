@@ -218,18 +218,32 @@ class ReleaseCompletenessTests(unittest.TestCase):
         for platform in release.REQUIRED_KINDS:
             suffix = ".apk" if platform == "android" else ".tar.gz" if platform in {"source", "linux-x64", "linux-arm64"} else ".zip"
             (self.root / f"Cinlum-3.0.0-{platform}{suffix}").write_bytes(b"fixture-artifact-" + platform.encode())
+        self.identity = {"schema_version": 1, "certificate_sha256": "a" * 64,
+                         "apk_sha256": release.digest(self.root / "Cinlum-3.0.0-android.apk")}
 
     def tearDown(self):
         self.temp.cleanup()
 
     def test_complete_set_is_hashed_with_manifest(self):
-        manifest = release.finalize(self.root, self.data)
+        manifest = release.finalize(self.root, self.data, self.identity)
         self.assertEqual(len(manifest["artifacts"]), 7)
+        self.assertEqual(manifest["android_signing_certificate_sha256"], "a" * 64)
         checksums = (self.root / "SHA256SUMS").read_text().splitlines()
         self.assertEqual(len(checksums), 8)
         for line in checksums:
             checksum, filename = line.split("  ", 1)
             self.assertEqual(checksum, release.digest(self.root / filename))
+
+    def test_android_without_verified_identity_cannot_create_manifest(self):
+        with self.assertRaisesRegex(ValueError, "signing identity"):
+            release.finalize(self.root, self.data)
+        self.assertFalse((self.root / "release-manifest.json").exists())
+
+    def test_identity_for_other_apk_cannot_create_manifest(self):
+        (self.root / "Cinlum-3.0.0-android.apk").write_bytes(b"different artifact")
+        with self.assertRaisesRegex(ValueError, "different APK"):
+            release.finalize(self.root, self.data, self.identity)
+        self.assertFalse((self.root / "release-manifest.json").exists())
 
     def test_missing_platform_prevents_manifest(self):
         (self.root / "Cinlum-3.0.0-android.apk").unlink()

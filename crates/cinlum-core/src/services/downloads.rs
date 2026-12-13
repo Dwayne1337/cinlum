@@ -1,8 +1,9 @@
 use crate::error::{CinlumError, Result};
 use crate::models::{DownloadItem, DownloadStatus, MediaItem};
-use crate::storage::Storage;
+use crate::storage::{DownloadResumeState, Storage, scoped_download_id};
 use futures_util::StreamExt;
-use reqwest::Client;
+use reqwest::{Client, StatusCode, header};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -12,6 +13,141 @@ use tokio::sync::{Semaphore, watch};
 
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const MAX_QUEUED_DOWNLOADS: usize = 128;
+
+fn download_filename(title: &str, id: &str) -> String {
+    let mut prefix = String::new();
+    for character in title.chars() {
+        let character = if character.is_alphanumeric() || character == ' ' || character == '-' {
+            character
+        } else {
+            '_'
+        };
+        if prefix.len() + character.len_utf8() > 80 {
+            break;
+        }
+        prefix.push(character);
+    }
+    let prefix = if prefix.trim().is_empty() {
+        "media"
+    } else {
+        prefix.trim()
+    };
+    format!(
+        "{}-{}.mkv",
+        prefix,
+        crate::encoding::hex_lower(&Sha256::digest(id.as_bytes()))
+    )
+}
+
+fn source_fingerprint(dl: &DownloadItem, url: &str, headers: &[(String, String)]) -> String {
+    // Persist only a digest, never the URL's tokens or authentication headers.
+    let identity = serde_json::to_vec(&(&dl.id, &dl.local_path, url, headers))
+        .expect("download identity contains only serializable strings");
+    crate::encoding::hex_lower(&Sha256::digest(identity))
+}
+
+fn strong_etag(headers: &header::HeaderMap) -> Option<String> {
+    headers
+        .get(header::ETAG)?
+        .to_str()
+        .ok()
+        .filter(|value| {
+            let bytes = value.as_bytes();
+            bytes.len() >= 2
+                && bytes[0] == b'"'
+                && bytes[bytes.len() - 1] == b'"'
+                && bytes[1..bytes.len() - 1]
+                    .iter()
+                    .all(|byte| *byte == 0x21 || (0x23..=0x7e).contains(byte))
+        })
+        .map(str::to_owned)
+}
+
+struct ResponsePlan {
+    offset: u64,
+    total_bytes: Option<u64>,
+    response_bytes: Option<u64>,
+    etag: Option<String>,
+}
+
+fn response_plan(
+    status: StatusCode,
+    headers: &header::HeaderMap,
+    content_length: Option<u64>,
+    requested_offset: u64,
+    previous: Option<&DownloadResumeState>,
+) -> Result<ResponsePlan> {
+    let invalid = || CinlumError::Protocol {
+        message: "Invalid media range response. Retry the download to restart it.".into(),
+    };
+    if content_length.is_some_and(|length| length > i64::MAX as u64) {
+        return Err(invalid());
+    }
+    if headers.get(header::CONTENT_ENCODING).is_some_and(|value| {
+        !value
+            .to_str()
+            .ok()
+            .is_some_and(|encoding| encoding.eq_ignore_ascii_case("identity"))
+    }) {
+        return Err(invalid());
+    }
+    if status == StatusCode::OK {
+        return Ok(ResponsePlan {
+            offset: 0,
+            total_bytes: content_length,
+            response_bytes: content_length,
+            etag: strong_etag(headers),
+        });
+    }
+    if status != StatusCode::PARTIAL_CONTENT {
+        return Err(invalid());
+    }
+    let range = headers
+        .get(header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(invalid)?;
+    let mut fields = range.split_whitespace();
+    if !fields
+        .next()
+        .is_some_and(|unit| unit.eq_ignore_ascii_case("bytes"))
+    {
+        return Err(invalid());
+    }
+    let interval = fields.next().ok_or_else(invalid)?;
+    if fields.next().is_some() {
+        return Err(invalid());
+    }
+    let (interval, total) = interval.split_once('/').ok_or_else(invalid)?;
+    let (start, end) = interval.split_once('-').ok_or_else(invalid)?;
+    let parse = |value: &str| {
+        if value.is_empty() || !value.bytes().all(|character| character.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        value.parse::<u64>().map_err(|_| invalid())
+    };
+    let (start, end, total) = (parse(start)?, parse(end)?, parse(total)?);
+    if start != requested_offset || end < start || end >= total || total > i64::MAX as u64 {
+        return Err(invalid());
+    }
+    let response_bytes = end - start + 1;
+    if content_length.is_some_and(|length| length != response_bytes) {
+        return Err(invalid());
+    }
+    let etag = strong_etag(headers);
+    if requested_offset > 0
+        && !previous.is_some_and(|state| {
+            etag.as_deref() == Some(state.etag.as_str()) && total == state.total_bytes
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(ResponsePlan {
+        offset: start,
+        total_bytes: Some(total),
+        response_bytes: Some(response_bytes),
+        etag,
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DownloadControl {
@@ -68,6 +204,11 @@ impl DownloadManager {
     pub fn new(storage: Arc<Storage>) -> Self {
         Self {
             http: Client::builder()
+                .redirect(crate::clients::http_policy::credential_redirect_policy())
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd()
                 .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(30))
                 .build()
@@ -85,21 +226,11 @@ impl DownloadManager {
         headers: Vec<(String, String)>,
         download_dir: PathBuf,
         profile_id: String,
+        version_id: &str,
     ) -> Result<DownloadItem> {
-        let id = format!("{}:{}", item.server_id, item.id);
+        let id = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
         std::fs::create_dir_all(&download_dir)?;
-        let safe_title: String = item
-            .title
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == ' ' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let file_path = download_dir.join(format!("{}-{}.mkv", safe_title.trim(), item.id));
+        let file_path = download_dir.join(download_filename(&item.title, &id));
 
         let dl = DownloadItem {
             id: id.clone(),
@@ -180,12 +311,32 @@ impl DownloadManager {
                 .map(|m| m.len())
                 .unwrap_or(0);
 
-            let mut req = http.get(&stream_url);
+            let fingerprint = source_fingerprint(&dl, &stream_url, &headers);
+            let previous = match storage.download_resume_state(&dl.id, &dl.profile_id) {
+                Ok(previous) => previous.filter(|state| {
+                    state.source_fingerprint == fingerprint
+                        && existing_len > 0
+                        && existing_len < state.total_bytes
+                }),
+                Err(error) => {
+                    dl.status = DownloadStatus::Failed;
+                    dl.error_message = Some(error.to_string());
+                    persist_download(&storage, &dl, &rx);
+                    return;
+                }
+            };
+            let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
+
+            let mut req = http
+                .get(&stream_url)
+                .header(header::ACCEPT_ENCODING, "identity");
             for (k, v) in &headers {
                 req = req.header(k, v);
             }
-            if existing_len > 0 {
-                req = req.header("Range", format!("bytes={}-", existing_len));
+            if let Some(state) = &previous {
+                req = req
+                    .header(header::RANGE, format!("bytes={}-", requested_offset))
+                    .header(header::IF_RANGE, &state.etag);
             }
 
             dl.status = DownloadStatus::Downloading;
@@ -216,18 +367,27 @@ impl DownloadManager {
                 }
             };
 
-            let content_len = resp.content_length().unwrap_or(0);
-            let resumed_bytes = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-                existing_len
-            } else {
-                0
+            let plan = match response_plan(
+                resp.status(),
+                resp.headers(),
+                resp.content_length(),
+                requested_offset,
+                previous.as_ref(),
+            ) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                    dl.status = DownloadStatus::Failed;
+                    dl.error_message = Some(error.to_string());
+                    persist_download(&storage, &dl, &rx);
+                    return;
+                }
             };
-            let total = resumed_bytes.saturating_add(content_len);
-            dl.total_bytes = total as i64;
-            dl.downloaded_bytes = resumed_bytes as i64;
+            dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
+            dl.downloaded_bytes = plan.offset as i64;
             dl.progress = 0.0;
 
-            let file_res = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let file_res = if plan.offset > 0 {
                 tokio::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -246,6 +406,24 @@ impl DownloadManager {
                     return;
                 }
             };
+
+            let resume_state = plan
+                .etag
+                .as_ref()
+                .zip(plan.total_bytes.filter(|total| *total > 0))
+                .map(|(etag, total_bytes)| DownloadResumeState {
+                    source_fingerprint: fingerprint,
+                    etag: etag.clone(),
+                    total_bytes,
+                });
+            if let Err(error) =
+                storage.set_download_resume_state(&dl.id, &dl.profile_id, resume_state.as_ref())
+            {
+                dl.status = DownloadStatus::Failed;
+                dl.error_message = Some(error.to_string());
+                persist_download(&storage, &dl, &rx);
+                return;
+            }
 
             let mut stream = resp.bytes_stream();
             let mut last_persisted = tokio::time::Instant::now();
@@ -267,13 +445,29 @@ impl DownloadManager {
                 let Some(chunk_res) = chunk else { break };
                 match chunk_res {
                     Ok(chunk) => {
+                        let next_length =
+                            dl.downloaded_bytes.checked_add_unsigned(chunk.len() as u64);
+                        if next_length.is_none_or(|length| {
+                            plan.response_bytes
+                                .is_some_and(|expected| length as u64 - plan.offset > expected)
+                                || plan
+                                    .total_bytes
+                                    .is_some_and(|expected| length as u64 > expected)
+                        }) {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                            dl.status = DownloadStatus::Failed;
+                            dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
+                            persist_download(&storage, &dl, &rx);
+                            return;
+                        }
                         if let Err(e) = file.write_all(&chunk).await {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(e.to_string());
                             persist_download(&storage, &dl, &rx);
                             return;
                         }
-                        dl.downloaded_bytes += chunk.len() as i64;
+                        dl.downloaded_bytes =
+                            next_length.expect("the downloaded length was checked");
                         if dl.total_bytes > 0 {
                             dl.progress =
                                 (dl.downloaded_bytes as f64 / dl.total_bytes as f64).min(1.0);
@@ -293,9 +487,19 @@ impl DownloadManager {
             }
 
             match file.flush().await {
-                Ok(()) => {
+                Ok(())
+                    if plan.response_bytes.is_none_or(|length| {
+                        length == dl.downloaded_bytes as u64 - plan.offset
+                    }) && plan
+                        .total_bytes
+                        .is_none_or(|length| length == dl.downloaded_bytes as u64) =>
+                {
                     dl.status = DownloadStatus::Completed;
                     dl.progress = 1.0;
+                }
+                Ok(()) => {
+                    dl.status = DownloadStatus::Failed;
+                    dl.error_message = Some("The media response ended before the complete file was received. Retry the download.".into());
                 }
                 Err(error) => {
                     dl.status = DownloadStatus::Failed;
@@ -307,7 +511,14 @@ impl DownloadManager {
         Ok(())
     }
 
-    pub fn pause(&self, download_id: &str) {
+    pub fn pause(&self, download_id: &str, profile_id: &str) {
+        if !self
+            .storage
+            .owns_download(download_id, profile_id)
+            .unwrap_or(false)
+        {
+            return;
+        }
         if let Some(tx) = self.active_cancels.lock().unwrap().get(download_id) {
             tx.send_if_modified(|state| {
                 if *state == DownloadControl::Running {
@@ -320,12 +531,15 @@ impl DownloadManager {
         }
     }
 
-    pub fn cancel_and_delete(&self, download_id: &str) -> Result<()> {
+    pub fn cancel_and_delete(&self, download_id: &str, profile_id: &str) -> Result<()> {
         let active = self.active_cancels.lock().unwrap();
+        if !self.storage.owns_download(download_id, profile_id)? {
+            return Ok(());
+        }
         if let Some(tx) = active.get(download_id) {
             tx.send_replace(DownloadControl::Deleted);
         }
-        self.storage.remove_download(download_id)
+        self.storage.remove_download(download_id, profile_id)
     }
 }
 
@@ -439,7 +653,7 @@ mod lifecycle_tests {
             .spawn_download(dl.clone(), server.url.clone(), vec![])
             .unwrap();
         server.wait_ready().await;
-        manager.pause(&dl.id);
+        manager.pause(&dl.id, &dl.profile_id);
         wait_idle(&manager).await;
         assert_eq!(
             storage.list_downloads(&dl.profile_id).unwrap()[0].status,
@@ -464,7 +678,7 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
-        manager.cancel_and_delete(&dl.id).unwrap();
+        manager.cancel_and_delete(&dl.id, &dl.profile_id).unwrap();
         wait_idle(&manager).await;
         assert!(storage.list_downloads(&dl.profile_id).unwrap().is_empty());
         assert!(!std::path::Path::new(dl.local_path.as_ref().unwrap()).exists());
@@ -484,7 +698,7 @@ mod lifecycle_tests {
                 .spawn_download(dl.clone(), server.url.clone(), vec![])
                 .is_err()
         );
-        manager.pause(&dl.id);
+        manager.pause(&dl.id, &dl.profile_id);
         wait_idle(&manager).await;
         assert_eq!(storage.list_downloads(&dl.profile_id).unwrap().len(), 1);
     }
@@ -519,6 +733,18 @@ mod lifecycle_tests {
         let mut server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
         let dl = item(dir.path(), &storage, "restart");
         std::fs::write(dl.local_path.as_ref().unwrap(), b"previous-partial").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    etag: "\"old-version\"".into(),
+                    total_bytes: 100,
+                }),
+            )
+            .unwrap();
         manager
             .spawn_download(dl.clone(), server.url.clone(), vec![])
             .unwrap();
@@ -531,6 +757,39 @@ mod lifecycle_tests {
         assert_eq!(
             std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
             b"new"
+        );
+    }
+
+    #[tokio::test]
+    async fn validated_partial_response_preserves_the_existing_prefix() {
+        let (dir, storage, manager) = setup();
+        let mut server = Server::new(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 4-6/7\r\nETag: \"edition\"\r\n\r\nial").await;
+        let dl = item(dir.path(), &storage, "partial");
+        std::fs::write(dl.local_path.as_ref().unwrap(), b"part").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    etag: "\"edition\"".into(),
+                    total_bytes: 7,
+                }),
+            )
+            .unwrap();
+        manager
+            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .unwrap();
+        server.wait_ready().await;
+        wait_idle(&manager).await;
+        let stored = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+        assert_eq!(stored.status, DownloadStatus::Completed);
+        assert_eq!(stored.downloaded_bytes, 7);
+        assert_eq!(stored.total_bytes, 7);
+        assert_eq!(
+            std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
+            b"partial"
         );
     }
 
@@ -565,5 +824,310 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn download_identity_and_filename_include_every_scope() {
+        let identities = [
+            scoped_download_id("profile-a", "server-a", "42", "edition-a"),
+            scoped_download_id("profile-b", "server-a", "42", "edition-a"),
+            scoped_download_id("profile-a", "server-b", "42", "edition-a"),
+            scoped_download_id("profile-a", "server-a", "43", "edition-a"),
+            scoped_download_id("profile-a", "server-a", "42", "edition-b"),
+        ];
+        let names = identities
+            .iter()
+            .map(|id| download_filename("Film", id))
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(names.len(), identities.len());
+        assert_ne!(
+            scoped_download_id("a:b", "c", "d", "e"),
+            scoped_download_id("a", "b:c", "d", "e")
+        );
+        let filename = download_filename(&"🎥Film/".repeat(100), &identities[0]);
+        assert!(filename.len() < 255);
+        assert_eq!(std::path::Path::new(&filename).components().count(), 1);
+    }
+
+    fn range_headers(range: &str, etag: Option<&str>) -> header::HeaderMap {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::CONTENT_RANGE, range.parse().unwrap());
+        if let Some(etag) = etag {
+            headers.insert(header::ETAG, etag.parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn partial_response_requires_matching_offset_representation_and_length() {
+        let previous = DownloadResumeState {
+            source_fingerprint: "source".into(),
+            etag: "\"edition\"".into(),
+            total_bytes: 10,
+        };
+        let valid = range_headers("bytes 4-9/10", Some("\"edition\""));
+        let plan = response_plan(
+            StatusCode::PARTIAL_CONTENT,
+            &valid,
+            Some(6),
+            4,
+            Some(&previous),
+        )
+        .unwrap();
+        assert_eq!(plan.offset, 4);
+        assert_eq!(plan.total_bytes, Some(10));
+        for range in [
+            "bytes 0-5/10",
+            "bytes 4-3/10",
+            "bytes 4-10/10",
+            "bytes 4-9/*",
+            "bytes +4-9/10",
+            "bytes 4-9/10 extra",
+        ] {
+            assert!(
+                response_plan(
+                    StatusCode::PARTIAL_CONTENT,
+                    &range_headers(range, Some("\"edition\"")),
+                    Some(6),
+                    4,
+                    Some(&previous)
+                )
+                .is_err()
+            );
+        }
+        for etag in [None, Some("\"different\""), Some("W/\"edition\"")] {
+            assert!(
+                response_plan(
+                    StatusCode::PARTIAL_CONTENT,
+                    &range_headers("bytes 4-9/10", etag),
+                    Some(6),
+                    4,
+                    Some(&previous)
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            response_plan(
+                StatusCode::PARTIAL_CONTENT,
+                &valid,
+                Some(5),
+                4,
+                Some(&previous)
+            )
+            .is_err()
+        );
+        assert!(
+            response_plan(
+                StatusCode::PARTIAL_CONTENT,
+                &header::HeaderMap::new(),
+                Some(6),
+                4,
+                Some(&previous)
+            )
+            .is_err()
+        );
+        let reset = response_plan(
+            StatusCode::OK,
+            &header::HeaderMap::new(),
+            Some(3),
+            4,
+            Some(&previous),
+        )
+        .unwrap();
+        assert_eq!(reset.offset, 0);
+        assert_eq!(reset.total_bytes, Some(3));
+        let mut encoded = valid.clone();
+        encoded.insert(
+            header::CONTENT_ENCODING,
+            header::HeaderValue::from_static("gzip"),
+        );
+        assert!(
+            response_plan(
+                StatusCode::PARTIAL_CONTENT,
+                &encoded,
+                Some(6),
+                4,
+                Some(&previous)
+            )
+            .is_err()
+        );
+        assert!(response_plan(StatusCode::OK, &encoded, Some(6), 0, None).is_err());
+        assert!(strong_etag(&range_headers("bytes 0-5/6", Some("\"invalid\"quote\""))).is_none());
+    }
+
+    #[test]
+    fn source_fingerprint_changes_with_source_headers_or_destination() {
+        let (dir, storage, _manager) = setup();
+        let mut dl = item(dir.path(), &storage, "fingerprint");
+        let original = source_fingerprint(&dl, "http://media.internal/item", &[]);
+        assert_ne!(
+            original,
+            source_fingerprint(&dl, "http://media.internal/other", &[])
+        );
+        assert_ne!(
+            original,
+            source_fingerprint(
+                &dl,
+                "http://media.internal/item",
+                &[("X-Emby-Token".into(), "fixture".into())]
+            )
+        );
+        dl.local_path = Some(
+            dir.path()
+                .join("different.mkv")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        assert_ne!(
+            original,
+            source_fingerprint(&dl, "http://media.internal/item", &[])
+        );
+    }
+
+    #[test]
+    fn download_rows_and_deletion_preserve_profile_and_file_ownership() {
+        let (dir, storage, _manager) = setup();
+        let mut first = item(dir.path(), &storage, "42");
+        first.profile_id = "profile-a".into();
+        first.id = scoped_download_id(&first.profile_id, "server", "42", "edition");
+        first.local_path = Some(
+            dir.path()
+                .join(download_filename("Film", &first.id))
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let mut second = first.clone();
+        second.profile_id = "profile-b".into();
+        second.id = scoped_download_id(&second.profile_id, "server", "42", "edition");
+        second.local_path = Some(
+            dir.path()
+                .join(download_filename("Film", &second.id))
+                .to_string_lossy()
+                .into_owned(),
+        );
+        std::fs::write(first.local_path.as_ref().unwrap(), b"first").unwrap();
+        std::fs::write(second.local_path.as_ref().unwrap(), b"second").unwrap();
+        storage.upsert_download(&first).unwrap();
+        storage.upsert_download(&second).unwrap();
+        let mut wrong_owner = second.clone();
+        wrong_owner.id = first.id.clone();
+        assert!(storage.upsert_download(&wrong_owner).is_err());
+        assert_eq!(
+            storage.list_downloads("profile-a").unwrap()[0].local_path,
+            first.local_path
+        );
+        assert_eq!(
+            storage.list_downloads("profile-b").unwrap()[0].local_path,
+            second.local_path
+        );
+        storage.remove_download(&first.id, "profile-b").unwrap();
+        assert!(std::path::Path::new(first.local_path.as_ref().unwrap()).exists());
+        storage.remove_download(&first.id, "profile-a").unwrap();
+        assert!(!std::path::Path::new(first.local_path.as_ref().unwrap()).exists());
+        assert_eq!(
+            std::fs::read(second.local_path.as_ref().unwrap()).unwrap(),
+            b"second"
+        );
+    }
+
+    #[test]
+    fn legacy_download_identity_migrates_without_losing_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("legacy.sqlite3");
+        let storage = Storage::open(&database).unwrap();
+        let mut dl = item(dir.path(), &storage, "server:42");
+        dl.item_id = "42".into();
+        dl.status = DownloadStatus::Completed;
+        std::fs::write(dl.local_path.as_ref().unwrap(), b"media").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        drop(storage);
+        let storage = Storage::open(&database).unwrap();
+        let migrated = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+        assert_eq!(
+            migrated.id,
+            scoped_download_id(&dl.profile_id, &dl.server_id, &dl.item_id, "")
+        );
+        assert_eq!(migrated.local_path, dl.local_path);
+        assert!(
+            storage
+                .find_completed_download(&dl.profile_id, &dl.server_id, &dl.item_id, None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .find_completed_download(
+                    &dl.profile_id,
+                    &dl.server_id,
+                    &dl.item_id,
+                    Some("specific-edition")
+                )
+                .unwrap()
+                .is_none()
+        );
+        storage
+            .remove_download(&migrated.id, &dl.profile_id)
+            .unwrap();
+        assert!(!std::path::Path::new(dl.local_path.as_ref().unwrap()).exists());
+    }
+
+    #[test]
+    fn deleting_legacy_shared_path_preserves_other_download_reference() {
+        let (dir, storage, _manager) = setup();
+        let first = item(dir.path(), &storage, "first");
+        let mut second = first.clone();
+        second.id = "second".into();
+        std::fs::write(first.local_path.as_ref().unwrap(), b"shared").unwrap();
+        storage.upsert_download(&first).unwrap();
+        storage.upsert_download(&second).unwrap();
+        storage
+            .remove_download(&first.id, &first.profile_id)
+            .unwrap();
+        assert!(std::path::Path::new(first.local_path.as_ref().unwrap()).exists());
+        storage
+            .remove_download(&second.id, &second.profile_id)
+            .unwrap();
+        assert!(!std::path::Path::new(first.local_path.as_ref().unwrap()).exists());
+    }
+
+    #[test]
+    fn resume_metadata_is_profile_scoped_and_deleted_with_its_download() {
+        let (dir, storage, _manager) = setup();
+        let dl = item(dir.path(), &storage, "resume");
+        storage.upsert_download(&dl).unwrap();
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: "source".into(),
+                    etag: "\"edition\"".into(),
+                    total_bytes: 10,
+                }),
+            )
+            .unwrap();
+        assert!(
+            storage
+                .download_resume_state(&dl.id, "another-profile")
+                .unwrap()
+                .is_none()
+        );
+        storage
+            .set_download_resume_state(&dl.id, "another-profile", None)
+            .unwrap();
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_some()
+        );
+        storage.remove_download(&dl.id, &dl.profile_id).unwrap();
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_none()
+        );
     }
 }
