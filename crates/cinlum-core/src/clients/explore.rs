@@ -440,7 +440,10 @@ fn parse_seerr_results(resp: &Value) -> Vec<CatalogItem> {
         .map(|arr| {
             arr.iter()
                 .filter(|r| {
-                    r.is_object() && r["mediaType"] != "person" && r["media_type"] != "person"
+                    matches!(
+                        r["mediaType"].as_str().or(r["media_type"].as_str()),
+                        Some("movie" | "tv")
+                    ) && r["id"].as_i64().is_some_and(|id| id > 0)
                 })
                 .map(|r| {
                     let is_tv = r["mediaType"].as_str().or(r["media_type"].as_str()) == Some("tv");
@@ -603,55 +606,7 @@ impl ExploreClient {
                     return Ok(detail);
                 }
             };
-            let mut normalized = value.clone();
-            normalized["mediaType"] = json!(kind);
-            if let Some(mut item) = parse_seerr_results(&json!({"results":[normalized]})).pop() {
-                item.id = seed.id.clone();
-                item.source = seed.source;
-                item.in_watchlist = seed.in_watchlist;
-                if let Some(imdb) = value["externalIds"]["imdbId"].as_str() {
-                    item.external_ids.imdb = Some(imdb.into());
-                }
-                if let Some(tvdb) = value["externalIds"]["tvdbId"].as_i64() {
-                    item.external_ids.tvdb = Some(tvdb.to_string());
-                }
-                if seed.external_ids.plex_guid.is_some() {
-                    item.external_ids.plex_guid = seed.external_ids.plex_guid.clone();
-                }
-                item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
-                item.backdrop_url = item
-                    .backdrop_url
-                    .or_else(|| detail.item.backdrop_url.clone());
-                detail.item = item;
-            }
-            detail.genres = value["genres"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|g| g["name"].as_str().map(str::to_string))
-                .collect();
-            detail.seasons = value["seasons"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| s["seasonNumber"].as_i64())
-                .filter(|n| *n > 0)
-                .map(|n| n as i32)
-                .collect();
-            detail.cast = value["credits"]["cast"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(seerr_person)
-                .collect();
-            let mut related = value["recommendations"].clone();
-            if let Some(rows) = related["results"].as_array_mut() {
-                rows.retain(Value::is_object);
-                for row in rows {
-                    row["mediaType"] = json!(kind);
-                }
-            }
-            detail.recommendations = parse_seerr_results(&related);
+            merge_seerr_detail(&mut detail, seed, kind, &value);
         }
         Ok(detail)
     }
@@ -746,6 +701,66 @@ impl ExploreClient {
             shows: vec![],
             known_for: parse_credits(&credits),
         })
+    }
+}
+
+fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str, value: &Value) {
+    let mut normalized = value.clone();
+    normalized["mediaType"] = json!(kind);
+    if let Some(mut item) = parse_seerr_results(&json!({"results":[normalized]})).pop() {
+        item.id = seed.id.clone();
+        item.source = seed.source;
+        item.in_watchlist = seed.in_watchlist;
+        if let Some(imdb) = value["externalIds"]["imdbId"].as_str() {
+            item.external_ids.imdb = Some(imdb.into());
+        }
+        if let Some(tvdb) = value["externalIds"]["tvdbId"].as_i64() {
+            item.external_ids.tvdb = Some(tvdb.to_string());
+        }
+        item.external_ids.plex_guid = detail
+            .item
+            .external_ids
+            .plex_guid
+            .clone()
+            .or_else(|| seed.external_ids.plex_guid.clone());
+        item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
+        item.backdrop_url = item
+            .backdrop_url
+            .or_else(|| detail.item.backdrop_url.clone());
+        detail.item = item;
+    }
+    detail.genres = value["genres"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str().map(str::to_string))
+        .collect();
+    detail.seasons = value["seasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["seasonNumber"].as_i64())
+        .filter(|n| *n > 0)
+        .map(|n| n as i32)
+        .collect();
+    detail.cast = value["credits"]["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(seerr_person)
+        .collect();
+    let mut related = value["recommendations"].clone();
+    if let Some(rows) = related["results"].as_array_mut() {
+        rows.retain(Value::is_object);
+        for row in rows {
+            if row.get("mediaType").is_none() && row.get("media_type").is_none() {
+                row["mediaType"] = json!(kind);
+            }
+        }
+    }
+    let replacements = parse_seerr_results(&related);
+    if !replacements.is_empty() {
+        detail.recommendations = replacements;
     }
 }
 
@@ -945,6 +960,49 @@ mod browse_tests {
     }
 
     #[test]
+    fn successful_seerr_detail_preserves_plex_identity_and_recommendations() {
+        let mut seed = parse_plex_catalog(
+            &json!({"ratingKey":"plex-id","title":"Movie"}),
+            "fixture",
+            false,
+        );
+        let full = parse_plex_catalog(
+            &json!({"guid":"plex://movie/full","title":"Movie"}),
+            "fixture",
+            false,
+        );
+        let mut detail = CatalogDetail {
+            item: full,
+            metadata_error: None,
+            cast: vec![],
+            genres: vec![],
+            local_items: vec![],
+            seasons: vec![],
+            recommendations: vec![seed.clone()],
+        };
+        let mut response = json!({"id":42,"title":"Movie","externalIds":{"imdbId":"tt42"}});
+        merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(
+            detail.item.external_ids.plex_guid.as_deref(),
+            Some("plex://movie/full")
+        );
+        assert_eq!(detail.item.external_ids.imdb.as_deref(), Some("tt42"));
+        assert_eq!(detail.recommendations[0].id, "plex-id");
+        seed.external_ids.plex_guid = Some("plex://movie/seed".into());
+        detail.item.external_ids.plex_guid = None;
+        response["recommendations"] = json!({"results":[{},{"id":1,"mediaType":"collection"}]});
+        merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(
+            detail.item.external_ids.plex_guid,
+            seed.external_ids.plex_guid
+        );
+        assert_eq!(detail.recommendations[0].id, "plex-id");
+        response["recommendations"] = json!({"results":[{"id":43,"title":"Other"}]});
+        merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(detail.recommendations[0].id, "43");
+    }
+
+    #[test]
     fn catalog_search_does_not_turn_people_into_movies() {
         assert_eq!(
             parse_credits(&json!({"cast":["unknown",{"id":2,"title":"Film"}]})).len(),
@@ -953,10 +1011,14 @@ mod browse_tests {
         let items = parse_seerr_results(&json!({"results":[
             {"id":1,"mediaType":"person","name":"An Actor"},
             {"id":2,"mediaType":"movie","title":"Movie","releaseDate":"2025-01-01"},
-            {"id":3,"media_type":"tv","name":"Series","firstAirDate":"2024-01-01"}
+            {"id":2,"media_type":"tv","name":"Series","firstAirDate":"2024-01-01"},
+            {"id":3,"mediaType":"collection","name":"Set"},
+            {"id":4,"title":"Untyped"}
         ]}));
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].media_type, MediaType::Movie);
         assert_eq!(items[1].media_type, MediaType::Show);
+        assert_eq!(items[0].id, "2");
+        assert_eq!(items[1].id, "2");
     }
 }
