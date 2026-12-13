@@ -979,7 +979,7 @@ impl CinlumApp {
                 &language
             }
         ));
-        let generation = self.playback_generation;
+        let session = v.subtitle_downloads.session();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.notify();
@@ -997,10 +997,9 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.playback_generation != generation {
-                    return;
-                }
-                if let Some(v) = &mut app.active_video {
+                if let Some(v) = &mut app.active_video
+                    && v.subtitle_downloads.is_current(session)
+                {
                     v.subtitle_search_busy = false;
                     match result {
                         Ok(Ok(rows)) => {
@@ -1038,7 +1037,7 @@ impl CinlumApp {
         let revision = v.subtitle_revision;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let generation = self.playback_generation;
+        let session = v.subtitle_downloads.session();
         cx.notify();
         cx.spawn(async move |weak, cx| {
             if !refresh_only {
@@ -1048,8 +1047,8 @@ impl CinlumApp {
                     download.download_online_subtitle(server,item,request).await
                 }).await;
                 let accepted = weak.update(cx, |app,cx| {
-                    if app.playback_generation != generation {return false;}
                     let Some(v) = &mut app.active_video else {return false;};
+                    if !v.subtitle_downloads.is_current(session) {return false;}
                     match result {
                         Ok(Ok(_)) => {
                             v.subtitle_downloads.accepted(key.clone(),revision);
@@ -1069,9 +1068,14 @@ impl CinlumApp {
                 edition_subtitles(&detail.versions,&version)
             }).await;
             let _ = weak.update(cx, |app,cx| {
-                if app.playback_generation != generation { return; }
                 let Some(v) = &mut app.active_video else { return; };
+                if !v.subtitle_downloads.is_current(session) { return; }
                 v.subtitle_search_busy = false;
+                if v.transitioning {
+                    v.subtitle_search_error = Some("Subtitle downloaded. Retry refresh when playback resumes.".into());
+                    cx.notify();
+                    return;
+                }
                 let outcome = match result {
                     Ok(Ok(streams)) => {
                         let outcome = v.subtitle_downloads.refreshed(

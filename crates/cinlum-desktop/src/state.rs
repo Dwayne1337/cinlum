@@ -768,6 +768,7 @@ pub struct ActiveAudioState {
 
 #[derive(Default)]
 pub struct SubtitleDownloads {
+    session: u64,
     pending: HashMap<String, u64>,
     ambiguous: bool,
 }
@@ -781,6 +782,23 @@ pub enum SubtitleRefresh {
 }
 
 impl SubtitleDownloads {
+    // A replacement attempt advances playback_generation before we know
+    // whether it will succeed. Only a new player retires these requests.
+    pub fn new(session: u64) -> Self {
+        Self {
+            session,
+            ..Self::default()
+        }
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    pub fn is_current(&self, session: u64) -> bool {
+        self.session == session
+    }
+
     pub fn accepted(&mut self, key: String, revision: u64) {
         self.pending.insert(key, revision);
     }
@@ -828,6 +846,18 @@ fn subtitle_stream(id: &str) -> cinlum_core::MediaStream {
         "is_default":false, "is_selected":false, "is_forced":false, "is_external":true
     }))
     .unwrap()
+}
+
+#[test]
+fn failed_player_replacement_keeps_the_accepted_subtitle_request() {
+    let mut surviving = SubtitleDownloads::new(1);
+    let request = surviving.session();
+    let replacement = SubtitleDownloads::new(2);
+    assert!(!replacement.is_current(request));
+    assert!(surviving.is_current(request));
+    surviving.accepted("first".into(), 0);
+    assert!(surviving.needs_refresh("first"));
+    assert!(!replacement.needs_refresh("first"));
 }
 
 #[test]

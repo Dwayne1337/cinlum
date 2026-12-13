@@ -2673,9 +2673,6 @@ impl CinlumApp {
             request.abort();
         }
         self.playback_generation = self.playback_generation.wrapping_add(1);
-        if let Some(video) = &mut self.active_video {
-            video.subtitle_search_busy = false;
-        }
     }
 
     pub fn play_by_id(
@@ -3077,7 +3074,7 @@ impl CinlumApp {
                             bif_preview: None,
                             online_subtitles: vec![],
                             subtitle_criteria: None,
-                            subtitle_downloads: Default::default(),
+                            subtitle_downloads: crate::state::SubtitleDownloads::new(generation),
                             subtitle_search_busy: false,
                             subtitle_search_complete: false,
                             subtitle_search_error: None,
