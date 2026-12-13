@@ -782,9 +782,13 @@ impl CinlumEngine {
         let _write = self.watch_writes.lock().await;
         let watched =
             duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
-        let id = self
-            .storage
-            .stage_owned_watch_update(&owner, &item_id, position_ms, watched)?;
+        let id = self.storage.stage_watch_timeline(
+            &owner,
+            &item_id,
+            position_ms,
+            watched,
+            Some(duration_ms),
+        )?;
         // A delayed callback can outlive a provider sign-in. Keep the
         // original account's row for replay when that user reconnects.
         let server = match self
@@ -810,11 +814,38 @@ impl CinlumEngine {
         let entries = self.offline_watch_replay(&profile.id)?;
         let mut synced = 0;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
-            let result = if is_watched {
+            if server.server_type == ServerType::Plex
+                && self.plex.resolve_working_url(&server).await.is_none()
+            {
+                continue;
+            }
+            let Some((duration_ms, updated)) = self.storage.watch_timeline(id, &server)? else {
+                continue;
+            };
+            let result = if server.server_type == ServerType::Plex
+                && (duration_ms.is_some() || !is_watched)
+            {
+                self.plex
+                    .report_timeline(
+                        &server,
+                        &item_id,
+                        position_ms,
+                        duration_ms.unwrap_or_default(),
+                        "stopped",
+                        Some(updated),
+                    )
+                    .await
+            } else if is_watched {
                 self.send_watched(&server, &item_id, true).await
             } else {
-                self.send_progress(&server, &item_id, position_ms, 0, "stopped")
-                    .await
+                self.send_progress(
+                    &server,
+                    &item_id,
+                    position_ms,
+                    duration_ms.unwrap_or_default(),
+                    "stopped",
+                )
+                .await
             };
             if self.acknowledge_offline_watch_state(id, result)? {
                 synced += 1;

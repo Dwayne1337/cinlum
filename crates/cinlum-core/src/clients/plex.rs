@@ -1243,14 +1243,31 @@ impl PlexClient {
         duration_ms: i64,
         state: &str,
     ) -> Result<()> {
+        self.report_timeline(server, item_id, position_ms, duration_ms, state, None)
+            .await
+    }
+
+    pub(crate) async fn report_timeline(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        position_ms: i64,
+        duration_ms: i64,
+        state: &str,
+        updated: Option<i64>,
+    ) -> Result<()> {
         let route = self.verified_base(server).await?;
         let base = route.trim_end_matches('/');
-        let url = format!(
-            "{}/:/timeline?ratingKey={}&key=%2Flibrary%2Fmetadata%2F{}&state={}&time={}&duration={}",
-            base, item_id, item_id, state, position_ms, duration_ms
+        let item = urlencoding(item_id);
+        let state = urlencoding(state);
+        let mut url = format!(
+            "{base}/:/timeline?ratingKey={item}&key=%2Flibrary%2Fmetadata%2F{item}&state={state}&time={position_ms}&duration={duration_ms}"
         );
+        if let Some(timestamp) = updated {
+            url.push_str(&format!("&offline=1&updated={timestamp}"));
+        }
         self.http
-            .get(&url)
+            .get(url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?

@@ -192,6 +192,9 @@ impl Storage {
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('offline_watch_queue') WHERE name='account')",[], |r|r.get::<_,bool>(0))? {
             conn.execute("ALTER TABLE offline_watch_queue ADD COLUMN account TEXT",[])?;
         }
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('offline_watch_queue') WHERE name='duration_ms')",[], |r|r.get::<_,bool>(0))? {
+            conn.execute("ALTER TABLE offline_watch_queue ADD COLUMN duration_ms INTEGER",[])?;
+        }
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS watch_latest ON offline_watch_queue(profile_id,server_id,item_id,account)",[])?;
 
         // A server and its Home cache belong to an authenticated profile.
@@ -1322,22 +1325,23 @@ impl Storage {
         position_ms: i64,
         is_watched: bool,
     ) -> Result<i64> {
-        self.stage_owned_watch_update(&server.into(), item_id, position_ms, is_watched)
+        self.stage_watch_timeline(&server.into(), item_id, position_ms, is_watched, None)
     }
 
-    pub(crate) fn stage_owned_watch_update(
+    pub(crate) fn stage_watch_timeline(
         &self,
         owner: &ProgressOwner,
         item_id: &str,
         position_ms: i64,
         is_watched: bool,
+        duration_ms: Option<i64>,
     ) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         // Queue before sending. A newer position replaces only the matching
         // account and item and gets a new ID, even if a send is cancelled.
-        let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account)
-            SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS (SELECT 1 FROM profiles WHERE id=?1)",
-            params![owner.profile_id,owner.server_id,item_id,position_ms,is_watched,crate::services::library_cache::now_seconds(),owner.account])
+        let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account,duration_ms)
+            SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS (SELECT 1 FROM profiles WHERE id=?1)",
+            params![owner.profile_id,owner.server_id,item_id,position_ms,is_watched,crate::services::library_cache::now_seconds(),owner.account,duration_ms])
             ?;
         if written == 0 {
             return Err(CinlumError::NotFound {
@@ -1348,7 +1352,17 @@ impl Storage {
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {
-        Ok(self.conn.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE id=?1 AND account=?2 AND profile_id=?3 AND server_id=?4)",params![id,watch_account(server),server.profile_id,server.id],|r|r.get(0))?)
+        Ok(self.watch_timeline(id, server)?.is_some())
+    }
+
+    /// Recheck the unique queue ID immediately before replay. A replacement
+    /// for the same account and item always has a different ID.
+    pub(crate) fn watch_timeline(
+        &self,
+        id: i64,
+        server: &ServerConnection,
+    ) -> Result<Option<(Option<i64>, i64)>> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT duration_ms,updated_at FROM offline_watch_queue WHERE id=?1 AND account=?2 AND profile_id=?3 AND server_id=?4",params![id,watch_account(server),server.profile_id,server.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     }
 
     pub(crate) fn clear_item_watch_updates(

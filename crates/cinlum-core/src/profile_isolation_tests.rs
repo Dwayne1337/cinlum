@@ -648,3 +648,74 @@ fn late_sign_in_cannot_restore_a_deleted_profile_connection() {
     );
     assert!(engine.storage.list_servers(&other.id).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn plex_replay_preserves_original_duration_and_update_time_across_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (data, engine) = engine();
+    let profile = engine.active_profile().unwrap().id;
+    let mut connection = server(&profile, "fixture", ServerType::Plex);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(connection.clone()).unwrap();
+    let endpoint = tokio::spawn(async move {
+        for replay in [false, true] {
+            crate::clients::plex::serve_test_identity(&listener, "fixture-machine").await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let line = request.lines().next().unwrap();
+            assert!(line.starts_with("GET /:/timeline?"));
+            assert!(line.contains("&time=1200&duration=30000"));
+            assert_eq!(line.contains("&offline=1&updated=12345678"), replay);
+            let status = if replay { "204 No Content" } else { "503 Busy" };
+            socket
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let old = engine
+        .storage
+        .stage_watch_update(&connection, "item", 5, false)
+        .unwrap();
+    engine
+        .report_progress(
+            connection.id.clone(),
+            "item".into(),
+            1200,
+            30000,
+            "playing".into(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        engine
+            .storage
+            .watch_timeline(old, &connection)
+            .unwrap()
+            .is_none()
+    );
+    drop(engine);
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    assert_eq!(
+        db.execute("UPDATE offline_watch_queue SET updated_at=12345678", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+    assert_eq!(reopened.sync_offline_watch_states().await.unwrap(), 1);
+    assert!(
+        reopened
+            .storage
+            .take_offline_watch_queue(&profile)
+            .unwrap()
+            .is_empty()
+    );
+    endpoint.await.unwrap();
+}
