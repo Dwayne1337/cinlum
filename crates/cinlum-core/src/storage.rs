@@ -254,6 +254,29 @@ impl Storage {
             download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE ON UPDATE CASCADE,
             source_fingerprint TEXT NOT NULL, etag TEXT NOT NULL,
             total_bytes INTEGER NOT NULL CHECK(total_bytes > 0));")?;
+        conn.execute(
+            "UPDATE downloads SET status='paused' WHERE status IN ('queued','downloading')",
+            [],
+        )?;
+        if conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('sync_rules') WHERE pk>0",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? == 1
+        {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                ALTER TABLE sync_rules RENAME TO old_rules;
+                CREATE TABLE sync_rules (
+                    id TEXT NOT NULL, server_id TEXT NOT NULL, item_id TEXT NOT NULL,
+                    title TEXT NOT NULL, keep_unwatched_count INTEGER NOT NULL DEFAULT 3,
+                    include_specials INTEGER NOT NULL DEFAULT 0, profile_id TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(id,profile_id));
+                INSERT INTO sync_rules SELECT * FROM old_rules;
+                DROP TABLE old_rules;
+                COMMIT;",
+            )?;
+        }
         let storage = Self {
             conn: Mutex::new(conn),
         };
@@ -419,7 +442,7 @@ impl Storage {
         })
     }
 
-    pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
+    pub(crate) fn require_deletable_profile(&self, profile_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         if conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND is_default=1)",
@@ -429,6 +452,29 @@ impl Storage {
             return Err(CinlumError::InvalidInput {
                 message: "Cannot delete default profile".into(),
             });
+        }
+        Ok(())
+    }
+
+    pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
+        self.require_deletable_profile(profile_id)?;
+        for download in self.list_downloads(profile_id)? {
+            self.remove_download(&download.id, profile_id)?;
+        }
+        let mut db = self.conn.lock().unwrap();
+        let conn = db.transaction()?;
+        for table in [
+            "offline_watch_queue",
+            "sync_rules",
+            "recent_watch_rooms",
+            "scoped_track_prefs",
+            "profile_sessions",
+            "home_cache",
+        ] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE profile_id=?1"),
+                [profile_id],
+            )?;
         }
         conn.execute("DELETE FROM profiles WHERE id = ?1", params![profile_id])?;
         conn.execute(
@@ -451,6 +497,7 @@ impl Storage {
         if active_count == 0 {
             conn.execute("UPDATE profiles SET is_active = 1 WHERE is_default=1", [])?;
         }
+        conn.commit()?;
         Ok(())
     }
 
@@ -1003,6 +1050,14 @@ impl Storage {
         }))
     }
 
+    pub(crate) fn shared_download_path(&self, id: &str, path: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE id<>?1 AND local_path=?2)",
+            params![id, path],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn owns_download(&self, download_id: &str, profile_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.query_row(
@@ -1089,10 +1144,13 @@ impl Storage {
         } else {
             false
         };
-        tx.commit()?;
-        if let Some(p) = local_path.filter(|_| !shared) {
-            let _ = std::fs::remove_file(p);
+        if let Some(p) = local_path.filter(|_| !shared)
+            && let Err(error) = std::fs::remove_file(p)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1103,7 +1161,8 @@ impl Storage {
         conn.execute(
             "INSERT INTO sync_rules (id, server_id, item_id, title, keep_unwatched_count, include_specials, profile_id, enabled)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
+             ON CONFLICT(id,profile_id) DO UPDATE SET
+                server_id=excluded.server_id,item_id=excluded.item_id,title=excluded.title,
                 keep_unwatched_count = excluded.keep_unwatched_count,
                 include_specials = excluded.include_specials,
                 enabled = excluded.enabled",
@@ -1146,7 +1205,7 @@ impl Storage {
 
     pub fn remove_sync_rule(&self, rule_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM sync_rules WHERE id = ?1", params![rule_id])?;
+        conn.execute("DELETE FROM sync_rules WHERE id = ?1 AND profile_id=(SELECT id FROM profiles WHERE is_active=1)", params![rule_id])?;
         Ok(())
     }
 

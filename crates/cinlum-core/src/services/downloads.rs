@@ -149,20 +149,38 @@ fn response_plan(
     })
 }
 
-async fn open_download_destination(path: &Path, offset: u64) -> Result<tokio::fs::File> {
-    if offset == 0 {
-        return Ok(tokio::fs::File::create(path).await?);
-    }
-    let file = tokio::fs::OpenOptions::new()
-        .append(true)
-        .open(path)
-        .await?;
-    if file.metadata().await?.len() != offset {
-        return Err(CinlumError::Protocol {
-            message: "The saved download changed. Retry the download to restart it.".into(),
-        });
-    }
-    Ok(file)
+async fn open_download_destination(
+    path: &Path,
+    offset: u64,
+    control: watch::Receiver<DownloadControl>,
+) -> Result<tokio::fs::File> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        // Synchronize the actual filesystem open with cancellation. Dropping
+        // a Tokio fs future alone cannot cancel a queued blocking operation.
+        let state = control.borrow();
+        if *state == DownloadControl::Deleted {
+            return Err(CinlumError::NotFound {
+                message: "Download deleted.".into(),
+            });
+        }
+        let file = if offset == 0 {
+            std::fs::File::create(path)?
+        } else {
+            let file = std::fs::OpenOptions::new().append(true).open(path)?;
+            if file.metadata()?.len() != offset {
+                return Err(CinlumError::Protocol {
+                    message: "The saved download changed. Retry the download to restart it.".into(),
+                });
+            }
+            file
+        };
+        Ok(tokio::fs::File::from_std(file))
+    })
+    .await
+    .map_err(|error| CinlumError::Internal {
+        message: error.to_string(),
+    })?
 }
 
 fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
@@ -189,20 +207,11 @@ type ActiveDownloads = Mutex<HashMap<String, watch::Sender<DownloadControl>>>;
 
 struct DownloadRegistration {
     id: String,
-    path: Option<String>,
     active: Weak<ActiveDownloads>,
-    control: watch::Receiver<DownloadControl>,
 }
 
 impl Drop for DownloadRegistration {
     fn drop(&mut self) {
-        // The worker has closed its file before this guard is dropped. A delete
-        // that raced file creation gets a final cleanup before re-enqueue is allowed.
-        if *self.control.borrow() == DownloadControl::Deleted
-            && let Some(path) = &self.path
-        {
-            let _ = std::fs::remove_file(path);
-        }
         if let Some(active) = self.active.upgrade() {
             active.lock().unwrap().remove(&self.id);
         }
@@ -258,8 +267,18 @@ impl DownloadManager {
         version_id: &str,
     ) -> Result<DownloadItem> {
         let id = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
-        std::fs::create_dir_all(&download_dir)?;
-        let file_path = download_dir.join(download_filename(&item.title, &id));
+        let previous = self
+            .storage
+            .list_downloads(&profile_id)?
+            .into_iter()
+            .find(|row| row.id == id);
+        let file_path = match previous.and_then(|row| row.local_path) {
+            Some(path) if !self.storage.shared_download_path(&id, &path)? => PathBuf::from(path),
+            _ => download_dir.join(download_filename(&item.title, &id)),
+        };
+        if let Some(directory) = file_path.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
 
         let dl = DownloadItem {
             id: id.clone(),
@@ -305,9 +324,7 @@ impl DownloadManager {
         }
         let registration = DownloadRegistration {
             id: dl.id.clone(),
-            path: dl.local_path.clone(),
             active: Arc::downgrade(&self.active_cancels),
-            control: rx.clone(),
         };
 
         let http = self.http.clone();
@@ -383,6 +400,9 @@ impl DownloadManager {
             let resp = match response {
                 Ok(r) if r.status().is_success() => r,
                 Ok(r) => {
+                    if r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                    }
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(format!("HTTP {}", r.status()));
                     persist_download(&storage, &dl, &rx);
@@ -416,7 +436,7 @@ impl DownloadManager {
             dl.downloaded_bytes = plan.offset as i64;
             dl.progress = 0.0;
 
-            let mut file = match open_download_destination(&path, plan.offset).await {
+            let mut file = match open_download_destination(&path, plan.offset, rx.clone()).await {
                 Ok(f) => f,
                 Err(e) => {
                     let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
@@ -553,6 +573,17 @@ impl DownloadManager {
                 }
             });
         }
+    }
+
+    pub(crate) fn delete_profile(&self, profile_id: &str) -> Result<()> {
+        self.storage.require_deletable_profile(profile_id)?;
+        let active = self.active_cancels.lock().unwrap();
+        for row in self.storage.list_downloads(profile_id)? {
+            if let Some(tx) = active.get(&row.id) {
+                tx.send_replace(DownloadControl::Deleted);
+            }
+        }
+        self.storage.delete_profile(profile_id)
     }
 
     pub fn cancel_and_delete(&self, download_id: &str, profile_id: &str) -> Result<()> {
@@ -752,6 +783,119 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn profile_deletion_stops_workers_preserves_shared_files_and_blocks_late_open() {
+        let (dir, storage, manager) = setup();
+        let mut server = Server::new(b"").await;
+        let original = item(dir.path(), &storage, "original");
+        storage.upsert_download(&original).unwrap();
+        std::fs::write(original.local_path.as_ref().unwrap(), b"keep").unwrap();
+        assert!(manager.delete_profile(&original.profile_id).is_err());
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let mut shared = item(dir.path(), &storage, "shared");
+        shared.profile_id = profile.id.clone();
+        shared.local_path = original.local_path.clone();
+        storage.upsert_download(&shared).unwrap();
+        let mut dl = item(dir.path(), &storage, "running");
+        dl.profile_id = profile.id.clone();
+        manager
+            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .unwrap();
+        server.wait_ready().await;
+        let control = manager.active_cancels.lock().unwrap()[&dl.id].subscribe();
+        manager.delete_profile(&profile.id).unwrap();
+        wait_idle(&manager).await;
+        let path = Path::new(dl.local_path.as_ref().unwrap());
+        assert!(
+            open_download_destination(path, 0, control.clone())
+                .await
+                .is_err()
+        );
+        persist_download(&storage, &dl, &control);
+        assert!(storage.list_downloads(&profile.id).unwrap().is_empty());
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(original.local_path.unwrap()).unwrap(),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn removal_failure_keeps_retryable_profile_and_download() {
+        let (dir, storage, manager) = setup();
+        let mut dl = item(dir.path(), &storage, "retry");
+        dl.profile_id = storage
+            .create_profile("retry".into(), None, None, None)
+            .unwrap()
+            .id;
+        let path = dl.local_path.clone().unwrap();
+        std::fs::create_dir(&path).unwrap();
+        storage.upsert_download(&dl).unwrap();
+        assert!(manager.delete_profile(&dl.profile_id).is_err());
+        assert!(storage.owns_download(&dl.id, &dl.profile_id).unwrap());
+        assert!(
+            storage
+                .list_profiles()
+                .unwrap()
+                .iter()
+                .any(|p| p.id == dl.profile_id)
+        );
+        std::fs::remove_dir(path).unwrap();
+        manager.delete_profile(&dl.profile_id).unwrap();
+        assert!(!storage.owns_download(&dl.id, &dl.profile_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_partial_and_range_rejection_clears_validator() {
+        let (dir, storage, manager) = setup();
+        let mut server =
+            Server::new(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n").await;
+        let mut dl = item(dir.path(), &storage, "resume");
+        dl.id = scoped_download_id(&dl.profile_id, &dl.server_id, &dl.item_id, "cut");
+        dl.status = DownloadStatus::Downloading;
+        std::fs::write(dl.local_path.as_ref().unwrap(), b"part").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    etag: "\"etag\"".into(),
+                    total_bytes: 10,
+                }),
+            )
+            .unwrap();
+        drop(manager);
+        drop(storage);
+        let storage = Arc::new(Storage::open(dir.path().join("downloads.sqlite3")).unwrap());
+        assert_eq!(
+            storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+            DownloadStatus::Paused
+        );
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_some()
+        );
+        let manager = DownloadManager::new(storage.clone());
+        manager
+            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .unwrap();
+        server.wait_ready().await;
+        wait_idle(&manager).await;
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"part");
+    }
+
+    #[tokio::test]
     async fn full_response_to_range_request_resets_byte_count() {
         let (dir, storage, manager) = setup();
         let mut server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
@@ -821,15 +965,25 @@ mod lifecycle_tests {
     async fn resumed_destination_requires_an_existing_prefix_of_the_expected_length() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("resume.mkv");
-        assert!(open_download_destination(&path, 4).await.is_err());
+        assert!(
+            open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
+                .await
+                .is_err()
+        );
         assert!(!path.exists());
         for contents in [b"pa".as_slice(), b"prefix".as_slice()] {
             std::fs::write(&path, contents).unwrap();
-            assert!(open_download_destination(&path, 4).await.is_err());
+            assert!(
+                open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
+                    .await
+                    .is_err()
+            );
             assert_eq!(std::fs::read(&path).unwrap(), contents);
         }
         std::fs::write(&path, b"part").unwrap();
-        let file = open_download_destination(&path, 4).await.unwrap();
+        let file = open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
+            .await
+            .unwrap();
         assert_eq!(file.metadata().await.unwrap().len(), 4);
         drop(file);
         assert_eq!(std::fs::read(&path).unwrap(), b"part");

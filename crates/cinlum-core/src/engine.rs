@@ -206,7 +206,7 @@ impl CinlumEngine {
     pub fn delete_profile(&self, profile_id: String) -> Result<()> {
         let mut session = self.profile_session.lock().unwrap();
         let previous = self.storage.active_profile().ok().map(|p| p.id);
-        self.storage.delete_profile(&profile_id)?;
+        self.downloads.delete_profile(&profile_id)?;
         if previous != self.storage.active_profile().ok().map(|p| p.id) {
             self.retire_profile_session(&mut session);
         }
@@ -1165,49 +1165,47 @@ impl CinlumEngine {
         item: MediaItem,
         version_id: Option<String>,
     ) -> Result<DownloadItem> {
-        let profile = self.profile_context()?;
-        let session = self
-            .start_playback_session(
-                item.server_id.clone(),
-                item.id.clone(),
-                version_id.clone(),
-                TranscodeQuality::Original,
-            )
-            .await?;
-        let profile_session = self.profile_session.lock().unwrap();
-        self.require_profile_context(&profile_session, &profile)?;
-        if session.is_offline {
-            return self
-                .storage
-                .find_completed_download(
-                    &profile.id,
-                    &item.server_id,
-                    &item.id,
-                    version_id.as_deref(),
-                )?
-                .ok_or_else(|| CinlumError::NotFound {
-                    message: "The downloaded file is no longer available.".into(),
-                });
-        }
-        let settings = self.storage.get_settings(&profile.id)?;
-        let dl_dir = if settings.download_directory.is_empty() {
-            self.data_dir.join("downloads").join(&profile.id)
-        } else {
-            PathBuf::from(&settings.download_directory)
+        self.enqueue_for_profile(self.profile_context()?, item, version_id, None)
+            .await
+    }
+
+    pub async fn resume_download(&self, download_id: String) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        let missing = || CinlumError::NotFound {
+            message: "The paused download or its edition is no longer available.".into(),
         };
-        let headers: Vec<(String, String)> = session
-            .headers
+        let row = self
+            .storage
+            .list_downloads(&context.id)?
             .into_iter()
-            .map(|kv| (kv.key, kv.value))
-            .collect();
-        self.downloads.enqueue(
-            &item,
-            session.stream_url,
-            headers,
-            dl_dir,
-            profile.id,
-            &session.version_id,
-        )
+            .find(|d| {
+                d.id == download_id
+                    && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
+            })
+            .ok_or_else(missing)?;
+        let detail = self
+            .get_media_playback_detail(row.server_id.clone(), row.item_id.clone())
+            .await?;
+        let version = detail
+            .versions
+            .iter()
+            .map(|v| &v.id)
+            .chain(std::iter::once(&detail.item.id))
+            .find(|id| {
+                crate::storage::scoped_download_id(&context.id, &row.server_id, &row.item_id, id)
+                    == download_id
+            })
+            .cloned()
+            .ok_or_else(missing)?;
+        {
+            let session = self.profile_session.lock().unwrap();
+            self.require_profile_context(&session, &context)?;
+            if !self.storage.owns_download(&download_id, &context.id)? {
+                return Err(missing());
+            }
+        }
+        self.enqueue_for_profile(context, detail.item, Some(version), Some(&download_id))
+            .await
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
@@ -1226,7 +1224,9 @@ impl CinlumEngine {
         self.downloads.cancel_and_delete(&download_id, &profile.id)
     }
 
-    pub fn upsert_sync_rule(&self, rule: SyncRule) -> Result<()> {
+    pub fn upsert_sync_rule(&self, mut rule: SyncRule) -> Result<()> {
+        let _session = self.profile_session.lock().unwrap();
+        rule.profile_id = self.storage.active_profile()?.id;
         self.storage.upsert_sync_rule(&rule)
     }
 
@@ -1751,7 +1751,11 @@ impl CinlumEngine {
             return Ok((
                 None,
                 PlaybackSessionInfo {
-                    stream_url: format!("file://{}", local_path),
+                    stream_url: url::Url::from_file_path(std::path::absolute(local_path)?)
+                        .map_err(|_| CinlumError::InvalidInput {
+                            message: "Invalid offline file path.".into(),
+                        })?
+                        .into(),
                     hls_stream_url: None,
                     container: None,
                     is_direct_play: true,
@@ -1779,7 +1783,7 @@ impl CinlumEngine {
             if let Some(season) = detail
                 .children
                 .iter()
-                .find(|s| s.parent_index_number != Some(0) && !s.is_watched)
+                .find(|s| s.index_number != Some(0) && !s.is_watched)
                 .or_else(|| detail.children.iter().find(|s| s.index_number != Some(0)))
                 .or_else(|| detail.children.first())
                 && let Ok(season_detail) = self
@@ -1872,6 +1876,76 @@ impl CinlumEngine {
 }
 
 impl CinlumEngine {
+    async fn enqueue_for_profile(
+        &self,
+        profile: ProfileContext,
+        item: MediaItem,
+        version_id: Option<String>,
+        resume_id: Option<&str>,
+    ) -> Result<DownloadItem> {
+        let (detail, session) = self
+            .prepare_video_playback(
+                item.server_id.clone(),
+                item.id.clone(),
+                version_id.clone(),
+                TranscodeQuality::Original,
+            )
+            .await?;
+        let profile_session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&profile_session, &profile)?;
+        if let Some(id) = resume_id
+            && (!self.storage.owns_download(id, &profile.id)?
+                || detail
+                    .as_ref()
+                    .is_some_and(|resolved| resolved.item.id != item.id))
+        {
+            return Err(CinlumError::NotFound {
+                message: "The paused download changed.".into(),
+            });
+        }
+        if session.is_offline {
+            return self
+                .storage
+                .find_completed_download(
+                    &profile.id,
+                    &item.server_id,
+                    &item.id,
+                    version_id.as_deref(),
+                )?
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The downloaded file is no longer available.".into(),
+                });
+        }
+        let item = detail.map(|d| d.item).unwrap_or(item);
+        if version_id
+            .as_ref()
+            .is_some_and(|id| id != &session.version_id)
+        {
+            return Err(CinlumError::NotFound {
+                message: "This edition is no longer available.".into(),
+            });
+        }
+        let settings = self.storage.get_settings(&profile.id)?;
+        let dl_dir = if settings.download_directory.is_empty() {
+            self.data_dir.join("downloads").join(&profile.id)
+        } else {
+            PathBuf::from(&settings.download_directory)
+        };
+        let headers: Vec<(String, String)> = session
+            .headers
+            .into_iter()
+            .map(|kv| (kv.key, kv.value))
+            .collect();
+        self.downloads.enqueue(
+            &item,
+            session.stream_url,
+            headers,
+            dl_dir,
+            profile.id,
+            &session.version_id,
+        )
+    }
+
     fn profile_context(&self) -> Result<ProfileContext> {
         let session = self.profile_session.lock().unwrap();
         Ok(ProfileContext {
@@ -2216,6 +2290,50 @@ mod home_tests {
         assert_eq!(session.version_id, "1");
         assert!(session.stream_url.contains("/parts/hd/"));
         assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=0&"));
+        let profile_id = engine.active_profile().unwrap().id;
+        let path = dir.path().join("Movie #1 %.mkv");
+        let dl = DownloadItem {
+            id: crate::storage::scoped_download_id(&profile_id, "plex", "movie", "1"),
+            profile_id,
+            server_id: "plex".into(),
+            item_id: "movie".into(),
+            title: "Movie".into(),
+            media_type: MediaType::Movie,
+            subtitle: None,
+            thumb_url: None,
+            status: DownloadStatus::Paused,
+            progress: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            local_path: Some(path.to_string_lossy().into()),
+            error_message: None,
+        };
+        engine.storage.upsert_download(&dl).unwrap();
+        let resumed = engine.resume_download(dl.id.clone()).await.unwrap();
+        assert_eq!(resumed.id, dl.id);
+        assert_eq!(resumed.local_path, dl.local_path);
+        engine.delete_download(dl.id.clone()).unwrap();
+        let mut offline = dl;
+        offline.id = crate::storage::scoped_download_id(&offline.profile_id, "plex", "movie", "2");
+        offline.status = DownloadStatus::Completed;
+        std::fs::write(&path, b"movie").unwrap();
+        engine.storage.upsert_download(&offline).unwrap();
+        let session = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            url::Url::parse(&session.stream_url)
+                .unwrap()
+                .to_file_path()
+                .unwrap(),
+            path
+        );
         task.abort();
     }
 
@@ -2236,13 +2354,13 @@ mod home_tests {
                         "Playback must not wait for recommendations"
                     );
                     let metadata = if path.starts_with("/library/metadata/show/children") {
-                        serde_json::json!([{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
                     } else if path.starts_with("/library/metadata/season/children") {
                         serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","parentRatingKey":"season","parentIndex":5,"index":5}, {"ratingKey":"next","type":"episode","title":"Next episode","index":6}])
                     } else if path.starts_with("/library/metadata/show?") {
                         serde_json::json!([{"ratingKey":"show","type":"show","title":"Dexter"}])
                     } else if path.starts_with("/library/metadata/season?") {
-                        serde_json::json!([{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
                     } else {
                         serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","grandparentTitle":"Dexter","parentRatingKey":"season","parentIndex":5,"index":5,"duration":3000000,
                             "Marker":[{"type":"intro","startTimeOffset":30000,"endTimeOffset":90000}],
@@ -2278,6 +2396,13 @@ mod home_tests {
         assert_eq!(session.markers[0].kind, MarkerKind::Intro);
         assert_eq!(session.markers[0].end_ms, 90000);
         assert_eq!(session.next_item.unwrap().id, "next");
+        let mut show = detail.item;
+        show.id = "show".into();
+        show.media_type = MediaType::Show;
+        let download = engine.enqueue_download(show).await.unwrap();
+        assert_eq!(download.item_id, "episode");
+        assert_eq!(download.media_type, MediaType::Episode);
+        engine.delete_download(download.id).unwrap();
         task.abort();
     }
 
@@ -2411,6 +2536,34 @@ mod home_tests {
             engine.get_settings().unwrap().playback_defaults,
             PlaybackDefaults::default()
         );
+    }
+
+    #[test]
+    fn sync_rules_are_owned_by_the_active_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let original = engine.active_profile().unwrap().id;
+        let mut rule = SyncRule {
+            id: "r".into(),
+            server_id: "s".into(),
+            item_id: "i".into(),
+            title: "test".into(),
+            keep_unwatched_count: 1,
+            include_specials: false,
+            profile_id: original.clone(),
+            enabled: true,
+        };
+        engine.upsert_sync_rule(rule.clone()).unwrap();
+        let other = engine
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile(other.id.clone(), None).unwrap();
+        rule.keep_unwatched_count = 2;
+        engine.upsert_sync_rule(rule).unwrap();
+        assert_eq!(engine.list_sync_rules().unwrap()[0].profile_id, other.id);
+        engine.remove_sync_rule("r".into()).unwrap();
+        engine.switch_profile(original, None).unwrap();
+        assert_eq!(engine.list_sync_rules().unwrap()[0].keep_unwatched_count, 1);
     }
 
     #[test]
