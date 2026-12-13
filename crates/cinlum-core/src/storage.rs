@@ -657,8 +657,22 @@ impl Storage {
         &self,
         server_id: &str,
     ) -> Result<Option<crate::models::ServerHomeSnapshot>> {
+        self.cached_home_for_profile(server_id, &self.active_profile()?.id)
+    }
+
+    pub(crate) fn cached_home_for_profile(
+        &self,
+        server_id: &str,
+        profile_id: &str,
+    ) -> Result<Option<crate::models::ServerHomeSnapshot>> {
         let conn = self.conn.lock().unwrap();
-        let json: Option<String> = conn.query_row("SELECT json FROM home_cache WHERE server_id = ?1 AND profile_id = (SELECT id FROM profiles WHERE is_active=1)", [server_id], |r| r.get(0)).optional()?;
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT json FROM home_cache WHERE server_id = ?1 AND profile_id = ?2",
+                params![server_id, profile_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
     }
 
@@ -855,6 +869,9 @@ impl Storage {
             servers,
             expected_revision,
         } = update;
+        // A pending library save must either finish before eviction or observe
+        // a new revision. Keep the same lock order as remove_server.
+        let mut revisions = self.library_revisions.lock().unwrap();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let active: bool = tx.query_row(
@@ -879,6 +896,11 @@ impl Storage {
                 });
             }
         }
+        let mut affected = tx
+            .prepare("SELECT id FROM servers WHERE profile_id=?1 AND linked_owner=?2")?
+            .query_map(params![local, owner.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        affected.extend(servers.iter().map(|server| server.id.clone()));
         for table in ["home_cache", "library_cache"] {
             tx.execute(
                 &format!(
@@ -900,14 +922,25 @@ impl Storage {
                 params![server.id,server.name,server.base_url,serde_json::to_string(&server.alternate_urls)?,server.access_token,member.id,server.machine_id,server.is_owned,local,owner.id])?;
         }
         tx.commit()?;
+        for server_id in affected {
+            let revision = revisions.entry((local.into(), server_id)).or_default();
+            *revision = revision.wrapping_add(1);
+        }
         Ok(())
     }
 
     // An in-flight connectivity probe must never reinsert a disconnected server.
-    pub fn update_server_route(&self, server: &ServerConnection) -> Result<()> {
+    pub fn update_server_route(
+        &self,
+        server: &ServerConnection,
+        old_base: &str,
+        old_alternates: &[String],
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE servers SET base_url=?1,alternate_urls_json=?2 WHERE profile_id=?3 AND id=?4 AND access_token=?5",
-            params![server.base_url,serde_json::to_string(&server.alternate_urls)?,server.profile_id,server.id,server.access_token])?;
+        conn.execute("UPDATE servers SET base_url=?1,alternate_urls_json=?2
+            WHERE profile_id=?3 AND id=?4 AND access_token=?5 AND base_url=?6 AND alternate_urls_json=?7",
+            params![server.base_url,serde_json::to_string(&server.alternate_urls)?,server.profile_id,server.id,server.access_token,
+                old_base,serde_json::to_string(old_alternates)?])?;
         Ok(())
     }
 
@@ -1106,8 +1139,13 @@ impl Storage {
 
     pub fn import_settings_json(&self, profile_id: &str, json: &str) -> Result<AppSettings> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Settings must be a JSON object.".into(),
+            })?;
         let current = serde_json::to_value(self.get_settings(profile_id)?)?;
-        if let (Some(fields), Some(previous)) = (value.as_object_mut(), current.as_object()) {
+        if let Some(previous) = current.as_object() {
             fields.retain(|name, _| !Self::local_setting(name));
             for (name, setting) in previous {
                 if Self::local_setting(name) {

@@ -208,13 +208,41 @@ fn plex_edits_require_the_current_persisted_revision() {
         .storage
         .link_account_session(&profile.id, &owner.id)
         .unwrap();
+    let scope = crate::services::library_cache::LibraryCacheScope {
+        profile_id: profile.id.clone(),
+        server_id: servers[0].id.clone(),
+        key: "library".into(),
+    };
+    let revision = engine.storage.library_cache_revision(&scope);
+    let page = LibraryPage {
+        items: vec![],
+        total_count: Some(0),
+    };
+    engine.storage.save_library(&scope, &page, 1).unwrap();
     update(Some(&first)).unwrap();
+    assert!(engine.storage.cached_library(&scope).unwrap().is_none());
+    assert_eq!(
+        engine
+            .storage
+            .save_library_if_current(&scope, &page, 2, revision)
+            .unwrap(),
+        None
+    );
+    let current = engine.storage.library_cache_revision(&scope);
     let (_, second) = engine
         .storage
         .link_account_session(&profile.id, &owner.id)
         .unwrap();
     assert_ne!(first, second);
     assert!(update(Some(&first)).is_err());
+    assert_eq!(engine.storage.library_cache_revision(&scope), current);
+    assert!(
+        engine
+            .storage
+            .save_library_if_current(&scope, &page, 3, current)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(engine.linked_plex_accounts().unwrap().len(), 1);
 
     drop(engine);
@@ -446,7 +474,7 @@ fn managed_plex_refresh_preserves_watch_ownership_but_manual_refresh_does_not() 
 
 #[tokio::test]
 async fn explicit_seerr_profile_survives_switch_before_submission() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let (_data, engine) = engine();
     let initial = engine.active_profile().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -463,9 +491,8 @@ async fn explicit_seerr_profile_survives_switch_before_submission() {
     engine.switch_profile(other.id, None).unwrap();
     let response = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0; 4096];
-        let n = socket.read(&mut buf).await.unwrap();
-        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("POST /api/v1/request "));
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(request.starts_with("POST /api/v1/request "));
         socket
             .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
@@ -1338,4 +1365,91 @@ async fn recovery_waits_for_live_delivery_and_keeps_interrupted_stops() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[test]
+fn route_failover_only_updates_the_original_candidate_set() {
+    let (_data, engine) = engine();
+    let mut original = server(
+        &engine.active_profile().unwrap().id,
+        "fixture",
+        ServerType::Plex,
+    );
+    original.alternate_urls = vec!["http://old.example".into()];
+    let mut resolved = original.clone();
+    std::mem::swap(&mut resolved.base_url, &mut resolved.alternate_urls[0]);
+    for changed in ["base", "alternate", "none"] {
+        let mut latest = original.clone();
+        match changed {
+            "base" => latest.base_url = "http://new.example".into(),
+            "alternate" => latest.alternate_urls.clear(),
+            _ => {}
+        }
+        engine.storage.upsert_server(&latest).unwrap();
+        engine
+            .storage
+            .update_server_route(&resolved, &original.base_url, &original.alternate_urls)
+            .unwrap();
+        let stored = engine.storage.get_server(&original.id).unwrap();
+        let expected = if changed == "none" {
+            &resolved
+        } else {
+            &latest
+        };
+        assert_eq!(stored.base_url, expected.base_url);
+        assert_eq!(stored.alternate_urls, expected.alternate_urls);
+    }
+}
+
+#[tokio::test]
+async fn aggregate_helpers_retain_the_original_connection_and_cached_home() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    let mut captured = server(&profile.id, "first", ServerType::Jellyfin);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    captured.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.storage.upsert_server(&captured).unwrap();
+    engine
+        .storage
+        .save_home(&ServerHomeSnapshot {
+            server: captured.clone(),
+            libraries: vec![],
+            hubs: vec![Hub {
+                id: "cached".into(),
+                title: "First".into(),
+                hub_key: "cached".into(),
+                server_id: Some(captured.id.clone()),
+                items: vec![],
+            }],
+            error: None,
+        })
+        .unwrap();
+    engine.switch_profile(other.id.clone(), None).unwrap();
+    engine
+        .storage
+        .upsert_server(&server(&other.id, "second", ServerType::Jellyfin))
+        .unwrap();
+    let fixture = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(request.starts_with("GET /Users/first/Items?SearchTerm="));
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"Items\":[]}",
+            )
+            .await
+            .unwrap();
+    });
+    engine
+        .search_connection(captured.clone(), "query")
+        .await
+        .unwrap();
+    fixture.await.unwrap();
+    let home = engine.home_for_server(captured).await.unwrap();
+    assert_eq!(home.server.profile_id, profile.id);
+    assert_eq!(home.hubs[0].title, "First");
 }

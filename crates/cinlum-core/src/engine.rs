@@ -371,9 +371,12 @@ impl CinlumEngine {
             if let Some(url) = self.plex.resolve_working_url(&server).await {
                 if url != server.base_url {
                     let old = std::mem::replace(&mut server.base_url, url.clone());
+                    let old_alternates = server.alternate_urls.clone();
                     server.alternate_urls.retain(|u| *u != url && *u != old);
-                    server.alternate_urls.push(old);
-                    let _ = self.storage.update_server_route(&server);
+                    server.alternate_urls.push(old.clone());
+                    let _ = self
+                        .storage
+                        .update_server_route(&server, &old, &old_alternates);
                 }
                 server.is_online = true;
             } else {
@@ -403,7 +406,11 @@ impl CinlumEngine {
             .list_servers()?
             .iter()
             .filter_map(|s| {
-                let mut cached = self.storage.cached_home(&s.id).ok().flatten()?;
+                let mut cached = self
+                    .storage
+                    .cached_home_for_profile(&s.id, &s.profile_id)
+                    .ok()
+                    .flatten()?;
                 if cached.server.profile_id != s.profile_id
                     || cached.server.access_token != s.access_token
                 {
@@ -416,12 +423,15 @@ impl CinlumEngine {
     }
 
     pub async fn get_server_home(&self, server_id: String) -> Result<ServerHomeSnapshot> {
-        let server = self
-            .ensure_reachable_server(self.storage.get_server(&server_id)?)
-            .await;
+        self.home_for_server(self.storage.get_server(&server_id)?)
+            .await
+    }
+
+    async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
+        let server = self.ensure_reachable_server(server).await;
         let mut home = self
             .storage
-            .cached_home(&server_id)?
+            .cached_home_for_profile(&server.id, &server.profile_id)?
             .filter(|h| {
                 h.server.profile_id == server.profile_id
                     && h.server.access_token == server.access_token
@@ -563,7 +573,7 @@ impl CinlumEngine {
     pub async fn get_libraries(&self) -> Result<Vec<LibrarySection>> {
         use futures_util::{StreamExt, stream};
         let results = stream::iter(self.list_servers()?)
-            .map(|s| self.get_server_home(s.id))
+            .map(|s| self.home_for_server(s))
             .buffered(8)
             .collect::<Vec<_>>()
             .await;
@@ -577,7 +587,7 @@ impl CinlumEngine {
     pub async fn get_discover_hubs(&self) -> Result<Vec<Hub>> {
         use futures_util::{StreamExt, stream};
         let results = stream::iter(self.list_servers()?)
-            .map(|s| self.get_server_home(s.id))
+            .map(|s| self.home_for_server(s))
             .buffered(8)
             .collect::<Vec<_>>()
             .await;
@@ -701,12 +711,21 @@ impl CinlumEngine {
     }
 
     pub async fn search_server(&self, server_id: String, query: String) -> Result<SearchResults> {
-        let server = self.media_server(&server_id).await?;
+        self.search_connection(self.storage.get_server(&server_id)?, &query)
+            .await
+    }
+
+    async fn search_connection(
+        &self,
+        server: ServerConnection,
+        query: &str,
+    ) -> Result<SearchResults> {
+        let server = self.reachable_media_server(server).await?;
         let request = async {
             match server.server_type {
-                ServerType::Plex => self.plex.search(&server, &query).await,
+                ServerType::Plex => self.plex.search(&server, query).await,
                 ServerType::Jellyfin | ServerType::Emby => {
-                    self.jellyfin.search(&server, &query).await
+                    self.jellyfin.search(&server, query).await
                 }
             }
         };
@@ -2405,7 +2424,7 @@ impl CinlumEngine {
         use futures_util::{StreamExt, stream};
         let names: Vec<_> = servers.iter().map(|s| s.name.clone()).collect();
         let responses = stream::iter(servers)
-            .map(|server| self.search_server(server.id, query.clone()))
+            .map(|server| self.search_connection(server, &query))
             .buffered(8)
             .collect::<Vec<_>>()
             .await;
@@ -3657,6 +3676,13 @@ mod home_tests {
         settings.watch_together_relay_url = "wss://relay.example/ws?token=dummy".into();
         engine.save_settings(settings).unwrap();
         let profile = engine.storage.active_profile().unwrap();
+        for invalid in ["[]", "true", "null", "42", r#""settings""#] {
+            assert!(matches!(
+                engine.storage.import_settings_json(&profile.id, invalid),
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        assert_eq!(engine.get_settings().unwrap().accent_hex, "#123456");
         let exported = engine.storage.export_settings_json(&profile.id).unwrap();
         assert!(!exported.contains("trakt_token") && !exported.contains("seerr_api_key"));
         assert!(!exported.contains("watch_together_relay_url") && !exported.contains("dummy"));
