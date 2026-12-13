@@ -60,8 +60,15 @@ impl ExploreClient {
             vec![]
         };
         let trakt = async {
-            if let Some(token) = settings.trakt_token.as_deref().filter(|t| !t.is_empty()) {
-                self.trakt_trending(token).await.unwrap_or_default()
+            if let Some(id) = settings
+                .trakt_client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                self.trakt_trending(id, settings.trakt_token.as_deref())
+                    .await
+                    .unwrap_or_default()
             } else {
                 vec![]
             }
@@ -202,7 +209,12 @@ impl ExploreClient {
             "mediaId": payload.tmdb_id,
             "is4k": payload.is_4k,
         });
-        if media_type == "tv" && !payload.seasons.is_empty() {
+        if media_type == "tv" {
+            if payload.seasons.is_empty() {
+                return Err(crate::error::CinlumError::InvalidInput {
+                    message: "Select at least one season to request.".into(),
+                });
+            }
             body["seasons"] = json!(payload.seasons);
         }
         if let Some(s) = payload.server_id {
@@ -214,22 +226,32 @@ impl ExploreClient {
         if let Some(r) = &payload.root_folder {
             body["rootFolder"] = json!(r);
         }
-        self.http
+        let response = self
+            .http
             .post(&url)
             .header("X-Api-Key", api_key)
             .json(&body)
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        require_request_created(response.status())
     }
 
-    async fn trakt_trending(&self, token: &str) -> Result<Vec<CatalogItem>> {
-        let resp: Value = self
+    fn trakt_request(&self, id: &str, token: Option<&str>) -> reqwest::RequestBuilder {
+        let request = self
             .http
             .get("https://api.trakt.tv/movies/trending?extended=full&limit=20")
-            .header("Authorization", format!("Bearer {}", token))
-            .header("trakt-api-version", "2")
+            .header("trakt-api-key", id)
+            .header("trakt-api-version", "2");
+        match token.map(str::trim).filter(|token| !token.is_empty()) {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    async fn trakt_trending(&self, id: &str, token: Option<&str>) -> Result<Vec<CatalogItem>> {
+        let resp: Value = self
+            .trakt_request(id, token)
             .send()
             .await?
             .error_for_status()?
@@ -398,12 +420,28 @@ impl Default for ExploreClient {
     }
 }
 
+fn require_request_created(status: reqwest::StatusCode) -> Result<()> {
+    match status {
+        reqwest::StatusCode::CREATED => Ok(()),
+        reqwest::StatusCode::ACCEPTED => Err(crate::error::CinlumError::Protocol {
+            message:
+                "No new request was created. The selection may already be available or requested."
+                    .into(),
+        }),
+        _ => Err(crate::error::CinlumError::Protocol {
+            message: "Seerr did not confirm request creation.".into(),
+        }),
+    }
+}
+
 fn parse_seerr_results(resp: &Value) -> Vec<CatalogItem> {
     resp["results"]
         .as_array()
         .map(|arr| {
             arr.iter()
-                .filter(|r| r["mediaType"] != "person" && r["media_type"] != "person")
+                .filter(|r| {
+                    r.is_object() && r["mediaType"] != "person" && r["media_type"] != "person"
+                })
                 .map(|r| {
                     let is_tv = r["mediaType"].as_str().or(r["media_type"].as_str()) == Some("tv");
                     let poster = r["posterPath"]
@@ -538,19 +576,33 @@ impl ExploreClient {
             } else {
                 "movie"
             };
-            let value: Value = self
-                .http
-                .get(format!(
-                    "{}/api/v1/{kind}/{}",
-                    base.trim_end_matches('/'),
-                    urlencoding(id)
-                ))
-                .header("X-Api-Key", key)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let response: Result<Value> = async {
+                Ok(self
+                    .http
+                    .get(format!(
+                        "{}/api/v1/{kind}/{}",
+                        base.trim_end_matches('/'),
+                        urlencoding(id)
+                    ))
+                    .header("X-Api-Key", key)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?)
+            }
+            .await;
+            let value = match response {
+                Ok(value) if value.is_object() => value,
+                Ok(_) => {
+                    detail.metadata_error = Some("Invalid Seerr detail response.".into());
+                    return Ok(detail);
+                }
+                Err(error) => {
+                    detail.metadata_error = Some(error.to_string());
+                    return Ok(detail);
+                }
+            };
             let mut normalized = value.clone();
             normalized["mediaType"] = json!(kind);
             if let Some(mut item) = parse_seerr_results(&json!({"results":[normalized]})).pop() {
@@ -566,6 +618,10 @@ impl ExploreClient {
                 if seed.external_ids.plex_guid.is_some() {
                     item.external_ids.plex_guid = seed.external_ids.plex_guid.clone();
                 }
+                item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
+                item.backdrop_url = item
+                    .backdrop_url
+                    .or_else(|| detail.item.backdrop_url.clone());
                 detail.item = item;
             }
             detail.genres = value["genres"]
@@ -590,6 +646,7 @@ impl ExploreClient {
                 .collect();
             let mut related = value["recommendations"].clone();
             if let Some(rows) = related["results"].as_array_mut() {
+                rows.retain(Value::is_object);
                 for row in rows {
                     row["mediaType"] = json!(kind);
                 }
@@ -677,15 +734,6 @@ impl ExploreClient {
             }
             _ => Value::Null,
         };
-        let mut rows = credits["cast"].as_array().cloned().unwrap_or_default();
-        for row in &mut rows {
-            row["mediaType"] = row["mediaType"]
-                .as_str()
-                .or(row["media_type"].as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| "movie".into())
-                .into();
-        }
         Ok(PersonDetail {
             person: credit,
             biography: value["biography"]
@@ -696,9 +744,23 @@ impl ExploreClient {
             birthplace: value["placeOfBirth"].as_str().map(str::to_string),
             movies: vec![],
             shows: vec![],
-            known_for: parse_seerr_results(&json!({"results":rows})),
+            known_for: parse_credits(&credits),
         })
     }
+}
+
+fn parse_credits(credits: &Value) -> Vec<CatalogItem> {
+    let mut rows = credits["cast"].as_array().cloned().unwrap_or_default();
+    rows.retain(Value::is_object);
+    for row in &mut rows {
+        row["mediaType"] = row["mediaType"]
+            .as_str()
+            .or(row["media_type"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| "movie".into())
+            .into();
+    }
+    parse_seerr_results(&json!({"results":rows}))
 }
 
 fn seerr_person(p: &Value) -> PersonCredit {
@@ -724,10 +786,15 @@ pub(crate) fn plex_catalog_image(path: Option<&str>, token: &str) -> Option<Stri
     if !path.starts_with("http") {
         url.set_path(path);
     }
-    if matches!(
-        url.host_str(),
-        Some("metadata.provider.plex.tv" | "discover.provider.plex.tv")
-    ) {
+    if url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some("metadata.provider.plex.tv" | "discover.provider.plex.tv")
+        )
+    {
         url.query_pairs_mut().append_pair("X-Plex-Token", token);
     }
     Some(url.into())
@@ -807,7 +874,82 @@ mod browse_tests {
     }
 
     #[test]
+    fn provider_requests_keep_distinct_credentials_and_confirm_creation() {
+        let request = ExploreClient::new()
+            .trakt_request("client", Some("fixture"))
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["trakt-api-key"], "client");
+        assert_eq!(request.headers()["Authorization"], "Bearer fixture");
+        assert!(require_request_created(reqwest::StatusCode::CREATED).is_ok());
+        assert!(require_request_created(reqwest::StatusCode::ACCEPTED).is_err());
+        assert!(
+            !plex_catalog_image(Some("http://metadata.provider.plex.tv/image"), "fixture")
+                .unwrap()
+                .contains("fixture")
+        );
+    }
+
+    #[tokio::test]
+    async fn seerr_enrichment_is_optional_and_validates_response_shape() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let client = ExploreClient::new();
+        let seed = parse_plex_catalog(
+            &json!({"title":"Movie","thumb":"/poster","art":"/art","Guid":[{"id":"tmdb://42"}]}),
+            "fixture",
+            false,
+        );
+        for (status, body, failed) in [
+            (503, "{}", true),
+            (200, "[]", true),
+            (
+                200,
+                r#"{"id":42,"title":"Movie","recommendations":{"results":[null,{"id":4,"title":"Other"}]}}"#,
+                false,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let settings = AppSettings {
+                seerr_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                seerr_api_key: Some("fixture".into()),
+                ..Default::default()
+            };
+            let task = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let _ = socket.read(&mut buf).await.unwrap();
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            });
+            let detail = client.catalog_detail(&seed, &settings, None).await.unwrap();
+            assert_eq!(detail.metadata_error.is_some(), failed);
+            assert_eq!(detail.item.poster_url, seed.poster_url);
+            assert_eq!(detail.item.backdrop_url, seed.backdrop_url);
+            if !failed {
+                assert_eq!(detail.recommendations.len(), 1);
+            }
+            task.await.unwrap();
+        }
+        let payload = SeerrRequestPayload {
+            tmdb_id: 42,
+            media_type: MediaType::Show,
+            seasons: vec![],
+            profile_id: None,
+            server_id: None,
+            root_folder: None,
+            is_4k: false,
+        };
+        assert!(matches!(
+            client.seerr_request("", "", &payload).await,
+            Err(crate::error::CinlumError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
     fn catalog_search_does_not_turn_people_into_movies() {
+        assert_eq!(
+            parse_credits(&json!({"cast":["unknown",{"id":2,"title":"Film"}]})).len(),
+            1
+        );
         let items = parse_seerr_results(&json!({"results":[
             {"id":1,"mediaType":"person","name":"An Actor"},
             {"id":2,"mediaType":"movie","title":"Movie","releaseDate":"2025-01-01"},

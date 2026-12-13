@@ -765,6 +765,7 @@ pub struct AppSettings {
     pub watch_together_relay_url: String,
     pub download_directory: String,
     pub dvr_target_library_id: Option<String>,
+    pub trakt_client_id: Option<String>,
     pub trakt_token: Option<String>,
     pub simkl_token: Option<String>,
     pub mal_token: Option<String>,
@@ -824,6 +825,7 @@ impl Default for AppSettings {
             watch_together_relay_url: String::new(),
             download_directory: String::new(),
             dvr_target_library_id: None,
+            trakt_client_id: None,
             trakt_token: None,
             simkl_token: None,
             mal_token: None,
@@ -958,6 +960,8 @@ pub enum DeepLinkAction {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct SearchResults {
+    #[serde(default)]
+    pub failed_servers: Vec<String>,
     pub movies: Vec<MediaItem>,
     pub shows: Vec<MediaItem>,
     pub episodes: Vec<MediaItem>,

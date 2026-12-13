@@ -821,7 +821,12 @@ impl Storage {
 
     pub fn save_settings(&self, profile_id: &str, settings: &AppSettings) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let json = serde_json::to_string_pretty(settings)?;
+        let mut settings = settings.clone();
+        settings.playback_defaults = settings.playback_defaults.normalized();
+        if !settings.subtitle_bg_opacity.is_finite() {
+            settings.subtitle_bg_opacity = AppSettings::default().subtitle_bg_opacity;
+        }
+        let json = serde_json::to_string_pretty(&settings)?;
         conn.execute(
             "INSERT INTO settings (profile_id, json) VALUES (?1, ?2)
              ON CONFLICT(profile_id) DO UPDATE SET json = excluded.json",
@@ -832,13 +837,29 @@ impl Storage {
 
     pub fn export_settings_json(&self, profile_id: &str) -> Result<String> {
         let settings = self.get_settings(profile_id)?;
-        Ok(serde_json::to_string_pretty(&settings)?)
+        let mut value = serde_json::to_value(settings)?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.retain(|name, _| !name.ends_with("_token") && !name.ends_with("_api_key"));
+        }
+        Ok(serde_json::to_string_pretty(&value)?)
     }
 
     pub fn import_settings_json(&self, profile_id: &str, json: &str) -> Result<AppSettings> {
-        let parsed: AppSettings = serde_json::from_str(json)?;
+        let mut value: serde_json::Value = serde_json::from_str(json)?;
+        let current = serde_json::to_value(self.get_settings(profile_id)?)?;
+        let same_seerr = value["seerr_url"] == current["seerr_url"];
+        if let (Some(fields), Some(previous)) = (value.as_object_mut(), current.as_object()) {
+            for (name, secret) in previous {
+                if (name.ends_with("_token") || name.ends_with("_api_key"))
+                    && (name != "seerr_api_key" || same_seerr)
+                {
+                    fields.entry(name).or_insert_with(|| secret.clone());
+                }
+            }
+        }
+        let parsed: AppSettings = serde_json::from_value(value)?;
         self.save_settings(profile_id, &parsed)?;
-        Ok(parsed)
+        self.get_settings(profile_id)
     }
 
     // ---- Downloads ----

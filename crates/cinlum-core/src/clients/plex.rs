@@ -1078,6 +1078,7 @@ impl PlexClient {
         );
         let json = self.get_json(server, &path).await?;
         let mut results = SearchResults {
+            failed_servers: vec![],
             movies: vec![],
             shows: vec![],
             episodes: vec![],

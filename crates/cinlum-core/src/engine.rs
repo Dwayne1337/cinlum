@@ -624,6 +624,7 @@ impl CinlumEngine {
     pub async fn search_all_servers(&self, query: String) -> Result<SearchResults> {
         let servers = self.list_servers()?;
         let mut merged = SearchResults {
+            failed_servers: vec![],
             movies: vec![],
             shows: vec![],
             episodes: vec![],
@@ -631,6 +632,7 @@ impl CinlumEngine {
             people: vec![],
         };
         use futures_util::{StreamExt, stream};
+        let names: Vec<_> = servers.iter().map(|s| s.name.clone()).collect();
         let responses = stream::iter(servers)
             .map(|server| self.search_server(server.id, query.clone()))
             .buffered(8)
@@ -638,7 +640,7 @@ impl CinlumEngine {
             .await;
         let mut succeeded = false;
         let mut error = None;
-        for response in responses {
+        for (name, response) in names.into_iter().zip(responses) {
             match response {
                 Ok(mut r) => {
                     succeeded = true;
@@ -648,7 +650,10 @@ impl CinlumEngine {
                     merged.music.append(&mut r.music);
                     merged.people.append(&mut r.people);
                 }
-                Err(e) => error = Some(e),
+                Err(e) => {
+                    merged.failed_servers.push(name);
+                    error = Some(e);
+                }
             }
         }
         if !succeeded && let Some(error) = error {
@@ -2390,6 +2395,39 @@ mod home_tests {
         assert_eq!(
             engine.get_settings().unwrap().playback_defaults,
             PlaybackDefaults::default()
+        );
+    }
+
+    #[test]
+    fn settings_round_trip_normalizes_and_omits_service_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut settings = engine.get_settings().unwrap();
+        settings.accent_hex = "#123456".into();
+        settings.playback_defaults.zoom = f64::NAN;
+        settings.trakt_token = Some("fixture".into());
+        settings.seerr_api_key = Some("key".into());
+        settings.seerr_url = Some("https://example.org".into());
+        engine.save_settings(settings).unwrap();
+        let profile = engine.storage.active_profile().unwrap();
+        let exported = engine.storage.export_settings_json(&profile.id).unwrap();
+        assert!(!exported.contains("trakt_token") && !exported.contains("seerr_api_key"));
+        let restored = engine
+            .storage
+            .import_settings_json(&profile.id, &exported)
+            .unwrap();
+        assert_eq!(restored.accent_hex, "#123456");
+        assert_eq!(restored.playback_defaults.zoom, 1.0);
+        assert_eq!(restored.trakt_token.as_deref(), Some("fixture"));
+        assert_eq!(restored.seerr_api_key.as_deref(), Some("key"));
+        let changed = exported.replace("example.org", "other.example.org");
+        assert!(
+            engine
+                .storage
+                .import_settings_json(&profile.id, &changed)
+                .unwrap()
+                .seerr_api_key
+                .is_none()
         );
     }
 
