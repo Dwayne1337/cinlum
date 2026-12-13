@@ -1473,7 +1473,8 @@ impl PlexClient {
             self.account_base, server.machine_id
         );
         let home_users_url = format!("{}/api/v2/home/users", self.account_base);
-        let (sessions_res, acts_res, hist_res, accts_res, libs_res, home_res, shared_res) = tokio::join!(
+        let catalog_url = format!("{}/api/servers/{}", self.account_base, server.machine_id);
+        let (sessions_res, acts_res, hist_res, accts_res, libs_res, home_res, shared_res,catalog_res) = tokio::join!(
             self.get_json(server, "/status/sessions"),
             self.get_json(server, "/activities"),
             self.get_json(
@@ -1484,6 +1485,7 @@ impl PlexClient {
             self.get_libraries(server),
             self.get_plex_tv_json(&home_users_url, account_token),
             self.get_plex_tv_text(&shared_servers_url, account_token),
+            self.get_plex_tv_text(&catalog_url, account_token),
         );
 
         // A failed server request must never look like an empty, healthy dashboard.
@@ -1713,6 +1715,9 @@ impl PlexClient {
             activities,
             recent_history,
             libraries: libs_res.unwrap_or_default(),
+            shareable_sections: catalog_res
+                .map(|xml| parse_sections(&xml))
+                .unwrap_or_default(),
             users,
             total_history_count,
         })
@@ -1735,6 +1740,7 @@ impl PlexClient {
             .http
             .get(url)
             .headers(self.base_headers(Some(token)))
+            .header(header::ACCEPT, "application/xml")
             .send()
             .await?
             .error_for_status()?
@@ -1770,8 +1776,8 @@ impl PlexClient {
         update: &AdminUserAccessUpdate,
     ) -> Result<()> {
         let url = format!(
-            "https://plex.tv/api/v2/shared_servers/{}",
-            update.shared_server_id
+            "{}/api/v2/shared_servers/{}",
+            self.account_base, update.shared_server_id
         );
         let body = serde_json::json!({
             "machineIdentifier": server.machine_id,
@@ -1804,6 +1810,7 @@ impl PlexClient {
         library_section_ids: &[i64],
         pin: Option<&str>,
     ) -> Result<String> {
+        validate_share_sections(library_section_ids)?;
         let url = format!(
             "{}/api/v2/home/users?title={}",
             self.account_base,
@@ -1824,30 +1831,49 @@ impl PlexClient {
         })?;
         if let Some(pin) = pin {
             self.set_managed_pin_by_id(&server.access_token, &new_user_id.to_string(), pin)
-                .await?;
+                .await
+                .map_err(|_| CinlumError::ManagedUserCreated {
+                    user_id: new_user_id.to_string(),
+                    message: "Set the PIN on this profile before granting library access.".into(),
+                })?;
         }
-        {
-            let share_body = serde_json::json!({
-                "invitedId": new_user_id,
-                "machineIdentifier": server.machine_id,
-                "librarySectionIds": library_section_ids,
-                "settings": {
-                    "allowSync": true,
-                    "allowChannels": false,
-                    "allowTuners": false,
-                    "allowCameraUpload": false,
-                    "allowSubtitleAdmin": false,
-                }
-            });
-            self
-                .http
-                .post(format!("{}/api/v2/shared_servers",self.account_base))
-                .headers(self.base_headers(Some(&server.access_token)))
-                .json(&share_body)
-                .send()
-                .await?.error_for_status().map_err(|_|CinlumError::Network {message:"The profile was created, but Plex could not configure library access. Open Manage Libraries for this profile instead of creating it again.".into()})?;
-        }
+        self.create_user_share(server, new_user_id, library_section_ids)
+            .await
+            .map_err(|_| CinlumError::ManagedUserCreated {
+                user_id: new_user_id.to_string(),
+                message: "Open Manage Libraries on this profile to retry sharing.".into(),
+            })?;
         Ok(new_user_id.to_string())
+    }
+
+    pub async fn create_user_share(
+        &self,
+        server: &ServerConnection,
+        new_user_id: i64,
+        library_section_ids: &[i64],
+    ) -> Result<()> {
+        validate_share_sections(library_section_ids)?;
+
+        let share_body = serde_json::json!({
+            "invitedId": new_user_id,
+            "machineIdentifier": server.machine_id,
+            "librarySectionIds": library_section_ids,
+            "settings": {
+                "allowSync": true,
+                "allowChannels": false,
+                "allowTuners": false,
+                "allowCameraUpload": false,
+                "allowSubtitleAdmin": false,
+            }
+        });
+        self.http
+            .post(format!("{}/api/v2/shared_servers", self.account_base))
+            .headers(self.base_headers(Some(&server.access_token)))
+            .json(&share_body)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
     }
 
     pub async fn delete_managed_user(
@@ -1952,12 +1978,56 @@ fn extract_attr(xml: &str, name: &str) -> Option<String> {
         .map(|(value, _)| value.to_string())
 }
 
+fn validate_share_sections(ids: &[i64]) -> Result<()> {
+    if ids.is_empty() || ids.iter().any(|id| *id <= 0) {
+        return Err(CinlumError::InvalidInput {
+            message: "Select at least one library to share.".into(),
+        });
+    }
+    Ok(())
+}
+
+fn parse_sections(xml: &str) -> Vec<AdminSectionAccess> {
+    static SECTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"<Section\s+([^>]+)>"#).unwrap());
+    SECTION
+        .captures_iter(xml)
+        .filter_map(|cap| {
+            let attrs = &cap[1];
+            let section_id = extract_attr(attrs, "id")?
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)?;
+            Some(AdminSectionAccess {
+                section_id,
+                section_key: extract_attr(attrs, "key").unwrap_or_default(),
+                title: extract_attr(attrs, "title")
+                    .unwrap_or_default()
+                    .replace("&amp;", "&"),
+                kind: extract_attr(attrs, "type").unwrap_or_default(),
+                is_shared: extract_attr(attrs, "shared").as_deref() == Some("1"),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn cloud_section_identifiers_are_independent_of_existing_shares() {
+    let xml = r#"<Section id="42" key="3" title="Film/TV" type="movie" shared="1"/>"#;
+    let sections = parse_sections(xml);
+    assert_eq!(sections[0].section_id, 42);
+    assert_eq!(sections[0].section_key, "3");
+    let shares =
+        parse_shared_servers_xml(&format!(r#"<SharedServer userID="7">{xml}</SharedServer>"#));
+    assert_eq!(shares["7"].sections[0].title, "Film/TV");
+    assert!(validate_share_sections(&[]).is_err());
+}
+
 pub fn parse_shared_servers_xml(
     xml: &str,
 ) -> std::collections::HashMap<String, ParsedSharedServer> {
     let mut map = std::collections::HashMap::new();
     let ss_re = regex::Regex::new(r#"(?s)<SharedServer\s+([^>]+)>(.*?)</SharedServer>"#).unwrap();
-    let sec_re = regex::Regex::new(r#"<Section\s+([^/>]+)/?>"#).unwrap();
     let attr_re = regex::Regex::new(r#"(\w+)="([^"]*)""#).unwrap();
 
     let parse_attrs = |s: &str| -> std::collections::HashMap<String, String> {
@@ -1974,24 +2044,7 @@ pub fn parse_shared_servers_xml(
         if user_id.is_empty() {
             continue;
         }
-        let mut sections = Vec::new();
-        for scap in sec_re.captures_iter(body) {
-            let sa = parse_attrs(&scap[1]);
-            if let Ok(sec_id) = sa
-                .get("id")
-                .map(|s| s.as_str())
-                .unwrap_or("")
-                .parse::<i64>()
-            {
-                sections.push(AdminSectionAccess {
-                    section_id: sec_id,
-                    section_key: sa.get("key").cloned().unwrap_or_default(),
-                    title: sa.get("title").cloned().unwrap_or_default(),
-                    kind: sa.get("type").cloned().unwrap_or_default(),
-                    is_shared: sa.get("shared").map(|v| v == "1").unwrap_or(false),
-                });
-            }
-        }
+        let sections = parse_sections(body);
         map.insert(
             user_id.clone(),
             ParsedSharedServer {

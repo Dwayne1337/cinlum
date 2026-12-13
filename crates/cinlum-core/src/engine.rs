@@ -1573,6 +1573,30 @@ impl CinlumEngine {
         result.map(|_| ())
     }
 
+    pub async fn admin_create_user_share(
+        &self,
+        server_id: String,
+        user_id: String,
+        library_section_ids: Vec<i64>,
+    ) -> Result<()> {
+        let _guard = self.profile_switch.lock().await;
+        let mut server = self.admin_server(&server_id).await?;
+        let (token, _) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
+            message: "Sign in to Plex first.".into(),
+        })?;
+        server.access_token = token;
+        let id = user_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Select a Plex Home user.".into(),
+            })?;
+        self.plex
+            .create_user_share(&server, id, &library_section_ids)
+            .await
+    }
+
     pub async fn admin_delete_managed_user(
         &self,
         server_id: String,

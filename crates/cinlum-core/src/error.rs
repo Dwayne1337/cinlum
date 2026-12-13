@@ -14,6 +14,8 @@ pub enum CinlumError {
     InvalidInput { message: String },
     #[error("Protocol error: {message}")]
     Protocol { message: String },
+    #[error("Plex created profile {user_id}. {message}")]
+    ManagedUserCreated { user_id: String, message: String },
     #[error("Internal error: {message}")]
     Internal { message: String },
 }

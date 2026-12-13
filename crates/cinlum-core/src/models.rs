@@ -1072,6 +1072,8 @@ pub struct AdminDashboardSnapshot {
     pub activities: Vec<AdminActivity>,
     pub recent_history: Vec<AdminHistoryEntry>,
     pub libraries: Vec<LibrarySection>,
+    #[serde(default)]
+    pub shareable_sections: Vec<AdminSectionAccess>,
     pub users: Vec<AdminManagedUser>,
     pub total_history_count: i64,
 }

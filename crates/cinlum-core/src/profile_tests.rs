@@ -407,6 +407,11 @@ fn legacy_database_migration_preserves_local_servers_and_invalidates_unscoped_ho
 
 #[tokio::test]
 async fn managed_profile_creation_sets_plex_pin_before_granting_library_access() {
+    for fail_step in [None, Some(1), Some(2)] {
+        managed_profile_fixture(fail_step).await;
+    }
+}
+async fn managed_profile_fixture(fail_step: Option<usize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = ServerConnection {
@@ -424,7 +429,7 @@ async fn managed_profile_creation_sets_plex_pin_before_granting_library_access()
     };
     let task = tokio::spawn(async move {
         let mut paths = Vec::new();
-        for step in 0..3 {
+        for step in 0..=fail_step.unwrap_or(2) {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
             let mut buffer = [0; 8192];
@@ -470,19 +475,27 @@ async fn managed_profile_creation_sets_plex_pin_before_granting_library_access()
             }
             paths.push(path);
             let response = if step == 0 { r#"{"id":3}"# } else { "{}" };
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).as_bytes()).await.unwrap();
+            let status = if Some(step) == fail_step {
+                "400 Bad Request"
+            } else {
+                "200 OK"
+            };
+            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).as_bytes()).await.unwrap();
         }
         paths
     });
     let client = PlexClient::with_account_base(base);
-    assert_eq!(
-        client
-            .create_managed_user(&server, "New", &[1, 2], Some("5678"))
-            .await
-            .unwrap(),
-        "3"
-    );
-    assert_eq!(task.await.unwrap().len(), 3);
+    let result = client
+        .create_managed_user(&server, "New", &[1, 2], Some("5678"))
+        .await;
+    if fail_step.is_some() {
+        assert!(
+            matches!(result,Err(crate::error::CinlumError::ManagedUserCreated{user_id,..}) if user_id=="3")
+        );
+    } else {
+        assert_eq!(result.unwrap(), "3");
+    }
+    assert_eq!(task.await.unwrap().len(), fail_step.unwrap_or(2) + 1);
 }
 
 #[tokio::test]
