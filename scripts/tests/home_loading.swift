@@ -43,7 +43,7 @@ struct HomeLoadingCheck {
         try await socket.send(.string(#"{"command":"play"}"#))
         try await waitFor("music resume") { state.musicPlayer.isPlaying }
         precondition(video == ["seek_forward"])
-        state.musicPlayer.stop()
+        try await PlaybackFixtures.checkMusicHandoff(state.musicPlayer)
     }
 
     @MainActor
