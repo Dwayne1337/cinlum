@@ -1648,6 +1648,20 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    pub fn wt_report_status_for_epoch(
+        &self,
+        room_code: &str,
+        media_epoch: i64,
+        player_state: &str,
+        match_state: Option<&str>,
+    ) -> bool {
+        self.watch_together.report_status_if_current(
+            Some((room_code, media_epoch)),
+            player_state,
+            match_state,
+        )
+    }
+
     pub async fn request_on_seerr_for_profile(
         &self,
         profile_id: String,

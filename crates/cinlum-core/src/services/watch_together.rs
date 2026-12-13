@@ -263,6 +263,7 @@ impl Drop for PendingJoin<'_> {
 }
 
 struct RoomSession {
+    generation: u64,
     outbound: mpsc::Sender<String>,
     shutdown: Option<oneshot::Sender<String>>,
     task: Option<JoinHandle<()>>,
@@ -659,6 +660,7 @@ impl WatchTogetherService {
                 }
             });
             *session = Some(RoomSession {
+                generation,
                 outbound: tx,
                 shutdown: Some(shutdown_tx),
                 task: Some(task),
@@ -689,9 +691,11 @@ impl WatchTogetherService {
 
     fn send_json(&self, val: Value) -> bool {
         let session = self.session.lock().unwrap();
-        let result = session
-            .as_ref()
-            .map(|session| session.outbound.try_send(val.to_string()));
+        self.enqueue(session.as_ref(), val)
+    }
+
+    fn enqueue(&self, session: Option<&RoomSession>, val: Value) -> bool {
+        let result = session.map(|session| session.outbound.try_send(val.to_string()));
         let message = match result {
             Some(Ok(())) => return true,
             Some(Err(mpsc::error::TrySendError::Full(_))) => {
@@ -757,14 +761,24 @@ impl WatchTogetherService {
             }
         }
 
-        if !self.send_json(json!({
-            "type": "setMedia",
-            "media": media,
-            "positionMs": position_ms.max(0),
-        })) {
+        let session = self.session.lock().unwrap();
+        let mut state = self.internals.lock().unwrap();
+        let current = session
+            .as_ref()
+            .filter(|s| s.generation == state.generation);
+        if !self.enqueue(
+            current,
+            json!({
+                "type": "setMedia",
+                "media": media,
+                "positionMs": position_ms.max(0),
+            }),
+        ) {
             return;
         }
-        self.report_player_status("ready", Some("matched"));
+        state.player_state = "ready".into();
+        state.match_state = Some("matched".into());
+        self.enqueue_status(current, &state);
     }
 
     pub fn clear_media(&self) {
@@ -772,25 +786,51 @@ impl WatchTogetherService {
     }
 
     pub fn report_player_status(&self, player_state: &str, match_state: Option<&str>) {
-        let (epoch, offset_ms, rtt_ms) = {
-            let mut lock = self.internals.lock().unwrap();
-            lock.player_state = player_state.to_string();
-            lock.match_state = match_state.map(|s| s.to_string());
-            (lock.epoch, lock.local_offset_ms, lock.clock.best_rtt_ms)
-        };
+        self.report_status_if_current(None, player_state, match_state);
+    }
+
+    pub(crate) fn report_status_if_current(
+        &self,
+        expected: Option<(&str, i64)>,
+        player_state: &str,
+        match_state: Option<&str>,
+    ) -> bool {
+        // Keep the handshake/close lock order through the nonblocking send. A room
+        // change cannot swap either the outbound channel or its timing state.
+        let session = self.session.lock().unwrap();
+        let mut state = self.internals.lock().unwrap();
+        let current = session
+            .as_ref()
+            .filter(|s| s.generation == state.generation);
+        if let Some((code, epoch)) = expected
+            && (current.is_none()
+                || state.epoch != epoch
+                || !state
+                    .state
+                    .as_ref()
+                    .is_some_and(|room| room.is_connected && room.room_code == code))
+        {
+            return false;
+        }
+        state.player_state = player_state.to_owned();
+        state.match_state = match_state.map(str::to_owned);
+        self.enqueue_status(current, &state)
+    }
+
+    fn enqueue_status(&self, session: Option<&RoomSession>, state: &SessionInternals) -> bool {
         let mut msg = json!({
             "type": "status",
-            "epoch": epoch,
-            "player": player_state,
-            "offsetMs": offset_ms,
+            "epoch": state.epoch,
+            "player": state.player_state,
+            "offsetMs": state.local_offset_ms,
         });
-        if let Some(ms) = match_state {
+        if let Some(ms) = &state.match_state {
             msg["match"] = json!({ "state": ms });
         }
-        if let Some(rtt) = rtt_ms {
+        if let Some(rtt) = state.clock.best_rtt_ms {
             msg["rttMs"] = json!(rtt);
         }
-        self.send_json(msg);
+        self.enqueue(session, msg)
     }
 
     pub fn send_play(&self) {
@@ -798,13 +838,11 @@ impl WatchTogetherService {
     }
 
     pub fn send_pause(&self, position_ms: i64) {
-        let room_ms = self.local_to_room_ms(position_ms);
-        self.send_json(json!({ "type": "pause", "positionMs": room_ms }));
+        self.send_at_position("pause", position_ms);
     }
 
     pub fn send_seek(&self, position_ms: i64) {
-        let room_ms = self.local_to_room_ms(position_ms);
-        self.send_json(json!({ "type": "seek", "positionMs": room_ms }));
+        self.send_at_position("seek", position_ms);
     }
 
     pub fn send_rate(&self, rate: f64) {
@@ -814,15 +852,18 @@ impl WatchTogetherService {
 
     pub fn set_offset(&self, offset_ms: i64) {
         let clamped = offset_ms.clamp(-604_800_000, 604_800_000);
-        let (ps, ms) = {
-            let mut lock = self.internals.lock().unwrap();
-            lock.local_offset_ms = clamped;
-            if let Some(s) = lock.state.as_mut() {
-                s.local_offset_ms = clamped;
-            }
-            (lock.player_state.clone(), lock.match_state.clone())
-        };
-        self.report_player_status(&ps, ms.as_deref());
+        let session = self.session.lock().unwrap();
+        let mut state = self.internals.lock().unwrap();
+        state.local_offset_ms = clamped;
+        if let Some(s) = state.state.as_mut() {
+            s.local_offset_ms = clamped;
+        }
+        self.enqueue_status(
+            session
+                .as_ref()
+                .filter(|s| s.generation == state.generation),
+            &state,
+        );
     }
 
     pub fn set_shared_control(&self, everyone: bool) {
@@ -865,9 +906,16 @@ impl WatchTogetherService {
         generation
     }
 
-    fn local_to_room_ms(&self, local_ms: i64) -> i64 {
-        let off = self.internals.lock().unwrap().local_offset_ms;
-        local_ms.saturating_sub(off).max(0)
+    fn send_at_position(&self, kind: &str, local_ms: i64) {
+        let session = self.session.lock().unwrap();
+        let state = self.internals.lock().unwrap();
+        let room_ms = local_ms.saturating_sub(state.local_offset_ms).max(0);
+        self.enqueue(
+            session
+                .as_ref()
+                .filter(|s| s.generation == state.generation),
+            json!({"type":kind,"positionMs":room_ms}),
+        );
     }
 
     pub fn current_state(&self) -> Option<WatchTogetherRoomState> {
@@ -1401,6 +1449,33 @@ mod lifecycle_tests {
             .await
             .unwrap();
         (service, server)
+    }
+
+    #[tokio::test]
+    async fn status_and_positions_only_reach_the_current_room_generation() {
+        let (service, server) = connected_fixture().await;
+        let (tx, mut rx) = mpsc::channel(8);
+        service.session.lock().unwrap().as_mut().unwrap().outbound = tx;
+        assert!(!service.report_status_if_current(Some(("K7MQ2X", 0)), "ready", None));
+        assert!(!service.report_status_if_current(Some(("OTHER", 1)), "ready", None));
+        assert!(service.report_status_if_current(Some(("K7MQ2X", 1)), "idle", Some("unmatched")));
+        let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(status["player"], "idle");
+        assert_eq!(status["epoch"], 1);
+        service.internals.lock().unwrap().local_offset_ms = 20;
+        service.send_pause(50);
+        service.send_seek(10);
+        for expected in [30, 0] {
+            let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["positionMs"], expected);
+        }
+        service.internals.lock().unwrap().generation += 1;
+        service.report_player_status("ready", None);
+        service.send_pause(100);
+        service.send_seek(100);
+        assert!(rx.try_recv().is_err());
+        service.leave_room();
+        server.await.unwrap();
     }
 
     #[tokio::test]
