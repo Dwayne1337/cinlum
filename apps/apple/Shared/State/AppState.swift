@@ -621,10 +621,36 @@ final class AppState: ObservableObject {
         }
     }
 
-    func playMusicCollection(_ children: [MediaItem]) async {
-        let revision = profileRevision
-        do { try await musicPlayer.playCollection(children) }
-        catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+    struct PlaybackIntent {
+        let id: UUID
+        let scene: UUID?
+        let revision: UUID
+    }
+
+    func reservePlayback(in scene: UUID?) -> PlaybackIntent? {
+        guard playbackScenes.accepts(scene) else { return nil }
+        launchID = UUID()
+        return PlaybackIntent(id: launchID, scene: scene, revision: profileRevision)
+    }
+
+    func isCurrent(_ intent: PlaybackIntent) -> Bool {
+        intent.id == launchID && intent.revision == profileRevision &&
+            playbackScenes.accepts(intent.scene) && !Task.isCancelled
+    }
+
+    private func playMusicCollection(_ item: MediaItem, children: [MediaItem]?, intent: PlaybackIntent) async {
+        do {
+            let entries: [MediaItem]
+            if let children {
+                entries = children
+            } else {
+                entries = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id).children
+            }
+            guard isCurrent(intent) else { return }
+            try await musicPlayer.playCollection(entries) { self.isCurrent(intent) }
+        } catch {
+            if isCurrent(intent) { errorBanner = error.userFacingMessage }
+        }
     }
 
     struct MediaAction {
@@ -682,19 +708,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil, scene: UUID? = nil) async {
+    func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil,
+                   scene: UUID? = nil, collectionChildren: [MediaItem]? = nil) async {
         guard playbackScenes.accepts(scene) else { return }
         if item.mediaType == .artist || item.mediaType == .album {
-            let request = UUID()
-            launchID = request
-            let revision = profileRevision
-            do {
-                let detail = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id)
-                guard request == launchID, revision == profileRevision, playbackScenes.accepts(scene), !Task.isCancelled else { return }
-                await playMusicCollection(detail.children)
-            } catch {
-                if request == launchID, revision == profileRevision, !Task.isCancelled { errorBanner = error.userFacingMessage }
-            }
+            guard let intent = reservePlayback(in: scene) else { return }
+            await playMusicCollection(item, children: collectionChildren, intent: intent)
             return
         }
         if !item.alternateCopies.isEmpty && versionId == nil {
@@ -1042,6 +1061,10 @@ final class AppState: ObservableObject {
         }
         guard let action = try? engine.parseDeepLink(rawUrl: url.absoluteString) else { return }
         linkTask?.cancel()
+        if let message = action.playbackOptionError {
+            errorBanner = message
+            return
+        }
         linkTask = Task {
             guard !Task.isCancelled else { return }
             if let identifier = action.requestedProfile {

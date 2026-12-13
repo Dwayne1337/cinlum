@@ -113,6 +113,15 @@ enum PlaybackFixtures {
         precondition(UserProfile.linkTarget(link.requestedProfile!, profiles: [protected, collision]) == protected)
         precondition(UserProfile.linkTarget("guest", profiles: [protected, collision]) == collision)
         precondition(UserProfile.linkTarget("absent", profiles: [protected]) == nil)
+        for mode in ["next", "random"] {
+            let action = DeepLinkAction.playByExternalId(mediaType: .movie, tmdb: "42", tvdb: nil,
+                imdb: nil, plex: nil, mode: mode, profile: nil)
+            precondition((action.playbackOptionError == nil) == (mode == "next"))
+        }
+        for start in ["live", "beginning"] {
+            let action = DeepLinkAction.tuneLiveChannel(channel: "1", serverId: nil, start: start, profile: nil)
+            precondition((action.playbackOptionError == nil) == (start == "live"))
+        }
         let channels = ["A", "B"].map {
             LiveTvChannel(id: "same", serverId: $0, serverName: $0, number: "1", callSign: "ABC",
                           name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: nil)
@@ -445,6 +454,12 @@ enum PlaybackFixtures {
 private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     actor Responses {
         var waitingLineup: CheckedContinuation<LiveTvLineup, Never>?
+        var waitingAlbum: CheckedContinuation<MediaDetail, Never>?
+        func album() async -> MediaDetail { await withCheckedContinuation { waitingAlbum = $0 } }
+        func finishAlbum(_ album: MediaDetail) {
+            waitingAlbum?.resume(returning: album)
+            waitingAlbum = nil
+        }
         var waitingHome: CheckedContinuation<Void, Never>?
         var tuned: LiveTvChannel?
         var homeCalls = 0
@@ -485,7 +500,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
     }
     override func parseDeepLink(rawUrl: String) throws -> DeepLinkAction {
-        .tuneLiveChannel(channel: "1", serverId: "A", start: "", profile: nil)
+        .tuneLiveChannel(channel: "1", serverId: "A", start: "live", profile: nil)
     }
     override func getLiveTvLineup() async throws -> LiveTvLineup { await responses.lineup() }
     override func getDvrSchedule() async throws -> DvrSchedule { DvrSchedule(recordings: [], failedServerIds: []) }
@@ -511,6 +526,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         return result
     }
     override func getMediaDetail(serverId: String, itemId: String) async throws -> MediaDetail {
+        if itemId == "delay" { return await responses.album() }
         guard let detail = await responses.playback?.detail else { throw CinlumError.NotFound(message: "Missing fixture") }
         return detail
     }
@@ -653,6 +669,27 @@ extension PlaybackFixtures {
         await state.playMedia(album.item, scene: second)
         precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
         album.children = [track]
+        var delayed = album.item
+        delayed.id = "delay"
+        var artist = track
+        artist.mediaType = .artist
+        for disconnect in [true, false] {
+            let request = Task { await state.playMedia(artist, scene: second, collectionChildren: [delayed]) }
+            try await wait { await engine.responses.waitingAlbum != nil }
+            if disconnect { state.disconnectScene(second) }
+            let shuffle = disconnect ? nil : state.reservePlayback(in: first)
+            await engine.responses.finishAlbum(album)
+            await request.value
+            precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
+            if let shuffle {
+                precondition(state.isCurrent(shuffle))
+                let newer = state.reservePlayback(in: second)!
+                precondition(!state.isCurrent(shuffle) && state.isCurrent(newer))
+                let stale = AppState.PlaybackIntent(id: newer.id, scene: second, revision: UUID())
+                precondition(!state.isCurrent(stale))
+            }
+            state.connectScene(second)
+        }
         await engine.responses.setPlayback(PreparedPlayback(detail: album, session: offline))
         await state.playMedia(album.item, scene: second)
         precondition(state.playbackScenes.owner == nil && state.activeVideoSession == nil)

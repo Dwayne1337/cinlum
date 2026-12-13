@@ -351,9 +351,10 @@ struct LibraryView: View {
 
     private var shuffleButton: some View {
         Button {
+            guard let intent = appState.reservePlayback(in: scene) else { return }
             Task {
                 if let shuffled = try? await appState.engine.shuffleLibrary(serverId: section.serverId, libraryId: section.id),
-                   let first = shuffled.first {
+                   let first = shuffled.first, appState.isCurrent(intent) {
                     await appState.playMedia(first, scene: scene)
                 }
             }

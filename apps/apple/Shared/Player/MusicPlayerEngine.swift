@@ -140,7 +140,7 @@ final class MusicPlayerEngine: ObservableObject {
         queue = order.map { queue[$0] }
     }
 
-    func playCollection(_ children: [MediaItem]) async throws {
+    func playCollection(_ children: [MediaItem], isCurrent: () -> Bool) async throws {
         guard let engine else { return }
         let request = UUID()
         mixID = request
@@ -149,10 +149,11 @@ final class MusicPlayerEngine: ObservableObject {
             if child.mediaType == .track { tracks.append(child) }
             if child.mediaType == .album {
                 let detail = try await engine.getMediaDetail(serverId: child.serverId, itemId: child.id)
-                guard mixID == request, !Task.isCancelled else { return }
+                guard mixID == request, isCurrent(), !Task.isCancelled else { return }
                 tracks += detail.children.filter { $0.mediaType == .track }
             }
         }
+        guard mixID == request, isCurrent(), !Task.isCancelled else { return }
         guard !tracks.isEmpty else { throw CinlumError.NotFound(message: "No tracks found.") }
         await playTracks(tracks)
     }

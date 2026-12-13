@@ -306,7 +306,8 @@ struct MediaDetailView: View {
             HStack(spacing: CinlumLayout.tv(10, 48)) {
                 Button {
                     if item.mediaType == .album || item.mediaType == .artist {
-                        Task { await appState.playMusicCollection(detail?.children ?? []) }
+                        let children = detail?.children
+                        Task { await appState.playMedia(item, scene: scene, collectionChildren: children) }
                     } else if item.mediaType == .show {
                         selectedChild = detail?.children.first
                     } else if item.mediaType == .season {

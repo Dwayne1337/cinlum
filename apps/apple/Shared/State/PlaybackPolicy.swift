@@ -106,6 +106,16 @@ struct NativeTrack {
 }
 
 extension DeepLinkAction {
+    var playbackOptionError: String? {
+        switch self {
+        case .playByExternalId(_, _, _, _, _, let mode, _) where mode != "next":
+            return "This playback mode is unsupported. Use mode=next."
+        case .tuneLiveChannel(_, _, let start, _) where start != "live":
+            return "Only the current broadcast is supported. Use start=live."
+        default: return nil
+        }
+    }
+
     var requestedProfile: String? {
         switch self {
         case .open(let profile), .playItem(_, _, let profile),
