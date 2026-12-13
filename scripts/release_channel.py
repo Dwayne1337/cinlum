@@ -227,6 +227,24 @@ def previous_tag(releases: list[dict], channel: str, commit: str, repository,
     return ""
 
 
+def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.datetime) -> str:
+    for previous in sorted(nightlies, key=publication_time, reverse=True):
+        if (repository.tag_sha(previous["tag_name"]) == sha
+                and covers_platforms(previous, repository, list(ALL_OS))):
+            # A manual subset cannot suppress the scheduled full build.
+            # Verify actual uploaded coverage, not only the manifest claim.
+            verified = verify_nightly(previous, repository, sha)
+            if release_platforms(verified) == list(ALL_OS):
+                return "No new main commits since a complete published nightly"
+    if nightlies and now - max(map(publication_time, nightlies)) < SIX_HOURS:
+        return "Less than six hours since the last published nightly"
+    return ""
+
+
+class ScheduledNightlySkipped(ValueError):
+    """A nightly became ineligible while the scheduled build was running."""
+
+
 def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: int,
             nightly_tag: str = "", pause_nightly: bool = False,
             now: dt.datetime | None = None, platforms: list[str] | None = None) -> dict:
@@ -278,18 +296,10 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
             if patch == 65535:
                 raise ValueError("Advance VERSION before releasing beyond the maximum patch number")
             base = f"{major}.{minor}.{patch + 1}"
-        if event == "schedule" and nightlies:
-            latest = max(nightlies, key=publication_time)
-            for previous in sorted(nightlies, key=publication_time, reverse=True):
-                if (repository.tag_sha(previous["tag_name"]) == sha
-                        and covers_platforms(previous, repository, list(ALL_OS))):
-                    # A manual subset cannot suppress the scheduled full build.
-                    # Verify actual uploaded coverage, not only the manifest claim.
-                    verified = verify_nightly(previous, repository, sha)
-                    if release_platforms(verified) == list(ALL_OS):
-                        return {**candidate, "reason": "No new main commits since a complete published nightly"}
-            if now - publication_time(latest) < SIX_HOURS:
-                return {**candidate, "reason": "Less than six hours since the last published nightly"}
+        if event == "schedule":
+            reason = schedule_skip_reason(repository, nightlies, sha, now)
+            if reason:
+                return {**candidate, "reason": reason}
     if stable and not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), candidate["commit"]):
         raise ValueError("Selected source predates or diverges from the current stable source")
     version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
@@ -304,7 +314,8 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
     return candidate
 
 
-def validate_publication(repository, candidate: dict, *, existing_draft: dict | None = None) -> None:
+def validate_publication(repository, candidate: dict, *, existing_draft: dict | None = None,
+                         event: str = "workflow_dispatch", now: dt.datetime | None = None) -> None:
     """Recheck mutable release state while the publication job holds its lock."""
     channel = candidate.get("channel")
     tag = candidate.get("tag", "")
@@ -337,6 +348,13 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
           or repository.tag_sha(tag) != commit):
         raise ValueError("Existing draft or its tag differs from the inspected release identity")
     releases = repository.releases()
+    if event == "schedule":
+        if channel != "nightly" or release_platforms(candidate) != list(ALL_OS):
+            raise ValueError("Scheduled publication requires an all-platform nightly")
+        reason = schedule_skip_reason(repository, published(releases, "nightly"), commit,
+                                      now or dt.datetime.now(dt.timezone.utc))
+        if reason:
+            raise ScheduledNightlySkipped(reason)
     stable = published(releases, "stable")
     if stable:
         if numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
@@ -406,6 +424,7 @@ def main() -> None:
     command.add_argument("--github-output", action="store_true")
     validate = commands.add_parser("validate-publication")
     validate.add_argument("--metadata", type=Path, required=True)
+    validate.add_argument("--event", required=True, choices=("schedule", "workflow_dispatch"))
     args = parser.parse_args()
     repository = GitHubRepository(os.environ.get("GITHUB_REPOSITORY", ""), args.root)
     if args.command == "validate-publication":
@@ -413,7 +432,11 @@ def main() -> None:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.root, text=True, encoding="utf-8").strip()
         if candidate.get("commit") != head:
             raise ValueError("Publication metadata differs from the checked-out source commit")
-        validate_publication(repository, candidate)
+        try:
+            validate_publication(repository, candidate, event=args.event)
+        except ScheduledNightlySkipped as skipped:
+            print(f"Skipping scheduled publication: {skipped}")
+            sys.exit(3)
         print(f"Publication checks passed: {candidate['tag']} from {candidate['commit']}")
         return
     candidate = resolve(repository, channel=args.channel, event=args.event, ref=args.ref,

@@ -383,6 +383,20 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(actual["should_release"])
         self.assertEqual(actual["previous_tag"], "")
 
+    def test_schedule_rechecks_coverage_and_interval_while_locked(self):
+        candidate = self.select(Repository(), channel="nightly", event="schedule")
+        for prior, reason in (
+            (nightly(sha=D), "No new main commits"),
+            (nightly(sha=D, platforms=["macos"], published="2026-12-12T19:00:00Z"), "six hours"),
+            (nightly(sha=B, published="2026-12-12T19:00:00Z"), "six hours"),
+        ):
+            repository = Repository([prior])
+            with self.subTest(reason=reason), self.assertRaisesRegex(CHANNEL.ScheduledNightlySkipped, reason):
+                CHANNEL.validate_publication(repository, candidate, event="schedule", now=NOW)
+            CHANNEL.validate_publication(repository, candidate, event="workflow_dispatch", now=NOW)
+        partial = nightly(sha=D, platforms=["macos"], published="2026-12-12T14:00:00Z")
+        CHANNEL.validate_publication(Repository([partial]), candidate, event="schedule", now=NOW)
+
     def test_manual_nightly_bypasses_schedule_only_restrictions(self):
         repo = Repository([nightly(sha=D, published="2026-12-12T19:00:00Z")])
         self.assertTrue(self.select(repo, channel="nightly", pause_nightly=True)["should_release"])

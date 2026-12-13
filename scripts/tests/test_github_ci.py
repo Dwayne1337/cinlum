@@ -21,6 +21,28 @@ SIMULATOR = load("github-simulator")
 ANDROID_AUDIT = load("github-android-audit")
 
 
+class ReleaseQueues(unittest.TestCase):
+    def test_release_and_publication_locks_queue_without_cancelling(self):
+        # Corresponds to the narrowly scoped actionlint 1.7.12 exception.
+        workflows = ROOT / ".github/workflows"
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        finalizer = (workflows / "finalize-release.yml").read_text(encoding="utf-8")
+        self.assertIn("""\nconcurrency:
+  group: release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
+  cancel-in-progress: false
+  queue: max
+""", release)
+        for text, job, count in ((release, "publish", 2), (finalizer, "finalize", 1)):
+            with self.subTest(job=job):
+                self.assertEqual(text.count("queue:"), count)
+                body = text.split(f"\n  {job}:\n", 1)[1]
+                self.assertIn("""\n    concurrency:
+      group: cinlum-release-publication
+      cancel-in-progress: false
+      queue: max
+""", body)
+
+
 class AndroidAudit(unittest.TestCase):
     inventory = {"format_version": 1, "packages": [
         {"group": "example", "name": "fixture", "version": "1.2.3", "id": "example:fixture:1.2.3"}

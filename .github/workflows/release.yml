@@ -44,6 +44,7 @@ permissions:
 concurrency:
   group: release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
   cancel-in-progress: false
+  queue: max
 
 env:
   RUSTUP_TOOLCHAIN: '1.100.1'
@@ -342,6 +343,7 @@ jobs:
     concurrency:
       group: cinlum-release-publication
       cancel-in-progress: false
+      queue: max
     needs: [prepare, checks, desktop, android, source]
     # A deselected packaging group must be skipped, never failed or cancelled.
     if: >-
@@ -443,8 +445,13 @@ jobs:
           manifest = json.loads(Path("dist/release-manifest.json").read_text(encoding="utf-8"))
           # The publication lock is held: recheck nightly identity, current stable,
           # immutable tags, platform coverage, and build ordering before tagging.
-          subprocess.run([sys.executable, ".release-tools/scripts/release_channel.py", "--root", ".",
-                          "validate-publication", "--metadata", "release-version.json"], check=True)
+          validation = subprocess.run([
+              sys.executable, ".release-tools/scripts/release_channel.py", "--root", ".",
+              "validate-publication", "--metadata", "release-version.json", "--event", os.environ["GITHUB_EVENT_NAME"],
+          ])
+          if validation.returncode == 3 and os.environ["GITHUB_EVENT_NAME"] == "schedule":
+              sys.exit(0)  # Another nightly fulfilled this schedule while our build ran.
+          validation.check_returncode()
           subprocess.run([sys.executable, ".release-tools/scripts/android_signing.py", "verify-history",
                           "--manifest", "dist/release-manifest.json"], check=True)
           gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
