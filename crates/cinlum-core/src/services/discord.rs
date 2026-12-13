@@ -31,21 +31,29 @@ mod imp {
                         let Some(activity) = pending.lock().unwrap().take() else {
                             continue;
                         };
-                        if !activity.is_null() && socket.is_none() {
-                            socket = connect();
-                        }
-                        if pending.lock().unwrap().is_some() {
-                            continue;
-                        }
-                        if let Some(stream) = socket.as_mut() {
+                        // A stale socket can survive a Discord restart. Retry a
+                        // failed write once, checking for a newer title or clear
+                        // on both sides of the potentially slow reconnect.
+                        for _ in 0..2 {
+                            if pending.lock().unwrap().is_some() {
+                                break;
+                            }
+                            if socket.is_none() && !activity.is_null() {
+                                socket = connect();
+                            }
+                            let Some(stream) = socket.as_mut() else { break };
+                            if pending.lock().unwrap().is_some() {
+                                break;
+                            }
                             let payload = json!({
                                 "cmd":"SET_ACTIVITY",
                                 "args":{"pid":std::process::id(),"activity":activity},
                                 "nonce":uuid::Uuid::new_v4().to_string(),
                             });
-                            if write_frame(stream, 1, &payload.to_string()).is_err() {
-                                socket = None;
+                            if write_frame(stream, 1, &payload.to_string()).is_ok() {
+                                break;
                             }
+                            socket = None;
                         }
                     }
                 });
@@ -168,6 +176,41 @@ mod imp {
             let (client, peer) = UnixStream::pair().unwrap();
             drop(peer);
             assert!(handshake(client, "123").is_err());
+        }
+
+        #[test]
+        fn retries_current_title_after_a_broken_socket_unless_superseded() {
+            for clear in [false, true] {
+                let (stale, closed) = UnixStream::pair().unwrap();
+                drop(closed);
+                let (fresh, mut peer) = UnixStream::pair().unwrap();
+                let timeout = std::time::Duration::from_secs(2);
+                peer.set_read_timeout(Some(timeout)).unwrap();
+                let (started, waiting) = mpsc::channel();
+                let (resume, delay) = mpsc::channel();
+                let mut stale = Some(stale);
+                let mut fresh = Some(fresh);
+                let rpc = DiscordRpc::with_connector(move || {
+                    if let Some(stream) = stale.take() {
+                        return Some(stream);
+                    }
+                    started.send(()).unwrap();
+                    delay.recv_timeout(timeout).unwrap();
+                    fresh.take()
+                });
+                rpc.update_presence("Film", None, true, None);
+                waiting.recv_timeout(timeout).unwrap();
+                if clear {
+                    rpc.clear_presence();
+                }
+                resume.send(()).unwrap();
+                let frame = read_frame(&mut peer).unwrap();
+                if clear {
+                    assert!(frame["args"]["activity"].is_null());
+                } else {
+                    assert_eq!(frame["args"]["activity"]["details"], "Film");
+                }
+            }
         }
 
         #[test]
