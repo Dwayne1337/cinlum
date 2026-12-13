@@ -229,6 +229,10 @@ enum PlaybackFixtures {
         let downloadState = AppState(engine: FeedFixtureEngine(noHandle: .init()), settings: settings)
         downloadState.activeProfile = try downloadState.engine.activeProfile()
         var row = downloads[0]
+        for status in [DownloadStatus.queued, .downloading, .failed, .paused, .completed] {
+            row.status = status
+            precondition(row.canPause == (status == .queued || status == .downloading))
+        }
         downloadState.downloads = [row]
         precondition(!downloadState.beginDownloadAction(row))
         for status in [DownloadStatus.failed, .paused] {
@@ -711,7 +715,17 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         await responses.home()
         throw CinlumError.Network(message: "Offline fixture")
     }
-    override func listDownloads() throws -> [DownloadItem] { [] }
+    var queuedItems = [String]()
+    override func enqueueDownloadForProfile(profileId: String, item: MediaItem, versionId: String?) async throws -> DownloadItem {
+        precondition(profileId == "A" && item.mediaType == .track && versionId == nil)
+        queuedItems.append(item.id)
+        throw CinlumError.Network(message: "Queue fixture")
+    }
+    var downloadReads = 0
+    override func listDownloads() throws -> [DownloadItem] {
+        downloadReads += 1
+        return []
+    }
     override func mergeHomeHubs(hubs: [Hub]) -> [Hub] { hubs }
     override func getExploreResult() async throws -> ExploreResult {
         guard let result = await responses.explore else { throw CinlumError.Network(message: "Offline fixture") }
@@ -888,6 +902,9 @@ extension PlaybackFixtures {
         let refresh = Task { await state.refreshAll() }
         try await wait { await engine.responses.waitingHome != nil }
         await state.refreshAll()
+        let reads = engine.downloadReads
+        state.refreshDownloads()
+        precondition(engine.downloadReads == reads + 1 && state.isLoadingDiscover)
         await state.refreshAll(afterWrite: true)
         await state.refreshAll(afterWrite: true)
         await engine.responses.finishHome()
@@ -1004,10 +1021,24 @@ extension PlaybackFixtures {
             }
             state.connectScene(second)
         }
+        // An unavailable child list is retryable. A successful empty list
+        // has already been tested above and cannot displace the playing video.
+        await engine.responses.setPlayback(nil)
+        await state.playMedia(album.item, scene: second)
+        precondition(state.errorBanner != nil && state.playbackScenes.owns(first))
+        state.errorBanner = nil
         await engine.responses.setPlayback(PreparedPlayback(detail: album, session: offline))
         await state.playMedia(album.item, scene: second)
         precondition(state.playbackScenes.owner == nil && state.activeVideoSession == nil)
         precondition(state.musicPlayer.currentTrack == track)
+        var next = track
+        next.id = "track-two"
+        album.children = [track, artist, next]
+        await engine.responses.setPlayback(PreparedPlayback(detail: album, session: offline))
+        let action = AppState.MediaAction(revision: state.profileRevision,
+            owner: ProgressOwner(profileId: "A", serverId: track.serverId, account: "fixture"))
+        await state.enqueue(album.item, action: action, versionID: "album-edition")
+        precondition(engine.queuedItems == [track.id, next.id] && state.errorBanner?.contains("2 of 2") == true)
         var delayedTrack = track
         delayedTrack.id = "delayed-track"
         let start = Task { await state.playMedia(delayedTrack, scene: second) }

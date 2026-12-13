@@ -28,13 +28,13 @@ struct DownloadsView: View {
     }
 
     private func syncWatchState() {
-        guard !syncing else { return }
+        guard !syncing, let profile = appState.activeProfile?.id else { return }
         syncing = true
         let revision = appState.profileRevision
         Task {
             defer { syncing = false }
             do {
-                let count = try await appState.engine.syncOfflineWatchStates()
+                let count = try await appState.engine.syncOfflineWatchStatesForProfile(profileId: profile)
                 guard revision == appState.profileRevision else { return }
                 syncMessage = count == 0 ? "No updates acknowledged. Pending changes will retry when connected."
                     : "Synced \(count) watch updates. Any remaining changes will retry."
@@ -116,7 +116,7 @@ struct DownloadsView: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                         }
-                                        if dl.status == .downloading || dl.status == .queued {
+                                        if dl.canPause {
                                             ProgressView(value: dl.progress).frame(maxWidth: 280)
                                         }
                                         if let err = dl.errorMessage {
@@ -136,7 +136,7 @@ struct DownloadsView: View {
                                             Button("Restart…") { restartTarget = dl }
                                         }
                                         .disabled(appState.pendingDownloads.contains(dl.id))
-                                    } else if dl.status == .downloading {
+                                    } else if dl.canPause {
                                         Button("Pause") {
                                             appState.engine.pauseDownload(downloadId: dl.id)
                                             appState.refreshLocalState()
@@ -229,8 +229,18 @@ struct DownloadsView: View {
         } message: { row in
             Text("Restarting \(row.title) discards the partial download and downloads the entire file again.")
         }
-        .onChange(of: appState.profileRevision) { _, _ in restartTarget = nil }
+        .onChange(of: appState.profileRevision) { _, _ in
+            restartTarget = nil
+            syncMessage = nil
+        }
         .onAppear { appState.refreshLocalState() }
+        .task(id: appState.downloads.contains(where: \.canPause)) {
+            while appState.downloads.contains(where: \.canPause) {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled else { return }
+                appState.refreshDownloads()
+            }
+        }
     }
 
     private func tabPill(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {

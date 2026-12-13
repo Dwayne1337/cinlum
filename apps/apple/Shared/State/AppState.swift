@@ -293,12 +293,12 @@ final class AppState: ObservableObject {
     // Avoid stacking timer requests while a provider is still responding.
     private func retryWatchUpdates() {
         let revision = profileRevision
-        guard replayRevision != revision, activeProfile != nil else { return }
+        guard replayRevision != revision, let profile = activeProfile?.id else { return }
         replayRevision = revision
         Task {
             defer { if replayRevision == revision { replayRevision = nil } }
             guard profileRevision == revision, activeProfile?.id == (try? engine.activeProfile().id) else { return }
-            _ = try? await engine.syncOfflineWatchStates()
+            _ = try? await engine.syncOfflineWatchStatesForProfile(profileId: profile)
         }
     }
 
@@ -541,7 +541,12 @@ final class AppState: ObservableObject {
         }
         for refresh in refreshes { await refresh.value }
         guard token == homeRefreshToken else { return }
-        downloads = (try? engine.listDownloads()) ?? []
+        refreshDownloads()
+    }
+
+    func refreshDownloads() {
+        guard let rows = try? engine.listDownloads(), rows != downloads else { return }
+        downloads = rows
     }
 
     func refreshExplore() async {
@@ -732,8 +737,31 @@ final class AppState: ObservableObject {
     func enqueue(_ item: MediaItem, action: MediaAction, versionID: String? = nil) async {
         guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return }
         do {
-            _ = try await engine.enqueueDownloadForProfile(profileId: action.owner.profileId, item: item, versionId: versionID)
-            if action.revision == profileRevision { downloads = try engine.listDownloads() }
+            let entries: [MediaItem]
+            if item.mediaType == .album {
+                let detail = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id)
+                entries = detail.children.filter { $0.mediaType == .track && $0.serverId == item.serverId }
+                guard !entries.isEmpty else { throw CinlumError.NotFound(message: "No tracks found.") }
+            } else {
+                entries = [item]
+            }
+            var failures = 0
+            var lastError = ""
+            for entry in entries {
+                guard action.revision == profileRevision, !Task.isCancelled else { return }
+                do {
+                    _ = try await engine.enqueueDownloadForProfile(profileId: action.owner.profileId, item: entry,
+                        versionId: item.mediaType == .album ? nil : versionID)
+                } catch {
+                    failures += 1
+                    lastError = error.userFacingMessage
+                }
+                guard action.revision == profileRevision else { return }
+                refreshDownloads()
+            }
+            if failures > 0 {
+                errorBanner = entries.count == 1 ? lastError : "Could not queue \(failures) of \(entries.count) tracks. \(lastError)"
+            }
         } catch { if action.revision == profileRevision { errorBanner = error.userFacingMessage } }
     }
 

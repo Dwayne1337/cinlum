@@ -11,6 +11,8 @@ struct MediaDetailView: View {
     private var sources: [MediaDetail] { details.values }
     @State private var loadedID: String?
     @State private var isLoading = true
+    @State private var loadError: String?
+    @State private var retryID = UUID()
     @State private var selectedID: PlaybackVersion.ID?
     @State private var selectedChild: MediaItem?
     @State private var artworkUnavailable = false
@@ -34,6 +36,12 @@ struct MediaDetailView: View {
 
     var body: some View {
         ScrollView {
+            if let loadError {
+                VStack(spacing: 12) {
+                    Text(loadError).foregroundStyle(.secondary)
+                    Button("Retry") { retryID = UUID() }
+                }.padding()
+            }
             if let item {
                 VStack(alignment: .leading, spacing: 26) {
                     heroHeader(item)
@@ -93,7 +101,7 @@ struct MediaDetailView: View {
         .navigationDestination(item: $selectedChild) { child in
             MediaDetailView(serverId: child.serverId, itemId: child.id, previewItem: child)
         }
-        .task(id: "\(serverId)::\(itemId)") {
+        .task(id: "\(serverId)::\(itemId)::\(retryID)") {
             let key = "\(serverId)::\(itemId)"
             if loadedID != key {
                 loadedID = key
@@ -103,7 +111,15 @@ struct MediaDetailView: View {
             }
             isLoading = true
             let request = details.begin()
-            let primary = try? await appState.engine.getMediaDetail(serverId: serverId, itemId: itemId)
+            loadError = nil
+            let primary: MediaDetail?
+            do {
+                primary = try await appState.engine.getMediaDetail(serverId: serverId, itemId: itemId)
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadError = error.userFacingMessage
+                primary = nil
+            }
             guard !Task.isCancelled else { return }
             isLoading = false
             guard let seed = primary?.item ?? previewItem else { return }
@@ -303,7 +319,7 @@ struct MediaDetailView: View {
             HStack(spacing: CinlumLayout.tv(10, 48)) {
                 Button {
                     if item.mediaType == .album || item.mediaType == .artist {
-                        let children = detail?.children
+                        let children = loadError == nil ? detail?.children : nil
                         Task { await appState.playMedia(item, scene: scene, collectionChildren: children) }
                     } else if item.mediaType == .show {
                         selectedChild = detail?.children.first

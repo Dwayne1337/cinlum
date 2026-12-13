@@ -240,6 +240,7 @@ extension LiveTvChannel {
 }
 
 extension DownloadItem {
+    var canPause: Bool { status == .downloading || status == .queued }
     var canResume: Bool { status == .paused || status == .failed }
 
     static func offlineSession(id: String, profile: String, rows: [Self],
