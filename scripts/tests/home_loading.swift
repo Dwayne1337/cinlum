@@ -2,11 +2,28 @@ import Foundation
 
 @main
 struct HomeLoadingCheck {
+    private static func configuration(_ environment: [String: String]) -> (String, String)? {
+        guard let directory = environment["CINLUM_DATA_DIR"],
+              !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let address = environment["CINLUM_TEST_SERVER"],
+              !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return (directory, address)
+    }
+
     @MainActor
     static func main() async throws {
-        guard let directory = ProcessInfo.processInfo.environment["CINLUM_DATA_DIR"],
-              let address = ProcessInfo.processInfo.environment["CINLUM_TEST_SERVER"] else {
+        let environment = ProcessInfo.processInfo.environment
+        guard let (directory, address) = configuration(environment) else {
             fatalError("An isolated data directory and test server are required")
+        }
+        for key in ["CINLUM_DATA_DIR", "CINLUM_TEST_SERVER"] {
+            var invalid = environment
+            for value: String? in [nil, "", " \n"] {
+                invalid[key] = value
+                precondition(configuration(invalid) == nil, "Invalid fixture configuration accepted")
+            }
         }
         // A Plex decision must refer to the exact playlist session, including
         // the selected version and percent-encoded metadata path.
