@@ -2808,20 +2808,23 @@ mod home_tests {
         assert_ne!(new_copy.local_path, offline.local_path);
         assert_eq!(new_copy.progress_owner, fresh.progress_owner);
         assert_eq!(new_copy.status, DownloadStatus::Queued);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if let Some(copy) = engine
-                    .completed_download("plex".into(), "movie".into(), Some("2".into()))
-                    .unwrap()
-                {
-                    assert_eq!(copy.id, new_copy.id);
-                    break;
+        async fn wait_for_copy(engine: &CinlumEngine, expected: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if engine
+                        .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                        .unwrap()
+                        .is_some_and(|d| d.id == expected)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
+        }
+        wait_for_copy(&engine, &new_copy.id).await;
         let reopened = Storage::open(crate::storage::database_path(dir.path())).unwrap();
         assert_eq!(reopened.list_downloads("default").unwrap().len(), 2);
         assert_eq!(
@@ -2867,20 +2870,25 @@ mod home_tests {
         assert_ne!(upgraded.id, offline.id);
         assert_ne!(upgraded.id, new_copy.id);
         assert_ne!(upgraded.local_path, offline.local_path);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if engine
-                    .completed_download("plex".into(), "movie".into(), Some("2".into()))
-                    .unwrap()
-                    .is_some_and(|d| d.id == upgraded.id)
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_copy(&engine, &upgraded.id).await;
+
+        // A paused account-scoped transfer can only be resumed by its owner.
+        let mut paused = new_copy;
+        paused.status = DownloadStatus::Paused;
+        engine.storage.upsert_download(&paused).unwrap();
+        assert!(matches!(
+            engine.resume_download(paused.id.clone()).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        let mut original_user = engine.storage.get_server("plex").unwrap();
+        original_user.user_id = Some("new-library-user".into());
+        engine.add_manual_server(original_user).unwrap();
+        let resumed = engine.resume_download(paused.id.clone()).await.unwrap();
+        assert_eq!(resumed.id, paused.id);
+        assert_eq!(resumed.progress_owner, paused.progress_owner);
+        assert_eq!(resumed.local_path, paused.local_path);
+        assert_eq!(resumed.status, DownloadStatus::Queued);
+        wait_for_copy(&engine, &resumed.id).await;
         assert_eq!(engine.list_downloads().unwrap().len(), 3);
         assert_eq!(std::fs::read(&path).unwrap(), b"movie");
         task.abort();
