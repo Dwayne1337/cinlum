@@ -368,6 +368,25 @@ pub struct PreparedPlayback {
     pub session: PlaybackSessionInfo,
 }
 
+/// Immutable history destination captured with the provider session. The
+/// account digest distinguishes replacement users without storing credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ProgressOwner {
+    pub profile_id: String,
+    pub server_id: String,
+    pub account: String,
+}
+
+impl From<&ServerConnection> for ProgressOwner {
+    fn from(server: &ServerConnection) -> Self {
+        Self {
+            profile_id: server.profile_id.clone(),
+            server_id: server.id.clone(),
+            account: crate::storage::watch_account(server),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct PlaybackSessionInfo {
     pub stream_url: String,
@@ -384,6 +403,8 @@ pub struct PlaybackSessionInfo {
     pub resume_position_ms: i64,
     pub next_item: Option<MediaItem>,
     pub scrub_bif_url: Option<String>,
+    #[serde(default)]
+    pub progress_owner: Option<ProgressOwner>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -552,6 +573,12 @@ pub struct DownloadItem {
     pub local_path: Option<String>,
     pub error_message: Option<String>,
     pub profile_id: String,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub duration_ms: i64,
+    #[serde(default)]
+    pub progress_owner: Option<ProgressOwner>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

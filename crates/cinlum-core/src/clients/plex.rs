@@ -1230,6 +1230,7 @@ impl PlexClient {
             resume_position_ms: detail.item.view_offset_ms,
             next_item: None,
             scrub_bif_url,
+            progress_owner: Some(server.into()),
         })
     }
 

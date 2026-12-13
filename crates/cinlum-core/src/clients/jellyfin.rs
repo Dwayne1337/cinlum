@@ -828,6 +828,7 @@ impl JellyfinClient {
             resume_position_ms: detail.item.view_offset_ms,
             next_item: None,
             scrub_bif_url: None,
+            progress_owner: Some(server.into()),
         })
     }
 

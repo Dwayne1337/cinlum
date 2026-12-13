@@ -1,5 +1,5 @@
 use crate::error::{CinlumError, Result};
-use crate::models::{DownloadItem, DownloadStatus, MediaItem};
+use crate::models::{DownloadItem, DownloadStatus, MediaItem, ProgressOwner};
 use crate::storage::{DownloadResumeState, Storage, scoped_download_id};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, header};
@@ -263,9 +263,10 @@ impl DownloadManager {
         stream_url: String,
         headers: Vec<(String, String)>,
         download_dir: PathBuf,
-        profile_id: String,
+        owner: ProgressOwner,
         version_id: &str,
     ) -> Result<DownloadItem> {
+        let profile_id = owner.profile_id.clone();
         let id = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
         let previous = self
             .storage
@@ -295,6 +296,9 @@ impl DownloadManager {
             local_path: Some(file_path.to_string_lossy().into_owned()),
             error_message: None,
             profile_id,
+            version_id: Some(version_id.to_owned()),
+            duration_ms: item.duration_ms,
+            progress_owner: Some(owner),
         };
         self.spawn_download(dl.clone(), stream_url, headers)?;
         Ok(dl)
@@ -686,6 +690,9 @@ mod lifecycle_tests {
             local_path: Some(dir.join(format!("{id}.mkv")).to_string_lossy().into_owned()),
             error_message: None,
             profile_id: storage.active_profile().unwrap().id,
+            version_id: None,
+            duration_ms: 0,
+            progress_owner: None,
         }
     }
 

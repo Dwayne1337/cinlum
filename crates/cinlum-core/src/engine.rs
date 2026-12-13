@@ -728,12 +728,34 @@ impl CinlumEngine {
         let server = self
             .storage
             .get_server_for_profile(&server_id, &profile_id)?;
+        self.report_playback_progress((&server).into(), item_id, position_ms, duration_ms, state)
+            .await
+    }
+
+    pub async fn report_playback_progress(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
         let _write = self.watch_writes.lock().await;
         let watched =
             duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
         let id = self
             .storage
-            .stage_watch_update(&server, &item_id, position_ms, watched)?;
+            .stage_owned_watch_update(&owner, &item_id, position_ms, watched)?;
+        // A delayed callback can outlive a provider sign-in. Keep the
+        // original account's row for replay when that user reconnects.
+        let server = match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if ProgressOwner::from(&server) == owner => server,
+            Ok(_) | Err(CinlumError::NotFound { .. }) => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let result = self
             .send_progress(&server, &item_id, position_ms, duration_ms, &state)
             .await;
@@ -1831,7 +1853,10 @@ impl CinlumEngine {
                     headers: vec![],
                     // The scoped lookup already matched this exact provider
                     // edition. Preserve it for room and track selection.
-                    version_id: version_id.unwrap_or_else(|| "offline".into()),
+                    version_id: version_id
+                        .or(dl.version_id)
+                        .unwrap_or_else(|| "offline".into()),
+                    progress_owner: dl.progress_owner,
                     audio_streams: vec![],
                     subtitle_streams: vec![],
                     chapters: vec![],
@@ -2013,7 +2038,11 @@ impl CinlumEngine {
             session.stream_url,
             headers,
             dl_dir,
-            profile.id,
+            session
+                .progress_owner
+                .ok_or_else(|| CinlumError::InvalidInput {
+                    message: "Download source has no provider account.".into(),
+                })?,
             &session.version_id,
         )
     }
@@ -2379,8 +2408,9 @@ mod home_tests {
             (ServerType::Jellyfin, "ApiKey"),
             (ServerType::Emby, "api_key"),
         ] {
-            let mut connection = server("http://localhost".into(), "test");
+            let mut connection = server("http://127.0.0.1:1".into(), key);
             connection.server_type = kind;
+            connection.user_id = Some("original".into());
             let hls = engine
                 .jellyfin
                 .build_playback_session(&connection, &detail, Some("2"), TranscodeQuality::Original)
@@ -2402,6 +2432,31 @@ mod home_tests {
                 )
                 .unwrap();
             assert!(track.stream_url.contains("MediaSourceId=A%2BB"));
+            // A final callback can arrive after this same server has been
+            // connected to a different provider user in the same profile.
+            let mut replacement = connection.clone();
+            replacement.user_id = Some("replacement".into());
+            engine.add_manual_server(replacement).unwrap();
+            engine
+                .report_playback_progress(
+                    track.progress_owner.unwrap(),
+                    "track".into(),
+                    500,
+                    3000,
+                    "stopped".into(),
+                )
+                .await
+                .unwrap();
+            assert!(engine.offline_watch_replay("default").unwrap().is_empty());
+            connection.access_token = "refreshed".into();
+            engine.add_manual_server(connection).unwrap();
+            let replay = engine.offline_watch_replay("default").unwrap();
+            assert_eq!(replay.len(), 1);
+            assert_eq!(replay[0].0.3, 500);
+            assert_eq!(replay[0].1.user_id.as_deref(), Some("original"));
+            engine
+                .acknowledge_offline_watch_state(replay[0].0.0, Ok(()))
+                .unwrap();
         }
         assert_eq!(session.version_id, "2");
         assert!(session.stream_url.contains("/parts/uhd/"));
@@ -2421,6 +2476,9 @@ mod home_tests {
         let path = dir.path().join("Movie #1 %.mkv");
         let dl = DownloadItem {
             id: crate::storage::scoped_download_id(&profile_id, "plex", "movie", "1"),
+            version_id: Some("1".into()),
+            progress_owner: session.progress_owner.clone(),
+            duration_ms: 90_000,
             profile_id,
             server_id: "plex".into(),
             item_id: "movie".into(),
@@ -2438,13 +2496,32 @@ mod home_tests {
         engine.storage.upsert_download(&dl).unwrap();
         let resumed = engine.resume_download(dl.id.clone()).await.unwrap();
         assert_eq!(resumed.id, dl.id);
+        assert_eq!(resumed.duration_ms, 3_000_000);
+        assert_eq!(resumed.version_id, dl.version_id);
+        assert_eq!(resumed.progress_owner, dl.progress_owner);
         assert_eq!(resumed.local_path, dl.local_path);
         engine.delete_download(dl.id.clone()).unwrap();
         let mut offline = dl;
         offline.id = crate::storage::scoped_download_id(&offline.profile_id, "plex", "movie", "2");
+        offline.version_id = Some("2".into());
         offline.status = DownloadStatus::Completed;
         std::fs::write(&path, b"movie").unwrap();
         engine.storage.upsert_download(&offline).unwrap();
+        let persisted = engine.list_downloads().unwrap().remove(0);
+        assert_eq!(persisted.duration_ms, 90_000);
+        assert_eq!(persisted.version_id, offline.version_id);
+        assert_eq!(persisted.progress_owner, offline.progress_owner);
+        let default_session = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                None,
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_session.version_id, "2");
+        assert_eq!(default_session.progress_owner, offline.progress_owner);
         let session = engine
             .start_playback_session(
                 "plex".into(),

@@ -127,6 +127,7 @@ fn live_playback(
             resume_position_ms: 0,
             next_item: None,
             scrub_bif_url: None,
+            progress_owner: None,
         },
     })
 }

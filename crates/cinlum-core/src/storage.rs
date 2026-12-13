@@ -1,7 +1,7 @@
 use crate::error::{CinlumError, Result};
 use crate::models::{
-    AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, RecentWatchRoom, ScopedTrackPref,
-    ServerConnection, ServerType, SyncRule, UserProfile,
+    AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, ProgressOwner, RecentWatchRoom,
+    ScopedTrackPref, ServerConnection, ServerType, SyncRule, UserProfile,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -275,6 +275,21 @@ impl Storage {
             download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE ON UPDATE CASCADE,
             source_fingerprint TEXT NOT NULL, etag TEXT NOT NULL,
             total_bytes INTEGER NOT NULL CHECK(total_bytes > 0));")?;
+        // Pre-existing downloads remain playable. Never infer their owner
+        // from the account that happens to be connected during migration.
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('downloads') WHERE name='progress_account')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE downloads ADD COLUMN version_id TEXT;
+                 ALTER TABLE downloads ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE downloads ADD COLUMN progress_account TEXT;
+                 COMMIT;",
+            )?;
+        }
         conn.execute(
             "UPDATE downloads SET status='paused' WHERE status IN ('queued','downloading')",
             [],
@@ -1013,15 +1028,18 @@ impl Storage {
             DownloadStatus::Failed => "failed",
         };
         let changed = conn.execute(
-            "INSERT INTO downloads (id, server_id, item_id, title, subtitle, media_type_json, thumb_url, status, progress, downloaded_bytes, total_bytes, local_path, error_message, profile_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            "INSERT INTO downloads (id, server_id, item_id, title, subtitle, media_type_json, thumb_url, status, progress, downloaded_bytes, total_bytes, local_path, error_message, profile_id, version_id, duration_ms, progress_account)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET
                 status = excluded.status,
                 progress = excluded.progress,
                 downloaded_bytes = excluded.downloaded_bytes,
                 total_bytes = excluded.total_bytes,
                 local_path = excluded.local_path,
-                error_message = excluded.error_message
+                error_message = excluded.error_message,
+                version_id = excluded.version_id,
+                duration_ms = excluded.duration_ms,
+                progress_account = excluded.progress_account
              WHERE downloads.profile_id = excluded.profile_id
                AND downloads.server_id = excluded.server_id
                AND downloads.item_id = excluded.item_id",
@@ -1039,7 +1057,10 @@ impl Storage {
                 item.total_bytes,
                 item.local_path,
                 item.error_message,
-                item.profile_id
+                item.profile_id,
+                item.version_id,
+                item.duration_ms,
+                item.progress_owner.as_ref().map(|owner| &owner.account)
             ],
         )?;
         if changed != 1 {
@@ -1053,7 +1074,7 @@ impl Storage {
     pub fn list_downloads(&self, profile_id: &str) -> Result<Vec<DownloadItem>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, server_id, item_id, title, subtitle, media_type_json, thumb_url, status, progress, downloaded_bytes, total_bytes, local_path, error_message, profile_id
+            "SELECT id, server_id, item_id, title, subtitle, media_type_json, thumb_url, status, progress, downloaded_bytes, total_bytes, local_path, error_message, profile_id, version_id, duration_ms, progress_account
              FROM downloads WHERE profile_id = ?1 ORDER BY rowid DESC",
         )?;
         let rows = stmt
@@ -1083,6 +1104,16 @@ impl Storage {
                     local_path: r.get(11)?,
                     error_message: r.get(12)?,
                     profile_id: r.get(13)?,
+                    version_id: r.get(14)?,
+                    duration_ms: r.get(15)?,
+                    progress_owner: match r.get(16)? {
+                        Some(account) => Some(ProgressOwner {
+                            profile_id: r.get(13)?,
+                            server_id: r.get(1)?,
+                            account,
+                        }),
+                        None => None,
+                    },
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1291,12 +1322,22 @@ impl Storage {
         position_ms: i64,
         is_watched: bool,
     ) -> Result<i64> {
+        self.stage_owned_watch_update(&server.into(), item_id, position_ms, is_watched)
+    }
+
+    pub(crate) fn stage_owned_watch_update(
+        &self,
+        owner: &ProgressOwner,
+        item_id: &str,
+        position_ms: i64,
+        is_watched: bool,
+    ) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         // Queue before sending. A newer position replaces only the matching
         // account and item and gets a new ID, even if a send is cancelled.
         let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account)
             SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS (SELECT 1 FROM profiles WHERE id=?1)",
-            params![server.profile_id,server.id,item_id,position_ms,is_watched,crate::services::library_cache::now_seconds(),watch_account(server)])
+            params![owner.profile_id,owner.server_id,item_id,position_ms,is_watched,crate::services::library_cache::now_seconds(),owner.account])
             ?;
         if written == 0 {
             return Err(CinlumError::NotFound {
