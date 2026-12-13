@@ -1,9 +1,12 @@
+import contextlib
 import copy
+import io
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("github_triage", Path(__file__).resolve().parents[1] / "github_triage.py")
 triage = importlib.util.module_from_spec(SPEC)
@@ -59,6 +62,25 @@ class MemoryAPI:
 
 
 class TriageTests(unittest.TestCase):
+    def test_bulk_reconciliation_reports_all_failures_after_attempting_later_items(self):
+        api = mock.Mock()
+        api.pages.return_value = [dict(item(["needs-dwayne"]), number=n) for n in range(7, 11)]
+        output, errors = io.StringIO(), io.StringIO()
+        results = [RuntimeError("changed during reconciliation"), {"assign": True},
+                   OSError("read failed"), {"assign": False}]
+        with mock.patch.object(triage, "GitHub", return_value=api), \
+                mock.patch.object(triage, "reconcile", side_effect=results) as reconcile, \
+                mock.patch.object(triage.sys, "argv", ["github_triage.py"]), \
+                mock.patch.dict(triage.os.environ, {}, clear=True), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors), \
+                self.assertRaisesRegex(RuntimeError, "Triage incomplete for #7, #9"):
+            triage.main()
+        self.assertEqual(reconcile.call_args_list, [mock.call(api, n) for n in range(7, 11)])
+        self.assertIn("#8:", output.getvalue())
+        self.assertIn("#10:", output.getvalue())
+        self.assertIn("#7: changed during reconciliation", errors.getvalue())
+        self.assertIn("#9: read failed", errors.getvalue())
+
     def test_latest_state_wins_independent_of_event_delivery_order(self):
         value = item(["bug", "takeover", "takeover:in-progress", "takeover:ready"])
         history = [event(12, "labeled", "takeover:ready"), event(3, "labeled", "takeover:in-progress")]

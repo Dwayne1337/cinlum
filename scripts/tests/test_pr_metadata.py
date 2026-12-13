@@ -169,6 +169,32 @@ class TrustPolicy(unittest.TestCase):
                 META.label_vouch(api, 1, definitions(META.VOUCH_LABELS))
         self.assertEqual(api.writes(), [])
 
+    def test_changed_collaborator_status_retries_before_and_after_label_write(self):
+        for changed_at in (2, 3):
+            with self.subTest(changed_at=changed_at):
+                api = FakeGitHub()
+                api.pull["user"]["login"] = "BlockedUser"
+                api.permission = "write"
+                request = api.request
+                reads = 0
+
+                def change_permission(method, endpoint, data=None):
+                    nonlocal reads
+                    if endpoint.startswith("collaborators/"):
+                        self.assertEqual(method, "GET")
+                        reads += 1
+                        if reads == changed_at:
+                            api.permission = "read"
+                    return request(method, endpoint, data)
+
+                with patch.object(api, "request", side_effect=change_permission):
+                    META.label_vouch(api, 1, definitions(META.VOUCH_LABELS))
+                writes = [body["labels"] for method, endpoint, body in api.writes()
+                          if endpoint == "issues/1/labels"]
+                expected = [["vouch:trusted"]] if changed_at == 3 else []
+                self.assertEqual(writes, expected + [["vouch:denounced"]])
+                self.assertEqual(api.current_labels, {"needs-dwayne", "size:XXL", "vouch:denounced"})
+
     def test_vouch_repairs_a_stale_write_after_a_newer_run_finished(self):
         for change in ("policy", "author"):
             with self.subTest(change=change):

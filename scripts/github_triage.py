@@ -241,9 +241,17 @@ def main():
     if targets is None:
         targets = [number(item["number"]) for item in api.pages("/issues?state=open")
                    if {label["name"] for label in item.get("labels", [])}.intersection(STATES | ROUTES | {"takeover"})]
+    failures = []
     for target in targets:
-        result = reconcile(api, target)
+        try:
+            result = reconcile(api, target)
+        except (ValueError, KeyError, OSError, RuntimeError, TypeError, AttributeError) as error:
+            failures.append(f"#{target}")
+            print(f"#{target}: {error}", file=sys.stderr)
+            continue
         print(f"#{target}: {json.dumps(result, sort_keys=True)}")
+    if failures:
+        raise RuntimeError("Triage incomplete for " + ", ".join(failures))
 
 
 if __name__ == "__main__":

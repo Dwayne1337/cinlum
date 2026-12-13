@@ -269,11 +269,15 @@ def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
             return
         login = pr["user"]["login"]
         status = author_status(api, login, registry)
-        # A concurrent policy update or renamed account needs a fresh decision.
+        # Collaborator status can change without a policy commit or login change.
+        def decision_changed(pull):
+            return (default_revision(api) != revision or pull["user"]["login"] != login
+                    or author_status(api, login, registry) != status)
+
         current = api.request("GET", f"pulls/{number}")
         if current["state"] != "open":
             return
-        if default_revision(api) != revision or current["user"]["login"] != login:
+        if decision_changed(current):
             continue
         ensure_labels(api, definitions)
         chosen = vouch_label(status)
@@ -283,7 +287,7 @@ def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
         after = api.request("GET", f"pulls/{number}")
         if after["state"] != "open":
             return
-        if default_revision(api) != revision or after["user"]["login"] != login:
+        if decision_changed(after):
             continue
         print(f"PR #{number}: {status} -> {chosen} (policy {revision[:12]})")
         return
