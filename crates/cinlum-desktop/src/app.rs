@@ -90,54 +90,97 @@ impl Progress {
         })
     }
 
-    async fn submit(self, engine: Arc<CinlumEngine>) {
-        let _ = engine
-            .report_playback_progress(
+    async fn deliver(self, engine: Arc<CinlumEngine>, id: i64) {
+        if engine
+            .deliver_playback_progress(
+                id,
                 self.owner,
                 self.item,
                 self.position,
                 self.duration,
                 self.state.into(),
             )
-            .await;
+            .await
+            .is_err()
+        {
+            tracing::warn!("Playback progress delivery deferred");
+        }
     }
 }
 
-// Enqueue on the UI thread, before Tokio can reorder callbacks. There is only
-// one writer for audio and video, including transitions and the final quit.
+// Commit in callback order. Only network delivery is serialized on Tokio.
+// A stalled delivery must never delay the final local write during quit.
 struct ProgressQueue {
-    sender: tokio::sync::mpsc::UnboundedSender<Progress>,
-    writer: tokio::task::JoinHandle<()>,
+    sender: tokio::sync::mpsc::UnboundedSender<(i64, Progress)>,
 }
 
 impl ProgressQueue {
     fn new<F>(
         runtime: &tokio::runtime::Handle,
-        mut submit: impl FnMut(Progress) -> F + Send + 'static,
+        mut deliver: impl FnMut(i64, Progress) -> F + Send + 'static,
     ) -> Self
     where
         F: Future<Output = ()> + Send,
     {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let writer = runtime.spawn(async move {
-            while let Some(report) = receiver.recv().await {
-                submit(report).await;
+        runtime.spawn(async move {
+            while let Some((id, report)) = receiver.recv().await {
+                deliver(id, report).await;
             }
         });
-        Self { sender, writer }
+        Self { sender }
     }
 
-    fn enqueue(&self, report: Progress) {
-        if self.sender.send(report).is_err() {
+    fn enqueue(&self, engine: &CinlumEngine, report: Progress) {
+        let id = match engine.stage_playback_progress(
+            report.owner.clone(),
+            report.item.clone(),
+            report.position,
+            report.duration,
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!("Could not save playback progress: {error}");
+                return;
+            }
+        };
+        if self.sender.send((id, report)).is_err() {
             tracing::warn!("Playback progress writer stopped unexpectedly");
         }
     }
+}
 
-    async fn finish(self) {
-        drop(self.sender);
-        if let Err(error) = self.writer.await {
-            tracing::warn!("Playback progress writer failed: {error}");
-        }
+#[derive(Default)]
+struct WatchReplay {
+    next: Option<Instant>,
+    worker: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl WatchReplay {
+    fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+            && self
+                .worker
+                .as_ref()
+                .is_none_or(|worker| worker.is_finished())
+    }
+
+    fn request(
+        &mut self,
+        now: Instant,
+        runtime: &tokio::runtime::Handle,
+        engine: Arc<CinlumEngine>,
+        profile_id: String,
+    ) {
+        self.next = Some(now + Duration::from_secs(60));
+        self.worker = Some(runtime.spawn(async move {
+            // Core also matches every queued row to its original provider account.
+            if engine.active_profile().is_ok_and(|p| p.id == profile_id)
+                && engine.sync_offline_watch_states().await.is_err()
+            {
+                tracing::warn!("Could not replay saved watch progress. Will retry.");
+            }
+        }));
     }
 }
 
@@ -157,6 +200,7 @@ pub struct CinlumApp {
     pub images: Arc<ImageCache>,
     pub tokio: tokio::runtime::Handle,
     progress_queue: Option<ProgressQueue>,
+    watch_replay: WatchReplay,
     pub focus_handle: FocusHandle,
     pub main_window: gpui::AnyWindowHandle,
 
@@ -429,22 +473,20 @@ impl CinlumApp {
             });
             app.submit_progress(video);
             app.submit_progress(audio);
-            let queue = app.progress_queue.take();
-            async move {
-                if let Some(queue) = queue {
-                    queue.finish().await;
-                }
-            }
+            app.progress_queue.take();
+            std::future::ready(())
         });
 
         let progress_engine = engine.clone();
-        let progress_queue =
-            ProgressQueue::new(&tokio, move |report| report.submit(progress_engine.clone()));
+        let progress_queue = ProgressQueue::new(&tokio, move |id, report| {
+            report.deliver(progress_engine.clone(), id)
+        });
         let mut app = Self {
             engine,
             images,
             tokio,
             progress_queue: Some(progress_queue),
+            watch_replay: Default::default(),
             focus_handle: cx.focus_handle(),
             main_window: window.window_handle(),
             selection: Destination::Home,
@@ -615,6 +657,15 @@ impl CinlumApp {
         self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
         self.poll_remote(cx);
+        let now = Instant::now();
+        if !self.profile_loading
+            && !self.servers.is_empty()
+            && self.watch_replay.due(now)
+            && let Some(profile) = &self.active_profile
+        {
+            self.watch_replay
+                .request(now, &self.tokio, self.engine.clone(), profile.id.clone());
+        }
         if matches!(self.selection, Destination::Library { .. }) {
             let y = f32::from(self.library_scroll.offset().y);
             if (y - self.library_previous_scroll_y).abs() > 0.1 {
@@ -740,7 +791,7 @@ impl CinlumApp {
 
     fn submit_progress(&self, progress: Option<Progress>) {
         if let (Some(queue), Some(report)) = (&self.progress_queue, progress) {
-            queue.enqueue(report);
+            queue.enqueue(&self.engine, report);
         }
     }
 
@@ -1097,6 +1148,15 @@ impl CinlumApp {
                     }
                     match res {
                         Ok(Ok(snap)) => {
+                            if snap.error.is_none()
+                                && snap.server.is_online
+                                && app
+                                    .server_home_snapshots
+                                    .get(&snap.server.id)
+                                    .is_some_and(|old| old.error.is_some() || !old.server.is_online)
+                            {
+                                app.watch_replay.next = None;
+                            }
                             app.server_home_snapshots
                                 .insert(snap.server.id.clone(), snap);
                         }
@@ -4922,6 +4982,7 @@ impl CinlumApp {
 
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
         self.profile_generation = self.profile_generation.wrapping_add(1);
+        self.watch_replay.next = None;
         self.server_home_snapshots.clear();
         self.detail_cache.clear();
         self.detail_reads = Default::default();
@@ -5997,32 +6058,80 @@ mod progress_tests {
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
-    // Each simulated provider call stays in flight until the test releases it.
-    // Submit the entire sequence without yielding, as a single UI poll can do.
+    #[tokio::test]
+    async fn replay_runs_at_startup_and_after_reconnect_without_overlapping() {
+        let mut replay = super::WatchReplay::default();
+        let now = std::time::Instant::now();
+        assert!(replay.due(now));
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = engine.active_profile().unwrap().id;
+        replay.request(now, &tokio::runtime::Handle::current(), engine, profile);
+        assert!(!replay.due(now + Duration::from_secs(61)));
+        replay.worker.take().unwrap().await.unwrap();
+        assert!(!replay.due(now + Duration::from_secs(59)));
+        assert!(replay.due(now + Duration::from_secs(60)));
+        replay.next = None;
+        assert!(replay.due(now));
+    }
+
     async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {
+        use cinlum_core::storage::{Storage, database_path};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile_id = engine.active_profile().unwrap().id;
         let (started, mut calls) = mpsc::unbounded_channel();
-        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), move |report| {
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
             let (release, wait) = oneshot::channel();
-            started.send((report, release)).unwrap();
+            started.send((id, report, release)).unwrap();
             async move { wait.await.unwrap() }
         });
-        for &(account, item, position, state) in callbacks {
-            queue.enqueue(Progress {
-                owner: ProgressOwner {
-                    profile_id: "local".into(),
-                    server_id: "server".into(),
-                    account: account.into(),
+        let mut first = None;
+        for (index, &(account, item, position, state)) in callbacks.iter().enumerate() {
+            let start = std::time::Instant::now();
+            queue.enqueue(
+                &engine,
+                Progress {
+                    owner: ProgressOwner {
+                        profile_id: profile_id.clone(),
+                        server_id: "server".into(),
+                        account: account.into(),
+                    },
+                    item: item.into(),
+                    position,
+                    duration: 60_000,
+                    state,
                 },
-                item: item.into(),
-                position,
-                duration: 60_000,
-                state,
-            });
+            );
+            if index == 0 {
+                // Hold the first delivery open until after the final stop and quit.
+                first = Some(
+                    tokio::time::timeout(Duration::from_secs(2), calls.recv())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+            } else if index == callbacks.len() - 1 {
+                assert!(start.elapsed() < gpui::SHUTDOWN_TIMEOUT);
+            }
         }
-        let drain = tokio::spawn(queue.finish());
+        drop(queue);
+        drop(engine);
+        let storage = Storage::open(database_path(dir.path())).unwrap();
+        let saved = storage.take_offline_watch_queue(&profile_id).unwrap();
+        assert_eq!(saved.len(), 2);
+        let last = callbacks.last().unwrap();
+        assert_eq!((saved[1].2.as_str(), saved[1].3), (last.1, last.2));
+        assert_eq!(saved[0].3, callbacks[1].2);
         tokio::time::timeout(Duration::from_secs(2), async {
+            let mut previous = 0;
             for &expected in callbacks {
-                let (report, release) = calls.recv().await.unwrap();
+                let (id, report, release) = match first.take() {
+                    Some(first) => first,
+                    None => calls.recv().await.unwrap(),
+                };
+                assert!(id > previous);
+                previous = id;
                 assert_eq!(
                     (
                         report.owner.account.as_str(),
@@ -6033,14 +6142,9 @@ mod progress_tests {
                     expected
                 );
                 tokio::task::yield_now().await;
-                assert!(
-                    calls.is_empty(),
-                    "a second progress write started before the first finished"
-                );
-                assert!(!drain.is_finished(), "quit skipped an outstanding write");
+                assert!(calls.is_empty(), "concurrent progress delivery");
                 release.send(()).unwrap();
             }
-            drain.await.unwrap();
             assert!(calls.recv().await.is_none());
         })
         .await
