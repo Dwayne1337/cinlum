@@ -1568,6 +1568,14 @@ impl CinlumApp {
             return;
         }
         self.selection = destination;
+        if let Destination::CatalogDetail { key } = &self.selection
+            && self
+                .catalog_views
+                .get(key)
+                .is_some_and(|v| v.lookup_id.is_none())
+        {
+            self.refresh_catalog(key.clone(), cx);
+        }
         if let Destination::Library {
             server_id,
             library_id,
@@ -2510,24 +2518,9 @@ impl CinlumApp {
         });
         if let Some(item) = catalog {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
-            self.catalog_views.entry(key.clone()).or_insert_with(|| {
-                crate::state::CatalogViewState {
-                    lookup_complete: false,
-                    lookup_id: 0,
-                    detail: cinlum_core::CatalogDetail {
-                        metadata_error: None,
-                        item,
-                        genres: vec![],
-                        cast: vec![],
-                        seasons: vec![],
-                        recommendations: vec![],
-                        local_items: vec![],
-                    },
-                    loading: false,
-                    error: None,
-                    watchlist_busy: false,
-                }
-            });
+            self.catalog_views
+                .entry(key.clone())
+                .or_insert_with(|| crate::state::CatalogViewState::new(item));
             self.detail_view.catalog_key = Some(key);
             if !self.secondary.explore_loaded {
                 self.load_explore(cx);
@@ -4010,49 +4003,23 @@ impl CinlumApp {
         if self.open_local_catalog(&key, cx) {
             return;
         }
-        if self
-            .catalog_views
-            .get(&key)
-            .is_some_and(|view| view.loading)
-        {
+        self.catalog_views
+            .entry(key.clone())
+            .or_insert_with(|| crate::state::CatalogViewState::new(item));
+        self.refresh_catalog(key, cx);
+    }
+
+    pub fn refresh_catalog(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(view) = self.catalog_views.get_mut(&key).filter(|v| !v.loading) else {
             return;
-        }
+        };
         self.catalog_lookup_id = self.catalog_lookup_id.wrapping_add(1);
         let lookup_id = self.catalog_lookup_id;
         let revision = self.seerr_requests.revision;
         let config = self.seerr_requests.generation;
-        // A seed can come from older cached recommendations or a previous service.
-        item.seerr_status = None;
         let generation = self.profile_generation;
-        let configured = self
-            .settings
-            .seerr_url
-            .as_ref()
-            .is_some_and(|s| !s.is_empty())
-            && self
-                .settings
-                .seerr_api_key
-                .as_ref()
-                .is_some_and(|s| !s.is_empty());
-        self.catalog_views.insert(
-            key.clone(),
-            crate::state::CatalogViewState {
-                lookup_complete: false,
-                lookup_id,
-                detail: cinlum_core::CatalogDetail {
-                    metadata_error: None,
-                    item: item.clone(),
-                    genres: vec![],
-                    cast: vec![],
-                    seasons: vec![],
-                    recommendations: vec![],
-                    local_items: vec![],
-                },
-                loading: true,
-                error: None,
-                watchlist_busy: false,
-            },
-        );
+        let item = view.begin_lookup(lookup_id);
+        cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
@@ -4067,31 +4034,31 @@ impl CinlumApp {
                     return;
                 }
                 if let Some(view) = app.catalog_views.get_mut(&key) {
-                    if view.lookup_id != lookup_id {
+                    if view.lookup_id != Some(lookup_id) || config != app.seerr_requests.generation
+                    {
                         return;
                     }
                     view.loading = false;
                     match response {
                         Ok(Ok((mut detail, complete))) => {
-                            view.lookup_complete = complete;
-                            let tmdb = detail.item.external_ids.tmdb.as_ref().and_then(|id| id.parse().ok());
-                            let current = config == app.seerr_requests.generation;
-                            if !current { detail.item.seerr_status = None; }
+                            let tmdb = detail
+                                .item
+                                .external_ids
+                                .tmdb
+                                .as_ref()
+                                .and_then(|id| id.parse().ok());
                             if let (Some(profile), Some(id)) = (&profile, tmdb) {
                                 app.seerr_requests.reconcile(
                                     profile,
                                     detail.item.media_type,
                                     id,
                                     revision,
-                                    current && configured && detail.metadata_error.is_none(),
+                                    app.seerr_requests.configured()
+                                        && detail.metadata_error.is_none(),
                                     &mut detail.item.seerr_status,
                                 );
                             }
-                            detail.item.in_watchlist = view.detail.item.in_watchlist;
-                            view.error = detail.metadata_error.clone().or_else(|| {
-                                (!complete).then(|| "Some libraries could not be checked. Reopen this title to retry.".into())
-                            });
-                            view.detail = detail;
+                            view.accept_lookup(detail, complete, &app.seerr_requests);
                         }
                         Ok(Err(e)) => view.error = Some(e.to_string()),
                         Err(e) => view.error = Some(e.to_string()),
@@ -4309,32 +4276,38 @@ impl CinlumApp {
         .detach();
     }
 
-    pub fn request_seerr(
-        &mut self,
-        key: &str,
-        lookup_id: u64,
-        payload: SeerrRequestPayload,
-        title: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn requestable_id(&self, key: &str, lookup_id: u64) -> Option<i64> {
+        if self.profile_loading || !self.seerr_requests.matches_settings(&self.settings) {
+            return None;
+        }
+        self.catalog_views
+            .get(key)?
+            .requestable_id(lookup_id, &self.seerr_requests)
+    }
+
+    pub fn request_seerr(&mut self, key: &str, lookup_id: u64, cx: &mut Context<Self>) {
         let Some(profile) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
             return;
         };
-        let submitted = profile.clone();
-        let id = payload.tmdb_id;
-        if self.secondary.catalog_request_busy
-            || !self.catalog_views.get(key).is_some_and(|v| {
-                v.lookup_id == lookup_id
-                    && v.lookup_complete
-                    && v.detail.local_items.is_empty()
-                    && !matches!(
-                        v.detail.item.seerr_status.as_deref(),
-                        Some("Available" | "Pending" | "Processing")
-                    )
-            })
-        {
+        let Some(id) = self.requestable_id(key, lookup_id) else {
+            return;
+        };
+        if self.secondary.catalog_request_busy {
             return;
         }
+        let submitted = profile.clone();
+        let detail = &self.catalog_views[key].detail;
+        let title = detail.item.title.clone();
+        let payload = SeerrRequestPayload {
+            tmdb_id: id,
+            media_type: detail.item.media_type,
+            is_4k: false,
+            seasons: detail.seasons.clone(),
+            server_id: None,
+            profile_id: None,
+            root_folder: None,
+        };
+        let expected = self.settings.clone();
         let config = self.seerr_requests.generation;
         self.secondary.catalog_request_busy = true;
         cx.notify();
@@ -4347,7 +4320,7 @@ impl CinlumApp {
             let res = tk
                 .spawn(async move {
                     engine
-                        .request_on_seerr_for_profile(submitted, payload)
+                        .request_on_seerr_if_current(submitted, payload, &expected)
                         .await
                 })
                 .await;
@@ -5981,7 +5954,11 @@ impl CinlumApp {
             self.secondary.catalog_request_busy = false;
             self.secondary.clear_catalog_search();
             for view in self.catalog_views.values_mut() {
-                view.detail.item.seerr_status = None;
+                view.invalidate_lookup();
+            }
+            // Refresh the visible page now and history entries when revisited.
+            if let Destination::CatalogDetail { key } = &self.selection {
+                self.refresh_catalog(key.clone(), cx);
             }
         }
         if self

@@ -413,6 +413,15 @@ fn render_detail_view(
                         |app, _, cx| app.retry_full_detail(cx),
                         cx,
                     ))
+                })
+                .when_some(dv.catalog_key.clone().filter(|_| !local), |el, key| {
+                    el.child(super::secondary_button(
+                        "retry-catalog-details",
+                        "Retry lookup",
+                        p,
+                        move |app, _, cx| app.refresh_catalog(key.clone(), cx),
+                        cx,
+                    ))
                 }),
         );
     }

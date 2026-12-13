@@ -1,8 +1,6 @@
 use super::{detail_poster_card, icon_svg, primary_icon_button, secondary_icon_button};
 use crate::{app::CinlumApp, theme::Palette};
-use cinlum_core::{
-    CatalogItem, CatalogSource, MediaItem, MediaType, PersonCredit, SeerrRequestPayload,
-};
+use cinlum_core::{CatalogItem, CatalogSource, MediaItem, MediaType, PersonCredit};
 use gpui::{AnyElement, Context, ObjectFit, SharedString, div, img, prelude::*, px};
 
 pub fn media_grid(
@@ -492,44 +490,11 @@ pub fn catalog_actions(
             cx,
         ));
     }
-    let seerr = this
-        .settings
-        .seerr_url
-        .as_ref()
-        .is_some_and(|s| !s.is_empty())
-        && this
-            .settings
-            .seerr_api_key
-            .as_ref()
-            .is_some_and(|s| !s.is_empty());
     if allow_request
-        && seerr
-        && view.lookup_complete
-        && !view.loading
-        && detail.local_items.is_empty()
-        && !matches!(
-            item.seerr_status.as_deref(),
-            Some("Available" | "Pending" | "Processing")
-        )
-        && let Some(id) = item
-            .external_ids
-            .tmdb
-            .as_ref()
-            .and_then(|s| s.parse::<i64>().ok())
-        && (item.media_type != MediaType::Show || !detail.seasons.is_empty())
+        && let Some(lookup_id) = view.lookup_id
+        && this.requestable_id(key, lookup_id).is_some()
     {
-        let lookup_id = view.lookup_id;
         let key = key.to_owned();
-        let payload = SeerrRequestPayload {
-            tmdb_id: id,
-            media_type: item.media_type,
-            is_4k: false,
-            seasons: detail.seasons.clone(),
-            server_id: None,
-            profile_id: None,
-            root_folder: None,
-        };
-        let title = item.title.clone();
         actions = actions.child(primary_icon_button(
             "catalog-request",
             Some("icons/plus.svg"),
@@ -539,9 +504,7 @@ pub fn catalog_actions(
                 "Request"
             },
             p,
-            move |app, _, cx| {
-                app.request_seerr(&key, lookup_id, payload.clone(), title.clone(), cx)
-            },
+            move |app, _, cx| app.request_seerr(&key, lookup_id, cx),
             cx,
         ));
     }

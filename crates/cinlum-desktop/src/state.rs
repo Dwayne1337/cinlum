@@ -1390,11 +1390,26 @@ impl SeerrRequests {
         requests
     }
 
-    pub fn update_settings(&mut self, settings: &AppSettings) -> bool {
-        if self.saved.0 == settings.seerr_url
+    pub fn matches_settings(&self, settings: &AppSettings) -> bool {
+        self.saved.0 == settings.seerr_url
             && self.saved.1 == settings.seerr_api_key
             && self.saved.2 == settings.seerr_http_allowed_url
-        {
+    }
+
+    pub fn configured(&self) -> bool {
+        self.saved
+            .0
+            .as_ref()
+            .is_some_and(|url| !url.trim().is_empty())
+            && self
+                .saved
+                .1
+                .as_ref()
+                .is_some_and(|key| !key.trim().is_empty())
+    }
+
+    pub fn update_settings(&mut self, settings: &AppSettings) -> bool {
+        if self.matches_settings(settings) {
             return false;
         }
         self.saved = (
@@ -1434,11 +1449,91 @@ impl SeerrRequests {
 #[derive(Clone, Debug)]
 pub struct CatalogViewState {
     pub lookup_complete: bool,
-    pub lookup_id: u64,
+    pub lookup_id: Option<u64>,
+    seerr_generation: Option<u64>,
     pub detail: cinlum_core::CatalogDetail,
     pub loading: bool,
     pub error: Option<String>,
     pub watchlist_busy: bool,
+}
+
+impl CatalogViewState {
+    pub fn new(item: CatalogItem) -> Self {
+        Self {
+            lookup_complete: false,
+            lookup_id: None,
+            seerr_generation: None,
+            detail: cinlum_core::CatalogDetail {
+                metadata_error: None,
+                item,
+                genres: vec![],
+                cast: vec![],
+                seasons: vec![],
+                recommendations: vec![],
+                local_items: vec![],
+            },
+            loading: false,
+            error: None,
+            watchlist_busy: false,
+        }
+    }
+
+    pub fn invalidate_lookup(&mut self) {
+        self.lookup_complete = false;
+        self.lookup_id = None;
+        self.seerr_generation = None;
+        self.detail.item.seerr_status = None;
+        self.loading = false;
+        self.error = None;
+    }
+
+    pub fn begin_lookup(&mut self, id: u64) -> CatalogItem {
+        self.invalidate_lookup();
+        self.lookup_id = Some(id);
+        self.loading = true;
+        self.detail.item.clone()
+    }
+
+    pub fn accept_lookup(
+        &mut self,
+        mut detail: cinlum_core::CatalogDetail,
+        complete: bool,
+        requests: &SeerrRequests,
+    ) {
+        self.lookup_complete = complete;
+        self.seerr_generation = (requests.configured()
+            && detail.metadata_error.is_none()
+            && detail.item.external_ids.tmdb.is_some())
+        .then_some(requests.generation);
+        detail.item.in_watchlist = self.detail.item.in_watchlist;
+        self.error = detail.metadata_error.clone().or_else(|| {
+            (!complete).then(|| "Some libraries could not be checked. Try again.".into())
+        });
+        self.detail = detail;
+    }
+
+    pub fn requestable_id(&self, lookup_id: u64, requests: &SeerrRequests) -> Option<i64> {
+        let item = &self.detail.item;
+        if self.loading
+            || self.lookup_id != Some(lookup_id)
+            || !self.lookup_complete
+            || !self.detail.local_items.is_empty()
+            || self.seerr_generation != Some(requests.generation)
+            || matches!(
+                item.seerr_status.as_deref(),
+                Some("Available" | "Pending" | "Processing")
+            )
+            || (item.media_type == cinlum_core::MediaType::Show && self.detail.seasons.is_empty())
+        {
+            return None;
+        }
+        item.external_ids
+            .tmdb
+            .as_ref()?
+            .parse()
+            .ok()
+            .filter(|id| *id > 0)
+    }
 }
 
 /// Separate Home (Continue Watching + per-library Recently Added) vs Discover (recommendations & themed collections).
@@ -1705,6 +1800,63 @@ mod tests {
         status = Some("Available".into());
         requests.reconcile("p", Movie, 42, requests.revision, true, &mut status);
         assert_eq!(status.as_deref(), Some("Available"));
+    }
+
+    #[test]
+    fn catalog_request_needs_current_status_and_complete_local_lookup() {
+        let mut settings = AppSettings {
+            seerr_url: Some("https://a.invalid".into()),
+            seerr_api_key: Some("fixture".into()),
+            ..Default::default()
+        };
+        let mut requests = SeerrRequests::for_settings(&settings);
+        let seed: CatalogItem = serde_json::from_value(serde_json::json!({
+            "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+            "external_ids":{"tmdb":"42"},"in_watchlist":true,"matched_local_items":[]
+        }))
+        .unwrap();
+        let mut view = CatalogViewState::new(seed);
+        view.detail.genres.push("Drama".into());
+        let mut response = view.detail.clone();
+        let complete = |view: &mut CatalogViewState,
+                        id,
+                        response,
+                        local_complete,
+                        requests: &SeerrRequests| {
+            view.begin_lookup(id);
+            assert!(view.requestable_id(id, requests).is_none());
+            view.loading = false;
+            view.accept_lookup(response, local_complete, requests);
+        };
+        complete(&mut view, 1, response.clone(), true, &requests);
+        assert_eq!(view.requestable_id(1, &requests), Some(42));
+        let confirmed = settings.clone();
+        settings.seerr_url = Some("https://b.invalid".into());
+        assert!(!requests.matches_settings(&settings));
+        requests.update_settings(&settings);
+        assert!(!requests.matches_settings(&confirmed));
+        assert!(view.requestable_id(1, &requests).is_none());
+        view.invalidate_lookup();
+        assert!(view.lookup_id.is_none());
+        view.begin_lookup(2);
+        assert_eq!(view.detail.item.title, "Movie");
+        assert_eq!(view.detail.genres, ["Drama"]);
+        response.metadata_error = Some("Status unavailable".into());
+        complete(&mut view, 2, response.clone(), true, &requests);
+        assert!(view.lookup_complete && view.error.is_some());
+        assert!(view.requestable_id(2, &requests).is_none());
+        response.metadata_error = None;
+        response.item.seerr_status = Some("Available".into());
+        complete(&mut view, 3, response.clone(), true, &requests);
+        assert!(view.requestable_id(3, &requests).is_none());
+        response.item.seerr_status = None;
+        complete(&mut view, 4, response.clone(), false, &requests);
+        assert!(view.requestable_id(4, &requests).is_none());
+        complete(&mut view, 5, response, true, &requests);
+        assert!(view.requestable_id(1, &requests).is_none());
+        assert_eq!(view.requestable_id(5, &requests), Some(42));
+        view.detail.item.seerr_status = Some("Pending".into());
+        assert!(view.requestable_id(5, &requests).is_none());
     }
 
     #[test]
