@@ -1528,23 +1528,31 @@ impl CinlumApp {
                 })
                 .await;
             match result {
-                Ok(page) => {
+                Ok((effective_scope, page)) => {
+                    // Revisions belong to a profile/server pair and survive a route change.
                     let saved_at = now_seconds();
                     let snapshot = tokio::task::spawn_blocking(move || {
                         let bytes = engine
-                            .save_cached_library_if_current(&job_scope, &page, saved_at, revision)
+                            .save_cached_library_if_current(
+                                &effective_scope,
+                                &page,
+                                saved_at,
+                                revision,
+                            )
                             .unwrap_or_else(|_| Some(page.items.len().saturating_mul(2048)))?;
-                        Some(Snapshot {
-                            items: Arc::new(page.items),
-                            total_count: page.total_count,
-                            saved_at,
-                            bytes,
-                        })
+                        Some(LoadEvent::Fresh(
+                            effective_scope,
+                            Snapshot {
+                                items: Arc::new(page.items),
+                                total_count: page.total_count,
+                                saved_at,
+                                bytes,
+                            },
+                        ))
                     })
                     .await;
                     if let Ok(snapshot) = snapshot {
-                        let _ =
-                            sender.send(snapshot.map_or(LoadEvent::Invalidated, LoadEvent::Fresh));
+                        let _ = sender.send(snapshot.unwrap_or(LoadEvent::Invalidated));
                     } else {
                         let _ = sender.send(LoadEvent::Failed(
                             "Couldn't finish loading the library.".into(),
@@ -1581,7 +1589,10 @@ impl CinlumApp {
                                 app.library_view.is_refreshing =
                                     force || !is_fresh(snapshot.saved_at, now_seconds());
                             }
-                            LoadEvent::Fresh(snapshot) => app.receive_library_snapshot(snapshot),
+                            LoadEvent::Fresh(effective_scope, snapshot) => {
+                                app.library_cache_scope = Some(effective_scope);
+                                app.receive_library_snapshot(snapshot);
+                            }
                             LoadEvent::Failed(error) => app.receive_library_refresh_error(error),
                             LoadEvent::Finished => {
                                 app.library_load_abort = None;

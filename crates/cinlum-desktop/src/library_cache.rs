@@ -198,7 +198,7 @@ impl LibraryCache {
 pub enum LoadEvent {
     Invalidated,
     Cached(Snapshot),
-    Fresh(Snapshot),
+    Fresh(LibraryCacheScope, Snapshot),
     Failed(String),
     Finished,
 }
@@ -231,45 +231,55 @@ mod tests {
             total_count: snapshot.total_count,
             items: snapshot.items.as_ref().clone(),
         };
+        let effective = LibraryCacheScope {
+            key: "alternate-route".into(),
+            ..scope.clone()
+        };
         let old = storage.library_cache_revision(&scope);
         storage
             .expire_library_cache(&scope.server_id, &scope.profile_id)
             .unwrap();
         assert_eq!(
             storage
-                .save_library_if_current(&scope, &page, 10, old)
+                .save_library_if_current(&effective, &page, 10, old)
                 .unwrap(),
             None
         );
         let current = storage.library_cache_revision(&scope);
         assert!(matches!(
-            LoadEvent::Fresh(snapshot.clone()).at_revision(old, current),
+            LoadEvent::Fresh(effective.clone(), snapshot.clone()).at_revision(old, current),
             LoadEvent::Invalidated
         ));
         assert!(
             storage
-                .save_library_if_current(&scope, &page, 20, current)
+                .save_library_if_current(&effective, &page, 20, current)
                 .unwrap()
                 .is_some()
         );
-        if let LoadEvent::Fresh(value) =
-            LoadEvent::Fresh(snapshot).at_revision(current, storage.library_cache_revision(&scope))
+        if let LoadEvent::Fresh(route, value) = LoadEvent::Fresh(effective.clone(), snapshot)
+            .at_revision(current, storage.library_cache_revision(&scope))
         {
-            memory.insert(&scope, value);
+            memory.insert(&route, value);
         }
-        assert_eq!(memory.saved_at(&scope), Some(100));
+        assert_eq!(memory.saved_at(&scope), None);
+        assert!(storage.cached_library(&scope).unwrap().is_none());
+        assert_eq!(memory.saved_at(&effective), Some(100));
         assert_eq!(
-            storage.cached_library(&scope).unwrap().unwrap().saved_at,
+            storage
+                .cached_library(&effective)
+                .unwrap()
+                .unwrap()
+                .saved_at,
             20
         );
         storage.delete_profile(&scope.profile_id).unwrap();
         assert_eq!(
             storage
-                .save_library_if_current(&scope, &page, 30, current)
+                .save_library_if_current(&effective, &page, 30, current)
                 .unwrap(),
             None
         );
-        assert!(storage.cached_library(&scope).unwrap().is_none());
+        assert!(storage.cached_library(&effective).unwrap().is_none());
     }
 
     use super::*;
