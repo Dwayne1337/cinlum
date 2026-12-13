@@ -2911,10 +2911,16 @@ impl CinlumApp {
                         if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
                             if room.cinlum_server_id.as_ref() == Some(&resolved_item.server_id)
                                 && room.cinlum_item_id.as_ref() == Some(&resolved_item.id)
-                                && room
-                                    .cinlum_version_id
-                                    .as_ref()
-                                    .is_some_and(|id| id != &session.version_id)
+                                && room.cinlum_version_id.as_ref().is_some_and(|id| {
+                                    id != &session.version_id
+                                        || detail.as_ref().is_some_and(|detail| {
+                                            !RoomMedia::version_available(
+                                                &resolved_item,
+                                                &detail.versions,
+                                                id,
+                                            )
+                                        })
+                                })
                             {
                                 app.resume_after_failed_transition();
                                 app.error_banner =
@@ -4883,9 +4889,9 @@ impl CinlumApp {
                         }
                         if server.is_some()
                             && let Ok(detail) = engine.get_media_playback_detail(sid, iid).await
-                            && version
-                                .as_ref()
-                                .is_none_or(|id| detail.versions.iter().any(|v| &v.id == id))
+                            && version.as_ref().is_none_or(|id| {
+                                RoomMedia::version_available(&detail.item, &detail.versions, id)
+                            })
                         {
                             return Ok(Some((detail.item, version, None)));
                         }

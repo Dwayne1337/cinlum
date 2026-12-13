@@ -232,6 +232,20 @@ pub fn room_view_changed(
 }
 
 impl RoomMedia {
+    pub fn version_available(
+        item: &MediaItem,
+        versions: &[cinlum_core::MediaVersion],
+        id: &str,
+    ) -> bool {
+        versions.iter().any(|v| v.id == id)
+            || (versions.is_empty()
+                && matches!(
+                    item.server_type,
+                    cinlum_core::ServerType::Jellyfin | cinlum_core::ServerType::Emby
+                )
+                && id == item.id)
+    }
+
     pub fn idle_match(available: bool) -> &'static str {
         if available { "matched" } else { "unavailable" }
     }
@@ -383,8 +397,10 @@ pub fn matching_room_item(
     let matches: Vec<_> = candidates
         .into_iter()
         .filter(|item| {
-            (item.media_type != cinlum_core::MediaType::Episode
-                || episode_context_matches(room, item))
+            (item.media_type != cinlum_core::MediaType::Movie
+                || room.current_year.is_some_and(|year| year > 0))
+                && (item.media_type != cinlum_core::MediaType::Episode
+                    || episode_context_matches(room, item))
                 && room
                     .current_title
                     .as_deref()
@@ -1750,6 +1766,26 @@ mod tests {
     }
 
     #[test]
+    fn room_versions_only_accept_implicit_item_ids_for_empty_jellyfin_or_emby() {
+        let mut item = search_item("movie");
+        let explicit = [serde_json::from_value(
+            serde_json::json!({"id":"cut","part_id":"cut","title":"Cut","streams":[]}),
+        )
+        .unwrap()];
+        assert!(!RoomMedia::version_available(&item, &[], "movie"));
+        for provider in [
+            cinlum_core::ServerType::Jellyfin,
+            cinlum_core::ServerType::Emby,
+        ] {
+            item.server_type = provider;
+            assert!(RoomMedia::version_available(&item, &[], "movie"));
+            assert!(!RoomMedia::version_available(&item, &[], "removed"));
+            assert!(!RoomMedia::version_available(&item, &explicit, "movie"));
+            assert!(RoomMedia::version_available(&item, &explicit, "cut"));
+        }
+    }
+
+    #[test]
     fn room_search_requires_a_playable_unambiguous_match() {
         let item = |id: &str, title: &str| {
             serde_json::from_value::<MediaItem>(serde_json::json!({
@@ -1850,6 +1886,12 @@ mod tests {
         room.current_series_title = None;
         room.current_season = None;
         room.current_episode = None;
+        assert_eq!(matching_room_item(&room, &results).unwrap().id, "movie");
+        room.current_year = Some(2010);
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_year = None;
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_external_ids = Some(results.movies[0].external_ids.clone());
         assert_eq!(matching_room_item(&room, &results).unwrap().id, "movie");
     }
 
