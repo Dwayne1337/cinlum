@@ -495,6 +495,14 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(platforms=platforms), self.assertRaisesRegex(ValueError, "newer release build"):
                 CHANNEL.validate_publication(repository, self.candidate)
 
+    def test_lower_stable_version_with_newer_build_blocks_publication(self):
+        newer = stable("2.9.9", A)
+        newer["_manifest"]["build"] = 1001
+        self.repository.data.append(newer)
+        self.repository.tags[newer["tag_name"]] = A
+        with self.assertRaisesRegex(ValueError, "newer release build"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+
     def test_unpublished_newer_build_does_not_block_publication(self):
         draft = nightly(sha=C, build=1001)
         draft["draft"] = True

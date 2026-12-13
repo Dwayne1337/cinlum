@@ -178,10 +178,15 @@ class FinalizeTests(unittest.TestCase):
             repository = Repository()
             asset = next((asset for asset in repository.item["assets"] if asset["name"] == name),
                          repository.item["assets"][0])
-            repository.contents[asset["id"]] = b"x" * asset["size"]
             if name == FINALIZE.CHECKSUMS:
+                checksums = repository.contents[asset["id"]]
+                repository.contents[asset["id"]] = b"0" * 64 + checksums[64:]
                 asset["digest"] = "sha256:" + digest(repository.contents[asset["id"]])
-            with self.subTest(name=name), self.assertRaises(ValueError):
+                error = "Checksums differ from the inspected manifest"
+            else:
+                repository.contents[asset["id"]] = b"x" * asset["size"]
+                error = "GitHub asset digest differs"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, error):
                 self.finish(repository)
             self.assertEqual(repository.published, [])
 
@@ -261,7 +266,8 @@ class FinalizeTests(unittest.TestCase):
             events.append("signer")
         with mock.patch.object(FINALIZE, "validate_manifest_signer", side_effect=signer):
             self.finish(repository, verify=verify)
-        self.assertLess(events.index("verify"), events.index("signer"))
+        self.assertEqual(events.count("verify"), len(repository.item["assets"]))
+        self.assertLess(max(i for i, event in enumerate(events) if event == "verify"), events.index("signer"))
         self.assertLess(events.index("signer"), events.index("publish"))
         repository = Repository(platforms=["android"])
         with mock.patch.object(FINALIZE, "validate_manifest_signer", side_effect=ValueError("wrong key")):
@@ -285,7 +291,10 @@ class AttestationAndAPITests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, json.dumps([{"verificationResult": {"statement": statement}}]))
         with mock.patch.object(FINALIZE.subprocess, "run", side_effect=response) as run:
             FINALIZE.verify_attestations(repository, Path("passive.zip"), repository.candidate, "f" * 64)
-        self.assertEqual(run.call_count, 2)
+        self.assertCountEqual(
+            [call.args[0][call.args[0].index("--predicate-type") + 1] for call in run.call_args_list],
+            [FINALIZE.PROVENANCE, FINALIZE.PREDICATE],
+        )
         for call in run.call_args_list:
             args = call.args[0]
             for flag, value in (("--signer-workflow", "owner/repo/.github/workflows/release.yml"),
