@@ -363,6 +363,63 @@ fn publish_room_video(
     Ok(())
 }
 
+fn prepare_join(
+    engine: &CinlumEngine,
+    code: String,
+    relay: Option<String>,
+    pending: Option<&crate::state::RoomJoin>,
+) -> Result<Option<(crate::state::RoomJoin, u64)>, cinlum_core::CinlumError> {
+    if code.is_empty() {
+        return Ok(None);
+    }
+    // A failed save can leave the settings form ahead of the persisted relay.
+    // Resolve once so the pending identity and reservation always agree.
+    let relay = match relay {
+        Some(relay) => relay,
+        None => engine.get_settings()?.watch_together_relay_url,
+    };
+    let join = crate::state::RoomJoin::new(&code, &relay);
+    if pending == Some(&join) {
+        return Ok(None);
+    }
+    let reservation = engine.wt_prepare_room(Some(code), Some(relay))?;
+    Ok(Some((join, reservation)))
+}
+
+#[test]
+fn manual_join_reserves_the_saved_relay_and_allows_a_different_recent_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+    let mut settings = engine.get_settings().unwrap();
+    settings.watch_together_relay_url = "https://a.invalid/".into();
+    engine.save_settings(settings.clone()).unwrap();
+    settings.watch_together_relay_url = "https://b.invalid".into();
+    let (pending, first) = prepare_join(&engine, "K7M-Q2X".into(), None, None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        prepare_join(
+            &engine,
+            "k7mq2x".into(),
+            Some("wss://a.invalid/v1/ws".into()),
+            Some(&pending)
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(engine.wt_request_latest(first));
+    let (_, second) = prepare_join(
+        &engine,
+        "K7MQ2X".into(),
+        Some(settings.watch_together_relay_url),
+        Some(&pending),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!engine.wt_request_latest(first));
+    assert!(engine.wt_request_latest(second));
+}
+
 fn save_profile_settings(
     engine: &CinlumEngine,
     settings: &AppSettings,
@@ -4828,15 +4885,20 @@ impl CinlumApp {
     ) {
         let code = code_override
             .unwrap_or_else(|| self.wt_room_code_input.read(cx).text().trim().to_string());
-        let join = crate::state::RoomJoin::new(
-            &code,
-            relay
-                .as_deref()
-                .unwrap_or(&self.settings.watch_together_relay_url),
-        );
-        if code.is_empty() || self.secondary.pending_join.as_ref() == Some(&join) {
-            return;
-        }
+        let (join, reservation) = match prepare_join(
+            &self.engine,
+            code,
+            relay,
+            self.secondary.pending_join.as_ref(),
+        ) {
+            Ok(Some(request)) => request,
+            Ok(None) => return,
+            Err(error) => {
+                self.error_banner = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
         let name = self
             .wt_display_name_input
             .read(cx)
@@ -4850,14 +4912,6 @@ impl CinlumApp {
         };
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let reservation = match engine.wt_prepare_room(Some(code), relay) {
-            Ok(id) => id,
-            Err(error) => {
-                self.error_banner = Some(error.to_string());
-                cx.notify();
-                return;
-            }
-        };
         self.secondary.pending_join = Some(join);
         cx.notify();
         self.room_generation = self.room_generation.wrapping_add(1);
