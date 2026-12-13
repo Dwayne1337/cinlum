@@ -26,6 +26,38 @@ fn create_screenshot(
     unreachable!()
 }
 
+fn write_screenshot(
+    destination: &std::path::Path,
+    encode: impl FnOnce(&mut std::fs::File) -> image::ImageResult<()>,
+) -> anyhow::Result<std::path::PathBuf> {
+    let (path, mut file) = create_screenshot(destination)?;
+    if let Err(error) = encode(&mut file) {
+        drop(file);
+        if let Err(cleanup) = std::fs::remove_file(&path) {
+            tracing::warn!("Could not remove incomplete screenshot: {cleanup}");
+        }
+        return Err(error.into());
+    }
+    Ok(path)
+}
+
+#[test]
+fn failed_screenshot_removes_only_its_own_reservation() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.png");
+    std::fs::write(&path, b"saved").unwrap();
+    assert!(
+        write_screenshot(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("write failed").into())
+        })
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn screenshots_reserve_distinct_files_for_the_same_timestamp() {
     let dir = std::env::temp_dir().join(format!("cinlum-screenshots-{}", std::process::id()));
@@ -41,6 +73,37 @@ fn screenshots_reserve_distinct_files_for_the_same_timestamp() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+fn edition_subtitles(
+    versions: &[cinlum_core::MediaVersion],
+    playing: &str,
+) -> Result<Vec<cinlum_core::MediaStream>, cinlum_core::CinlumError> {
+    let edition = versions.iter().find(|v| v.id == playing)
+        .ok_or_else(|| cinlum_core::CinlumError::Protocol {
+            message: "Subtitle downloaded, but the subtitle list for the playing edition could not be refreshed.".into()
+        })?;
+    Ok(edition
+        .streams
+        .iter()
+        .filter(|s| s.kind == cinlum_core::StreamKind::Subtitle)
+        .cloned()
+        .collect())
+}
+
+#[test]
+fn subtitles_never_fall_back_to_another_edition() {
+    let versions = serde_json::from_value::<Vec<cinlum_core::MediaVersion>>(serde_json::json!([
+        {"id":"a", "part_id":"a", "title":"First", "streams":[]},
+        {"id":"b", "part_id":"b", "title":"Second", "streams":[
+            {"id":"new", "index":1, "kind":"Subtitle", "codec":"srt", "display_title":"English",
+             "is_default":false, "is_selected":false, "is_forced":false, "is_external":true}
+        ]}
+    ]))
+    .unwrap();
+    assert!(edition_subtitles(&versions, "missing").is_err());
+    assert!(edition_subtitles(&versions, "a").unwrap().is_empty());
+    assert_eq!(edition_subtitles(&versions, "b").unwrap()[0].id, "new");
+}
+
 pub struct PlaybackRestore {
     pub server_id: String,
     pub item_id: String,
@@ -54,8 +117,6 @@ pub struct PlaybackRestore {
     pub audio_delay_ms: i32,
     pub subtitle_delay_ms: i32,
     pub subtitle_position: i32,
-    pub sleep_deadline: Option<Instant>,
-    pub sleep_at_end: bool,
 }
 
 impl CinlumApp {
@@ -156,8 +217,6 @@ impl CinlumApp {
                 v.subtitle_delay_ms = r.subtitle_delay_ms;
             }
             v.subtitle_position = r.subtitle_position;
-            v.sleep_deadline = r.sleep_deadline;
-            v.sleep_at_end = r.sleep_at_end;
             if let Some(p) = &v.player {
                 p.set_flag("pause", !r.playing);
                 p.set_flag("mute", r.muted);
@@ -491,8 +550,6 @@ impl CinlumApp {
             audio_delay_ms: v.audio_delay_ms,
             subtitle_delay_ms: v.subtitle_delay_ms,
             subtitle_position: v.subtitle_position,
-            sleep_deadline: v.sleep_deadline,
-            sleep_at_end: v.sleep_at_end,
         });
         let item = v.item.clone();
         let version = version.or_else(|| Some(v.session.version_id.clone()));
@@ -676,16 +733,16 @@ impl CinlumApp {
                     for p in pixels.as_chunks_mut::<4>().0 {
                         p.swap(0, 2);
                     }
-                    let (path, mut file) = create_screenshot(&path)?;
-                    image::write_buffer_with_format(
-                        &mut file,
-                        &pixels,
-                        size.width.0 as u32,
-                        size.height.0 as u32,
-                        image::ColorType::Rgba8,
-                        image::ImageFormat::Png,
-                    )?;
-                    Ok(path)
+                    write_screenshot(&path, |file| {
+                        image::write_buffer_with_format(
+                            file,
+                            &pixels,
+                            size.width.0 as u32,
+                            size.height.0 as u32,
+                            image::ColorType::Rgba8,
+                            image::ImageFormat::Png,
+                        )
+                    })
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
@@ -791,19 +848,7 @@ impl CinlumApp {
                         .download_online_subtitle(sid.clone(), iid.clone(), subtitle.download_key)
                         .await?;
                     let detail = engine.get_media_playback_detail(sid, iid).await?;
-                    let streams = detail
-                        .versions
-                        .iter()
-                        .find(|v| v.id == version)
-                        .or_else(|| detail.versions.first())
-                        .map(|v| {
-                            v.streams
-                                .iter()
-                                .filter(|s| s.kind == cinlum_core::StreamKind::Subtitle)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let streams = edition_subtitles(&detail.versions, &version)?;
                     let chosen = streams.iter().find(|s| !old.contains(&s.id)).cloned();
                     Ok::<_, cinlum_core::CinlumError>((streams, chosen))
                 })

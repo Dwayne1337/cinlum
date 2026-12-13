@@ -93,6 +93,10 @@ pub fn download_session(
     Some((item, session))
 }
 
+pub fn order_chapters(chapters: &mut [Chapter]) {
+    chapters.sort_by_key(|chapter| chapter.start_ms);
+}
+
 pub fn chapter_target(chapters: &[Chapter], position: i64, delta: isize) -> Option<i64> {
     let insertion = chapters.partition_point(|c| c.start_ms <= position);
     let current = insertion.saturating_sub(1);
@@ -302,10 +306,11 @@ mod tests {
     }
     #[test]
     fn opening_words_are_not_intro_labels_and_next_uses_first_future_chapter() {
-        let chapters = [
-            chapter("Opening the case", 5000, 35000),
+        let mut chapters = [
             chapter("Scene", 35000, 60000),
+            chapter("Opening the case", 5000, 35000),
         ];
+        order_chapters(&mut chapters);
         assert!(skip_markers(&chapters, &[], 900000, true).is_empty());
         assert_eq!(chapter_target(&chapters, 0, 1), Some(5000));
         assert_eq!(chapter_target(&chapters, 5000, 1), Some(35000));

@@ -563,7 +563,22 @@ pub fn render_panel(
             if v.queue.is_empty() {
                 rows.push(note(p, "No episode queue for this video."));
             }
+            let can_launch = this.can_advance_video();
+            if !can_launch && !v.queue.is_empty() {
+                rows.push(note(
+                    p,
+                    "Only the Watch Together host can start another episode.",
+                ));
+            }
             for item in &v.queue {
+                if !can_launch {
+                    rows.push(value_label(
+                        p,
+                        &item.title,
+                        &crate::theme::media_subtitle_line(item),
+                    ));
+                    continue;
+                }
                 let item = item.clone();
                 rows.push(popover_row(
                     format!("queue-{}", item.id),

@@ -2354,8 +2354,6 @@ impl CinlumApp {
                     audio_delay_ms: v.audio_delay_ms,
                     subtitle_delay_ms: v.subtitle_delay_ms,
                     subtitle_position: v.subtitle_position,
-                    sleep_deadline: v.sleep_deadline,
-                    sleep_at_end: v.sleep_at_end,
                 });
         if let Some(v) = &mut self.active_video {
             v.transitioning = true;
@@ -2682,6 +2680,12 @@ impl CinlumApp {
         cx: &mut Context<Self>,
     ) {
         let OpeningVideo { mut video, restore } = opening;
+        crate::playback::order_chapters(&mut video.session.chapters);
+        // Sleep may have been changed or cancelled while the stream was loading.
+        if let Some(previous) = &self.active_video {
+            video.sleep_deadline = previous.sleep_deadline;
+            video.sleep_at_end = previous.sleep_at_end;
+        }
         let previous_frame = self
             .active_video
             .as_mut()

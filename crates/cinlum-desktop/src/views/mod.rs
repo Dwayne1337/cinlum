@@ -535,7 +535,9 @@ pub fn offline_servers_banner(
                         div()
                             .text_size(px(12.5))
                             .text_color(p.text)
-                            .child(SharedString::from(format!("Server unreachable: {summary}"))),
+                            .child(SharedString::from(format!(
+                                "Could not refresh Home: {summary}"
+                            ))),
                     ),
             )
             .child(secondary_icon_button(

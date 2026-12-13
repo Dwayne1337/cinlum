@@ -415,10 +415,7 @@ impl MpvPlayer {
     ) -> anyhow::Result<Arc<Self>> {
         let api =
             load_libmpv().ok_or_else(|| anyhow::anyhow!("libmpv not found. {}", install_hint()))?;
-        let handle = unsafe { (api.mpv_create)() };
-        if handle.is_null() {
-            anyhow::bail!("mpv_create returned null");
-        }
+        let handle = create_player_handle(api)?;
 
         let set_opt = |k: &str, v: &str| {
             if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
@@ -731,10 +728,7 @@ impl MpvPlayer {
     ) -> anyhow::Result<Arc<Self>> {
         let api =
             load_libmpv().ok_or_else(|| anyhow::anyhow!("libmpv not found. {}", install_hint()))?;
-        let handle = unsafe { (api.mpv_create)() };
-        if handle.is_null() {
-            anyhow::bail!("mpv_create returned null");
-        }
+        let handle = create_player_handle(api)?;
 
         let set_opt = |k: &str, v: &str| {
             if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
@@ -1283,6 +1277,22 @@ impl Drop for MpvPlayer {
 }
 
 const NORMALIZATION: &str = "@cinlum-normalize:lavfi=[loudnorm]";
+
+// Configure every native handle before initialization, including handles
+// later reused for another stream. This option only affects TLS connections.
+fn create_player_handle(api: &LibMpvApi) -> anyhow::Result<*mut c_void> {
+    let handle = unsafe { (api.mpv_create)() };
+    if handle.is_null() {
+        anyhow::bail!("mpv_create returned null");
+    }
+    let result =
+        unsafe { (api.mpv_set_option_string)(handle, c"tls-verify".as_ptr(), c"yes".as_ptr()) };
+    if result < 0 {
+        unsafe { (api.mpv_terminate_destroy)(handle) };
+        anyhow::bail!("libmpv could not enable TLS verification ({result})");
+    }
+    Ok(handle)
+}
 
 fn passthrough_codecs(settings: &AppSettings) -> &'static str {
     if settings.audio_passthrough {
