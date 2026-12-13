@@ -771,6 +771,15 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
         return result
     }
+    override func shuffleLibraryFolder(serverId: String, libraryId: String, folderId: String) async throws -> [MediaItem] {
+        precondition(serverId == "A" && libraryId == "library" && folderId == "folder")
+        return []
+    }
+    override func shuffleLibrary(serverId: String, libraryId: String) async throws -> [MediaItem] {
+        precondition(serverId == "A" && libraryId == "library")
+        guard let item = await responses.playback?.detail?.item else { return [] }
+        return [item]
+    }
     override func findMediaCopies(item: MediaItem) async throws -> [MediaItem] { [] }
     override func getMediaDetail(serverId: String, itemId: String) async throws -> MediaDetail {
         if itemId == "delay" { return await responses.album() }
@@ -1096,6 +1105,11 @@ extension PlaybackFixtures {
         let detail = MediaDetail(item: track, versions: [], chapters: [], markers: [], cast: [],
                                  directors: [], extras: [], related: [], children: [], trackerScores: [])
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: offline))
+        let library = LibrarySection(id: "library", serverId: "A", serverName: "Local", serverType: .plex,
+                                     title: "Music", kind: .music, itemCount: nil, artUrl: nil)
+        let rootItem = try await library.shuffledItem(in: nil, engine: engine)
+        let emptyFolderItem = try await library.shuffledItem(in: "folder", engine: engine)
+        precondition(rootItem == track && emptyFolderItem == nil, "An empty folder must not fall back to root shuffle")
         await state.launchPlayback(serverId: "A", itemId: track.id)
         precondition(state.activeVideoSession == nil && state.musicPlayer.currentTrack == track)
 

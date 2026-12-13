@@ -81,6 +81,13 @@ extension MediaItem {
 }
 extension LibrarySection {
     var scopedID: String { "\(serverId)::\(id)" }
+
+    func shuffledItem(in folder: String?, engine: CinlumEngine) async throws -> MediaItem? {
+        if let folder {
+            return try await engine.shuffleLibraryFolder(serverId: serverId, libraryId: id, folderId: folder).first
+        }
+        return try await engine.shuffleLibrary(serverId: serverId, libraryId: id).first
+    }
 }
 
 extension ServerCopyRef {
