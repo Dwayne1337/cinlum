@@ -18,7 +18,13 @@ final class MusicPlayerEngine: ObservableObject {
     @Published var repeatMode: RepeatMode = .off
     @Published var lyrics: [LyricsLine] = []
     @Published var showNowPlayingSheet = false
-    @Published var playbackError: String?
+    @Published var playbackError: String? {
+        didSet {
+            // The iOS audio binding and AVPlayer's item observer both report
+            // terminal errors here, after checking their current load.
+            if playbackError != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        }
+    }
 
     enum RepeatMode: String, CaseIterable {
         case off = "Off"
@@ -128,8 +134,16 @@ final class MusicPlayerEngine: ObservableObject {
         let removedCurrent = offsets.contains(currentIndex)
         currentIndex -= offsets.count(in: 0..<currentIndex)
         queue.remove(atOffsets: offsets)
-        if queue.isEmpty || currentIndex >= queue.count {
+        if queue.isEmpty {
             stop()
+        } else if currentIndex >= queue.count {
+            // Keep the sheet anchored to a remaining row, paused until Play.
+            retireTrack()
+            currentIndex = queue.count - 1
+            offlineSession = nil
+            lyrics = []
+            playbackError = nil
+            resumeRequiresLoad = true
         } else if removedCurrent {
             scheduleLoad()
         }
@@ -268,6 +282,7 @@ final class MusicPlayerEngine: ObservableObject {
                     self.sample()
                 }
             }
+            guard item.status != .failed, playbackError == nil else { return }
             player.play()
             isPlaying = true
             updateNowPlayingInfo()
@@ -469,7 +484,7 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
-        guard let track = currentTrack else { return }
+        guard let track = currentTrack, playbackError == nil else { return }
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.grandparentTitle ?? track.subtitle ?? "",

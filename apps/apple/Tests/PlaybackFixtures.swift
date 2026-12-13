@@ -4,6 +4,15 @@ import Foundation
 
 enum PlaybackFixtures {
     @MainActor
+    private static func waitForWriter(_ name: String, ready: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        fatalError("Timed out waiting for \(name) to reach its write closure")
+    }
+
+    @MainActor
     static func checkMusicHandoff(_ music: MusicPlayerEngine) async throws {
         guard let track = music.currentTrack, let edition = music.offlineSession else {
             fatalError("Expected the configured offline track")
@@ -31,7 +40,7 @@ enum PlaybackFixtures {
             if state == "playing" { await withCheckedContinuation { release = $0 } }
         }
         writer.report(5_000, 30_000, "playing")
-        while release == nil { await Task.yield() }
+        try await waitForWriter("music handoff progress writer") { release != nil }
         var replacement = resumed
         replacement.progressOwner = provider
         let read = PlaybackReporter.beginResumeRead()
@@ -56,7 +65,12 @@ enum PlaybackFixtures {
         music.selectQueueEntry(1)
         precondition(music.offlineSession == nil)
         music.repeatMode = .off
-        music.stop()
+        music.showNowPlayingSheet = true
+        music.removeFromQueue(at: [1])
+        precondition(music.queue == [track] && music.currentIndex == 0 && music.showNowPlayingSheet)
+        precondition(!music.isPlaying && music.offlineSession == nil && music.currentTimeMs == 0)
+        music.removeFromQueue(at: [0])
+        precondition(music.queue.isEmpty && !music.showNowPlayingSheet)
     }
 
     @MainActor
@@ -516,7 +530,7 @@ enum PlaybackFixtures {
             written.append(position)
         }
         first.report(30, 100, "playing")
-        while release == nil { await Task.yield() }
+        try await waitForWriter("resume ordering progress writer") { release != nil }
         let loading = PlaybackReporter.beginResumeRead()
         first.report(35, 100, "stopped")
         func position(_ read: PlaybackReporter.ResumeRead, account: String = "fixture", item: String = "track") -> Int64 {
