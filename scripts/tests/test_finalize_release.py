@@ -116,6 +116,9 @@ class Repository:
     def manifest(self, release):
         return copy.deepcopy(self.manifests[release["id"]])
 
+    def checksum_bytes(self, asset):
+        return self.contents[asset["id"]]
+
     def download(self, asset, target):
         self.downloaded.append(asset["name"])
         target.write_bytes(self.contents[asset["id"]])
@@ -426,7 +429,7 @@ class AttestationAndAPITests(unittest.TestCase):
             path = Path(folder) / "SHA256SUMS"
             path.write_text(("0" * 64 + "  file.zip\n") * 2, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "duplicate release checksum"):
-                FINALIZE.verify_checksums(path, {"file.zip": "0" * 64})
+                FINALIZE.verify_checksums(path.read_bytes(), {"file.zip": "0" * 64})
 
 
 if __name__ == "__main__":

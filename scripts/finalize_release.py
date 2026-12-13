@@ -11,14 +11,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 
 from android_signing import validate_manifest_signer
 from release_channel import (CHECKSUMS, MANIFEST, GitHubRepository, ROOT, SHA, SHA256,
-                             asset_map, numeric_version, parsed_tag, validate_publication)
+                             asset_map, numeric_version, parsed_tag, validate_publication, verify_checksums)
 from release_notes import verify_notes
 from release_platforms import artifact_suffix, expected_kinds
 
@@ -163,17 +162,6 @@ def verify_artifact_inventory(manifest: dict, assets: dict[str, dict]) -> dict[s
     return result
 
 
-def verify_checksums(path: Path, expected: dict[str, str]) -> None:
-    found = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)", line)
-        if not match or match[2] in found:
-            raise ValueError("Invalid or duplicate release checksum entry")
-        found[match[2]] = match[1]
-    if found != expected:
-        raise ValueError("Checksums differ from the inspected manifest and package digests")
-
-
 def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
              publish: bool = False, verify=verify_attestations) -> dict:
     if (not isinstance(tag, str) or not (parsed_tag(tag, "nightly") or parsed_tag(tag, "stable"))
@@ -206,7 +194,7 @@ def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
         expected[MANIFEST] = manifest_digest
         checksum_path = temporary / CHECKSUMS
         checksum_digest = download_verified(repository, assets[CHECKSUMS], checksum_path)
-        verify_checksums(checksum_path, expected)
+        verify_checksums(checksum_path.read_bytes(), expected)
         verify(repository, manifest_path, manifest, manifest_digest)
         verify(repository, checksum_path, manifest, checksum_digest)
         for name, entry in entries.items():

@@ -71,6 +71,10 @@ class PublishedRepository:
     def manifest(self, item):
         return json.loads(item["_manifest_path"].read_text(encoding="utf-8"))
 
+    def checksum_bytes(self, asset):
+        release = next(item for item in self.data if asset in item["assets"])
+        return release["_manifest_path"].with_name(asset["name"]).read_bytes()
+
     def publish(self, metadata, directory):
         item = {
             "id": metadata["build"], "tag_name": metadata["tag"], "draft": False,

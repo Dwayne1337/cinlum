@@ -5,6 +5,7 @@ import copy
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,10 @@ SPEC.loader.exec_module(CHANNEL)
 
 A, B, C, D, UNRELATED = (character * 40 for character in "abcd9")
 NOW = dt.datetime(2026, 12, 12, 20, tzinfo=dt.timezone.utc)
+
+
+def set_checksums(asset, raw):
+    asset.update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest(), _raw=raw)
 
 
 def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-12T10:00:00Z", platforms=None):
@@ -41,6 +46,11 @@ def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-
     assets += [{"name": "release-manifest.json", "size": 2000, "id": 8}, {"name": "SHA256SUMS", "size": 1000, "id": 9}]
     for asset in assets:
         asset.update(state="uploaded", digest="sha256:" + "a" * 64)
+    raw = json.dumps(manifest).encode()
+    assets[-2].update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest())
+    set_checksums(assets[-1], "".join(
+        f"{asset['digest'][7:]}  {asset['name']}\n" for asset in assets[:-1]
+    ).encode())
     return {"id": build, "tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
             "assets": assets, "_manifest": manifest, "_sha": sha}
 
@@ -80,6 +90,9 @@ class Repository:
 
     def source_version(self, sha):
         return self.versions[sha]
+
+    def checksum_bytes(self, asset):
+        return asset["_raw"]
 
     def manifest(self, release):
         return release["_manifest"]
@@ -254,6 +267,49 @@ class CandidateTests(unittest.TestCase):
         with mock.patch.object(CHANNEL.subprocess, "check_output", return_value=raw.replace(b"101", b"102")):
             with self.assertRaisesRegex(ValueError, "differs"):
                 repository.manifest({"assets": [dict(asset, id=2)]})
+
+    def test_promotion_and_scheduled_coverage_require_verified_checksums(self):
+        for case in ("digest", "size", "limit", "missing", "extra", "package", "manifest", "duplicate"):
+            item = nightly(sha=D)
+            asset = item["assets"][-1]
+            lines = asset["_raw"].splitlines(keepends=True)
+            if case == "digest":
+                asset["digest"] = "sha256:" + "b" * 64
+            elif case == "size":
+                asset["size"] += 1
+            elif case == "limit":
+                asset["size"] = CHANNEL.MAX_CHECKSUM_BYTES + 1
+            else:
+                if case == "missing":
+                    lines.pop()
+                elif case == "extra":
+                    lines.append(b"0" * 64 + b"  extra.zip\n")
+                elif case == "duplicate":
+                    lines.append(lines[0])
+                else:
+                    index = 0 if case == "package" else -1
+                    lines[index] = b"0" * 64 + lines[index][64:]
+                set_checksums(asset, b"".join(lines))
+            for options in ({}, {"channel": "nightly", "event": "schedule"}):
+                with self.subTest(case=case, options=options), self.assertRaisesRegex(ValueError, "(?i)checksum"):
+                    self.select(Repository([item]), **options)
+
+    def test_checksum_download_uses_asset_id_and_bounds_actual_bytes(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        for raw in (b"abc", b"abcdef"):
+            with self.subTest(raw=raw), mock.patch.object(CHANNEL.subprocess, "Popen") as start:
+                process = start.return_value.__enter__.return_value
+                process.stdout = io.BytesIO(raw)
+                process.wait.return_value = 0
+                asset = {"id": 19, "size": 3}
+                if len(raw) == 3:
+                    self.assertEqual(repository.checksum_bytes(asset), raw)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Oversized"):
+                        repository.checksum_bytes(asset)
+                    process.kill.assert_called_once()
+                    self.assertEqual(process.stdout.tell(), 4)
+                self.assertEqual(start.call_args.args[0][-1], "repos/owner/repo/releases/assets/19")
 
     def test_history_cache_requires_unchanged_id_size_and_verified_digest(self):
         repository = CHANNEL.GitHubRepository("owner/repo")

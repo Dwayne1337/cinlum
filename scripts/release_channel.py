@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 
 from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
@@ -27,6 +28,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MANIFEST = "release-manifest.json"
 CHECKSUMS = "SHA256SUMS"
+MAX_CHECKSUM_BYTES = 64 * 1024
 KINDS = ALL_KINDS
 SIX_HOURS = dt.timedelta(hours=6)
 
@@ -91,7 +93,7 @@ def asset_map(release: dict) -> dict[str, dict]:
             raise ValueError("Release has duplicate, incomplete, unsafe, or unhashed assets")
         if name == MANIFEST and size > 2 * 1024**2:
             raise ValueError("Release manifest is too large")
-        if name == CHECKSUMS and size > 64 * 1024:
+        if name == CHECKSUMS and size > MAX_CHECKSUM_BYTES:
             raise ValueError("Release checksum file is too large")
         result[name] = asset
         identifiers.add(identifier)
@@ -201,6 +203,36 @@ class GitHubRepository:
             self._verified_manifests[identifier] = (size, digest, raw)
         return json.loads(raw)
 
+    def checksum_bytes(self, asset: dict) -> bytes:
+        # asset_map validated the ID and size. Bound the response as well, even
+        # when the actual stream is longer than the advertised upload.
+        command = ["gh", "api", "-H", "Accept: application/octet-stream",
+                   f"repos/{self.repository}/releases/assets/{asset['id']}"]
+        with subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE) as process:
+            timeout = threading.Timer(120, process.kill)
+            timeout.start()
+            try:
+                raw = process.stdout.read(asset["size"] + 1)
+                if len(raw) > asset["size"]:
+                    process.kill()
+                    raise ValueError("Oversized release checksum response")
+                if process.wait():
+                    raise ValueError("Could not download release checksums")
+                return raw
+            finally:
+                timeout.cancel()
+
+
+def verify_checksums(raw: bytes, expected: dict[str, str]) -> None:
+    found = {}
+    for line in raw.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)", line.decode("ascii"))
+        if not match or match[2] in found:
+            raise ValueError("Invalid or duplicate release checksum entry")
+        found[match[2]] = match[1]
+    if found != expected:
+        raise ValueError("Checksums differ from the inspected manifest and package digests")
+
 
 def verify_nightly(release: dict, repository, main_sha: str) -> dict:
     """Trust published content only when tag, manifest and selected asset set agree."""
@@ -248,6 +280,13 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         expected_names.add(filename)
     if kinds != required or set(assets) != expected_names:
         raise ValueError("Published nightly assets are incomplete or unexpected")
+    checksum_asset = assets[CHECKSUMS]
+    raw = repository.checksum_bytes(checksum_asset)
+    if (len(raw) != checksum_asset["size"]
+            or "sha256:" + hashlib.sha256(raw).hexdigest() != checksum_asset["digest"]):
+        raise ValueError("Downloaded release checksums differ from GitHub asset metadata")
+    verify_checksums(raw, {name: asset["digest"].removeprefix("sha256:")
+                           for name, asset in assets.items() if name != CHECKSUMS})
     return data
 
 
@@ -425,10 +464,11 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
                          if release["tag_name"] == source_tag), None)
         if selected is None:
             raise ValueError("The tested nightly is no longer a published prerelease")
+        if candidate.get("source_nightly_identity") != nightly_identity(selected):
+            raise ValueError("The tested nightly changed after selection; start a fresh release run")
         verified = verify_nightly(selected, repository, workflow_commit)
         if (verified["commit"] != commit or verified["base_version"] != base
-                or release_platforms(verified) != selected_nightly_platforms
-                or candidate.get("source_nightly_identity") != nightly_identity(selected)):
+                or release_platforms(verified) != selected_nightly_platforms):
             raise ValueError("The tested nightly changed after selection; start a fresh release run")
     elif candidate.get("source_nightly") or candidate.get("source_nightly_identity"):
         raise ValueError("A nightly build cannot claim a stable promotion source")
