@@ -617,9 +617,35 @@ class PublicationTests(unittest.TestCase):
         CHANNEL.validate_publication(self.repository, self.candidate)
 
     def test_invalid_prior_manifest_build_fails_closed(self):
-        self.repository.data[0]["_manifest"]["build"] = "101"
-        with self.assertRaises(ValueError):
+        older = stable()
+        older["_manifest"]["build"] = "101"
+        self.repository.data.append(older)
+        self.repository.tags[older["tag_name"]] = A
+        with self.assertRaisesRegex(ValueError, "invalid build number"):
             CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_build_history_needs_a_trustworthy_stable_manifest(self):
+        for change in ("missing", "unhashed", "mismatched"):
+            older = stable()
+            if change == "missing":
+                older["assets"] = []
+            elif change == "unhashed":
+                older["assets"][-2].pop("digest")
+            else:
+                older["_manifest"]["tag"] = "v2.8.0"
+            repo = Repository([older, nightly()])
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "invalid build|manifest"):
+                CHANNEL.validate_publication(repo, self.candidate)
+
+    def test_build_history_ignores_unrelated_published_tags(self):
+        other = dict(nightly(build=1001), tag_name="unrelated")
+        CHANNEL.validate_publication(Repository([other, nightly()]), self.candidate)
+
+    def test_nightly_build_cannot_disagree_with_tag(self):
+        other = nightly(build=1001)
+        other["_manifest"]["build"] = 1
+        with self.assertRaisesRegex(ValueError, "differs from its tag"):
+            CHANNEL.validate_publication(Repository([other, nightly()]), self.candidate)
 
     def test_candidate_identity_cannot_drift(self):
         for field, value in (("commit", UNRELATED), ("workflow_commit", "main"),

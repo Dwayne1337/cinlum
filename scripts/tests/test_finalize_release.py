@@ -186,6 +186,20 @@ class FinalizeTests(unittest.TestCase):
                           main_sha=D, verify=mock.Mock())
         self.assertEqual(repository.published, [])
 
+    def test_nightly_tag_alone_reserves_its_build_across_platforms(self):
+        for build in (101, 1001):
+            repository = Repository(platforms=["macos"])
+            prior = repository.add_published(platforms=["windows"], build=build, identifier=8)
+            prior["assets"] = [asset for asset in prior["assets"] if asset["name"] != CHANNEL.MANIFEST]
+            with self.subTest(build=build):
+                if build > repository.candidate["build"]:
+                    with self.assertRaisesRegex(ValueError, "newer release build"):
+                        self.finish(repository)
+                    self.assertEqual(repository.published, [])
+                else:
+                    self.finish(repository)
+                    self.assertEqual(repository.published, [repository.item])
+
     def test_wrong_inspected_digest_stops_before_package_download_or_publish(self):
         repository = Repository()
         with self.assertRaisesRegex(ValueError, "maintainer inspected"):

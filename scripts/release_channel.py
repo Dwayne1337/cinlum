@@ -436,12 +436,28 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
     for previous in releases:
         if previous.get("draft") is not False or not previous.get("published_at"):
             continue
-        if not any(asset.get("name") == "release-manifest.json" for asset in previous.get("assets", [])):
+        prior_tag = previous.get("tag_name")
+        nightly = parsed_tag(prior_tag, "nightly")
+        if nightly is None and parsed_tag(prior_tag, "stable") is None:
             continue
-        manifest = repository.manifest(previous)
-        previous_build = manifest.get("build") if isinstance(manifest, dict) else None
+        # A published nightly reserves its build even if the manifest was lost.
+        # Stable tags carry no build, so require a verified matching manifest.
+        previous_build = nightly[-1] if nightly else None
+        manifests = [asset for asset in previous.get("assets", []) if asset.get("name") == MANIFEST]
+        if manifests:
+            if (len(manifests) != 1 or manifests[0].get("state") != "uploaded"
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifests[0].get("digest") or "")):
+                raise ValueError("Invalid published manifest asset for build history")
+            manifest = repository.manifest(previous)
+            if (not isinstance(manifest, dict) or manifest.get("name") != "Cinlum"
+                    or manifest.get("tag") != prior_tag
+                    or manifest.get("channel") != ("nightly" if nightly else "stable")):
+                raise ValueError("Published manifest identity does not match its release")
+            previous_build = manifest.get("build")
         if type(previous_build) is not int or not 1 <= previous_build <= 2_100_000_000:
             raise ValueError("A published release has an invalid build number; publication cannot safely proceed")
+        if nightly and previous_build != nightly[-1]:
+            raise ValueError("Published nightly build number differs from its tag")
         if previous_build >= build:
             raise ValueError("A newer release build has already been published; start a fresh release run")
 
