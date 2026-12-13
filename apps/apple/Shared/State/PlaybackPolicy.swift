@@ -70,6 +70,14 @@ extension LiveTvChannel {
     func requiresPlexTune(provider: ServerType) -> Bool { provider == .plex }
 }
 
+extension PlaybackSessionInfo {
+    // An offline session opened from Downloads has a local row ID. Only
+    // publish a provider edition when the core matched it explicitly.
+    func roomVersion(requested: String?) -> String? {
+        isOffline ? requested : versionId
+    }
+}
+
 extension DownloadItem {
     static func offlineSession(id: String, profile: String, rows: [Self],
                                readable: (URL) -> Bool) -> (Self, PlaybackSessionInfo)? {

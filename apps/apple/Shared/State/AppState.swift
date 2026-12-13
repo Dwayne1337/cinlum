@@ -565,7 +565,8 @@ final class AppState: ObservableObject {
             matchedEpoch = nil
             if let wt = room, wt.isConnected {
                 if wt.isHost {
-                    engine.wtSetMedia(item: resolvedItem, versionId: session.versionId, positionMs: session.resumePositionMs)
+                    engine.wtSetMedia(item: resolvedItem, versionId: session.roomVersion(requested: versionId),
+                                      positionMs: session.resumePositionMs)
                 } else if roomEpoch != nil || wt.matches(resolvedItem, version: session.versionId) {
                     matchedEpoch = RoomEpoch(wt)
                     engine.wtReportStatus(playerState: "ready", matchState: "matched")

@@ -44,6 +44,8 @@ enum PlaybackFixtures {
         }
         let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in true }
         precondition(offline?.1.streamUrl == "file:///Media/My%20UHD.mp4" && offline?.1.isOffline == true)
+        precondition(offline?.1.roomVersion(requested: nil) == nil)
+        precondition(offline?.1.roomVersion(requested: "provider-version") == "provider-version")
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "B", rows: downloads) { _ in true } == nil)
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in false } == nil)
         func action(_ command: String, playing: Bool = false) -> CompanionAction? {

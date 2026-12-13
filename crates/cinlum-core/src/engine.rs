@@ -1797,7 +1797,9 @@ impl CinlumEngine {
                     is_direct_play: true,
                     is_offline: true,
                     headers: vec![],
-                    version_id: "offline".into(),
+                    // The scoped lookup already matched this exact provider
+                    // edition. Preserve it for room and track selection.
+                    version_id: version_id.unwrap_or_else(|| "offline".into()),
                     audio_streams: vec![],
                     subtitle_streams: vec![],
                     chapters: vec![],
@@ -2420,6 +2422,8 @@ mod home_tests {
             )
             .await
             .unwrap();
+        assert!(session.is_offline);
+        assert_eq!(session.version_id, "2");
         assert_eq!(
             url::Url::parse(&session.stream_url)
                 .unwrap()
