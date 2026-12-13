@@ -465,12 +465,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     var room: WatchTogetherRoomState?
     override func wtState() -> WatchTogetherRoomState? { room }
     override func wtReportStatusForEpoch(roomCode: String, mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool { true }
-    override func searchAllServers(query: String) async throws -> SearchResults {
+    override func searchRoomCopies(query: String, failedServer: String, failedItem: String) async throws -> SearchResults {
+        precondition(failedServer == "B" && failedItem == "remote")
         guard let item = await responses.playback?.detail?.item else { throw CinlumError.Network(message: "Missing copy") }
-        var unavailable = item
-        unavailable.serverId = "B"
-        unavailable.id = "remote"
-        return SearchResults(failedServers: ["B"], movies: [unavailable, item], shows: [], episodes: [], music: [], people: [])
+        return SearchResults(failedServers: [], movies: [item], shows: [], episodes: [], music: [], people: [])
     }
     override func clearDiscordPresence() {}
 }

@@ -148,6 +148,10 @@ struct HomeLoadingCheck {
         precondition(broadcast.session.hlsStreamUrl == broadcast.session.streamUrl)
         let search = try await engine.searchAllServers(query: "Example")
         precondition(search.movies.count == 1 && search.movies[0].alternateCopies.count == 1)
+        let grouped = search.movies[0]
+        let fallback = try await engine.searchRoomCopies(query: "Example", failedServer: grouped.serverId, failedItem: grouped.id)
+        precondition(fallback.movies.count == 1 && fallback.movies[0].id == grouped.alternateCopies[0].itemId)
+        precondition(fallback.movies[0].serverId == grouped.serverId && fallback.movies[0].alternateCopies.isEmpty)
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
         for preview in [search.movies[0], hd.item] {
             let alternates = await PlaybackVersion.otherCopies(of: hd.item, preview: preview, engine: engine)

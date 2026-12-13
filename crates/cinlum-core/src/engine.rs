@@ -715,50 +715,19 @@ impl CinlumEngine {
     }
 
     pub async fn search_all_servers(&self, query: String) -> Result<SearchResults> {
-        let servers = self.list_servers()?;
-        let mut merged = SearchResults {
-            failed_servers: vec![],
-            movies: vec![],
-            shows: vec![],
-            episodes: vec![],
-            music: vec![],
-            people: vec![],
-        };
-        use futures_util::{StreamExt, stream};
-        let names: Vec<_> = servers.iter().map(|s| s.name.clone()).collect();
-        let responses = stream::iter(servers)
-            .map(|server| self.search_server(server.id, query.clone()))
-            .buffered(8)
-            .collect::<Vec<_>>()
-            .await;
-        let mut succeeded = false;
-        let mut error = None;
-        for (name, response) in names.into_iter().zip(responses) {
-            match response {
-                Ok(mut r) => {
-                    succeeded = true;
-                    merged.movies.append(&mut r.movies);
-                    merged.shows.append(&mut r.shows);
-                    merged.episodes.append(&mut r.episodes);
-                    merged.music.append(&mut r.music);
-                    merged.people.append(&mut r.people);
-                }
-                Err(e) => {
-                    merged.failed_servers.push(name);
-                    error = Some(e);
-                }
-            }
-        }
-        if !succeeded && let Some(error) = error {
-            return Err(error);
-        }
-        merged.movies = dedup::deduplicate_continue_watching(merged.movies);
-        merged.shows = dedup::deduplicate_continue_watching(merged.shows);
-        merged.episodes = dedup::deduplicate_continue_watching(merged.episodes);
-        merged.music = dedup::deduplicate_continue_watching(merged.music);
-        let mut seen = std::collections::HashSet::new();
-        merged.people.retain(|p| seen.insert(p.name.to_lowercase()));
-        Ok(merged)
+        self.search_excluding(query, None).await
+    }
+
+    /// Exclude only the failed physical copy, before grouping equivalent items.
+    /// This keeps the surviving copy's own metadata for room identity checks.
+    pub async fn search_room_copies(
+        &self,
+        query: String,
+        failed_server: String,
+        failed_item: String,
+    ) -> Result<SearchResults> {
+        self.search_excluding(query, Some((failed_server, failed_item)))
+            .await
     }
 
     // ---- Playback, Progress, Subtitles, Metadata ----
@@ -2456,6 +2425,63 @@ impl CinlumEngine {
 }
 
 impl CinlumEngine {
+    async fn search_excluding(
+        &self,
+        query: String,
+        excluded: Option<(String, String)>,
+    ) -> Result<SearchResults> {
+        let servers = self.list_servers()?;
+        let mut merged = SearchResults {
+            failed_servers: vec![],
+            movies: vec![],
+            shows: vec![],
+            episodes: vec![],
+            music: vec![],
+            people: vec![],
+        };
+        use futures_util::{StreamExt, stream};
+        let names: Vec<_> = servers.iter().map(|s| s.name.clone()).collect();
+        let responses = stream::iter(servers)
+            .map(|server| self.search_server(server.id, query.clone()))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut succeeded = false;
+        let mut error = None;
+        for (name, response) in names.into_iter().zip(responses) {
+            match response {
+                Ok(mut r) => {
+                    succeeded = true;
+                    merged.movies.append(&mut r.movies);
+                    merged.shows.append(&mut r.shows);
+                    merged.episodes.append(&mut r.episodes);
+                    merged.music.append(&mut r.music);
+                    merged.people.append(&mut r.people);
+                }
+                Err(e) => {
+                    merged.failed_servers.push(name);
+                    error = Some(e);
+                }
+            }
+        }
+        if !succeeded && let Some(error) = error {
+            return Err(error);
+        }
+        if let Some((server, item)) = excluded {
+            let other =
+                |candidate: &MediaItem| candidate.server_id != server || candidate.id != item;
+            merged.movies.retain(other);
+            merged.episodes.retain(other);
+        }
+        merged.movies = dedup::deduplicate_continue_watching(merged.movies);
+        merged.shows = dedup::deduplicate_continue_watching(merged.shows);
+        merged.episodes = dedup::deduplicate_continue_watching(merged.episodes);
+        merged.music = dedup::deduplicate_continue_watching(merged.music);
+        let mut seen = std::collections::HashSet::new();
+        merged.people.retain(|p| seen.insert(p.name.to_lowercase()));
+        Ok(merged)
+    }
+
     async fn enqueue_for_profile(
         &self,
         profile: ProfileContext,
@@ -2975,12 +3001,19 @@ mod home_tests {
                 .unwrap();
             let barrier = barrier.clone();
             tasks.push(tokio::spawn(async move {
-                crate::clients::plex::serve_test_identity(&listener,"test").await;
-                let (mut socket,_)=listener.accept().await.unwrap();let mut buf=vec![0;4096];let count=socket.read(&mut buf).await.unwrap();
-                assert!(String::from_utf8_lossy(&buf[..count]).contains("/hubs/search?query=Film"));
-                barrier.wait().await;
-                let body=serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":[{"ratingKey":"1","type":"movie","title":"Film","year":2025,"Guid":[{"id":"imdb://tt123"}],"Media":[{"videoResolution":resolution}]}]}]}}).to_string();
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                crate::clients::plex::serve_test_identity(&listener, "test").await;
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0; 4096];
+                    let count = socket.read(&mut buf).await.unwrap();
+                    assert!(String::from_utf8_lossy(&buf[..count]).contains("/hubs/search?query=Film"));
+                    barrier.wait().await;
+                    let body = serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":[{
+                        "ratingKey":"1","type":"movie","title":"Film","year":2025,
+                        "Guid":[{"id":"imdb://tt123"}],"Media":[{"videoResolution":resolution}]
+                    }]}]}}).to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                }
             }));
         }
         let results = tokio::time::timeout(
@@ -2990,10 +3023,21 @@ mod home_tests {
         .await
         .expect("Both requests must reach the barrier concurrently")
         .unwrap();
+        assert_eq!(results.movies.len(), 1);
+        let source = &results.movies[0];
+        let fallback = engine
+            .search_room_copies("Film".into(), source.server_id.clone(), source.id.clone())
+            .await
+            .unwrap();
         for task in tasks {
             task.await.unwrap();
         }
-        assert_eq!(results.movies.len(), 1);
+        assert_eq!(fallback.movies.len(), 1);
+        let alternate = &source.alternate_copies[0];
+        assert_eq!(fallback.movies[0].server_id, alternate.server_id);
+        assert_eq!(fallback.movies[0].id, alternate.item_id);
+        assert_eq!(fallback.movies[0].badges.resolution, alternate.resolution);
+        assert!(fallback.movies[0].alternate_copies.is_empty());
         assert_eq!(results.movies[0].alternate_copies.len(), 1);
         assert_ne!(
             results.movies[0].badges.resolution,

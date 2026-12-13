@@ -2524,6 +2524,7 @@ impl CinlumApp {
                     Ok(Ok((resolved_item, detail, mut session, restore))) => {
                         if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
                             if room.cinlum_server_id.as_ref() == Some(&resolved_item.server_id)
+                                && room.cinlum_item_id.as_ref() == Some(&resolved_item.id)
                                 && room
                                     .cinlum_version_id
                                     .as_ref()
@@ -4366,7 +4367,7 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let result = tk
                 .spawn(async move {
-                    if let Some((sid, iid)) = direct {
+                    if let Some((sid, iid)) = direct.clone() {
                         let version = room.cinlum_version_id.clone();
                         if let Some(row) =
                             engine.completed_download(sid.clone(), iid.clone(), version.clone())?
@@ -4385,6 +4386,9 @@ impl CinlumApp {
                         }
                         if server.is_some()
                             && let Ok(detail) = engine.get_media_playback_detail(sid, iid).await
+                            && version
+                                .as_ref()
+                                .is_none_or(|id| detail.versions.iter().any(|v| &v.id == id))
                         {
                             return Ok(Some((detail.item, version, None)));
                         }
@@ -4405,7 +4409,10 @@ impl CinlumApp {
                     else {
                         return Ok(None);
                     };
-                    let results = engine.search_all_servers(title).await?;
+                    let results = match direct {
+                        Some((sid, iid)) => engine.search_room_copies(title, sid, iid).await?,
+                        None => engine.search_all_servers(title).await?,
+                    };
                     Ok(crate::state::matching_room_item(&room, &results)
                         .map(|item| (item, None, None)))
                 })

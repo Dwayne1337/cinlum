@@ -965,11 +965,14 @@ final class AppState: ObservableObject {
         guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
         guard !query.isEmpty else { reportMismatch(); return }
-        let results = try? await engine.searchAllServers(query: query)
+        let results: SearchResults?
+        if let server = room.cinlumServerId, let item = room.cinlumItemId {
+            results = try? await engine.searchRoomCopies(query: query, failedServer: server, failedItem: item)
+        } else {
+            results = try? await engine.searchAllServers(query: query)
+        }
         guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
-        let alternatives = results.map { ($0.movies + $0.episodes).filter {
-            $0.serverId != room.cinlumServerId || $0.id != room.cinlumItemId
-        } } ?? []
+        let alternatives = results.map { $0.movies + $0.episodes } ?? []
         guard let match = room.bestCopy(in: alternatives) else {
             reportMismatch()
             return

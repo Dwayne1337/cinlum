@@ -324,7 +324,13 @@ pub fn matching_room_item(
         .filter(|item| match room.current_kind.as_deref() {
             Some("episode") => item.media_type == cinlum_core::MediaType::Episode,
             Some("movie") => item.media_type == cinlum_core::MediaType::Movie,
-            None => true,
+            None if room.current_series_title.is_some()
+                || room.current_season.is_some()
+                || room.current_episode.is_some() =>
+            {
+                item.media_type == cinlum_core::MediaType::Episode
+            }
+            None => item.media_type == cinlum_core::MediaType::Movie,
             _ => false,
         })
         .collect();
@@ -1499,7 +1505,7 @@ mod tests {
         room.current_external_ids = Some(ids.clone());
         results.episodes[1].external_ids = ids;
         assert_eq!(matching_room_item(&room, &results).unwrap().id, "right");
-        let mut movie = item("movie", "Film");
+        let mut movie = item("movie", "Pilot");
         movie.media_type = cinlum_core::MediaType::Movie;
         movie.external_ids.tmdb = Some("42".into());
         room.current_external_ids = Some(movie.external_ids.clone());
@@ -1518,8 +1524,14 @@ mod tests {
         results.episodes.clear();
         assert!(
             matching_room_item(&room, &results).is_none(),
-            "A series result is not the requested episode"
+            "Neither a series nor a movie with an identical title, year and TMDB ID is the requested episode"
         );
+        room.current_external_ids = None;
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_series_title = None;
+        room.current_season = None;
+        room.current_episode = None;
+        assert_eq!(matching_room_item(&room, &results).unwrap().id, "movie");
     }
 
     #[test]
