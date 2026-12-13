@@ -135,6 +135,7 @@ final class AppState: ObservableObject {
 
     func disconnectScene(_ scene: UUID) {
         playbackScenes.disconnect(scene)
+        musicPlayer.disconnectScene(scene)
         if copyPickerScene == scene { copyPickerItem = nil }
         if pendingLink?.scene == scene { cancelPendingLink() }
         if playbackScenes.owns(scene) { retireVideo() }
@@ -175,6 +176,7 @@ final class AppState: ObservableObject {
     init(engine: CinlumEngine, settings: AppSettings) {
         self.engine = engine
         self.settings = settings
+        musicPlayer.acceptsScene = { [weak self] in self?.playbackScenes.accepts($0) == true }
         musicPlayer.willPlay = { [weak self] in
             guard let self else { return }
             if self.activeVideoSession != nil {
@@ -674,7 +676,7 @@ final class AppState: ObservableObject {
                 entries = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id).children
             }
             guard isCurrent(intent) else { return }
-            try await musicPlayer.playCollection(entries) { self.isCurrent(intent) }
+            try await musicPlayer.playCollection(entries, scene: intent.scene) { self.isCurrent(intent) }
         } catch {
             if isCurrent(intent) { errorBanner = error.userFacingMessage }
         }
@@ -785,7 +787,7 @@ final class AppState: ObservableObject {
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
             if let item, item.mediaType == .track {
-                await musicPlayer.playTracks([item], startIndex: 0)
+                await musicPlayer.playTracks([item], scene: scene)
                 return
             }
             // Prepare once: a show or season can resolve to a different item.
@@ -844,7 +846,7 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
-                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil, resume: resume)
+                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil, resume: resume, scene: scene)
                 return
             }
             if activeVideoSession != nil { retiringVideo.send(videoID) }

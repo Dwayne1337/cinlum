@@ -41,6 +41,14 @@ final class MusicPlayerEngine: ObservableObject {
     var profileID: String?
     private var loadID = UUID()
     private var preparingTrack = false
+    private var preparingScene: UUID?
+    var acceptsScene: (UUID) -> Bool = { _ in true }
+
+    func disconnectScene(_ scene: UUID) {
+        guard preparingScene == scene else { return }
+        retireTrack()
+        resumeRequiresLoad = currentTrack != nil
+    }
     private var resumeRequiresLoad = false
     private var videoOwnsTransport = false
     // Collections, direct rows and queue controls can originate in another window.
@@ -91,13 +99,13 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil,
-                    resume: PlaybackReporter.ResumeRead? = nil) async {
-        guard !tracks.isEmpty else { return }
+                    resume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
+        guard !tracks.isEmpty, scene.map(acceptsScene) ?? true else { return }
         willPlay?()
         offlineSession = offline
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
-        await loadCurrentTrack(offlineResume: resume)
+        await loadCurrentTrack(offlineResume: resume, scene: scene)
     }
 
     func selectQueueEntry(_ index: Int) {
@@ -158,7 +166,7 @@ final class MusicPlayerEngine: ObservableObject {
         queue = order.map { queue[$0] }
     }
 
-    func playCollection(_ children: [MediaItem], isCurrent: () -> Bool) async throws {
+    func playCollection(_ children: [MediaItem], scene: UUID?, isCurrent: () -> Bool) async throws {
         guard let engine else { return }
         let request = UUID()
         mixID = request
@@ -173,16 +181,16 @@ final class MusicPlayerEngine: ObservableObject {
         }
         guard mixID == request, isCurrent(), !Task.isCancelled else { return }
         guard !tracks.isEmpty else { throw CinlumError.NotFound(message: "No tracks found.") }
-        await playTracks(tracks)
+        await playTracks(tracks, scene: scene)
     }
 
-    func startInstantMix(for item: MediaItem) async {
+    func startInstantMix(for item: MediaItem, scene: UUID? = nil) async {
         guard let engine else { return }
         let request = UUID()
         mixID = request
         if let mix = try? await engine.getInstantMix(serverId: item.serverId, itemId: item.id),
            mixID == request, !Task.isCancelled, !mix.isEmpty {
-            await playTracks(mix)
+            await playTracks(mix, scene: scene)
         }
     }
 
@@ -201,12 +209,18 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
-    private func loadCurrentTrack(offlineResume: PlaybackReporter.ResumeRead? = nil) async {
+    private func loadCurrentTrack(offlineResume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
         retireTrack()
         guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
         let requestID = loadID
         preparingTrack = true
-        defer { if requestID == loadID { preparingTrack = false } }
+        preparingScene = scene
+        defer {
+            if requestID == loadID {
+                preparingTrack = false
+                preparingScene = nil
+            }
+        }
         lyrics = []
         playbackError = nil
         do {
@@ -392,6 +406,7 @@ final class MusicPlayerEngine: ObservableObject {
     private func retireTrack() {
         loadID = UUID()
         preparingTrack = false
+        preparingScene = nil
         resumeRequiresLoad = false
         mixID = UUID()
         #if os(iOS)

@@ -340,7 +340,7 @@ struct MediaDetailView: View {
 
                 if item.mediaType == .album || item.mediaType == .artist {
                     Button {
-                        Task { await appState.musicPlayer.startInstantMix(for: item) }
+                        Task { await appState.musicPlayer.startInstantMix(for: item, scene: scene) }
                     } label: {
                         Label("Instant Mix", systemImage: "sparkles")
                     }
@@ -437,7 +437,7 @@ struct MediaDetailView: View {
                         let trackNum = track.indexNumber.map(Int.init) ?? (idx + 1)
                         HStack(spacing: 12) {
                             Button {
-                                Task { await appState.musicPlayer.playTracks(children, startIndex: idx) }
+                                Task { await appState.musicPlayer.playTracks(children, startIndex: idx, scene: scene) }
                             } label: {
                                 HStack(spacing: 12) {
                                     Text("\(trackNum)")

@@ -621,6 +621,12 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
             waitingSecond?.resume()
             waitingSecond = nil
         }
+        var waitingTrack: CheckedContinuation<Void, Never>?
+        func prepareTrack() async { await withCheckedContinuation { waitingTrack = $0 } }
+        func finishTrack() {
+            waitingTrack?.resume()
+            waitingTrack = nil
+        }
         var waitingAlbum: CheckedContinuation<MediaDetail, Never>?
         func album() async -> MediaDetail { await withCheckedContinuation { waitingAlbum = $0 } }
         func finishAlbum(_ album: MediaDetail) {
@@ -723,6 +729,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
     override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
                                        quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
+        if itemId == "delayed-track" { await responses.prepareTrack() }
         throw CinlumError.Network(message: "Stop fixture before audio decoding")
     }
     var room: WatchTogetherRoomState?
@@ -993,5 +1000,19 @@ extension PlaybackFixtures {
         await state.playMedia(album.item, scene: second)
         precondition(state.playbackScenes.owner == nil && state.activeVideoSession == nil)
         precondition(state.musicPlayer.currentTrack == track)
+        var delayedTrack = track
+        delayedTrack.id = "delayed-track"
+        let start = Task { await state.playMedia(delayedTrack, scene: second) }
+        try await wait { await engine.responses.waitingTrack != nil }
+        state.disconnectScene(second)
+        await engine.responses.finishTrack()
+        await start.value
+        precondition(!state.musicPlayer.isPlaying && state.musicPlayer.playbackError == nil)
+        // The queue is now independent of the closed window.
+        state.musicPlayer.retry()
+        try await wait { await engine.responses.waitingTrack != nil }
+        state.disconnectScene(first)
+        await engine.responses.finishTrack()
+        try await wait { state.musicPlayer.playbackError != nil }
     }
 }
