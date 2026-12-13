@@ -15,7 +15,16 @@ pub fn preferred_version(versions: &[MediaVersion]) -> Option<&MediaVersion> {
         .enumerate()
         .max_by_key(|(index, version)| {
             (
-                resolution_rank(version.video_resolution.as_deref()),
+                match resolution_rank(version.video_resolution.as_deref()) {
+                    0 => version
+                        .streams
+                        .iter()
+                        .filter(|s| s.kind == crate::StreamKind::Video)
+                        .filter_map(|s| s.height.and_then(|h| u32::try_from(h).ok()))
+                        .max()
+                        .unwrap_or(0),
+                    label => label,
+                },
                 std::cmp::Reverse(*index),
             )
         })
@@ -45,10 +54,10 @@ pub fn matches_title(
     let conflicting = pairs
         .iter()
         .any(|(a, b)| present(a) && present(b) && a != b);
-    matched
-        || (!conflicting
-            && title.eq_ignore_ascii_case(&candidate.title)
-            && (year.is_none() || candidate.year.is_none() || year == candidate.year))
+    !conflicting
+        && (matched
+            || (title.to_lowercase() == candidate.title.to_lowercase()
+                && (year.is_none() || candidate.year.is_none() || year == candidate.year)))
 }
 
 #[cfg(test)]
@@ -88,6 +97,27 @@ mod tests {
             "X-Men: First Class",
             Some(2011),
             &candidate
+        ));
+        let mut another = candidate.clone();
+        another.external_ids.tmdb = Some("111".into());
+        let mut conflict = another.external_ids.clone();
+        conflict.tmdb = Some("222".into());
+        assert!(!matches_title(
+            MediaType::Movie,
+            &conflict,
+            &another.title,
+            Some(2011),
+            &another
+        ));
+        another.title = "über".into();
+        another.external_ids.imdb = None;
+        another.external_ids.tmdb = None;
+        assert!(matches_title(
+            MediaType::Movie,
+            &another.external_ids,
+            "Über",
+            Some(2011),
+            &another
         ));
         let mut other_ids = candidate.external_ids.clone();
         other_ids.imdb = Some("different-film".into());

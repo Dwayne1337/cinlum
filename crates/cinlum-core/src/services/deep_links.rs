@@ -15,6 +15,7 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
     let host = url.host_str().unwrap_or("");
     let params: std::collections::HashMap<String, String> = url
         .query_pairs()
+        .filter(|(_, value)| !value.trim().is_empty())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     let profile = params.get("profile").cloned();
@@ -29,6 +30,14 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
                     profile,
                 })
             } else {
+                if !["tmdb", "tvdb", "imdb", "plex"]
+                    .iter()
+                    .any(|id| params.contains_key(*id))
+                {
+                    return Err(CinlumError::InvalidInput {
+                        message: "Specify a server and item or an external media ID.".into(),
+                    });
+                }
                 let media_type = match params.get("type").map(|s| s.as_str()) {
                     Some("show") => MediaType::Show,
                     _ => MediaType::Movie,
@@ -74,14 +83,14 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
 }
 
 pub fn build_item_link(server_id: &str, item_id: &str, profile: Option<&str>) -> String {
-    let mut url = format!("cinlum://play?server={}&id={}", server_id, item_id);
-    if let Some(p) = profile {
-        url.push_str(&format!(
-            "&profile={}",
-            crate::clients::plex::urlencoding(p)
-        ));
+    let mut url = Url::parse("cinlum://play").expect("static URL");
+    url.query_pairs_mut()
+        .append_pair("server", server_id)
+        .append_pair("id", item_id);
+    if let Some(name) = profile {
+        url.query_pairs_mut().append_pair("profile", name);
     }
-    url
+    url.into()
 }
 
 pub fn build_profile_link(profile_name: &str) -> String {
@@ -89,4 +98,24 @@ pub fn build_profile_link(profile_name: &str) -> String {
         "cinlum://open?profile={}",
         crate::clients::plex::urlencoding(profile_name)
     )
+}
+
+#[test]
+fn play_link_requires_and_round_trips_a_target() {
+    for link in [
+        "cinlum://play",
+        "cinlum://play?server=x&id=%20",
+        "cinlum://play?tmdb=",
+    ] {
+        assert!(parse_deep_link(link).is_err());
+    }
+    assert!(matches!(
+        parse_deep_link("cinlum://play?imdb=tt123"),
+        Ok(DeepLinkAction::PlayByExternalId { .. })
+    ));
+    for (server, item) in [("s", "1"), ("a+b&c", "x=y ?#%")] {
+        assert!(
+            matches!(parse_deep_link(&build_item_link(server,item,Some("A+B"))),Ok(DeepLinkAction::PlayItem{server_id,item_id,profile}) if server_id==server && item_id==item && profile.as_deref()==Some("A+B"))
+        );
+    }
 }

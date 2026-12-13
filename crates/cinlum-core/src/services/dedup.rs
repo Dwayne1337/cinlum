@@ -16,7 +16,7 @@ fn keys(item: &MediaItem) -> Vec<String> {
         ),
         _ => format!("{:?}", item.media_type),
     };
-    let mut keys = vec![format!("copy:{}:{}", item.server_id, item.id)];
+    let mut keys = vec![format!("copy:{:?}", (&item.server_id, &item.id))];
     for (provider, id) in [
         ("imdb", &item.external_ids.imdb),
         ("tmdb", &item.external_ids.tmdb),
@@ -66,16 +66,47 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
         }
         i
     }
-    let mut aliases = HashMap::new();
+    let mut identities: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let ids = &item.external_ids;
+            [&ids.imdb, &ids.tmdb, &ids.tvdb, &ids.plex_guid]
+                .map(|id| id.as_deref().filter(|s| !s.is_empty()))
+        })
+        .collect();
+    // Resolve strong aliases first. Track every ID on the root so a row
+    // missing one provider cannot bridge two conflicting groups.
+    let mut aliases: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut titles = Vec::new();
+    let mut strong = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        for key in keys(item) {
-            if let Some(&j) = aliases.get(&key) {
-                let a = root(&mut parents, i);
-                let b = root(&mut parents, j);
-                parents[a.max(b)] = a.min(b);
-            } else {
-                aliases.insert(key, i);
+        let mut all = keys(item);
+        titles.push((all.pop().unwrap(), i));
+        strong.extend(all.into_iter().map(|key| (key, i)));
+    }
+    for (key, i) in strong.into_iter().chain(titles) {
+        let candidates = aliases.entry(key).or_default();
+        let mut joined = false;
+        for &j in candidates.iter() {
+            let a = root(&mut parents, i);
+            let b = root(&mut parents, j);
+            if identities[a]
+                .iter()
+                .zip(identities[b])
+                .any(|(x, y)| x.is_some() && y.is_some() && *x != y)
+            {
+                continue;
             }
+            let target = a.min(b);
+            parents[a.max(b)] = target;
+            for k in 0..4 {
+                identities[target][k] = identities[a][k].or(identities[b][k]);
+            }
+            joined = true;
+            break;
+        }
+        if !joined {
+            candidates.push(i);
         }
     }
     let mut result: Vec<MediaItem> = Vec::new();
@@ -315,6 +346,16 @@ mod tests {
         assert_eq!(rows[2].items[0].id, "2");
         assert_ne!(rows[1].id, rows[2].id);
         assert!(rows[3].items.is_empty());
+    }
+
+    #[test]
+    fn missing_ids_do_not_bridge_conflicting_groups() {
+        let mut a = item("a", "1", "Film", "movie");
+        let blank = item("b", "2", "Film", "movie");
+        let mut c = item("c", "3", "Film", "movie");
+        a.external_ids.imdb = Some("tt1".into());
+        c.external_ids.imdb = Some("tt2".into());
+        assert_eq!(deduplicate_continue_watching(vec![blank, a, c]).len(), 2);
     }
 
     #[test]

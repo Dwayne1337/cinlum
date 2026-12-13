@@ -65,10 +65,19 @@ where
     } else if stride > 0 {
         // Missing counts cannot support random ranges. Continue to exhaustion,
         // including short capped responses, before publishing any rows.
+        let mut expected = None;
         loop {
             let offset = i32::try_from(items.len()).map_err(|_| changed_library())?;
             let page = fetch(offset, page_size).await?;
-            let expected = page.total_count.map(|total| total.max(0) as usize);
+            if let Some(total) = page.total_count {
+                let total = usize::try_from(total).map_err(|_| changed_library())?;
+                if expected.is_some_and(|prior| prior != total)
+                    || items.len() + page.items.len() > total
+                {
+                    return Err(changed_library());
+                }
+                expected = Some(total);
+            }
             if page.items.is_empty() {
                 if expected.is_some_and(|total| items.len() < total) {
                     return Err(incomplete_library());
@@ -76,7 +85,7 @@ where
                 break;
             }
             append_unique(&mut items, &mut seen, page.items)?;
-            if expected.is_some_and(|total| items.len() >= total) {
+            if expected.is_some_and(|total| items.len() == total) {
                 break;
             }
         }
@@ -159,6 +168,21 @@ mod tests {
         assert_eq!(result.total_count, Some(1600));
         assert_eq!(result.items.len(), 1600);
         assert_eq!(result.items.last().unwrap().id, "1599");
+    }
+
+    #[tokio::test]
+    async fn late_total_is_binding_even_on_an_empty_last_page() {
+        for (total, last) in [(5, None), (3, None), (5, Some(4))] {
+            let result = collect_all_pages(2, |offset, _| async move {
+                Ok(match offset {
+                    0 => page(0, 2, None),
+                    2 => page(2, 4, Some(total)),
+                    _ => page(4, 4, last),
+                })
+            })
+            .await;
+            assert!(result.is_err());
+        }
     }
 
     #[tokio::test]
