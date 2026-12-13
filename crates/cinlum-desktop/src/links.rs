@@ -390,7 +390,7 @@ mod tests {
                 }
                 assert!(saw_search && saw_views);
             };
-            let action = parse_deep_link("cinlum://play?tmdb=42").unwrap();
+            let action = parse_deep_link("cinlum://play?tmdb=042").unwrap();
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 tokio::join!(resolve(&engine, action), provider)
             })

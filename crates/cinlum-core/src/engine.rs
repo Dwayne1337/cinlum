@@ -1393,7 +1393,8 @@ impl CinlumEngine {
 
     /// Detail refreshes may add partial matches, but only a complete lookup
     /// can remove an edition already offered to the viewer.
-    pub async fn lookup_media_copies(&self, item: MediaItem) -> Result<MediaCopySearch> {
+    pub async fn lookup_media_copies(&self, mut item: MediaItem) -> Result<MediaCopySearch> {
+        item.external_ids.normalize_tmdb();
         Ok(self
             .lookup_local_titles(
                 self.list_servers()?,
@@ -1405,7 +1406,8 @@ impl CinlumEngine {
             .await)
     }
 
-    pub async fn find_media_copies(&self, item: MediaItem) -> Result<Vec<MediaItem>> {
+    pub async fn find_media_copies(&self, mut item: MediaItem) -> Result<Vec<MediaItem>> {
+        item.external_ids.normalize_tmdb();
         let results = self.search_all_servers(item.title.clone()).await?;
         Ok(results
             .movies
@@ -2435,8 +2437,9 @@ impl CinlumEngine {
     /// Keep any matches from responding servers, but only a complete lookup can confirm absence.
     pub async fn get_catalog_detail_with_lookup(
         &self,
-        seed: CatalogItem,
+        mut seed: CatalogItem,
     ) -> Result<(CatalogDetail, bool)> {
+        seed.external_ids.normalize_tmdb();
         let settings = self.get_settings()?;
         let servers = self.list_servers()?;
         let session_token = servers
@@ -3484,7 +3487,11 @@ mod home_tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                 let body = if request.contains("AnyProviderIdEquals=Imdb.tt42") {
+                    assert!(call < 3);
                     serde_json::json!({"Items":[{"Id":"translated","Name":"Titre","Type":"Movie","ProviderIds":{"Imdb":"tt42"}}],"TotalRecordCount":1})
+                } else if request.contains("AnyProviderIdEquals=Tmdb.42") {
+                    assert!(call >= 3);
+                    serde_json::json!({"Items":[{"Id":"translated","Name":"Titre","Type":"Movie","ProviderIds":{"Tmdb":"0042"}}],"TotalRecordCount":1})
                 } else if request.contains("StartIndex=40") {
                     if call < 3 { serde_json::json!({"Items":[],"TotalRecordCount":41}) }
                     else { serde_json::json!({"Items":[{"Id":"41","Type":"Movie","Name":"Title"}],"TotalRecordCount":41}) }
@@ -3496,19 +3503,23 @@ mod home_tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             }
         });
-        let seed: CatalogItem = serde_json::from_value(serde_json::json!({
+        let mut seed: CatalogItem = serde_json::from_value(serde_json::json!({
             "id":"42","source":"Seerr","media_type":"Movie","title":"Title",
-            "external_ids":{"imdb":"tt42"},"in_watchlist":false,"matched_local_items":[]
+            "external_ids":{"tmdb":"042"},"in_watchlist":false,"matched_local_items":[]
         }))
         .unwrap();
-        let (partial, complete) = engine
-            .get_catalog_detail_with_lookup(seed.clone())
-            .await
-            .unwrap();
+        assert_eq!(seed.external_ids.tmdb.as_deref(), Some("42"));
+        let mut imdb = seed.clone();
+        imdb.external_ids.tmdb = None;
+        imdb.external_ids.imdb = Some("tt42".into());
+        let (partial, complete) = engine.get_catalog_detail_with_lookup(imdb).await.unwrap();
         assert!(!complete);
         assert_eq!(partial.local_items[0].id, "translated");
+        // A pre-upgrade client can also pass an unnormalized seed over FFI.
+        seed.external_ids.tmdb = Some("042".into());
         let (full, complete) = engine.get_catalog_detail_with_lookup(seed).await.unwrap();
         assert!(complete);
+        assert!(full.local_items.iter().any(|item| item.id == "translated"));
         assert!(full.local_items.iter().any(|item| item.id == "41"));
         fixture.await.unwrap();
     }

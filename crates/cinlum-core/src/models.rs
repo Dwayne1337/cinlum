@@ -84,6 +84,7 @@ pub enum MediaType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct ExternalIds {
+    #[serde(default, deserialize_with = "ExternalIds::read_tmdb")]
     pub tmdb: Option<String>,
     pub tvdb: Option<String>,
     pub imdb: Option<String>,
@@ -91,6 +92,17 @@ pub struct ExternalIds {
 }
 
 impl ExternalIds {
+    // Cached rows can predate normalization in the provider clients.
+    fn read_tmdb<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+        Ok(Option::<String>::deserialize(input)?
+            .as_deref()
+            .map(Self::canonical_tmdb))
+    }
+
+    pub(crate) fn normalize_tmdb(&mut self) {
+        self.tmdb = self.tmdb.as_deref().map(Self::canonical_tmdb);
+    }
+
     // Providers sometimes pad decimal IDs. Preserve unrecognized values as
     // conflicting evidence rather than dropping them into title-only matching.
     pub(crate) fn canonical_tmdb(value: &str) -> String {

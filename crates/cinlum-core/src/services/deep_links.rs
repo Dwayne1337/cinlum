@@ -1,5 +1,5 @@
 use crate::error::{CinlumError, Result};
-use crate::models::{DeepLinkAction, MediaType};
+use crate::models::{DeepLinkAction, ExternalIds, MediaType};
 use url::Url;
 
 pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
@@ -48,7 +48,7 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
                     .unwrap_or_else(|| "next".to_string());
                 Ok(DeepLinkAction::PlayByExternalId {
                     media_type,
-                    tmdb: params.get("tmdb").cloned(),
+                    tmdb: params.get("tmdb").map(|id| ExternalIds::canonical_tmdb(id)),
                     tvdb: params.get("tvdb").cloned(),
                     imdb: params.get("imdb").cloned(),
                     plex: params.get("plex").cloned(),
@@ -112,6 +112,11 @@ fn play_link_requires_and_round_trips_a_target() {
     assert!(matches!(
         parse_deep_link("cinlum://play?imdb=tt123"),
         Ok(DeepLinkAction::PlayByExternalId { .. })
+    ));
+    assert!(matches!(
+        parse_deep_link("cinlum://play?tmdb=042&imdb=tt0042"),
+        Ok(DeepLinkAction::PlayByExternalId { tmdb: Some(tmdb), imdb: Some(imdb), .. })
+            if tmdb == "42" && imdb == "tt0042"
     ));
     for target in ["server=&id=", "server=x&id=%20", "server=&id=y"] {
         assert!(

@@ -839,7 +839,7 @@ impl WatchTogetherService {
         let mut ids = serde_json::Map::new();
         if kind != "video" {
             if let Some(tmdb) = &item.external_ids.tmdb {
-                ids.insert("tmdb".into(), json!(tmdb));
+                ids.insert("tmdb".into(), json!(ExternalIds::canonical_tmdb(tmdb)));
             }
             if let Some(imdb) = &item.external_ids.imdb {
                 ids.insert("imdb".into(), json!(imdb));
@@ -1368,7 +1368,7 @@ fn build_state_from_room(
     ) = if let Some(m) = media {
         let ids = &m["ids"];
         let ext_ids = ExternalIds {
-            tmdb: ids["tmdb"].as_str().map(|s| s.to_string()),
+            tmdb: ids["tmdb"].as_str().map(ExternalIds::canonical_tmdb),
             tvdb: ids["tvdb"].as_str().map(|s| s.to_string()),
             imdb: ids["imdb"].as_str().map(|s| s.to_string()),
             plex_guid: None,
@@ -1569,7 +1569,7 @@ mod lifecycle_tests {
     #[test]
     fn only_cinlum_extensions_resolve_local_media() {
         for (namespace, recognized) in [("com.cinlum", true), ("org.example", false)] {
-            let media = json!({"title": "Fixture", "kind":"episode","series":{"title":"Show"},"season":1,"episode":2, "ext": {
+            let media = json!({"title": "Fixture", "ids":{"tmdb":"042"}, "kind":"episode","series":{"title":"Show"},"season":1,"episode":2, "ext": {
                 namespace: {"server": "saved-server", "item": "saved-item","version":"cut"}
             }});
             let state = build_state_from_room(
@@ -1582,6 +1582,10 @@ mod lifecycle_tests {
                 0,
                 None,
                 None,
+            );
+            assert_eq!(
+                state.current_external_ids.unwrap().tmdb.as_deref(),
+                Some("42")
             );
             assert_eq!(state.current_series_title.as_deref(), Some("Show"));
             assert_eq!(
