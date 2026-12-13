@@ -1835,14 +1835,14 @@ impl PlexClient {
                 .await
                 .map_err(|_| CinlumError::ManagedUserCreated {
                     user_id: new_user_id.to_string(),
-                    message: "Set the PIN on this profile before granting library access.".into(),
+                    recovery: "Set the PIN on this profile before granting library access.".into(),
                 })?;
         }
         self.create_user_share(server, new_user_id, library_section_ids)
             .await
             .map_err(|_| CinlumError::ManagedUserCreated {
                 user_id: new_user_id.to_string(),
-                message: "Open Manage Libraries on this profile to retry sharing.".into(),
+                recovery: "Open Manage Libraries on this profile to retry sharing.".into(),
             })?;
         Ok(new_user_id.to_string())
     }
