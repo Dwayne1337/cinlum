@@ -1,6 +1,97 @@
 //! Pure playback rules shared by the GPUI controls and their regression checks.
 use cinlum_core::{Chapter, MarkerKind, MediaMarker};
 
+pub fn album_tracks(children: &[cinlum_core::MediaItem]) -> Vec<cinlum_core::MediaItem> {
+    children
+        .iter()
+        .filter(|item| item.media_type == cinlum_core::MediaType::Track)
+        .cloned()
+        .collect()
+}
+
+pub fn download_session(
+    row: cinlum_core::DownloadItem,
+    server: Option<&cinlum_core::ServerConnection>,
+) -> Option<(cinlum_core::MediaItem, cinlum_core::PlaybackSessionInfo)> {
+    if row.status != cinlum_core::DownloadStatus::Completed {
+        return None;
+    }
+    let path = std::fs::canonicalize(row.local_path?).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    // A provider can be removed while a completed file still belongs to this
+    // profile. The server type is display metadata only for local sessions.
+    let item = cinlum_core::MediaItem {
+        id: row.item_id,
+        title: row.title,
+        subtitle: row.subtitle,
+        thumb_url: row.thumb_url,
+        server_id: row.server_id,
+        server_name: server.map_or_else(|| "Downloads".into(), |s| s.name.clone()),
+        server_type: server.map_or(cinlum_core::ServerType::Plex, |s| s.server_type),
+        media_type: row.media_type,
+        library_title: None,
+        sort_title: None,
+        duration_ms: 0,
+        view_offset_ms: 0,
+        is_watched: false,
+        is_favorite: false,
+        genres: vec![],
+        badges: cinlum_core::MediaBadges {
+            resolution: None,
+            is_hdr: false,
+            is_dolby_vision: false,
+            audio_codec: None,
+            audio_channels: None,
+            is_atmos: false,
+        },
+        external_ids: cinlum_core::ExternalIds {
+            tmdb: None,
+            tvdb: None,
+            imdb: None,
+            plex_guid: None,
+        },
+        summary: None,
+        tagline: None,
+        year: None,
+        content_rating: None,
+        rating: None,
+        audience_rating: None,
+        art_url: None,
+        clear_logo_url: None,
+        parent_id: None,
+        parent_title: None,
+        grandparent_id: None,
+        grandparent_title: None,
+        index_number: None,
+        parent_index_number: None,
+        child_count: None,
+        leaf_count: None,
+        viewed_leaf_count: None,
+        studio: None,
+        added_at: None,
+        alternate_copies: vec![],
+    };
+    let session = cinlum_core::PlaybackSessionInfo {
+        stream_url: path.to_str()?.into(),
+        hls_stream_url: None,
+        container: None,
+        is_direct_play: true,
+        is_offline: true,
+        headers: vec![],
+        version_id: row.id,
+        audio_streams: vec![],
+        subtitle_streams: vec![],
+        chapters: vec![],
+        markers: vec![],
+        resume_position_ms: 0,
+        next_item: None,
+        scrub_bif_url: None,
+    };
+    Some((item, session))
+}
+
 pub fn skip_markers(
     chapters: &[Chapter],
     markers: &[MediaMarker],
@@ -242,6 +333,63 @@ mod tests {
             skip_markers(&[chapter("Credits", 25_000, i64::MAX)], &[], 30_000, false)[0].end_ms,
             30_000
         );
+    }
+    #[test]
+    fn completed_row_uses_exact_local_file_and_track_queue_resets_timeline() {
+        let path = std::env::current_exe().unwrap();
+        let mut row = cinlum_core::DownloadItem {
+            id: "edition-b".into(),
+            item_id: "track".into(),
+            server_id: "s".into(),
+            profile_id: "p".into(),
+            media_type: cinlum_core::MediaType::Track,
+            title: "song".into(),
+            subtitle: None,
+            thumb_url: None,
+            status: cinlum_core::DownloadStatus::Paused,
+            progress: 1.0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            local_path: Some(path.to_string_lossy().into_owned()),
+            error_message: None,
+        };
+        assert!(download_session(row.clone(), None).is_none());
+        row.status = cinlum_core::DownloadStatus::Completed;
+        let (song, session) = download_session(row, None).unwrap();
+        assert_eq!(
+            std::path::Path::new(&session.stream_url),
+            path.canonicalize().unwrap()
+        );
+        assert_eq!(session.version_id, "edition-b");
+        assert!(session.is_offline && session.headers.is_empty());
+        let mut album = song.clone();
+        album.media_type = cinlum_core::MediaType::Album;
+        let mut other = song.clone();
+        other.id = "next".into();
+        let mut audio = crate::state::ActiveAudioState {
+            queue: album_tracks(&[song, album, other]),
+            current_index: 0,
+            player: None,
+            current_time_ms: 1234,
+            duration_ms: 5000,
+            is_playing: true,
+            lyrics: vec![],
+            show_lyrics: true,
+            last_reported_ms: 500,
+            error: None,
+        };
+        assert_eq!(audio.current_track().unwrap().id, "track");
+        audio.select_track(1);
+        assert_eq!(audio.current_track().unwrap().id, "next");
+        assert_eq!(
+            (
+                audio.current_time_ms,
+                audio.duration_ms,
+                audio.last_reported_ms
+            ),
+            (0, 0, -1)
+        );
+        assert!(!audio.is_playing);
     }
     #[test]
     fn seek_never_goes_past_the_end() {

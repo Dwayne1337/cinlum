@@ -562,6 +562,17 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                 SharedString::from(format!("{:?} • {:.0}%", d.status, pct)),
                             )),
                     )
+                    .when(d.status == cinlum_core::DownloadStatus::Completed, |el| {
+                        let id = d.id.clone();
+                        el.child(super::primary_icon_button(
+                            SharedString::from(format!("play-dl-{id}")),
+                            Some("icons/play.svg"),
+                            "Play",
+                            p,
+                            move |app, window, cx| app.play_download(&id, window, cx),
+                            cx,
+                        ))
+                    })
                     .child(danger_icon_button(
                         SharedString::from(format!("del-dl-{}", d.id)),
                         Some("icons/trash.svg"),

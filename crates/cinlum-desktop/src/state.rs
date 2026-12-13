@@ -327,6 +327,15 @@ pub struct ActiveAudioState {
 }
 
 impl ActiveAudioState {
+    pub fn select_track(&mut self, index: usize) {
+        self.current_index = index;
+        self.current_time_ms = 0;
+        self.duration_ms = 0;
+        self.last_reported_ms = -1;
+        self.is_playing = false;
+        self.lyrics.clear();
+        self.error = None;
+    }
     pub fn current_track(&self) -> Option<&MediaItem> {
         self.queue.get(self.current_index)
     }

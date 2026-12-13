@@ -98,6 +98,7 @@ pub struct CinlumApp {
     pub subtitle_language_input: Entity<TextInput>,
     pub active_audio: Option<ActiveAudioState>,
     audio_generation: u64,
+    album_generation: u64,
 
     pub modal: Option<ActiveModal>,
     pub connect_kind: ServerConnectKind,
@@ -402,6 +403,7 @@ impl CinlumApp {
             }),
             active_audio: None,
             audio_generation: 0,
+            album_generation: 0,
             modal: None,
             connect_kind: ServerConnectKind::Plex,
             plex_auth: PlexAuthFlow::default(),
@@ -810,6 +812,18 @@ impl CinlumApp {
             && let Some(player) = &a.player
         {
             let st = player.poll_stats();
+            if player.is_loading() {
+                return;
+            }
+            if let Some(error) = st.error {
+                a.error = Some(error.clone());
+                a.is_playing = false;
+                a.duration_ms = 0;
+                a.player = None;
+                self.error_banner = Some(error);
+                cx.notify();
+                return;
+            }
             let changed = a.current_time_ms != st.current_time_ms
                 || (st.duration_ms > 0 && a.duration_ms != st.duration_ms)
                 || a.is_playing != st.is_playing;
@@ -2097,11 +2111,68 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_opening_video();
-        if item.media_type == MediaType::Track {
-            self.play_audio_tracks(vec![item], 0, window, cx);
-            return;
+        match item.media_type {
+            MediaType::Track => self.play_audio_tracks(vec![item], 0, window, cx),
+            MediaType::Album => self.play_album(item, window, cx),
+            MediaType::Artist => self.open_detail(item.server_id, item.id, cx),
+            _ => self.play_video(item, version_id, None, window, cx),
         }
+    }
+
+    fn play_album(&mut self, album: MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail_view.detail
+            && detail.item.server_id == album.server_id
+            && detail.item.id == album.id
+        {
+            let tracks = crate::playback::album_tracks(&detail.children);
+            if !tracks.is_empty() {
+                self.play_audio_tracks(tracks, 0, window, cx);
+                return;
+            }
+        }
+        let engine = self.engine.clone();
+        let tk = self.tokio.clone();
+        self.album_generation = self.album_generation.wrapping_add(1);
+        let album_generation = self.album_generation;
+        let generation = self.audio_generation;
+        let playback = self.playback_generation;
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = tk
+                .spawn(async move { engine.get_media_overview(album.server_id, album.id).await })
+                .await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                if app.album_generation != album_generation
+                    || app.audio_generation != generation
+                    || app.playback_generation != playback
+                {
+                    return;
+                }
+                let tracks = result
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|d| crate::playback::album_tracks(&d.children))
+                    .unwrap_or_default();
+                if tracks.is_empty() {
+                    app.error_banner =
+                        Some("Could not load playable tracks for this album.".into());
+                    cx.notify();
+                } else {
+                    app.play_audio_tracks(tracks, 0, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn play_video(
+        &mut self,
+        item: MediaItem,
+        version_id: Option<String>,
+        offline: Option<cinlum_core::PlaybackSessionInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_opening_video();
         self.stop_audio(cx);
         // A saved library can wait; don't compete with starting a video for server bandwidth.
         if self.library_view.is_refreshing {
@@ -2178,9 +2249,14 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let (detail, mut session) = engine
-                        .prepare_video_playback(sid, iid, version_id, quality)
-                        .await?;
+                    let (detail, mut session) = match offline {
+                        Some(session) => (None, session),
+                        None => {
+                            engine
+                                .prepare_video_playback(sid, iid, version_id, quality)
+                                .await?
+                        }
+                    };
                     let resolved_item = detail.as_ref().map(|d| d.item.clone()).unwrap_or(item);
                     if let Some(position) = restore.as_ref().and_then(|r| r.position_ms) {
                         session.resume_position_ms = position;
@@ -2845,6 +2921,17 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_audio_queue(tracks, start_index, None, window, cx);
+    }
+
+    fn start_audio_queue(
+        &mut self,
+        tracks: Vec<MediaItem>,
+        start_index: usize,
+        offline: Option<cinlum_core::PlaybackSessionInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_video_player(window, cx);
         self.stop_audio(cx);
         if tracks.is_empty() {
@@ -2863,10 +2950,14 @@ impl CinlumApp {
             last_reported_ms: -1,
             error: None,
         });
-        self.load_current_audio_track(cx);
+        self.load_current_audio_track(offline, cx);
     }
 
-    fn load_current_audio_track(&mut self, cx: &mut Context<Self>) {
+    fn load_current_audio_track(
+        &mut self,
+        offline: Option<cinlum_core::PlaybackSessionInfo>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(track) = self
             .active_audio
             .as_ref()
@@ -2877,9 +2968,6 @@ impl CinlumApp {
         };
         self.audio_generation = self.audio_generation.wrapping_add(1);
         let generation = self.audio_generation;
-        if let Some(player) = self.active_audio.as_mut().and_then(|a| a.player.take()) {
-            player.stop_immediately();
-        }
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let settings = self.settings.clone();
@@ -2889,6 +2977,9 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
+                    if let Some(session) = offline {
+                        return Ok((session, vec![]));
+                    }
                     let sess = engine
                         .start_playback_session(
                             sid.clone(),
@@ -2917,11 +3008,11 @@ impl CinlumApp {
                     match res {
                         Ok(Ok((session, lyrics))) => {
                             a.lyrics = lyrics;
-                            a.duration_ms = track.duration_ms;
-                            a.current_time_ms = session.resume_position_ms;
-                            a.last_reported_ms = -1;
                             match MpvPlayer::start_audio(&session, &settings) {
                                 Ok(p) => {
+                                    a.duration_ms = track.duration_ms;
+                                    a.current_time_ms = session.resume_position_ms;
+                                    a.last_reported_ms = -1;
                                     a.player = Some(p);
                                     a.is_playing = true;
                                     a.error = None;
@@ -2954,28 +3045,40 @@ impl CinlumApp {
     }
 
     pub fn audio_next(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = &mut self.active_audio {
-            if a.current_index + 1 < a.queue.len() {
-                a.current_index += 1;
-                self.load_current_audio_track(cx);
-            } else {
-                self.stop_audio(cx);
-            }
-        }
+        self.step_audio(1, cx);
     }
 
     pub fn audio_prev(&mut self, cx: &mut Context<Self>) {
-        if let Some(a) = &mut self.active_audio
-            && a.current_index > 0
-        {
-            a.current_index -= 1;
-            self.load_current_audio_track(cx);
+        self.step_audio(-1, cx);
+    }
+
+    fn step_audio(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(next) = self
+            .active_audio
+            .as_ref()
+            .and_then(|a| a.current_index.checked_add_signed(delta))
+        else {
+            return;
+        };
+        let Some(mut audio) = self.finish_audio_track(cx) else {
+            return;
+        };
+        if next < audio.queue.len() {
+            audio.select_track(next);
+            self.active_audio = Some(audio);
+            self.load_current_audio_track(None, cx);
         }
     }
 
     pub fn stop_audio(&mut self, cx: &mut Context<Self>) {
+        self.finish_audio_track(cx);
+    }
+
+    fn finish_audio_track(&mut self, cx: &mut Context<Self>) -> Option<ActiveAudioState> {
         self.audio_generation = self.audio_generation.wrapping_add(1);
-        if let Some(a) = self.active_audio.take() {
+        let mut a = self.active_audio.take()?;
+        if let Some(player) = a.player.take() {
+            player.stop_immediately();
             if let Some(track) = a.current_track()
                 && a.duration_ms > 0
             {
@@ -3002,12 +3105,9 @@ impl CinlumApp {
                         .await;
                 });
             }
-            if let Some(player) = &a.player {
-                player.stop_immediately();
-            }
-            drop(a.player);
         }
         cx.notify();
+        Some(a)
     }
 
     // ---- Search, Explore, Playlists, Live TV, Downloads ----
@@ -3564,8 +3664,36 @@ impl CinlumApp {
         .detach();
     }
 
+    pub fn play_download(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.engine.list_downloads().ok().and_then(|rows| {
+            let profile = self.active_profile.as_ref()?;
+            let row = rows
+                .into_iter()
+                .find(|row| row.id == id && row.profile_id == profile.id)?;
+            let server = self
+                .servers
+                .iter()
+                .find(|server| server.id == row.server_id);
+            crate::playback::download_session(row, server)
+        });
+        let Some((item, session)) = result else {
+            self.error_banner = Some("This downloaded file is no longer available.".into());
+            cx.notify();
+            return;
+        };
+        if item.media_type == MediaType::Track {
+            self.start_audio_queue(vec![item], 0, Some(session), window, cx);
+        } else {
+            self.play_video(item, None, Some(session), window, cx);
+        }
+    }
+
     pub fn delete_download(&mut self, id: String, cx: &mut Context<Self>) {
-        let _ = self.engine.delete_download(id);
+        if let Err(error) = self.engine.delete_download(id) {
+            self.error_banner = Some(format!("Could not remove download: {error}"));
+            cx.notify();
+            return;
+        }
         self.load_downloads(cx);
     }
 
