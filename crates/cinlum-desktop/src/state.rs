@@ -1629,10 +1629,10 @@ pub struct SeerrTarget {
 
 #[derive(Default)]
 pub struct SeerrRequests {
-    pub revision: u64,
+    revision: u64,
     pub generation: u64,
     saved: (Option<String>, Option<String>, Option<String>),
-    pending: HashMap<(String, cinlum_core::MediaType, i64), u64>,
+    accepted_status: HashMap<(String, cinlum_core::MediaType, i64), (u64, Option<String>)>,
     in_flight: HashSet<SeerrTarget>,
 }
 impl SeerrRequests {
@@ -1706,13 +1706,19 @@ impl SeerrRequests {
             settings.seerr_http_allowed_url.clone(),
         );
         self.generation = self.generation.wrapping_add(1);
-        self.pending.clear();
+        self.accepted_status.clear();
         true
+    }
+
+    pub fn begin_read(&mut self) -> u64 {
+        self.revision = self.revision.wrapping_add(1);
+        self.revision
     }
 
     pub fn accepted(&mut self, profile: String, kind: cinlum_core::MediaType, id: i64) {
         self.revision = self.revision.wrapping_add(1);
-        self.pending.insert((profile, kind, id), self.revision);
+        self.accepted_status
+            .insert((profile, kind, id), (self.revision, Some("Pending".into())));
     }
     pub fn reconcile(
         &mut self,
@@ -1724,11 +1730,14 @@ impl SeerrRequests {
         status: &mut Option<String>,
     ) {
         let key = (profile.to_owned(), kind, id);
-        if let Some(&accepted) = self.pending.get(&key) {
-            if started >= accepted && fresh {
-                self.pending.remove(&key);
+        // Plex Discover and Seerr have independent views of the same title.
+        // A fresh read can finish before an older one in the other view.
+        if let Some((latest, known)) = self.accepted_status.get_mut(&key) {
+            if started >= *latest && fresh {
+                *latest = started;
+                known.clone_from(status);
             } else {
-                *status = Some("Pending".into());
+                status.clone_from(known);
             }
         }
     }
@@ -2099,7 +2108,7 @@ mod tests {
     fn accepted_seerr_request_survives_older_and_failed_lookups() {
         use cinlum_core::MediaType::{Movie, Show};
         let mut requests = SeerrRequests::default();
-        let before = requests.revision;
+        let before = requests.begin_read();
         requests.accepted("p".into(), Movie, 42);
         let mut status = None;
         requests.reconcile("other", Movie, 42, before, true, &mut status);
@@ -2108,11 +2117,23 @@ mod tests {
         requests.reconcile("p", Movie, 42, before, true, &mut status);
         assert_eq!(status.as_deref(), Some("Pending"));
         status = None;
-        requests.reconcile("p", Movie, 42, requests.revision, false, &mut status);
+        let failed = requests.begin_read();
+        requests.reconcile("p", Movie, 42, failed, false, &mut status);
         assert_eq!(status.as_deref(), Some("Pending"));
         status = Some("Available".into());
-        requests.reconcile("p", Movie, 42, requests.revision, true, &mut status);
+        let discover = requests.begin_read();
+        let seerr = requests.begin_read();
+        requests.reconcile("p", Movie, 42, seerr, true, &mut status);
         assert_eq!(status.as_deref(), Some("Available"));
+        for stale in [discover, before] {
+            let mut older_status = None;
+            requests.reconcile("p", Movie, 42, stale, true, &mut older_status);
+            assert_eq!(older_status.as_deref(), Some("Available"));
+        }
+        let removed = requests.begin_read();
+        let mut cleared = None;
+        requests.reconcile("p", Movie, 42, removed, true, &mut cleared);
+        assert!(cleared.is_none());
     }
 
     #[test]
@@ -2183,11 +2204,11 @@ mod tests {
         requests.accepted("p".into(), cinlum_core::MediaType::Movie, 42);
         assert!(!requests.update_settings(&settings));
         assert_eq!(requests.generation, original);
-        assert_eq!(requests.pending.len(), 1);
+        assert_eq!(requests.accepted_status.len(), 1);
         settings.seerr_url = Some("https://b.invalid".into());
         assert!(requests.update_settings(&settings));
         assert_ne!(requests.generation, original);
-        assert!(requests.pending.is_empty());
+        assert!(requests.accepted_status.is_empty());
         settings.seerr_url = Some("https://a.invalid".into());
         assert!(requests.update_settings(&settings));
         assert_ne!(requests.generation, original);

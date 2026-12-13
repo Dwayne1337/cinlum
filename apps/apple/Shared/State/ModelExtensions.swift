@@ -197,6 +197,17 @@ struct SeerrTarget: Hashable {
     let address: String
     let type: MediaType
     let tmdb: Int64
+
+    init(profile: String, address: String, type: MediaType, tmdb: Int64) {
+        self.profile = profile
+        // Match the request URL construction without changing the saved
+        // address used for configuration and explicit HTTP consent checks.
+        var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.last == "/" { base.removeLast() }
+        self.address = base
+        self.type = type
+        self.tmdb = tmdb
+    }
 }
 
 /// Capture the confirmation before scheduling work. The core compares these

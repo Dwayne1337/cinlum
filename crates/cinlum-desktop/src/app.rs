@@ -4042,7 +4042,7 @@ impl CinlumApp {
         };
         self.catalog_lookup_id = self.catalog_lookup_id.wrapping_add(1);
         let lookup_id = self.catalog_lookup_id;
-        let revision = self.seerr_requests.revision;
+        let revision = self.seerr_requests.begin_read();
         let config = self.seerr_requests.generation;
         let generation = self.profile_generation;
         let item = view.begin_lookup(lookup_id);
