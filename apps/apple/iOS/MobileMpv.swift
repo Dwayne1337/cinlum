@@ -6,7 +6,12 @@ import UIKit
 final class MobileMpv {
     private var handle: OpaquePointer?
     private(set) var layer = CAMetalLayer()
-    private var started = Date()
+    private var started = ContinuousClock.now
+    private var flags = [String: Bool]()
+    private var numbers = [String: Double]()
+    private var strings = [String: String]()
+    private var shaderPreset = "none"
+    private(set) var chapters = [Chapter]()
     private(set) var ready = false
     private var expectsAudio = false
     private var externalSubtitle: String?
@@ -18,7 +23,7 @@ final class MobileMpv {
               ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
               let mpv = mpv_create() else { return false }
         handle = mpv
-        started = Date()
+        started = .now
         ready = false
         expectsAudio = audioOnly || !session.audioStreams.isEmpty
         externalSubtitle = session.subtitleStreams.first { $0.isSelected && $0.isExternal }?.externalUrl
@@ -57,7 +62,9 @@ final class MobileMpv {
             layer.backgroundColor = UIColor.black.cgColor
             var pointer = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
             mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &pointer)
-            if let paths = AppleShaders.paths(for: settings.shaderPreset, compute: true), !paths.isEmpty {
+            shaderPreset = settings.shaderPreset
+            let initial = AppleShaders.mobilePreset(shaderPreset, inputGamma: nil)
+            if let paths = AppleShaders.paths(for: initial, compute: true), !paths.isEmpty {
                 option("glsl-shaders", paths)
             }
             option("vo", "gpu-next")
@@ -79,6 +86,16 @@ final class MobileMpv {
         // Both adapters supply authenticated part URLs. Do not send server
         // headers globally to subsequent subtitle or playlist origins.
         guard mpv_initialize(mpv) == 0 else { stop(); return false }
+        for key in ["vo-configured", "pause", "paused-for-cache", "core-idle", "eof-reached"] {
+            mpv_observe_property(mpv, 0, key, MPV_FORMAT_FLAG)
+        }
+        for key in ["time-pos", "duration", "audio-params/samplerate", "video-params/w", "video-params/h"] {
+            mpv_observe_property(mpv, 0, key, MPV_FORMAT_DOUBLE)
+        }
+        for key in ["current-ao", "video-params/gamma"] {
+            mpv_observe_property(mpv, 0, key, MPV_FORMAT_STRING)
+        }
+        mpv_observe_property(mpv, 0, "chapter-list", MPV_FORMAT_NODE)
         command(["loadfile", url.isFileURL ? url.path : session.streamUrl])
         return true
     }
@@ -87,8 +104,11 @@ final class MobileMpv {
     /// missing first frame must yield to the server's compatibility stream.
     func failed(video: Bool) -> Bool {
         guard let handle else { return true }
-        while let event = mpv_wait_event(handle, 0), event.pointee.event_id != MPV_EVENT_NONE {
+        for _ in 0..<128 {
+            guard let event = mpv_wait_event(handle, 0), event.pointee.event_id != MPV_EVENT_NONE else { break }
             switch event.pointee.event_id {
+            case MPV_EVENT_PROPERTY_CHANGE:
+                if let data = event.pointee.data { receive(data.load(as: mpv_event_property.self)) }
             case MPV_EVENT_FILE_LOADED:
                 if let externalSubtitle { command(["sub-add", externalSubtitle, "select"]) }
             case MPV_EVENT_END_FILE:
@@ -105,7 +125,7 @@ final class MobileMpv {
             ready = true
             return false
         }
-        return Date().timeIntervalSince(started) > 15
+        return started.duration(to: .now) > .seconds(15)
     }
 
     func command(_ args: [String]) {
@@ -117,25 +137,68 @@ final class MobileMpv {
         mpv_command_async(handle, 0, &values)
     }
     func setString(_ name: String, _ value: String) {
-        if let handle { mpv_set_property_string(handle, name, value) }
+        command(["set", name, value])
     }
     func setDouble(_ name: String, _ value: Double) { setString(name, String(value)) }
     func setFlag(_ name: String, _ value: Bool) { setString(name, value ? "yes" : "no") }
-    func getString(_ name: String) -> String? {
-        guard let handle, let value = mpv_get_property_string(handle, name) else { return nil }
-        defer { mpv_free(value) }
-        return String(cString: value)
+
+    @discardableResult
+    func setShaderPreset(_ preset: String) -> Bool {
+        shaderPreset = preset
+        let effective = AppleShaders.mobilePreset(preset, inputGamma: strings["video-params/gamma"])
+        let paths = AppleShaders.paths(for: effective, compute: true)
+        setString("glsl-shaders", paths ?? "")
+        return paths != nil
     }
-    func getDouble(_ name: String) -> Double? {
-        var value = 0.0
-        guard let handle, mpv_get_property(handle, name, MPV_FORMAT_DOUBLE, &value) >= 0,
-              value.isFinite else { return nil }
-        return value
+
+    func getString(_ name: String) -> String? { strings[name] }
+    func getDouble(_ name: String) -> Double? { numbers[name] }
+    func getFlag(_ name: String) -> Bool? { flags[name] }
+
+    // Property storage belongs to mpv only until the next event is read.
+    private func receive(_ property: mpv_event_property) {
+        let name = String(cString: property.name)
+        switch property.format {
+        case MPV_FORMAT_DOUBLE:
+            let value = property.data.load(as: Double.self)
+            numbers[name] = value.isFinite ? value : nil
+        case MPV_FORMAT_FLAG:
+            flags[name] = property.data.load(as: Int32.self) != 0
+        case MPV_FORMAT_STRING:
+            strings[name] = String(cString: property.data.load(as: UnsafePointer<CChar>.self))
+        case MPV_FORMAT_NODE:
+            if name == "chapter-list" { chapters = Self.decodeChapters(property.data.load(as: mpv_node.self)) }
+        default:
+            numbers[name] = nil
+            flags[name] = nil
+            strings[name] = nil
+            if name == "chapter-list" { chapters = [] }
+        }
+        if name == "video-params/gamma", shaderPreset == "nvscaler" {
+            setShaderPreset(shaderPreset)
+        }
     }
-    func getFlag(_ name: String) -> Bool? {
-        var value: Int32 = 0
-        guard let handle, mpv_get_property(handle, name, MPV_FORMAT_FLAG, &value) >= 0 else { return nil }
-        return value != 0
+
+    private static func decodeChapters(_ node: mpv_node) -> [Chapter] {
+        guard node.format == MPV_FORMAT_NODE_ARRAY, let list = node.u.list?.pointee,
+              (1...1000).contains(list.num) else { return [] }
+        return (0..<Int(list.num)).compactMap { index in
+            let entry = list.values[index]
+            guard entry.format == MPV_FORMAT_NODE_MAP, let fields = entry.u.list?.pointee else { return nil }
+            var title = ""
+            var time: Double?
+            for field in 0..<Int(fields.num) {
+                let value = fields.values[field]
+                guard let key = fields.keys[field] else { continue }
+                switch String(cString: key) {
+                case "title" where value.format == MPV_FORMAT_STRING: title = String(cString: value.u.string)
+                case "time" where value.format == MPV_FORMAT_DOUBLE: time = value.u.double_
+                default: break
+                }
+            }
+            guard let time, time >= 0, time * 1000 < Double(Int64.max) else { return nil }
+            return Chapter(id: "embedded-\(index)", title: title, startMs: Int64(time * 1000), endMs: 0, thumbUrl: nil)
+        }
     }
 
     func fit(_ mode: VideoFit) {
@@ -145,8 +208,14 @@ final class MobileMpv {
 
     func stop() {
         guard let mpv = handle else { return }
+        setFlag("pause", true)
         handle = nil
-        mpv_set_property_string(mpv, "pause", "yes")
+        ready = false
+        flags.removeAll()
+        numbers.removeAll()
+        strings.removeAll()
+        chapters = []
+        shaderPreset = "none"
         // Shutdown can wait on a network read. Transfer sole ownership to
         // the cleanup queue and retain the drawable until teardown finishes.
         let address = Int(bitPattern: mpv)

@@ -586,12 +586,18 @@ final class VideoPlayerEngine: ObservableObject {
     func updateSettings(_ settings: AppSettings) {
         #if os(macOS) || os(iOS)
         if usesMpvBackend, currentSettings?.shaderPreset != settings.shaderPreset {
+            #if os(iOS)
+            if !mpvBackend.setShaderPreset(settings.shaderPreset) {
+                showToast("This shader is unavailable on this renderer.")
+            }
+            #else
             if let paths = AppleShaders.paths(for: settings.shaderPreset, compute: Self.computeShaders) {
                 mpvBackend.setString("glsl-shaders", paths)
             } else {
                 mpvBackend.setString("glsl-shaders", "")
                 showToast("This shader is unavailable on this renderer.")
             }
+            #endif
         }
         #endif
         currentSettings = settings
@@ -634,6 +640,9 @@ final class VideoPlayerEngine: ObservableObject {
     private func loadEmbeddedChaptersIfReady() {
         guard !embeddedChaptersLoaded, chapterChecks < 40, durationMs > 0 else { return }
         chapterChecks += 1
+        #if os(iOS)
+        let embedded = mpvBackend.chapters
+        #else
         guard let countValue = mpvBackend.getDouble("chapter-list/count"), countValue.isFinite,
               countValue > 0, countValue <= 1000 else { return }
         let count = Int(countValue)
@@ -643,6 +652,7 @@ final class VideoPlayerEngine: ObservableObject {
             embedded.append(Chapter(id: "embedded-\(index)", title: mpvBackend.getString("chapter-list/\(index)/title") ?? "",
                 startMs: Int64(seconds * 1000), endMs: 0, thumbUrl: nil))
         }
+        #endif
         guard !embedded.isEmpty else { return }
         embeddedChaptersLoaded = true
         if currentChapters.isEmpty { currentChapters = embedded }

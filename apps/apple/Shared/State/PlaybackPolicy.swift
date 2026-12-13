@@ -386,6 +386,16 @@ enum PlaybackOutput {
 }
 
 enum AppleShaders {
+    // The bundled NVScaler uses SDR luma thresholds before output tone mapping.
+    static func mobilePreset(_ preset: String, inputGamma: String?) -> String {
+        guard preset == "nvscaler" else { return preset }
+        switch inputGamma {
+        case "bt.1886", "bt.709", "srgb", "gamma1.8", "gamma2.0", "gamma2.2", "gamma2.4", "gamma2.6", "gamma2.8":
+            return preset
+        default: return "none"
+        }
+    }
+
     static func resources(for preset: String, compute: Bool) -> [String]? {
         switch preset {
         case "none", "": return []

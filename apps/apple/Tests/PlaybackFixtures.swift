@@ -61,6 +61,13 @@ enum PlaybackFixtures {
         precondition(AppleShaders.resources(for: "artcnn", compute: false) == ["artcnn/ArtCNN_C4F16.glsl"])
         precondition(AppleShaders.resources(for: "nvscaler", compute: false) == nil)
         precondition(AppleShaders.resources(for: "nvscaler", compute: true)?.count == 1)
+        for transfer: String? in [nil, "unknown", "pq", "hlg", "st2084"] {
+            precondition(AppleShaders.mobilePreset("nvscaler", inputGamma: transfer) == "none")
+            precondition(AppleShaders.mobilePreset("artcnn", inputGamma: transfer) == "artcnn")
+        }
+        for transfer in ["bt.1886", "srgb", "gamma2.2"] {
+            precondition(AppleShaders.mobilePreset("nvscaler", inputGamma: transfer) == "nvscaler")
+        }
         precondition(RequestSeasons.parse("1, 2") == [1, 2])
         precondition(PlaybackDefaults.zoomPercent(1e100) == 300)
         precondition(PlaybackDefaults.zoomPercent(-1e100) == 50)
