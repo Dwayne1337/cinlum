@@ -96,7 +96,7 @@ extension Hub {
 }
 
 extension LiveTvChannel {
-    var scopedID: [String] { [serverId, dvrKey.map(String.init) ?? "", id] }
+    var scopedID: [String] { [serverId, lineupId ?? "", dvrKey.map(String.init) ?? "", id] }
 }
 
 extension LiveTvLineup {
@@ -104,6 +104,7 @@ extension LiveTvLineup {
         let failed = Set(failedServerIds)
         return channels + cached.filter { row in
             guard let keys = failedDvrKeys[row.serverId] else { return failed.contains(row.serverId) }
+            if let lineup = row.lineupId { return failedLineupIds[row.serverId]?.contains(lineup) == true }
             return row.dvrKey.map(keys.contains) ?? false
         }
     }

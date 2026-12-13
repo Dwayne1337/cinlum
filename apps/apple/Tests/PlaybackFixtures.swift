@@ -174,7 +174,7 @@ enum PlaybackFixtures {
         }
         let channels = ["A", "B"].map {
             LiveTvChannel(id: "same", serverId: $0, serverName: $0, number: "1", callSign: "ABC",
-                          name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: nil)
+                          name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: nil, lineupId: nil)
         }
         precondition(channels[0].requiresPlexTune(provider: .plex))
         precondition(!channels[1].requiresPlexTune(provider: .jellyfin))
@@ -186,13 +186,21 @@ enum PlaybackFixtures {
         var secondTuner = firstTuner
         secondTuner.dvrKey = 18
         precondition(Set((channels + [firstTuner, secondTuner]).map(\.scopedID)).count == 4)
-        let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]])
+        let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]], failedLineupIds: [:])
         let cached = [firstTuner, secondTuner, channels[1]]
         let merged = partial.retainingFailedChannels(from: cached)
         precondition(merged == cached && partial.retainingFailedChannels(from: merged) == merged)
         var empty = partial
         empty.channels = []
         precondition(empty.retainingFailedChannels(from: cached) == [secondTuner, channels[1]])
+        var keyless = channels[0]
+        keyless.lineupId = "failed"
+        var replaced = keyless
+        replaced.lineupId = "healthy"
+        empty.failedDvrKeys = ["A": []]
+        empty.failedLineupIds = ["A": ["failed"]]
+        precondition(keyless.scopedID != replaced.scopedID)
+        precondition(empty.retainingFailedChannels(from: [keyless, replaced, channels[1]]) == [keyless, channels[1]])
         let provider = ProgressOwner(profileId: "A", serverId: "A", account: "fixture")
         let downloads = ["HD", "UHD"].map {
             DownloadItem(id: $0, serverId: "A", itemId: "1", title: "Movie", subtitle: nil, mediaType: .movie,
@@ -591,6 +599,14 @@ enum PlaybackFixtures {
 private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     actor Responses {
         var waitingLineup: CheckedContinuation<LiveTvLineup, Never>?
+        var waitingSecond: CheckedContinuation<Void, Never>?
+        var holdSecond = false
+        func delaySecond() { holdSecond = true }
+        func finishSecond() {
+            holdSecond = false
+            waitingSecond?.resume()
+            waitingSecond = nil
+        }
         var waitingAlbum: CheckedContinuation<MediaDetail, Never>?
         func album() async -> MediaDetail { await withCheckedContinuation { waitingAlbum = $0 } }
         func finishAlbum(_ album: MediaDetail) {
@@ -623,12 +639,15 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         var playback: PreparedPlayback?
 
         func lineup() async -> LiveTvLineup {
-            if waitingLineup != nil { return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:]) }
+            if waitingLineup != nil {
+                if holdSecond { await withCheckedContinuation { waitingSecond = $0 } }
+                return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:])
+            }
             return await withCheckedContinuation { waitingLineup = $0 }
         }
 
         func finishLink(_ channel: LiveTvChannel) {
-            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: [], failedDvrKeys: [:]))
+            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:]))
             waitingLineup = nil
         }
 
@@ -815,6 +834,21 @@ extension PlaybackFixtures {
             }
             fatalError("Timed out waiting for fixture")
         }
+
+        let visible = AppState(engine: engine, settings: AppState.defaultSettings())
+        await engine.responses.delaySecond()
+        let firstRefresh = Task { await visible.refreshLiveTV() }
+        try await wait { await engine.responses.waitingLineup != nil }
+        let closed = Task { await visible.refreshLiveTV() }
+        try await wait { await engine.responses.waitingSecond != nil }
+        closed.cancel()
+        await engine.responses.finishSecond()
+        _ = await closed.value
+        precondition(visible.waitingForLineup)
+        await engine.responses.finishLink(channel)
+        _ = await firstRefresh.value
+        precondition(visible.liveChannels == [channel] && visible.dvr.loaded)
+        precondition(!visible.waitingForLineup && !visible.refreshingLiveTV)
 
         precondition(state.waitingForLineup)
         state.handleDeepLink(URL(string: "cinlum://live?channel=1&server=A")!)

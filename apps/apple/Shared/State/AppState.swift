@@ -74,7 +74,9 @@ final class AppState: ObservableObject {
     @Published private(set) var pendingRequests = Set<SeerrTarget>()
     @Published var liveChannels: [LiveTvChannel] = []
     @Published private(set) var incompleteLineup = false
-    private var lineupRequest = UUID()
+    private var lineupRequest = 0
+    private var publishedLineup = 0
+    private var pendingLineups = Set<Int>()
     @Published private(set) var dvr = RecordingSchedule()
     @Published private(set) var refreshingLiveTV = false
     // The lineup and schedule settle together, including partial responses.
@@ -346,6 +348,7 @@ final class AppState: ObservableObject {
             exploreFailed = false
             liveChannels = []
             dvr = RecordingSchedule()
+            pendingLineups.removeAll()
             refreshingLiveTV = false
             incompleteLineup = false
             restoreCachedHome()
@@ -555,16 +558,22 @@ final class AppState: ObservableObject {
     @discardableResult
     func refreshLiveTV() async -> [LiveTvChannel] {
         let revision = homeRevision
-        let request = UUID()
-        lineupRequest = request
+        lineupRequest += 1
+        let request = lineupRequest
+        pendingLineups.insert(request)
         refreshingLiveTV = true
-        defer { if request == lineupRequest { refreshingLiveTV = false } }
+        defer {
+            pendingLineups.remove(request)
+            refreshingLiveTV = pendingLineups.contains { $0 > publishedLineup }
+        }
         async let chTask = try? engine.getLiveTvLineup()
         async let dvrTask = try? engine.getDvrSchedule()
         let (lineup, schedule) = await (chTask, dvrTask)
         guard revision == homeRevision, !Task.isCancelled else { return [] }
-        // Only the latest refresh publishes, but each caller owns its response.
-        if request == lineupRequest {
+        // Only a completed refresh supersedes older responses. A second
+        // window can disappear while the first is still awaiting its lineup.
+        if request > publishedLineup {
+            publishedLineup = request
             dvr.apply(schedule)
             incompleteLineup = lineup?.failedServerIds.isEmpty != true
             if let lineup {
