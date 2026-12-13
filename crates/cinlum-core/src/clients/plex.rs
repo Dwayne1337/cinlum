@@ -2923,20 +2923,20 @@ mod detail_loading_tests {
             ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2},{"key":3,"lineup":"B"},{"key":"4","lineup":"C"}]}}"#),
             ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
             ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
-            ("GET /livetv/epg/channels?lineup=C ", "200 OK", r#"{"MediaContainer":{"Channel":[{"identifier":"c"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=C ", "200 OK", r#"{"MediaContainer":{"Channel":[{"identifier":"c"},{"key":"a"}]}}"#),
             ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"}]}}"#),
             ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
         let lineup = client.live_tv_lineup(&server).await.unwrap();
-        assert_eq!(lineup.failed_server_ids, [server.id.clone()]);
+        assert_eq!(lineup.failed_server_ids, std::slice::from_ref(&server.id));
         assert_eq!(
             lineup
                 .channels
                 .iter()
                 .map(|ch| (ch.id.as_str(), ch.dvr_key))
                 .collect::<Vec<_>>(),
-            [("a", Some(1)), ("c", Some(4))]
+            [("a", Some(1)), ("c", Some(4)), ("a", Some(4))]
         );
         let single = client.get_live_tv_channels(&server).await.unwrap();
         assert_eq!(single.len(), 1);
