@@ -2775,6 +2775,8 @@ impl CinlumApp {
                             bif_preview_index: None,
                             bif_preview: None,
                             online_subtitles: vec![],
+                            subtitle_criteria: None,
+                            subtitle_downloads: Default::default(),
                             subtitle_search_busy: false,
                             subtitle_search_complete: false,
                             subtitle_search_error: None,

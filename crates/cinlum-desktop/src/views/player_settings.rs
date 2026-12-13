@@ -503,11 +503,20 @@ pub fn render_panel(
                     "No subtitles found. Try a different query or language.",
                 ));
             }
+            if let Some(criteria) = &v.subtitle_criteria
+                && !v.online_subtitles.is_empty()
+            {
+                rows.push(note(p, criteria));
+            }
             for result in &v.online_subtitles {
                 let result = result.clone();
                 rows.push(popover_row(
                     format!("online-sub-{}", result.id),
-                    result.title.clone(),
+                    if v.subtitle_downloads.needs_refresh(&result.download_key) {
+                        format!("Retry refresh · {}", result.title)
+                    } else {
+                        result.title.clone()
+                    },
                     Some(format!("{} · {}", result.language, result.codec)),
                     false,
                     p,
@@ -527,6 +536,10 @@ pub fn render_panel(
                         .filter(|(id, _)| id != "auto"),
                 )
             {
+                if v.player.is_none() || v.transitioning {
+                    rows.push(note(p, &format!("{label} · Unavailable")));
+                    continue;
+                }
                 rows.push(popover_row(
                     format!("audio-device-{id}"),
                     label,
@@ -534,11 +547,17 @@ pub fn render_panel(
                     v.audio_device == id,
                     p,
                     move |app, _, cx| {
-                        if let Some(v) = &mut app.active_video {
-                            if let Some(p) = &v.player {
-                                p.set_string("audio-device", &id);
+                        if let Some(v) = &mut app.active_video
+                            && !v.transitioning
+                            && let Some(p) = &v.player
+                        {
+                            match p.try_set_string("audio-device", &id) {
+                                Ok(()) => v.audio_device = id.clone(),
+                                Err(error) => CinlumApp::set_video_toast(
+                                    v,
+                                    format!("Could not change audio device: {error}"),
+                                ),
                             }
-                            v.audio_device = id.clone();
                         }
                         cx.notify();
                     },

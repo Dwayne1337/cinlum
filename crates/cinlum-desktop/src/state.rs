@@ -597,6 +597,8 @@ pub struct ActiveVideoState {
     pub bif_preview_index: Option<usize>,
     pub bif_preview: Option<Arc<RenderImage>>,
     pub online_subtitles: Vec<cinlum_core::SubtitleSearchResult>,
+    pub subtitle_criteria: Option<String>,
+    pub subtitle_downloads: SubtitleDownloads,
     pub subtitle_search_busy: bool,
     pub subtitle_search_complete: bool,
     pub subtitle_search_error: Option<String>,
@@ -642,6 +644,33 @@ pub struct ActiveAudioState {
     pub confirmed_ms: Option<i64>,
     pub last_reported_ms: i64,
     pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct SubtitleDownloads(HashMap<String, u64>);
+
+impl SubtitleDownloads {
+    pub fn accepted(&mut self, key: String, revision: u64) {
+        self.0.insert(key, revision);
+    }
+    pub fn needs_refresh(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+    pub fn refreshed(&mut self, key: &str, revision: u64) -> bool {
+        self.0.remove(key) == Some(revision)
+    }
+}
+
+#[test]
+fn retrying_an_accepted_subtitle_refresh_preserves_newer_choices() {
+    let mut downloads = SubtitleDownloads::default();
+    downloads.accepted("first".into(), 1);
+    assert!(downloads.needs_refresh("first"));
+    assert!(!downloads.needs_refresh("second"));
+    assert!(!downloads.refreshed("first", 2));
+    downloads.accepted("second".into(), 2);
+    assert!(downloads.refreshed("second", 2));
+    assert!(!downloads.needs_refresh("second"));
 }
 
 impl ActiveVideoState {

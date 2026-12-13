@@ -827,6 +827,19 @@ impl CinlumApp {
             .trim()
             .to_string();
         let query = self.subtitle_query_input.read(cx).text().trim().to_string();
+        v.subtitle_criteria = Some(format!(
+            "Results for {} · {}",
+            if query.is_empty() {
+                "current title"
+            } else {
+                &query
+            },
+            if language.is_empty() {
+                "any language"
+            } else {
+                &language
+            }
+        ));
         let generation = self.playback_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -881,51 +894,61 @@ impl CinlumApp {
         let sid = v.item.server_id.clone();
         let iid = v.item.id.clone();
         let version = v.session.version_id.clone();
-        let old: Vec<_> = v
-            .session
-            .subtitle_streams
-            .iter()
-            .map(|s| s.id.clone())
-            .collect();
+        let key = subtitle.download_key;
+        let refresh_only = v.subtitle_downloads.needs_refresh(&key);
+        let revision = v.subtitle_revision;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let generation = self.playback_generation;
+        cx.notify();
         cx.spawn(async move |weak, cx| {
-            let result = tk
-                .spawn(async move {
-                    engine
-                        .download_online_subtitle(sid.clone(), iid.clone(), subtitle.download_key)
-                        .await?;
-                    let detail = engine.get_media_playback_detail(sid, iid).await?;
-                    let streams = edition_subtitles(&detail.versions, &version)?;
-                    let chosen = streams.iter().find(|s| !old.contains(&s.id)).cloned();
-                    Ok::<_, cinlum_core::CinlumError>((streams, chosen))
-                })
-                .await;
-            let _ = weak.update(cx, |app, cx| {
-                if app.playback_generation != generation {
-                    return;
-                }
-                if let Some(v) = &mut app.active_video {
-                    v.subtitle_search_busy = false;
+            if !refresh_only {
+                let download = engine.clone();
+                let (server,item,request) = (sid.clone(),iid.clone(),key.clone());
+                let result = tk.spawn(async move {
+                    download.download_online_subtitle(server,item,request).await
+                }).await;
+                let accepted = weak.update(cx, |app,cx| {
+                    if app.playback_generation != generation {return false;}
+                    let Some(v) = &mut app.active_video else {return false;};
                     match result {
-                        Ok(Ok((streams, chosen))) => {
-                            v.session.subtitle_streams = streams;
-                            if let Some(chosen) = chosen {
-                                app.video_select_subtitle(Some(chosen), cx);
-                            } else {
-                                app.toast =
-                                    Some("Subtitle downloaded. Select it from Subtitles.".into());
-                            }
+                        Ok(Ok(_)) => {
+                            v.subtitle_downloads.accepted(key.clone(),revision);
+                            return true;
                         }
                         Ok(Err(e)) => v.subtitle_search_error = Some(e.to_string()),
                         Err(e) => v.subtitle_search_error = Some(e.to_string()),
                     }
+                    v.subtitle_search_busy = false;
                     cx.notify();
+                    false
+                });
+                if !accepted.unwrap_or(false) { return; }
+            }
+            let result = tk.spawn(async move {
+                let detail = engine.get_media_playback_detail(sid,iid).await?;
+                edition_subtitles(&detail.versions,&version)
+            }).await;
+            let _ = weak.update(cx, |app,cx| {
+                if app.playback_generation != generation { return; }
+                let Some(v) = &mut app.active_video else { return; };
+                v.subtitle_search_busy = false;
+                if let Ok(Ok(streams)) = result {
+                    let auto_select = v.subtitle_downloads.refreshed(&key,v.subtitle_revision);
+                    let mut added = streams.iter().filter(|s| !v.session.subtitle_streams.iter().any(|old| old.id == s.id));
+                    let chosen = added.next().cloned().filter(|_|auto_select && added.next().is_none());
+                    v.session.subtitle_streams = streams;
+                    if let Some(chosen) = chosen {
+                        app.video_select_subtitle(Some(chosen),cx);
+                    } else {
+                        app.toast = Some("Subtitle downloaded. Select it from Subtitles.".into());
+                    }
+                } else {
+                    v.subtitle_search_error = Some("Subtitle downloaded, but the track list did not refresh. Choose Retry refresh to try again.".into());
                 }
+                cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 }
 
