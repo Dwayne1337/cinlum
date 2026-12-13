@@ -54,7 +54,7 @@ impl PendingLink {
 
 pub enum Target {
     Media(Box<MediaItem>),
-    Channel(LiveTvChannel),
+    Channel(Box<LiveTvChannel>),
 }
 
 fn matches_ids(item: &MediaItem, kind: MediaType, ids: &ExternalIds) -> bool {
@@ -105,7 +105,7 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
             channels
                 .into_iter()
                 .find(|row| matches_channel(row, &channel, server_id.as_deref()))
-                .map(Target::Channel)
+                .map(|channel| Target::Channel(Box::new(channel)))
                 .ok_or_else(|| {
                     anyhow::anyhow!("This channel is unavailable on the requested server.")
                 })
@@ -231,6 +231,25 @@ mod tests {
                 pending.route(action.clone(), Some(&profiles[1]), &profiles),
                 Ok(Some(action))
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_modes_and_unavailable_targets_report_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        for (link, message) in [
+            (
+                "cinlum://live?channel=12&start=beginning",
+                "current broadcast",
+            ),
+            ("cinlum://play?tmdb=42&mode=random", "default playback mode"),
+            ("cinlum://live?channel=12", "unavailable"),
+            ("cinlum://play?tmdb=42", "No title"),
+        ] {
+            let action = parse_deep_link(link).unwrap();
+            let error = resolve(&engine, action).await.err().unwrap();
+            assert!(error.to_string().contains(message), "{error}");
         }
     }
 

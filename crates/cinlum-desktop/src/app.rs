@@ -5586,7 +5586,7 @@ impl CinlumApp {
                                 app.play_item(*item, None, window, cx)
                             }
                             Ok(Ok(crate::links::Target::Channel(row))) => {
-                                app.play_channel(row, window, cx)
+                                app.play_channel(*row, window, cx)
                             }
                             Ok(Err(error)) => app.error_banner = Some(error.to_string()),
                             Err(error) => {
