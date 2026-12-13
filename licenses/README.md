@@ -39,7 +39,11 @@ only a manifest license declaration; it is not presented as an upstream-authored
 copyright notice.
 
 `assets/` contains the original bundled font and shader notices; their source
-hashes are recorded in `asset-sources.json`.
+hashes are recorded in `asset-sources.json`. Cinlum splits Anime4K highlight
+statistics and clamping around the CNN passes and keeps alpha independent of
+the RGB corrections. The two stages share the original Anime4K Clamp Highlights
+notice. The selected ArtCNN C4F16 shader uses fragment passes for OpenGL,
+preserving the upstream convolution weights and channel order.
 `rust-std/` contains the attribution
 inventory shipped by the pinned Rust toolchain, independently of Cargo crates.
 
