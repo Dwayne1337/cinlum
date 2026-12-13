@@ -4375,7 +4375,9 @@ impl CinlumApp {
                 .servers
                 .iter()
                 .find(|server| server.id == row.server_id);
-            crate::playback::download_session(row, server)
+            crate::playback::download_session(row, server, |owner, item| {
+                self.engine.download_resume_position(owner, item)
+            })
         });
         let Some((item, session)) = result else {
             self.error_banner = Some("This downloaded file is no longer available.".into());
@@ -4665,7 +4667,7 @@ impl CinlumApp {
                             .ok()
                             .flatten()
                             && let Some((item, mut session)) =
-                                crate::playback::download_session(row, server.as_ref())
+                                crate::playback::download_session(row, server.as_ref(), |_, _| 0)
                         {
                             // A legacy row can have the edition encoded only in its scoped ID.
                             if let Some(id) = &version {

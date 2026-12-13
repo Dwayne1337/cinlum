@@ -27,6 +27,7 @@ pub fn download_targets(
 pub fn download_session(
     row: cinlum_core::DownloadItem,
     server: Option<&cinlum_core::ServerConnection>,
+    resume: impl FnOnce(cinlum_core::ProgressOwner, String) -> i64,
 ) -> Option<(cinlum_core::MediaItem, cinlum_core::PlaybackSessionInfo)> {
     if row.status != cinlum_core::DownloadStatus::Completed {
         return None;
@@ -35,6 +36,10 @@ pub fn download_session(
     if !path.is_file() {
         return None;
     }
+    let position = row
+        .progress_owner
+        .clone()
+        .map_or(0, |owner| resume(owner, row.item_id.clone()));
     // A provider can be removed while a completed file still belongs to this
     // profile. The server type is display metadata only for local sessions.
     let item = cinlum_core::MediaItem {
@@ -49,7 +54,7 @@ pub fn download_session(
         library_title: None,
         sort_title: None,
         duration_ms: row.duration_ms.max(0),
-        view_offset_ms: 0,
+        view_offset_ms: position,
         is_watched: false,
         is_favorite: false,
         genres: vec![],
@@ -101,7 +106,7 @@ pub fn download_session(
         subtitle_streams: vec![],
         chapters: vec![],
         markers: vec![],
-        resume_position_ms: 0,
+        resume_position_ms: position,
         next_item: None,
         scrub_bif_url: None,
     };
@@ -428,7 +433,7 @@ mod tests {
             local_path: Some(path.to_string_lossy().into_owned()),
             error_message: None,
         };
-        assert!(download_session(row.clone(), None).is_none());
+        assert!(download_session(row.clone(), None, |_, _| unreachable!()).is_none());
         row.status = cinlum_core::DownloadStatus::Completed;
         let mut data = crate::state::SecondaryData::default();
         data.refresh_downloads(Ok::<_, &str>(vec![row.clone()]));
@@ -437,13 +442,20 @@ mod tests {
         assert!(data.download_error.is_some());
         data.refresh_downloads(Ok::<_, &str>(vec![]));
         assert!(data.downloads.is_empty() && data.download_error.is_none());
-        let (song, session) = download_session(row.clone(), None).unwrap();
+        let (song, session) = download_session(row.clone(), None, |owner, item| {
+            assert_eq!(owner.account, "first");
+            assert_eq!(item, "track");
+            3500
+        })
+        .unwrap();
+        assert_eq!(session.resume_position_ms, 3500);
         assert_eq!(song.duration_ms, 5000);
         assert_eq!(session.progress_owner, row.progress_owner);
         row.version_id = None;
         row.progress_owner = None;
         row.duration_ms = 0;
-        let (legacy, old) = download_session(row, None).unwrap();
+        let (legacy, old) = download_session(row, None, |_, _| unreachable!()).unwrap();
+        assert_eq!(old.resume_position_ms, 0);
         assert_eq!(legacy.duration_ms, 0);
         assert_eq!(old.version_id, "offline");
         assert!(old.progress_owner.is_none());

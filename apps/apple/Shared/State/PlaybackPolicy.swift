@@ -194,15 +194,17 @@ extension DownloadItem {
     var canResume: Bool { status == .paused || status == .failed }
 
     static func offlineSession(id: String, profile: String, rows: [Self],
+                               resume: (ProgressOwner, String) -> Int64 = { _, _ in 0 },
                                readable: (URL) -> Bool) -> (Self, PlaybackSessionInfo)? {
         guard let row = rows.first(where: { $0.id == id && $0.profileId == profile && $0.status == .completed }),
               let path = row.localPath, !path.isEmpty else { return nil }
         let url = URL(fileURLWithPath: path)
         guard readable(url) else { return nil }
+        let position = row.progressOwner.map { resume($0, row.itemId) } ?? 0
         return (row, PlaybackSessionInfo(streamUrl: url.absoluteString, hlsStreamUrl: nil,
             container: url.pathExtension, isDirectPlay: true, isOffline: true, headers: [],
             versionId: row.versionId ?? "offline", audioStreams: [], subtitleStreams: [], chapters: [], markers: [],
-            resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil, progressOwner: row.progressOwner))
+            resumePositionMs: position, nextItem: nil, scrubBifUrl: nil, progressOwner: row.progressOwner))
     }
 }
 

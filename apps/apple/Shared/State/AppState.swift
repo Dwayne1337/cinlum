@@ -782,7 +782,9 @@ final class AppState: ObservableObject {
             var offlineItem: MediaItem?
             if let downloadID {
                 guard let (row, session) = DownloadItem.offlineSession(id: downloadID, profile: profile,
-                    rows: try engine.listDownloads(), readable: {
+                    rows: try engine.listDownloads(), resume: { owner, item in
+                        engine.downloadResumePosition(owner: owner, itemId: item)
+                    }, readable: {
                         (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true &&
                             FileManager.default.isReadableFile(atPath: $0.path)
                     }), row.serverId == serverId, row.itemId == itemId else {

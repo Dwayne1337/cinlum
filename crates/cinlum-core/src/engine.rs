@@ -1388,6 +1388,27 @@ impl CinlumEngine {
         Ok(rows)
     }
 
+    /// Downloads screens select a specific file, independently of provider
+    /// availability. Only the active profile and original account may resume.
+    pub fn download_resume_position(&self, owner: ProgressOwner, item_id: String) -> i64 {
+        if self.require_active_profile(&owner.profile_id).is_err() {
+            return 0;
+        }
+        match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if ProgressOwner::from(&server) != owner => return 0,
+            Ok(_) | Err(CinlumError::NotFound { .. }) => {}
+            Err(_) => return 0,
+        }
+        self.storage
+            .pending_resume_position(&owner, &item_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     /// Resolve a room's provider edition before asking a potentially offline server for metadata.
     pub fn completed_download(
         &self,
@@ -3387,6 +3408,15 @@ mod home_tests {
             .unwrap();
         assert_eq!(default_session.version_id, "2");
         assert_eq!(default_session.progress_owner, offline.progress_owner);
+        let owner = offline.progress_owner.clone().unwrap();
+        let checkpoint = engine
+            .storage
+            .stage_watch_timeline(&owner, "movie", 42_000, false, Some(90_000))
+            .unwrap();
+        assert_eq!(
+            engine.download_resume_position(owner.clone(), "movie".into()),
+            42_000
+        );
         let session = engine
             .start_playback_session(
                 "plex".into(),
@@ -3397,6 +3427,7 @@ mod home_tests {
             .await
             .unwrap();
         assert!(session.is_offline);
+        assert_eq!(session.resume_position_ms, 42_000);
         assert_eq!(session.version_id, "2");
         assert_eq!(
             url::Url::parse(&session.stream_url)
@@ -3408,6 +3439,11 @@ mod home_tests {
         let mut replacement = engine.storage.get_server("plex").unwrap();
         replacement.user_id = Some("new-library-user".into());
         engine.add_manual_server(replacement.clone()).unwrap();
+        assert_eq!(engine.download_resume_position(owner, "movie".into()), 0);
+        engine
+            .storage
+            .delete_offline_watch_entry(checkpoint)
+            .unwrap();
         let fresh = engine
             .start_playback_session(
                 "plex".into(),

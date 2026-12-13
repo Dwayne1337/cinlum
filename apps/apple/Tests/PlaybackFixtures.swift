@@ -182,14 +182,21 @@ enum PlaybackFixtures {
         }
         downloadState.downloads = []
         precondition(!downloadState.beginDownloadAction(row))
-        let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in true }
+        let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads, resume: { owner, item in
+            precondition(owner == provider && item == downloads[1].itemId)
+            return 45_000
+        }) { _ in true }
+        precondition(offline?.1.resumePositionMs == 45_000)
         precondition(offline?.1.progressOwner == provider && offline?.1.versionId == "edition-UHD")
         precondition(offline?.0.durationMs == 120_000)
         precondition(offline?.1.shareableVersion == "edition-UHD")
         var legacy = downloads[0]
+        legacy.progressOwner = nil
         legacy.versionId = nil
         legacy.durationMs = 0
-        let old = DownloadItem.offlineSession(id: legacy.id, profile: "A", rows: [legacy]) { _ in true }
+        let old = DownloadItem.offlineSession(id: legacy.id, profile: "A", rows: [legacy],
+            resume: { _, _ in fatalError("Ownerless playback cannot read history") }) { _ in true }
+        precondition(old?.1.resumePositionMs == 0)
         precondition(old != nil && old?.1.shareableVersion == nil)
         precondition(offline?.1.streamUrl == "file:///Media/My%20UHD.mp4" && offline?.1.isOffline == true)
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "B", rows: downloads) { _ in true } == nil)
