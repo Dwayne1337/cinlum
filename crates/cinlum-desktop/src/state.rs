@@ -547,6 +547,7 @@ pub struct ActiveVideoState {
     pub quality: cinlum_core::TranscodeQuality,
     pub room_media: Option<RoomMedia>,
     pub transitioning: bool,
+    pub transition_transport: TransitionTransport,
     pub menu_trigger: Option<&'static str>,
     pub menu_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     pub item: MediaItem,
@@ -1830,4 +1831,35 @@ mod tests {
         assert_eq!(disc.len(), 1);
         assert_eq!(disc[0].title, "Santa's Nice List");
     }
+}
+
+/// A new title normally autoplays. A quality change keeps the current state.
+/// Explicit controls during preparation override either default.
+#[derive(Default, Clone, Copy)]
+pub struct TransitionTransport(Option<bool>);
+
+impl TransitionTransport {
+    pub fn set(&mut self, playing: bool) {
+        self.0 = Some(playing);
+    }
+
+    pub fn playing(self, current: bool, new_title: bool) -> bool {
+        self.0.unwrap_or(new_title || current)
+    }
+}
+
+#[test]
+fn transition_honors_pause_sleep_and_resume_on_success_and_failure() {
+    let mut transport = TransitionTransport::default();
+    assert!(transport.playing(false, true));
+    assert!(!transport.playing(false, false));
+    assert!(transport.playing(true, false));
+    // Sleep or Pause while preparing. The same choice applies when
+    // re-opening the original stream after a failed switch.
+    transport.set(false);
+    assert!(!transport.playing(true, false));
+    assert!(!transport.playing(true, true));
+    transport.set(true);
+    assert!(transport.playing(false, false));
+    assert!(transport.playing(false, true));
 }

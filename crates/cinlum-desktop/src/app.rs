@@ -2304,7 +2304,7 @@ impl CinlumApp {
         if let Some(v) = &self.active_video
             && v.transitioning
         {
-            self.resume_after_failed_transition(v.is_playing);
+            self.resume_after_failed_transition();
         }
         self.advance_playback();
         let generation = self.playback_generation;
@@ -2452,7 +2452,6 @@ impl CinlumApp {
         };
         // A media change keeps the overlay, renderer, PiP and last frame alive.
         self.advance_playback();
-        let was_playing = self.active_video.as_ref().is_some_and(|v| v.is_playing);
         let continuation =
             self.active_video
                 .as_ref()
@@ -2472,6 +2471,7 @@ impl CinlumApp {
                 });
         if let Some(v) = &mut self.active_video {
             v.transitioning = true;
+            v.transition_transport = Default::default();
             v.is_buffering = true;
             if let Some(player) = &v.player {
                 player.set_flag("pause", true);
@@ -2516,7 +2516,7 @@ impl CinlumApp {
                 }
                 let current = app.engine.wt_state();
                 if !RoomMedia::permits_launch(room_media.as_ref(), current.as_ref()) {
-                    app.resume_after_failed_transition(was_playing);
+                    app.resume_after_failed_transition();
                     cx.notify();
                     return;
                 }
@@ -2529,7 +2529,7 @@ impl CinlumApp {
                                     .as_ref()
                                     .is_some_and(|id| id != &session.version_id)
                             {
-                                app.resume_after_failed_transition(was_playing);
+                                app.resume_after_failed_transition();
                                 app.error_banner =
                                     Some("The room’s selected version is unavailable.".into());
                                 if let Some(media) = &room_media {
@@ -2596,7 +2596,7 @@ impl CinlumApp {
                             if let Some(media) = &room_media {
                                 media.report(&app.engine, "idle", Some("unmatched"));
                             }
-                            app.resume_after_failed_transition(was_playing);
+                            app.resume_after_failed_transition();
                             app.error_banner = Some(format!("Playback failed: {error}"));
                             cx.notify();
                             return;
@@ -2610,6 +2610,7 @@ impl CinlumApp {
                             room_media,
                             quality,
                             transitioning: false,
+                            transition_transport: Default::default(),
                             menu_trigger: None,
                             menu_anchor: Default::default(),
                             duration_ms: resolved_item.duration_ms,
@@ -2684,7 +2685,7 @@ impl CinlumApp {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.resume_after_failed_transition(was_playing);
+                        app.resume_after_failed_transition();
                         app.error_banner = Some(format!("Playback failed: {e}"));
                         cx.notify();
                     }
@@ -2692,7 +2693,7 @@ impl CinlumApp {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.resume_after_failed_transition(was_playing);
+                        app.resume_after_failed_transition();
                         app.error_banner = Some(format!("Playback task error: {e}"));
                         cx.notify();
                     }
@@ -2738,7 +2739,6 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        let was_playing = v.is_playing;
         if let (Some(old), Some(new)) = (&v.player, &opening.video.player)
             && Arc::ptr_eq(old, new)
         {
@@ -2785,7 +2785,7 @@ impl CinlumApp {
                 }
             }
         }
-        self.resume_after_failed_transition(was_playing);
+        self.resume_after_failed_transition();
     }
 
     fn activate_video(
@@ -2794,12 +2794,20 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let OpeningVideo { mut video, restore } = opening;
+        let OpeningVideo {
+            mut video,
+            mut restore,
+        } = opening;
         crate::playback::order_chapters(&mut video.session.chapters);
         // Sleep may have been changed or cancelled while the stream was loading.
         if let Some(previous) = &self.active_video {
             video.sleep_deadline = previous.sleep_deadline;
             video.sleep_at_end = previous.sleep_at_end;
+            if let Some(target) = &mut restore {
+                target.playing = previous
+                    .transition_transport
+                    .playing(previous.is_playing, target.position_ms.is_none());
+            }
         }
         let previous_frame = self
             .active_video
@@ -2877,13 +2885,14 @@ impl CinlumApp {
         cx.notify();
     }
 
-    fn resume_after_failed_transition(&mut self, was_playing: bool) {
+    fn resume_after_failed_transition(&mut self) {
         if let Some(v) = &mut self.active_video {
             v.transitioning = false;
             v.is_buffering = false;
             Self::set_video_toast(v, "Could not switch media. Continuing the previous video.");
             if let Some(player) = &v.player {
-                player.set_flag("pause", !was_playing);
+                v.is_playing = v.transition_transport.playing(v.is_playing, false);
+                player.set_flag("pause", !v.is_playing);
             }
         }
     }
@@ -2939,7 +2948,10 @@ impl CinlumApp {
         let mut report = None;
         if let Some(v) = &mut self.active_video {
             let next_pause = v.is_playing;
-            if let Some(p) = &v.player {
+            if v.transitioning {
+                // Both streams stay paused until activation or rollback.
+                v.transition_transport.set(!next_pause);
+            } else if let Some(p) = &v.player {
                 p.set_flag("pause", next_pause);
             }
             v.is_playing = !next_pause;
@@ -3902,7 +3914,7 @@ impl CinlumApp {
         if let Some(v) = &self.active_video
             && v.transitioning
         {
-            self.resume_after_failed_transition(v.is_playing);
+            self.resume_after_failed_transition();
         }
         self.advance_playback();
         let generation = self.playback_generation;
@@ -5586,7 +5598,7 @@ impl CinlumApp {
                 if let Some(video) = &self.active_video
                     && video.transitioning
                 {
-                    self.resume_after_failed_transition(video.is_playing);
+                    self.resume_after_failed_transition();
                 }
                 self.advance_playback();
                 let generation = self.playback_generation;

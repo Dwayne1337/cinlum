@@ -696,6 +696,9 @@ impl CinlumApp {
             }
             if let Some(v) = &mut self.active_video {
                 v.sleep_deadline = None;
+                if v.transitioning {
+                    v.transition_transport.set(false);
+                }
                 Self::set_video_toast(v, "Sleep timer finished");
             }
             cx.notify();
