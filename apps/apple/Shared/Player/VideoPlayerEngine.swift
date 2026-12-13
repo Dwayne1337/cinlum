@@ -150,7 +150,7 @@ final class VideoPlayerEngine: ObservableObject {
         isPlaying = true
         #if os(macOS)
         if LibMpvLoader.shared.isAvailable {
-            let initialAudioIdx = session.audioStreams.firstIndex(where: { $0.id == self.selectedAudioId })
+            let initialAudioIdx = session.audioStreams.filter { !$0.isExternal }.firstIndex(where: { $0.id == self.selectedAudioId })
             let embeddedSubs = session.subtitleStreams.filter { !$0.isExternal }
             let selectedSub = session.subtitleStreams.first(where: { $0.id == self.selectedSubtitleId })
             let initialSubIdx = selectedSub.flatMap { sub in

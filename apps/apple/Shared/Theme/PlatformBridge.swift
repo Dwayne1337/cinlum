@@ -109,7 +109,18 @@ struct CinlumSlider: View {
         #if os(tvOS)
         let span = max(0.0001, range.upperBound - range.lowerBound)
         let fraction = max(0, min(1, (value - range.lowerBound) / span))
-        ProgressView(value: fraction)
+        let increment = span > 1000 ? min(10_000, span / 10) : span / 20
+        HStack(spacing: 12) {
+            Button {
+                value = max(range.lowerBound, value - increment)
+            } label: { Image(systemName: "minus").accessibilityLabel("Decrease") }
+            ProgressView(value: fraction)
+            Button {
+                value = min(range.upperBound, value + increment)
+            } label: { Image(systemName: "plus").accessibilityLabel("Increase") }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(fraction, format: .percent))
         #else
         Slider(value: $value, in: range)
         #endif

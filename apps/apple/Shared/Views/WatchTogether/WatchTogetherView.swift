@@ -134,7 +134,7 @@ struct WatchTogetherView: View {
                                 }
                                 Spacer()
                                 Button("Rejoin") {
-                                    joinRoom(code: recent.code, createIfMissing: true)
+                                    joinRoom(code: recent.code, createIfMissing: true, relay: recent.relayUrl)
                                 }
                                 .buttonStyle(.bordered)
                                 .disabled(isBusy)
@@ -179,10 +179,12 @@ struct WatchTogetherView: View {
                     HStack(spacing: 12) {
                         Text(room.formattedCode)
                             .font(.system(size: CinlumLayout.tv(32, 54), weight: .heavy, design: .monospaced))
-                        Button("Copy Code", systemImage: "doc.on.doc") {
-                            PlatformPasteboard.copy(room.formattedCode)
+                        if PlatformPasteboard.isSupported {
+                            Button("Copy Code", systemImage: "doc.on.doc") {
+                                PlatformPasteboard.copy(room.formattedCode)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
 
@@ -386,18 +388,20 @@ struct WatchTogetherView: View {
         }
     }
 
-    private func joinRoom(code: String, createIfMissing: Bool) {
+    private func joinRoom(code: String, createIfMissing: Bool, relay: String? = nil) {
         isBusy = true
         errorMessage = nil
         let revision = appState.profileRevision
         Task {
             defer { if revision == appState.profileRevision { isBusy = false } }
             do {
-                let state = try await appState.engine.wtJoinRoom(
-                    roomCode: code,
-                    displayName: displayName.isEmpty ? "Guest" : displayName,
-                    createIfMissing: createIfMissing
-                )
+                let name = displayName.isEmpty ? "Guest" : displayName
+                let state: WatchTogetherRoomState
+                if let relay {
+                    state = try await appState.engine.wtRejoinRoom(roomCode: code, relayUrl: relay, displayName: name)
+                } else {
+                    state = try await appState.engine.wtJoinRoom(roomCode: code, displayName: name, createIfMissing: createIfMissing)
+                }
                 guard revision == appState.profileRevision else { return }
                 appState.watchTogetherState = state
                 appState.startWatchTogetherPolling()

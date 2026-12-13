@@ -103,3 +103,59 @@ func localTarget(_ position: Int64, offset: Int64, duration: Int64) -> Int64 {
     let target = overflow ? (offset < 0 ? 0 : Int64.max) : max(0, sum)
     return duration > 0 ? min(target, duration) : target
 }
+
+extension ExternalIds {
+    enum Match { case verified, conflict, unavailable }
+
+    func compare(to other: Self) -> Match {
+        let pairs = [(imdb, other.imdb), (tmdb, other.tmdb), (tvdb, other.tvdb), (plexGuid, other.plexGuid)]
+        var result = Match.unavailable
+        for (lhs, rhs) in pairs {
+            guard let lhs, !lhs.isEmpty, let rhs, !rhs.isEmpty else { continue }
+            if lhs != rhs { return .conflict }
+            result = .verified
+        }
+        return result
+    }
+}
+
+struct RoomEpoch: Equatable {
+    let code: String
+    let peer: String
+    let epoch: Int64
+
+    init(_ room: WatchTogetherRoomState) {
+        code = room.roomCode
+        peer = room.selfPeerId
+        epoch = room.mediaEpoch
+    }
+}
+
+extension WatchTogetherRoomState {
+    func matches(_ item: MediaItem, version: String? = nil, allowTitle: Bool = false) -> Bool {
+        let ids = currentExternalIds?.compare(to: item.externalIds) ?? .unavailable
+        guard ids != .conflict else { return false }
+        if currentKind == "movie", item.mediaType != .movie { return false }
+        if currentKind == "episode" {
+            guard item.mediaType == .episode else { return false }
+            if let series = currentSeriesTitle, item.grandparentTitle?.caseInsensitiveCompare(series) != .orderedSame { return false }
+            if let season = currentSeason, season != item.parentIndexNumber { return false }
+            if let episode = currentEpisode, episode != item.indexNumber { return false }
+        }
+        if let year = currentYear, let local = item.year, year != local { return false }
+        if cinlumServerId == item.serverId, cinlumItemId == item.id {
+            if let version, let expected = cinlumVersionId { return version == expected }
+            return true
+        }
+        if ids == .verified { return true }
+        guard allowTitle, let title = currentTitle, !title.isEmpty,
+              item.title.caseInsensitiveCompare(title) == .orderedSame else { return false }
+        return currentKind != "episode" || (currentSeriesTitle != nil && currentSeason != nil && currentEpisode != nil)
+    }
+
+    func bestCopy(in candidates: [MediaItem]) -> MediaItem? {
+        if let verified = candidates.first(where: { matches($0) }) { return verified }
+        let byTitle = candidates.filter { matches($0, allowTitle: true) }
+        return byTitle.count == 1 ? byTitle[0] : nil
+    }
+}

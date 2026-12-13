@@ -34,6 +34,36 @@ enum PlaybackFixtures {
         precondition(action("seek_forward") == .seek(9_000) && action("seek_backward") == .seek(0))
         precondition(localTarget(10_000, offset: 3000, duration: 90_000) == 13_000)
         precondition(localTarget(.max, offset: 1, duration: 20_000) == 20_000)
+        let external = ExternalIds(tmdb: "42", tvdb: nil, imdb: nil, plexGuid: "plex://movie/example")
+        var movie = MediaItem(libraryTitle: nil, id: "local", serverId: "A", serverName: "Local",
+            serverType: .plex, mediaType: .movie, title: "Movie", sortTitle: nil, subtitle: nil, summary: nil,
+            tagline: nil, year: 2020, contentRating: nil, rating: nil, audienceRating: nil, durationMs: 100_000,
+            viewOffsetMs: 0, isWatched: false, isFavorite: false, thumbUrl: nil, artUrl: nil, clearLogoUrl: nil,
+            parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil, indexNumber: nil,
+            parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
+            badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
+                audioChannels: nil, isAtmos: false), externalIds: external, addedAt: nil, alternateCopies: [])
+        var room = WatchTogetherRoomState(roomCode: "Room", formattedCode: "Room", relayName: "Relay", relayUrl: "",
+            selfPeerId: "guest", isConnected: true, isHost: false, canControl: false, sharedControl: false,
+            isLocked: false, phase: "paused", playbackRate: 1, localOffsetMs: 0, rttMs: nil, participants: [],
+            mediaEpoch: 1, currentKind: "movie", currentSeriesTitle: nil, currentSeason: nil, currentEpisode: nil,
+            cinlumVersionId: "hd", currentTitle: "Movie", currentYear: 2020, currentDurationMs: 100_000,
+            currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
+        precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
+        let epoch = RoomEpoch(room)
+        room.mediaEpoch += 1
+        room.currentExternalIds?.tmdb = "43"
+        precondition(RoomEpoch(room) != epoch && room.bestCopy(in: [movie]) == nil)
+        room.currentExternalIds = nil
+        precondition(room.bestCopy(in: [movie, movie]) == nil && room.bestCopy(in: [movie]) == movie)
+        room.cinlumServerId = "A"
+        room.cinlumItemId = "local"
+        precondition(!room.matches(movie, version: "sd") && room.matches(movie, version: "hd"))
+        room.currentKind = "episode"
+        room.currentEpisode = 1
+        movie.mediaType = .episode
+        movie.indexNumber = 2
+        precondition(!room.matches(movie))
         var profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "shared", itemID: "track")
         var reports: [(PlaybackOwner, Int64, String)] = []

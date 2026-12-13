@@ -19,6 +19,7 @@ struct VideoPlayerOverlayView: View {
     @State private var showSettingsPopover = false
     @State private var showFileInfoSheet = false
     @State private var showSubtitleSearchSheet = false
+    @State private var subtitleRequest = UUID()
     @State private var subtitleMessage: String?
     @State private var subtitleQuery = ""
     @State private var subtitleResults: [SubtitleSearchResult] = []
@@ -71,8 +72,8 @@ struct VideoPlayerOverlayView: View {
             #if os(tvOS)
             .focusable(!showControls)
             .onMoveCommand { direction in
-                if direction == .left { player.seekRelative(seconds: -10) }
-                if direction == .right { player.seekRelative(seconds: 10) }
+                if direction == .left { seekFromControls(to: player.currentTimeMs - 10_000) }
+                if direction == .right { seekFromControls(to: localTarget(player.currentTimeMs, offset: 10_000, duration: player.durationMs)) }
                 showControls = true
                 scheduleControlsHide()
             }
@@ -156,6 +157,7 @@ struct VideoPlayerOverlayView: View {
                         Spacer()
                         Button {
                             player.skipActiveMarker()
+                            broadcastSeek()
                         } label: {
                             Label(
                                 player.autoSkipCountdown.map { "\(marker.kind.skipLabel) (\($0))" } ?? marker.kind.skipLabel,
@@ -280,38 +282,15 @@ struct VideoPlayerOverlayView: View {
             }
         }
         .onChange(of: appState.settings) { _, settings in player.updateSettings(settings) }
-        .task {
-            // Poll Open Watch Party remote sync events while playing
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard let wt = appState.watchTogetherState, wt.isConnected else { continue }
-                let events = appState.engine.wtDrainEvents()
-                for ev in events {
-                    switch ev.kind {
-                    case "play":
-                        if let pos = ev.positionMs, abs(pos - player.currentTimeMs) > 1500 {
-                            player.seek(toMs: pos + wt.localOffsetMs)
-                        }
-                        if !player.isPlaying { player.togglePlayPause() }
-                        if let who = ev.peerName { player.showToast("\(who) resumed playback") }
-                    case "pause":
-                        if let pos = ev.positionMs, abs(pos - player.currentTimeMs) > 1500 {
-                            player.seek(toMs: pos + wt.localOffsetMs)
-                        }
-                        if player.isPlaying { player.togglePlayPause() }
-                        if let who = ev.peerName { player.showToast("\(who) paused playback") }
-                    case "seek":
-                        if let pos = ev.positionMs {
-                            player.seek(toMs: pos + wt.localOffsetMs)
-                        }
-                        if let who = ev.peerName { player.showToast("\(who) seeked") }
-                    case "rate":
-                        if let r = ev.rate { player.setSpeed(r) }
-                    default:
-                        break
-                    }
-                }
-            }
+        .onReceive(appState.playerMessages) { message in
+            if appState.videoID == videoID { player.showToast(message) }
+        }
+        .onReceive(appState.roomUpdates) { room in
+            guard appState.videoID == videoID, !player.isBuffering, player.playbackError == nil else { return }
+            let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: player.durationMs)
+            if abs(target - max(0, player.currentTimeMs)) > 1500 { player.seek(toMs: target) }
+            if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
+            if room.isPlaying != player.isPlaying { player.togglePlayPause() }
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
@@ -339,7 +318,7 @@ struct VideoPlayerOverlayView: View {
         .sheet(isPresented: $showFileInfoSheet) {
             FileInfoSheetView(item: item, detail: detail, session: session, backend: player.backendName, usingHLS: player.usingHLS)
         }
-        .sheet(isPresented: $showSubtitleSearchSheet) {
+        .sheet(isPresented: $showSubtitleSearchSheet, onDismiss: clearSubtitleSearch) {
             onlineSubtitleSheet
         }
         #if os(tvOS)
@@ -351,9 +330,9 @@ struct VideoPlayerOverlayView: View {
         .onExitCommand { appState.closeVideoPlayer() }
         #else
         .focusable()
-        .onKeyPress(.space) { player.togglePlayPause(); return .handled }
-        .onKeyPress(.leftArrow) { player.seekRelative(seconds: -10); return .handled }
-        .onKeyPress(.rightArrow) { player.seekRelative(seconds: 10); return .handled }
+        .onKeyPress(.space) { togglePlayback(); return .handled }
+        .onKeyPress(.leftArrow) { seekFromControls(to: player.currentTimeMs - 10_000); return .handled }
+        .onKeyPress(.rightArrow) { seekFromControls(to: localTarget(player.currentTimeMs, offset: 10_000, duration: player.durationMs)); return .handled }
         .onKeyPress(.upArrow) { player.setVolume(player.volume + 0.1); return .handled }
         .onKeyPress(.downArrow) { player.setVolume(player.volume - 0.1); return .handled }
         .onKeyPress(.escape) { appState.closeVideoPlayer(); return .handled }
@@ -470,11 +449,13 @@ struct VideoPlayerOverlayView: View {
 
     private func setSpeed(_ speed: Double) {
         player.setSpeed(speed)
-        if let room = appState.watchTogetherState, room.isConnected, room.canControl {
+        if appState.canControlRoom {
             appState.engine.wtSetRate(rate: speed)
         }
         scheduleControlsHide()
     }
+
+    #endif
 
     private var trackKey: String { "\(item.serverId)::\(item.id)::\(session.versionId)" }
 
@@ -515,7 +496,7 @@ struct VideoPlayerOverlayView: View {
                 trackChoice("Off", selected: player.selectedSubtitleId == nil) {
                     player.selectSubtitleStream(nil, ordinal: nil)
                 }
-                ForEach(session.subtitleStreams.filter { !$0.isExternal || $0.externalUrl != nil }, id: \.id) { stream in
+                ForEach(session.subtitleStreams.filter { !$0.isExternal || $0.externalUrl?.isEmpty == false }, id: \.id) { stream in
                     trackChoice(stream.displayTitle, selected: player.selectedSubtitleId == stream.id) {
                         player.selectSubtitleStream(stream, ordinal: nil)
                     }
@@ -547,7 +528,7 @@ struct VideoPlayerOverlayView: View {
             }
         }
     }
-    #else
+    #if !os(iOS)
     private var topBar: some View {
         HStack(spacing: CinlumLayout.tv(14, 40)) {
             Button {
@@ -634,7 +615,7 @@ struct VideoPlayerOverlayView: View {
                         set: { newVal in
                             let ms = Int64(newVal)
                             player.seek(toMs: ms)
-                            if let wt = appState.watchTogetherState, wt.isConnected, wt.canControl {
+                            if appState.canControlRoom {
                                 appState.engine.wtSeek(positionMs: ms)
                             }
                         }
@@ -671,7 +652,7 @@ struct VideoPlayerOverlayView: View {
             }
             .buttonStyle(.plain)
             CinlumSlider(value: Binding(get: { player.volume }, set: { player.setVolume($0) }), range: 0...1)
-                .frame(width: 84)
+                .frame(width: CinlumLayout.tv(84, 260))
                 .tint(.white)
         }
     }
@@ -738,7 +719,9 @@ struct VideoPlayerOverlayView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .cinlumPopoverOrSheet(isPresented: $showTracksPopover) { tracksPopover }
+            .cinlumPopoverOrSheet(isPresented: $showTracksPopover) {
+                ScrollView { nativeTracks }.cinlumSheetSize(width: CinlumLayout.tv(340, 900), height: CinlumLayout.tv(440, 740))
+            }
 
             Button { showSettingsPopover.toggle() } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -780,63 +763,6 @@ struct VideoPlayerOverlayView: View {
         .padding()
         .frame(width: CinlumLayout.tv(280, 760), height: CinlumLayout.tv(320, 670))
     }
-
-    #if !os(iOS)
-    private var tracksPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Audio Tracks").font(.headline)
-            ForEach(Array(session.audioStreams.enumerated()), id: \.element.id) { idx, stream in
-                Button {
-                    player.selectAudioStream(stream, ordinal: idx)
-                } label: {
-                    HStack {
-                        Image(systemName: player.selectedAudioId == stream.id ? "checkmark" : "")
-                            .frame(width: 16)
-                        Text(stream.displayTitle).lineLimit(1)
-                        Spacer()
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            Divider()
-            HStack {
-                Text("Subtitles").font(.headline)
-                Spacer()
-                Button("Search Online") {
-                    showTracksPopover = false
-                    showSubtitleSearchSheet = true
-                }
-                .font(.caption)
-            }
-            Button {
-                player.selectSubtitleStream(nil, ordinal: nil)
-            } label: {
-                HStack {
-                    Image(systemName: player.selectedSubtitleId == nil ? "checkmark" : "").frame(width: 16)
-                    Text("Off")
-                    Spacer()
-                }
-            }
-            .buttonStyle(.plain)
-            ForEach(Array(session.subtitleStreams.enumerated()), id: \.element.id) { idx, stream in
-                Button {
-                    player.selectSubtitleStream(stream, ordinal: idx)
-                } label: {
-                    HStack {
-                        Image(systemName: player.selectedSubtitleId == stream.id ? "checkmark" : "")
-                            .frame(width: 16)
-                        Text(stream.displayTitle).lineLimit(1)
-                        Spacer()
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding()
-        .cinlumSheetSize(width: CinlumLayout.tv(300, 800))
-    }
-
-    #endif
 
     private var playbackSettingsPopover: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -894,7 +820,7 @@ struct VideoPlayerOverlayView: View {
                     ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { spd in
                         Button("\(String(format: "%g", spd))x") {
                             player.setSpeed(spd)
-                            if let wt = appState.watchTogetherState, wt.isConnected, wt.canControl {
+                            if appState.canControlRoom {
                                 appState.engine.wtSetRate(rate: spd)
                             }
                         }
@@ -949,6 +875,12 @@ struct VideoPlayerOverlayView: View {
         .cinlumSheetSize(width: CinlumLayout.tv(310, 820))
     }
 
+    private func clearSubtitleSearch() {
+        subtitleRequest = UUID()
+        subtitleResults = []
+        subtitleMessage = nil
+    }
+
     private var onlineSubtitleSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Online Subtitle Search").font(.title3.bold())
@@ -956,20 +888,28 @@ struct VideoPlayerOverlayView: View {
                 placeholder: "Title or release name...",
                 text: $subtitleQuery,
                 onSubmit: {
+                    clearSubtitleSearch()
+                    let request = subtitleRequest
+                    let query = subtitleQuery
+                    subtitleMessage = "Searching…"
                     Task {
-                        subtitleResults = []
-                        subtitleMessage = "Searching…"
                         do {
-                            subtitleResults = try await appState.engine.searchOnlineSubtitles(
+                            let results = try await appState.engine.searchOnlineSubtitles(
                                 serverId: item.serverId, itemId: item.id, language: "eng",
-                                query: subtitleQuery.isEmpty ? nil : subtitleQuery
+                                query: query.isEmpty ? nil : query
                             )
-                            subtitleMessage = subtitleResults.isEmpty ? "No subtitles found." : nil
-                        } catch { subtitleMessage = "Subtitle search failed. Check your server’s subtitle providers." }
+                            guard request == subtitleRequest, showSubtitleSearchSheet else { return }
+                            subtitleResults = results
+                            subtitleMessage = results.isEmpty ? "No subtitles found." : nil
+                        } catch {
+                            guard request == subtitleRequest, showSubtitleSearchSheet else { return }
+                            subtitleMessage = "Subtitle search failed. Check your server’s subtitle providers."
+                        }
                     }
                 },
-                onClear: { subtitleResults = []; subtitleMessage = nil }
+                onClear: clearSubtitleSearch
             )
+            .onChange(of: subtitleQuery) { _, _ in clearSubtitleSearch() }
             if let subtitleMessage { Text(subtitleMessage).font(.subheadline) }
             List(subtitleResults, id: \.id) { sub in
                 HStack {
@@ -1004,15 +944,19 @@ struct VideoPlayerOverlayView: View {
 
     private func seekFromControls(to ms: Int64) {
         player.seek(toMs: ms)
-        if let room = appState.watchTogetherState, room.isConnected, room.canControl {
+        broadcastSeek()
+        scheduleControlsHide()
+    }
+
+    private func broadcastSeek() {
+        if appState.canControlRoom {
             appState.engine.wtSeek(positionMs: player.currentTimeMs)
         }
-        scheduleControlsHide()
     }
 
     private func togglePlayback() {
         player.togglePlayPause()
-        guard let room = appState.watchTogetherState, room.isConnected, room.canControl else { return }
+        guard appState.canControlRoom else { return }
         if player.isPlaying {
             appState.engine.wtPlay()
         } else {

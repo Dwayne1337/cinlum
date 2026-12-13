@@ -69,7 +69,11 @@ final class AppState: ObservableObject {
     @Published var showProfileSwitcher = false
 
     // Active Video Player Overlay
+    private var linkTask: Task<Void, Never>?
     private var launchID = UUID()
+    private var matchedEpoch: RoomEpoch?
+    let roomUpdates = PassthroughSubject<WatchTogetherRoomState, Never>()
+    let playerMessages = PassthroughSubject<String, Never>()
     private var switchingProfile = false
     @Published private(set) var videoID = UUID()
     private(set) var videoReporter: PlaybackReporter?
@@ -490,7 +494,8 @@ final class AppState: ObservableObject {
         versionId: String? = nil,
         quality: TranscodeQuality? = nil,
         downloadID: String? = nil,
-        live: LiveTvChannel? = nil
+        live: LiveTvChannel? = nil,
+        roomEpoch: RoomEpoch? = nil
     ) async {
         let request = UUID()
         launchID = request
@@ -534,6 +539,14 @@ final class AppState: ObservableObject {
                 errorBanner = "This download is no longer available."
                 return
             }
+            let room = engine.wtState()
+            if let roomEpoch {
+                guard let room, room.isConnected, RoomEpoch(room) == roomEpoch else { return }
+                guard room.matches(resolvedItem, version: session.versionId, allowTitle: true) else {
+                    reportMismatch()
+                    return
+                }
+            }
             if resolvedItem.mediaType == .track {
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
@@ -549,11 +562,15 @@ final class AppState: ObservableObject {
             activeVideoSession = session
 
             // If hosting a Watch Together room, share this media with the room
-            if let wt = watchTogetherState, wt.isConnected {
+            matchedEpoch = nil
+            if let wt = room, wt.isConnected {
                 if wt.isHost {
                     engine.wtSetMedia(item: resolvedItem, versionId: session.versionId, positionMs: session.resumePositionMs)
-                } else {
+                } else if roomEpoch != nil || wt.matches(resolvedItem, version: session.versionId) {
+                    matchedEpoch = RoomEpoch(wt)
                     engine.wtReportStatus(playerState: "ready", matchState: "matched")
+                } else {
+                    engine.wtReportStatus(playerState: "idle", matchState: "unmatched")
                 }
             }
 
@@ -590,6 +607,7 @@ final class AppState: ObservableObject {
         launchID = UUID()
         videoID = UUID()
         videoReporter = nil
+        matchedEpoch = nil
         activeVideoSession = nil
         activeVideoItem = nil
         activeVideoDetail = nil
@@ -597,6 +615,7 @@ final class AppState: ObservableObject {
     }
 
     func closeVideoPlayer() {
+        linkTask?.cancel()
         retireVideo()
         if watchTogetherState?.isConnected == true {
             engine.wtReportStatus(playerState: "idle", matchState: nil)
@@ -604,32 +623,70 @@ final class AppState: ObservableObject {
         Task { await refreshAll() }
     }
 
+    var canControlRoom: Bool {
+        guard let room = engine.wtState(), room.isConnected, room.canControl else { return false }
+        return isCurrentMedia(room)
+    }
+
+    private func isCurrentMedia(_ room: WatchTogetherRoomState) -> Bool {
+        guard let item = activeVideoItem, let session = activeVideoSession else { return false }
+        return room.matches(item, version: session.versionId, allowTitle: matchedEpoch == RoomEpoch(room))
+    }
+
+    private func reportMismatch() {
+        engine.wtReportStatus(playerState: "idle", matchState: "unmatched")
+        let message = "No matching copy for this room. Open Watch Together to choose your copy."
+        if activeVideoSession == nil { errorBanner = message } else { playerMessages.send(message) }
+    }
+
     func openRoomMedia(_ room: WatchTogetherRoomState) async {
-        // 1. Direct Cinlum server+item match if the host shared from a server we also have
-        if let sid = room.cinlumServerId, let iid = room.cinlumItemId,
-           servers.contains(where: { $0.id == sid }) {
-            await launchPlayback(serverId: sid, itemId: iid)
+        let request = UUID()
+        launchID = request
+        let epoch = RoomEpoch(room)
+        if let sid = room.cinlumServerId, let iid = room.cinlumItemId, servers.contains(where: { $0.id == sid }) {
+            await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch)
             return
         }
-        // 2. Otherwise search all connected servers by title / external IDs
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
-        guard !query.isEmpty else { return }
-        if let res = try? await engine.searchAllServers(query: query) {
-            let candidates = res.movies + res.episodes + res.shows
-            let match = candidates.first(where: { item in
-                if let ext = room.currentExternalIds {
-                    if let imdb = ext.imdb, item.externalIds.imdb == imdb { return true }
-                    if let tmdb = ext.tmdb, item.externalIds.tmdb == tmdb { return true }
-                    if let tvdb = ext.tvdb, item.externalIds.tvdb == tvdb { return true }
-                }
-                return item.title.caseInsensitiveCompare(query) == .orderedSame
-            }) ?? candidates.first
-            if let match {
-                await launchPlayback(serverId: match.serverId, itemId: match.id, item: match)
-            } else {
-                errorBanner = "Could not find a local copy of \"\(query)\" on your connected servers."
+        guard !query.isEmpty else { reportMismatch(); return }
+        let results = try? await engine.searchAllServers(query: query)
+        guard launchID == request, !Task.isCancelled, engine.wtState().map(RoomEpoch.init) == epoch else { return }
+        guard let results, let match = room.bestCopy(in: results.movies + results.episodes) else {
+            reportMismatch()
+            return
+        }
+        await launchPlayback(serverId: match.serverId, itemId: match.id, item: match, roomEpoch: epoch)
+    }
+
+    private func resolveLink(type: MediaType, ids: ExternalIds) async {
+        let request = UUID()
+        launchID = request
+        let keys = [ids.imdb, ids.tmdb, ids.tvdb, ids.plexGuid].compactMap { $0 }.filter { !$0.isEmpty }
+        guard let query = keys.first else { errorBanner = "This link has no media identifier."; return }
+        func verified(_ item: MediaItem) -> Bool {
+            item.mediaType == type && ids.compare(to: item.externalIds) == .verified
+        }
+        let results = try? await engine.searchAllServers(query: query)
+        guard launchID == request, !Task.isCancelled else { return }
+        if let results, let item = (results.movies + results.shows).first(where: verified) {
+            await launchPlayback(serverId: item.serverId, itemId: item.id, item: item)
+            return
+        }
+        // Some providers only search titles. Check their library metadata by ID.
+        let sections = (try? await engine.getLibraries()) ?? libraries
+        for section in sections where section.kind == .mixed || section.kind == (type == .movie ? .movies : .shows) {
+            guard launchID == request, !Task.isCancelled else { return }
+            let query = LibraryQuery(serverId: section.serverId, libraryId: section.id, sortBy: "title",
+                sortDescending: false, unwatchedOnly: false, favoritesOnly: false, genre: nil, year: nil,
+                letter: nil, folderMode: type == .show && section.serverType != .plex, folderId: nil, offset: 0, limit: 120)
+            let page = try? await engine.getCompleteLibrary(query: query)
+            guard launchID == request, !Task.isCancelled else { return }
+            if let item = page?.items.first(where: verified) {
+                await launchPlayback(serverId: item.serverId, itemId: item.id, item: item)
+                return
             }
         }
+        if launchID == request { errorBanner = "No matching title for this link was found in your libraries." }
     }
 
     func handleDeepLink(_ url: URL) {
@@ -648,35 +705,39 @@ final class AppState: ObservableObject {
             }
         }
         guard let action = try? engine.parseDeepLink(rawUrl: url.absoluteString) else { return }
-        Task {
+        linkTask?.cancel()
+        linkTask = Task {
+            guard !Task.isCancelled else { return }
             switch action {
             case .open(let profile):
                 if let p = profile {
                     do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
+                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
+                    guard !Task.isCancelled else { return }
                     await refreshAll()
                 }
             case .playItem(let serverId, let itemId, let profile):
                 if let p = profile {
                     do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
+                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
+                    guard !Task.isCancelled else { return }
                 }
                 await launchPlayback(serverId: serverId, itemId: itemId)
-            case .playByExternalId(_, let tmdb, let tvdb, let imdb, _, _, let profile):
+            case .playByExternalId(let type, let tmdb, let tvdb, let imdb, let plex, _, let profile):
                 if let p = profile {
                     do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
+                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
+                    guard !Task.isCancelled else { return }
                 }
-                let q = imdb ?? tmdb ?? tvdb ?? ""
-                if !q.isEmpty, let res = try? await engine.searchAllServers(query: q) {
-                    if let first = res.movies.first ?? res.shows.first {
-                        await launchPlayback(serverId: first.serverId, itemId: first.id, item: first)
-                    }
+                let guid = plex.map { key in
+                    key.isEmpty || key.hasPrefix("plex://") ? key : "plex://\(type == .movie ? "movie" : "show")/\(key)"
                 }
+                await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid))
             case .tuneLiveChannel(let channel, let server, _, let profile):
                 if let p = profile {
                     do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
+                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
+                    guard !Task.isCancelled else { return }
                 }
                 selection = .liveTV
                 let request = UUID()
@@ -694,15 +755,34 @@ final class AppState: ObservableObject {
 
     func startWatchTogetherPolling() {
         wtPollTask?.cancel()
-        wtPollTask = Task {
+        let revision = profileRevision
+        wtPollTask = Task { [weak self] in
+            var previous: RoomEpoch?
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                watchTogetherState = engine.wtState()
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard let self, !Task.isCancelled, revision == self.profileRevision else { return }
+                let events = self.engine.wtDrainEvents()
+                for event in events where ["error", "warning", "closed"].contains(event.kind) {
+                    let message = event.message ?? "The Watch Together room closed."
+                    if self.activeVideoSession == nil { self.errorBanner = message } else { self.playerMessages.send(message) }
+                }
+                self.watchTogetherState = self.engine.wtState()
+                guard let room = self.watchTogetherState, room.isConnected else { continue }
+                let epoch = RoomEpoch(room)
+                defer { previous = epoch }
+                guard self.activeVideoSession != nil else { continue }
+                if self.isCurrentMedia(room) {
+                    self.matchedEpoch = epoch
+                    self.roomUpdates.send(room)
+                } else if previous != epoch && !room.isHost && room.currentTitle != nil {
+                    self.reportMismatch()
+                }
             }
         }
     }
 
     func stopWatchTogetherPolling() {
+        matchedEpoch = nil
         wtPollTask?.cancel()
         wtPollTask = nil
         watchTogetherState = nil
