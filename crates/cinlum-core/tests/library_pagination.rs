@@ -75,6 +75,21 @@ async fn fixture(plex: bool) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
         let mut paths = Vec::new();
+        if plex {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(request_target(&mut socket).await, "/identity");
+            let body = r#"{"MediaContainer":{"machineIdentifier":"test"}}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
         for offset in [0, 120] {
             let (mut socket, _) = listener.accept().await.unwrap();
             paths.push(request_target(&mut socket).await);

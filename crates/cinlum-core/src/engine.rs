@@ -78,7 +78,7 @@ impl CinlumEngine {
             return Ok(None);
         };
         let servers = self.storage.list_servers(&profile.id)?;
-        for mut server in servers
+        for server in servers
             .into_iter()
             .filter(|s| s.server_type == ServerType::Plex)
         {
@@ -119,7 +119,10 @@ impl CinlumEngine {
             {
                 return Ok(None);
             }
-            server.base_url = base.into();
+            let server = self.ensure_reachable_server(server).await;
+            if !server.is_online {
+                return Ok(None);
+            }
             let Some(token) = self.plex_session(&server)? else {
                 return Ok(None);
             };
@@ -298,6 +301,18 @@ impl CinlumEngine {
             }
         }
         server
+    }
+
+    async fn media_server(&self, id: &str) -> Result<ServerConnection> {
+        let server = self
+            .ensure_reachable_server(self.storage.get_server(id)?)
+            .await;
+        if server.server_type == ServerType::Plex && !server.is_online {
+            return Err(CinlumError::Network {
+                message: format!("Could not verify a route to {}.", server.name),
+            });
+        }
+        Ok(server)
     }
 
     pub fn get_cached_home(&self) -> Result<Vec<ServerHomeSnapshot>> {
@@ -539,7 +554,7 @@ impl CinlumEngine {
         server_id: String,
         library_id: String,
     ) -> Result<Vec<MediaItem>> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.get_collections(&server, &library_id).await,
             ServerType::Jellyfin | ServerType::Emby => {
@@ -551,7 +566,11 @@ impl CinlumEngine {
     pub async fn get_playlists(&self) -> Result<Vec<MediaItem>> {
         let servers = self.list_servers()?;
         let mut all = Vec::new();
-        for server in &servers {
+        for server in servers {
+            let server = &self.ensure_reachable_server(server).await;
+            if server.server_type == ServerType::Plex && !server.is_online {
+                continue;
+            }
             if server.server_type == ServerType::Plex
                 && let Ok(mut list) = self.plex.get_playlists(server).await
             {
@@ -566,7 +585,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
     ) -> Result<MediaDetail> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         let mut detail = match server.server_type {
             ServerType::Plex => self.plex.get_detail(&server, &item_id).await?,
             ServerType::Jellyfin | ServerType::Emby => {
@@ -588,7 +607,7 @@ impl CinlumEngine {
     }
 
     pub async fn search_server(&self, server_id: String, query: String) -> Result<SearchResults> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         let request = async {
             match server.server_type {
                 ServerType::Plex => self.plex.search(&server, &query).await,
@@ -786,7 +805,7 @@ impl CinlumEngine {
         language: String,
         query: Option<String>,
     ) -> Result<Vec<SubtitleSearchResult>> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         if server.server_type != ServerType::Plex {
             return Ok(vec![]);
         }
@@ -801,7 +820,7 @@ impl CinlumEngine {
         item_id: String,
         download_key: String,
     ) -> Result<()> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         self.plex
             .download_subtitle(&server, &item_id, &download_key)
             .await
@@ -813,7 +832,7 @@ impl CinlumEngine {
         item_id: String,
         payload: MetadataEditPayload,
     ) -> Result<()> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.edit_metadata(&server, &item_id, &payload).await,
             _ => Err(CinlumError::InvalidInput {
@@ -839,7 +858,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
     ) -> Result<Vec<MediaItem>> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.get_instant_mix(&server, &item_id).await,
             ServerType::Jellyfin | ServerType::Emby => {
@@ -853,7 +872,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
     ) -> Result<Vec<LyricsLine>> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => {
                 let detail = self.plex.get_detail(&server, &item_id).await?;
@@ -885,7 +904,11 @@ impl CinlumEngine {
     pub async fn get_live_tv_channels(&self) -> Result<Vec<LiveTvChannel>> {
         let servers = self.list_servers()?;
         let mut all = Vec::new();
-        for server in &servers {
+        for server in servers {
+            let server = &self.ensure_reachable_server(server).await;
+            if server.server_type == ServerType::Plex && !server.is_online {
+                continue;
+            }
             let res = match server.server_type {
                 ServerType::Plex => self.plex.get_live_tv_channels(server).await,
                 ServerType::Jellyfin | ServerType::Emby => {
@@ -902,7 +925,11 @@ impl CinlumEngine {
     pub async fn get_dvr_recordings(&self) -> Result<Vec<DvrRecording>> {
         let servers = self.list_servers()?;
         let mut all = Vec::new();
-        for server in &servers {
+        for server in servers {
+            let server = &self.ensure_reachable_server(server).await;
+            if server.server_type == ServerType::Plex && !server.is_online {
+                continue;
+            }
             if server.server_type == ServerType::Plex
                 && let Ok(mut recs) = self.plex.get_dvr_recordings(server).await
             {
@@ -1020,6 +1047,12 @@ impl CinlumEngine {
                 let person = &person;
                 let source = &server_id;
                 async move {
+                    let server = self.ensure_reachable_server(server).await;
+                    if server.server_type == ServerType::Plex && !server.is_online {
+                        return Err(CinlumError::Network {
+                            message: "Plex server offline.".into(),
+                        });
+                    }
                     let same_server = source.as_deref() == Some(server.id.as_str());
                     match server.server_type {
                         ServerType::Plex => {
@@ -1765,7 +1798,7 @@ impl CinlumEngine {
             ));
         }
 
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         let mut detail = self
             .get_media_playback_detail(server_id.clone(), item_id)
             .await?;
@@ -1843,7 +1876,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
     ) -> Result<MediaDetail> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.get_playback_detail(&server, &item_id).await,
             ServerType::Jellyfin | ServerType::Emby => {
@@ -1857,7 +1890,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
     ) -> Result<MediaDetail> {
-        let server = self.storage.get_server(&server_id)?;
+        let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.get_overview(&server, &item_id).await,
             ServerType::Jellyfin | ServerType::Emby => {
@@ -2177,6 +2210,42 @@ mod home_tests {
     }
 
     #[tokio::test]
+    async fn offline_plex_candidate_keeps_progress_queued_until_identity_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let mut connection = server(url, "fixture");
+        connection.machine_id = "offline".into();
+        engine.add_manual_server(connection.clone()).unwrap();
+        assert!(
+            engine
+                .get_media_overview(connection.id.clone(), "1".into())
+                .await
+                .is_err()
+        );
+        engine
+            .report_progress(connection.id.clone(), "1".into(), 10, 100, "playing".into())
+            .await
+            .unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert_eq!(
+            engine
+                .storage
+                .take_offline_watch_queue("default")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            engine
+                .set_favorite(connection.id, "1".into(), true)
+                .await
+                .is_err()
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn search_queries_servers_concurrently_and_groups_resolution_copies() {
         let dir = tempfile::tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -2192,6 +2261,7 @@ mod home_tests {
                 .unwrap();
             let barrier = barrier.clone();
             tasks.push(tokio::spawn(async move {
+                crate::clients::plex::serve_test_identity(&listener,"test").await;
                 let (mut socket,_)=listener.accept().await.unwrap();let mut buf=vec![0;4096];let count=socket.read(&mut buf).await.unwrap();
                 assert!(String::from_utf8_lossy(&buf[..count]).contains("/hubs/search?query=Film"));
                 barrier.wait().await;
@@ -2222,6 +2292,7 @@ mod home_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0; 8192];
@@ -2350,6 +2421,7 @@ mod home_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {

@@ -27,6 +27,7 @@ impl LibraryCacheScope {
             &server.access_token,
             &server.user_id,
             &server.machine_id,
+            &server.base_url,
             query,
             collections,
         ))
@@ -120,10 +121,9 @@ mod tests {
         let server = server();
         let query = query();
         let base = LibraryCacheScope::new(&server, &query, false);
-        assert_eq!(
-            base.key, "a8fe2be819c05533c9a8b3b03bb02074f3a357cfe75c8bfe5406a82d42f86d53",
-            "existing disk cache identities must survive the sha2 upgrade"
-        );
+        let mut promoted = server.clone();
+        promoted.base_url = "https://alternate.example/plex".into();
+        assert_ne!(base, LibraryCacheScope::new(&promoted, &query, false));
         assert!(!base.key.contains("secret"));
         let mut paging = query.clone();
         paging.offset = 500;

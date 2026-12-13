@@ -229,6 +229,16 @@ impl PlexClient {
         // when this future is driven through UniFFI's foreign-runtime adapter.
         let candidates: Vec<_> = urls
             .iter()
+            .filter(|url| {
+                url::Url::parse(url).is_ok_and(|base| {
+                    matches!(base.scheme(), "http" | "https")
+                        && base.has_host()
+                        && base.username().is_empty()
+                        && base.password().is_none()
+                        && base.query().is_none()
+                        && base.fragment().is_none()
+                })
+            })
             .take(8)
             .map(|url| (url.clone(), self.http.clone(), self.base_headers(None)))
             .collect();
@@ -504,14 +514,22 @@ impl PlexClient {
         result
     }
 
+    async fn verified_base(&self, server: &ServerConnection) -> Result<String> {
+        self.resolve_working_url(server)
+            .await
+            .ok_or_else(|| CinlumError::Network {
+                message: format!("Could not verify a route to {}.", server.name),
+            })
+    }
+
     async fn get_json(&self, server: &ServerConnection, path: &str) -> Result<Value> {
-        let url = if path.starts_with("http") {
-            path.to_string()
-        } else {
-            format!("{}{}", server.base_url.trim_end_matches('/'), path)
-        };
-        // Connection resolution is performed once at the engine boundary; never retry
-        // every endpoint against every dead alternate URL in sequence.
+        let base = self.verified_base(server).await?;
+        if !path.starts_with('/') {
+            return Err(CinlumError::Protocol {
+                message: "Expected a Plex server path.".into(),
+            });
+        }
+        let url = format!("{}{}", base.trim_end_matches('/'), path);
         let response = self
             .http
             .get(&url)
@@ -1223,7 +1241,8 @@ impl PlexClient {
         duration_ms: i64,
         state: &str,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let url = format!(
             "{}/:/timeline?ratingKey={}&key=%2Flibrary%2Fmetadata%2F{}&state={}&time={}&duration={}",
             base, item_id, item_id, state, position_ms, duration_ms
@@ -1243,7 +1262,8 @@ impl PlexClient {
         item_id: &str,
         watched: bool,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let endpoint = if watched { "scrobble" } else { "unscrobble" };
         let url = format!(
             "{}/:/{}?identifier=com.plexapp.plugins.library&key={}",
@@ -1299,7 +1319,8 @@ impl PlexClient {
         item_id: &str,
         download_key: &str,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}/subtitles?key={}",
             base,
@@ -1322,7 +1343,8 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditPayload,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let mut qs = vec![
             format!("id={}", item_id),
             format!("title.value={}", urlencoding(&payload.title)),
@@ -1381,6 +1403,12 @@ impl PlexClient {
             && let Some(url) = &stream.external_url
         {
             let request = if super::http_policy::same_http_origin(&server.base_url, url) {
+                let route = self.verified_base(server).await?;
+                if !super::http_policy::same_http_origin(&route, url) {
+                    return Err(CinlumError::Network {
+                        message: "Plex route changed. Reload this track.".into(),
+                    });
+                }
                 self.http
                     .get(url)
                     .headers(self.base_headers(Some(&server.access_token)))
@@ -1756,7 +1784,8 @@ impl PlexClient {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let url = format!(
             "{}/status/sessions/terminate?sessionId={}&reason={}",
             base,
@@ -1899,7 +1928,8 @@ impl PlexClient {
         library_id: &str,
         force_metadata: bool,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let url = if force_metadata {
             format!("{}/library/sections/{}/refresh?force=1", base, library_id)
         } else {
@@ -1915,7 +1945,8 @@ impl PlexClient {
     }
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         self.http
             .put(&url)
@@ -1932,7 +1963,8 @@ impl PlexClient {
         server: &ServerConnection,
         action: &str,
     ) -> Result<()> {
-        let base = server.base_url.trim_end_matches('/');
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
         let path = match action {
             "optimize" => "/butler/OptimizeDatabase",
             "clean_bundles" => "/butler/CleanOldBundles",
@@ -2555,6 +2587,31 @@ mod connection_validation_tests {
 }
 
 #[cfg(test)]
+pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut buffer = [0; 8192];
+    let mut n = 0;
+    while !buffer[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        let size = socket.read(&mut buffer[n..]).await.unwrap();
+        assert_ne!(size, 0);
+        n += size;
+    }
+    assert!(buffer.starts_with(b"GET /identity "));
+    let body = serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();
+    socket
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+#[cfg(test)]
 mod detail_loading_tests {
     use super::*;
     use tokio::{
@@ -2573,6 +2630,7 @@ mod detail_loading_tests {
         }))
         .unwrap();
         let task = tokio::spawn(async move {
+            serve_test_identity(&listener, "test").await;
             for call in 0..4 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut buffer = [0; 4096];
@@ -2687,6 +2745,7 @@ mod detail_loading_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
+            serve_test_identity(&listener, "test").await;
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = vec![0; 4096];
             let count = socket.read(&mut buf).await.unwrap();
@@ -2733,6 +2792,7 @@ mod detail_loading_tests {
             profile_id: "p".into(),
         };
         let fixture = tokio::spawn(async move {
+            serve_test_identity(&listener, "m").await;
             for expanded in [true, false] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = vec![0; 8192];
@@ -2766,6 +2826,7 @@ mod detail_loading_tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let fixture = tokio::spawn(async move {
+            serve_test_identity(&listener, "m").await;
             let mut paths = Vec::new();
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
