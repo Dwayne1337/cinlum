@@ -1478,7 +1478,14 @@ pub fn render_modal(
             server_id,
             sections,
             selected_sections,
-        } => render_create_managed_user_modal(this, server_id, sections, selected_sections, p, cx),
+        } => render_create_managed_user_modal(
+            this,
+            server_id,
+            sections.as_deref(),
+            selected_sections,
+            p,
+            cx,
+        ),
         ActiveModal::ConfirmTerminateSession {
             server_id,
             session_id,
@@ -2141,6 +2148,16 @@ fn render_edit_user_access_modal(
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
+    if !this.secondary.share_editable(
+        server_id,
+        &user.user_id,
+        user.shared_server_id.as_deref().unwrap_or_default(),
+    ) {
+        return modal_shell("Manage Access",520.,p,div().flex().flex_col().gap_3()
+            .child("Library access changed or could not be loaded. Retry and reopen the editor if needed.")
+            .child(secondary_button("retry-share","Retry",p,|app,_,cx|app.load_admin_dashboard(false,cx),cx))
+            .into_any_element(),cx);
+    }
     let sec_rows: Vec<AnyElement> = user
         .sections
         .iter()
@@ -2336,12 +2353,13 @@ fn render_edit_user_access_modal(
 fn render_create_managed_user_modal(
     this: &CinlumApp,
     server_id: &str,
-    sections: &[cinlum_core::AdminSectionAccess],
+    sections: Option<&[cinlum_core::AdminSectionAccess]>,
     selected_sections: &std::collections::HashSet<i64>,
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
     let sec_rows: Vec<AnyElement> = sections
+        .unwrap_or_default()
         .iter()
         .map(|sec| {
             let sid = sec.section_id;
@@ -2408,10 +2426,19 @@ fn render_create_managed_user_modal(
             .child(
                 div()
                     .id("newu-sec-scroll")
-                    .child(if sections.is_empty() {
-                        "No shareable libraries loaded. Refresh the server dashboard and try again."
-                    } else {
-                        "Select at least one library to share."
+                    .child(match sections {
+                        None => "Could not load shareable libraries.",
+                        Some([]) => "No libraries are available to share.",
+                        Some(_) => "Select at least one library to share.",
+                    })
+                    .when(sections.is_none(), |el| {
+                        el.child(secondary_button(
+                            "newu-retry-libraries",
+                            "Retry libraries",
+                            p,
+                            |app, _, cx| app.load_admin_dashboard(false, cx),
+                            cx,
+                        ))
                     })
                     .max_h(px(220.0))
                     .overflow_y_scroll()
@@ -2425,35 +2452,40 @@ fn render_create_managed_user_modal(
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(secondary_button(
-                        "newu-cancel",
-                        "Cancel",
-                        p,
-                        |app, _, cx| app.close_modal(cx),
-                        cx,
-                    ))
-                    .child(primary_icon_button(
-                        "newu-create",
-                        Some("icons/user-plus.svg"),
-                        if this.dialog_request.loading() {
-                            "Creating…"
-                        } else {
-                            "Create Profile"
-                        },
-                        p,
-                        move |app, _, cx| {
-                            let name = app.admin_new_user_input.read(cx).text().trim().to_string();
-                            if !name.is_empty() {
-                                app.admin_create_managed_user(
-                                    srv_id.clone(),
-                                    name,
-                                    ids.clone(),
-                                    cx,
-                                );
-                            }
-                        },
-                        cx,
-                    )),
+                    .when(!this.dialog_request.loading(), |el| {
+                        el.child(secondary_button(
+                            "newu-cancel",
+                            "Cancel",
+                            p,
+                            |app, _, cx| app.close_modal(cx),
+                            cx,
+                        ))
+                    })
+                    .when(sections.is_some_and(|s| !s.is_empty()), |el| {
+                        el.child(primary_icon_button(
+                            "newu-create",
+                            Some("icons/user-plus.svg"),
+                            if this.dialog_request.loading() {
+                                "Creating…"
+                            } else {
+                                "Create Profile"
+                            },
+                            p,
+                            move |app, _, cx| {
+                                let name =
+                                    app.admin_new_user_input.read(cx).text().trim().to_string();
+                                if !name.is_empty() {
+                                    app.admin_create_managed_user(
+                                        srv_id.clone(),
+                                        name,
+                                        ids.clone(),
+                                        cx,
+                                    );
+                                }
+                            },
+                            cx,
+                        ))
+                    }),
             )
             .into_any_element(),
         cx,

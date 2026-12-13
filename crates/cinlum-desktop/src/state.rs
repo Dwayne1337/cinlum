@@ -521,7 +521,7 @@ pub enum ActiveModal {
     },
     CreateManagedUser {
         server_id: String,
-        sections: Vec<cinlum_core::AdminSectionAccess>,
+        sections: Option<Vec<cinlum_core::AdminSectionAccess>>,
         selected_sections: HashSet<i64>,
     },
     ConfirmTerminateSession {
@@ -961,6 +961,9 @@ pub struct Refresh {
 }
 
 impl Refresh {
+    pub fn creating_profile(&self, modal: Option<&ActiveModal>) -> bool {
+        self.loading() && matches!(modal, Some(ActiveModal::CreateManagedUser { .. }))
+    }
     pub fn start(&mut self, requests: usize) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.pending = requests;
@@ -1016,6 +1019,25 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn share_editable(&self, server_id: &str, user_id: &str, share_id: &str) -> bool {
+        self.admin_snapshot.as_ref().is_some_and(|snap| {
+            snap.server_id == server_id
+                && snap.shared_servers_loaded
+                && snap.users.iter().any(|u| {
+                    u.user_id == user_id
+                        && !u.is_admin
+                        && match &u.shared_server_id {
+                            Some(id) => !id.is_empty() && id == share_id,
+                            None => {
+                                share_id.is_empty()
+                                    && u.is_managed
+                                    && snap.shareable_sections_loaded
+                            }
+                        }
+                })
+        })
+    }
+
     pub fn refresh_downloads(&mut self, result: Result<Vec<DownloadItem>, impl std::fmt::Display>) {
         match result {
             Ok(rows) => {

@@ -709,8 +709,10 @@ impl CinlumApp {
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 1. Drain any pending cinlum:// deep links
-        for url in crate::drain_deep_links() {
-            self.handle_deep_link(&url, window, cx);
+        if !self.dialog_request.creating_profile(self.modal.as_ref()) {
+            for url in crate::drain_deep_links() {
+                self.handle_deep_link(&url, window, cx);
+            }
         }
 
         self.images.release_evicted(cx);
@@ -4741,6 +4743,23 @@ impl CinlumApp {
 
                 match res {
                     Ok(Ok(snap)) => {
+                        if let Some(ActiveModal::CreateManagedUser {
+                            server_id,
+                            sections,
+                            selected_sections,
+                        }) = &mut app.modal
+                            && *server_id == snap.server_id
+                            && !app.dialog_request.loading()
+                        {
+                            if snap.shareable_sections_loaded {
+                                selected_sections.retain(|id| {
+                                    snap.shareable_sections.iter().any(|s| s.section_id == *id)
+                                });
+                                *sections = Some(snap.shareable_sections.clone());
+                            } else {
+                                *sections = None;
+                            }
+                        }
                         app.secondary.admin_snapshot = Some(snap);
                         app.secondary.admin_error = None;
                     }
@@ -4820,6 +4839,17 @@ impl CinlumApp {
         {
             return;
         }
+        if !self
+            .secondary
+            .share_editable(&server_id, &user_id, &update.shared_server_id)
+        {
+            self.profile_error = Some(
+                "Library access changed or could not be loaded. Refresh and reopen this profile."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         if update.library_section_ids.is_empty() {
             self.profile_error = Some("Select at least one library to share.".into());
             cx.notify();
@@ -4876,7 +4906,7 @@ impl CinlumApp {
         cx: &mut Context<Self>,
     ) {
         if self.dialog_request.loading()
-            || !matches!(self.modal, Some(ActiveModal::CreateManagedUser { .. }))
+            || !matches!(&self.modal, Some(ActiveModal::CreateManagedUser { server_id:id, sections:Some(_), .. }) if id == &server_id)
         {
             return;
         }
@@ -5188,6 +5218,10 @@ impl CinlumApp {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        // Plex may already have created the user while PIN and share setup is pending.
+        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+            return;
+        }
         self.dialog_request.start(0);
         self.admin_pin_input
             .update(cx, |input, cx| input.set_value("", cx));
@@ -5208,6 +5242,9 @@ impl CinlumApp {
     }
 
     pub fn open_add_server(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+            return;
+        }
         self.close_modal(cx);
         self.modal = Some(ActiveModal::AddServer);
     }
@@ -5439,6 +5476,9 @@ impl CinlumApp {
     }
 
     pub fn open_profile_chooser(&mut self, cx: &mut Context<Self>) {
+        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+            return;
+        }
         self.show_pairing = false;
         self.close_modal(cx);
         self.profile_error = None;
@@ -5923,6 +5963,9 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+            return;
+        }
         let ks = &event.keystroke;
         if ks.key == "escape" && self.detail_view.version_menu_open {
             self.detail_view.version_menu_open = false;

@@ -529,7 +529,7 @@ fn render_now_playing(
 
 fn new_profile_modal(
     server_id: String,
-    sections: Vec<cinlum_core::AdminSectionAccess>,
+    sections: Option<Vec<cinlum_core::AdminSectionAccess>>,
 ) -> ActiveModal {
     ActiveModal::CreateManagedUser {
         server_id,
@@ -551,12 +551,57 @@ fn first_profile_uses_cloud_sections_without_granting_default_access() {
         sections,
         selected_sections,
         ..
-    } = new_profile_modal("server".into(), sections)
+    } = new_profile_modal("server".into(), Some(sections))
     else {
         unreachable!()
     };
-    assert_eq!(sections[0].section_id, 501);
+    assert_eq!(sections.unwrap()[0].section_id, 501);
     assert!(selected_sections.is_empty());
+}
+
+#[test]
+fn share_editor_requires_a_known_share_or_confirmed_absence() {
+    let snap:AdminDashboardSnapshot = serde_json::from_value(serde_json::json!({
+        "server_id":"s","server_name":"test","active_sessions":[],"activities":[],"recent_history":[],"libraries":[],"total_history_count":0,
+        "shareable_sections_loaded":true, "shared_servers_loaded":false,
+        "users":[{"user_id":"u","uuid":"","name":"User","username":"","is_admin":false,"is_managed":true,
+        "is_restricted":true,"is_pin_protected":false,"all_libraries":false,"allow_sync":false,
+        "allow_channels":false,"allow_tuners":false,"allow_camera_upload":false,"allow_subtitle_admin":false,
+        "filter_movies":"","filter_television":"","filter_music":"","sections":[]}]
+    })).unwrap();
+    let mut data = crate::state::SecondaryData {
+        admin_snapshot: Some(snap),
+        ..Default::default()
+    };
+    assert!(!data.share_editable("s", "u", ""));
+    data.admin_snapshot.as_mut().unwrap().shared_servers_loaded = true;
+    assert!(data.share_editable("s", "u", ""));
+    data.admin_snapshot.as_mut().unwrap().users[0].shared_server_id = Some("share".into());
+    assert!(!data.share_editable("s", "u", ""));
+    assert!(data.share_editable("s", "u", "share"));
+}
+
+#[test]
+fn missing_catalog_is_distinct_from_empty_and_creation_blocks_dismissal() {
+    let failed = new_profile_modal("s".into(), None);
+    let empty = new_profile_modal("s".into(), Some(vec![]));
+    assert!(matches!(
+        failed,
+        ActiveModal::CreateManagedUser { sections: None, .. }
+    ));
+    assert!(matches!(
+        empty,
+        ActiveModal::CreateManagedUser {
+            sections: Some(_),
+            ..
+        }
+    ));
+    let mut request = crate::state::Refresh::default();
+    let id = request.start(1);
+    assert!(request.creating_profile(Some(&empty)));
+    assert!(!request.creating_profile(Some(&ActiveModal::AddServer)));
+    assert!(request.finish(id));
+    assert!(!request.creating_profile(Some(&empty)));
 }
 
 fn render_profiles(
@@ -566,7 +611,9 @@ fn render_profiles(
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
     let srv_id_create = snap.server_id.clone();
-    let shareable = snap.shareable_sections.clone();
+    let shareable = snap
+        .shareable_sections_loaded
+        .then(|| snap.shareable_sections.clone());
 
     let rows: Vec<AnyElement> = snap
         .users
@@ -587,8 +634,13 @@ fn render_profiles(
                 cx,
             );
             let mut user_edit = user.clone();
-            if user_edit.shared_server_id.is_none() && user_edit.is_managed {
-                user_edit.sections = shareable.clone();
+            let editable = this.secondary.share_editable(
+                &snap.server_id,
+                &user.user_id,
+                user.shared_server_id.as_deref().unwrap_or_default(),
+            );
+            if editable && user_edit.shared_server_id.is_none() {
+                user_edit.sections = snap.shareable_sections.clone();
                 for section in &mut user_edit.sections {
                     section.is_shared = false;
                 }
@@ -671,6 +723,8 @@ fn render_profiles(
                                 .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
                                     SharedString::from(if user.is_admin {
                                         "Full Owner Access • All Libraries".into()
+                                    } else if !snap.shared_servers_loaded {
+                                        "Library access could not be loaded".into()
                                     } else if total_cnt > 0 {
                                         format!("{shared_cnt} / {total_cnt} Libraries Shared")
                                     } else {
@@ -715,7 +769,7 @@ fn render_profiles(
                         div()
                             .flex()
                             .gap_2()
-                            .when(user.shared_server_id.is_some() || user.is_managed, |r| {
+                            .when(editable, |r| {
                                 r.child(secondary_icon_button(
                                     SharedString::from(format!("edit-access-{}", user.user_id)),
                                     Some("icons/sliders.svg"),
@@ -812,6 +866,30 @@ fn render_profiles(
                     },
                     cx,
                 )),
+        )
+        .when(
+            !snap.shared_servers_loaded || !snap.shareable_sections_loaded,
+            |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .text_color(p.warning)
+                        .child(if !snap.shared_servers_loaded {
+                            "Could not load library access. Retry before editing shares."
+                        } else {
+                            "Could not load shareable libraries. Retry before adding shares."
+                        })
+                        .child(secondary_button(
+                            "retry-plex-libraries",
+                            "Retry",
+                            p,
+                            |app, _, cx| app.load_admin_dashboard(false, cx),
+                            cx,
+                        )),
+                )
+            },
         )
         .children(rows)
         .into_any_element()
