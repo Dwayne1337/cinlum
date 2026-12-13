@@ -72,27 +72,32 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                             model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(speed = speed)) }
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        var zoom by remember(defaults.zoom) { mutableFloatStateOf(defaults.zoom.toFloat()) }
-                        Column(Modifier.padding(horizontal = 16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Zoom", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                Text(zoomLabel(zoom))
-                                TextButton(onClick = {
-                                    zoom = 1f
-                                    model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(zoom = 1.0)) }
-                                }) { Text("Reset") }
-                            }
-                            Slider(zoom, { zoom = it }, valueRange = 0.5f..3f, steps = 49,
-                                enabled = !model.saving, onValueChangeFinished = {
-                                    val selected = zoom.toDouble()
-                                    model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(zoom = selected)) }
-                                })
+                        ZoomSetting(defaults.zoom, model.saving) { selected ->
+                            model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(zoom = selected)) }
                         }
                     }
                 }
             }
             item { Caption("Pinch to zoom. Double-tap either side to skip 10 seconds.") }
         }
+    }
+}
+
+@Composable
+internal fun ZoomSetting(saved: Double, saving: Boolean, save: (Double) -> Unit) {
+    var preview by remember(saved, saving) { mutableStateOf<Float?>(null) }
+    val zoom = preview ?: saved.toFloat()
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Zoom", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(zoomLabel(zoom))
+            TextButton(enabled = !saving, onClick = { save(1.0) }) { Text("Reset") }
+        }
+        Slider(zoom, { preview = it }, valueRange = 0.5f..3f, steps = 49,
+            enabled = !saving, onValueChangeFinished = {
+                preview?.let { save(it.toDouble()) }
+                preview = null
+            })
     }
 }
 

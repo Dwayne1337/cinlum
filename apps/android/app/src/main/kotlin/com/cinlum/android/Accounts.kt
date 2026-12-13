@@ -146,7 +146,6 @@ fun Connect(model: LibraryModel, page: Page.Connect, open: (Page) -> Unit) = For
 
 @Composable
 private fun Plex(model: LibraryModel, account: LinkedPlexAccount?) {
-    val handler = LocalUriHandler.current
     var attempt by remember { mutableIntStateOf(0) }
     var auth by remember { mutableStateOf<PlexPinAuth?>(null) }
     var link by remember { mutableStateOf<PlexLink?>(null) }
@@ -186,15 +185,25 @@ private fun Plex(model: LibraryModel, account: LinkedPlexAccount?) {
                 model.change { selectPlexMember(session, user.id, pin) }
             }
         }
-        code != null -> {
-            Caption("Sign in at plex.tv/link with this code, then return to Cinlum.")
-            Text(code.code, style = MaterialTheme.typography.headlineLarge)
-            PrimaryAction("Open Plex") {
-                try { handler.openUri(code.authUrl) }
-                catch (_: IllegalArgumentException) { error = "No browser available. Use plex.tv/link on another device." }
-            }
-        }
+        code != null -> PlexCode(code)
         else -> CircularProgressIndicator()
+    }
+}
+
+@Composable
+internal fun PlexCode(code: PlexPinAuth) {
+    val handler = LocalUriHandler.current
+    var browserUnavailable by remember(code) { mutableStateOf(false) }
+    Caption("Sign in at plex.tv/link with this code, then return to Cinlum.")
+    Text(code.code, style = MaterialTheme.typography.headlineLarge)
+    if (browserUnavailable) Caption("No browser available. Use plex.tv/link on another device.")
+    PrimaryAction("Open Plex") {
+        browserUnavailable = try {
+            handler.openUri(code.authUrl)
+            false
+        } catch (_: IllegalArgumentException) {
+            true
+        }
     }
 }
 
