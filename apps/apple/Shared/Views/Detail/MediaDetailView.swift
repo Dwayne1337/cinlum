@@ -376,7 +376,7 @@ struct MediaDetailView: View {
                         Button("Edit Metadata on " + target.serverName, systemImage: "pencil") { editingItem = target }
                     }
                     if item.mediaType == .show {
-                        Button("Auto-Download Sync Rule", systemImage: "arrow.triangle.2.circlepath") { showSyncRuleSheet = true }
+                        Button("Save Sync Rule (No Automatic Downloads)", systemImage: "arrow.triangle.2.circlepath") { showSyncRuleSheet = true }
                     }
                     if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
                         Button("Add to Watchlist", systemImage: "bookmark") {
@@ -654,7 +654,8 @@ struct CreateSyncRuleSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Auto-Download Sync Rule").font(.title3.bold())
+            Text("Save Sync Rule").font(.title3.bold())
+            Text("Saved rules do not download episodes yet. Download episodes manually from their detail pages.")
             Text(item.title).foregroundStyle(.secondary)
             CinlumStepper(
                 label: "Keep \(keepCount) Unwatched Episodes",

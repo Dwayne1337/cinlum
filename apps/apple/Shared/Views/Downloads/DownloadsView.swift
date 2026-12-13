@@ -5,7 +5,27 @@ struct DownloadsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var syncMessage: String?
     @State private var syncing = false
-    @State private var resuming: Set<String> = []
+    @State private var restartTarget: DownloadItem?
+
+    private func resume(_ row: DownloadItem, restart: Bool = false) {
+        guard appState.beginDownloadAction(row) else { return }
+        let revision = appState.profileRevision
+        Task {
+            defer { appState.finishDownloadAction(row) }
+            guard revision == appState.profileRevision else { return }
+            do {
+                if restart {
+                    _ = try await appState.engine.restartDownload(downloadId: row.id)
+                } else {
+                    _ = try await appState.engine.resumeDownload(downloadId: row.id)
+                }
+                guard revision == appState.profileRevision else { return }
+                appState.downloads = try appState.engine.listDownloads()
+            } catch {
+                if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
+            }
+        }
+    }
 
     private func syncWatchState() {
         guard !syncing else { return }
@@ -110,22 +130,12 @@ struct DownloadsView: View {
                                         }
                                         .cinlumProminent()
                                         .tint(accentColor)
-                                    } else if dl.status == .paused || dl.status == .failed {
-                                        Button(dl.status == .failed ? "Retry" : "Resume") {
-                                            guard resuming.insert(dl.id).inserted else { return }
-                                            let revision = appState.profileRevision
-                                            Task {
-                                                defer { resuming.remove(dl.id) }
-                                                guard revision == appState.profileRevision else { return }
-                                                do {
-                                                    _ = try await appState.engine.resumeDownload(downloadId: dl.id)
-                                                    guard revision == appState.profileRevision else { return }
-                                                    appState.downloads = try appState.engine.listDownloads()
-                                                } catch {
-                                                    if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
-                                                }
-                                            }
-                                        }.disabled(resuming.contains(dl.id))
+                                    } else if dl.canResume {
+                                        VStack {
+                                            Button(dl.status == .failed ? "Retry" : "Resume") { resume(dl) }
+                                            Button("Restart…") { restartTarget = dl }
+                                        }
+                                        .disabled(appState.pendingDownloads.contains(dl.id))
                                     } else if dl.status == .downloading {
                                         Button("Pause") {
                                             appState.engine.pauseDownload(downloadId: dl.id)
@@ -134,6 +144,7 @@ struct DownloadsView: View {
                                         .buttonStyle(.bordered)
                                     }
                                     Button(role: .destructive) {
+                                        guard !appState.pendingDownloads.contains(dl.id) else { return }
                                         do { try appState.engine.deleteDownload(downloadId: dl.id) }
                                         catch { appState.errorBanner = error.userFacingMessage }
                                         appState.refreshLocalState()
@@ -144,6 +155,7 @@ struct DownloadsView: View {
                                             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(appState.pendingDownloads.contains(dl.id))
                                 }
                                 .padding(14)
                                 .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))
@@ -154,11 +166,12 @@ struct DownloadsView: View {
                     }
                 }
             } else {
+                Text("Saved rules do not download episodes yet.").foregroundStyle(.secondary)
                 if appState.syncRules.isEmpty {
                     ContentUnavailableView(
                         "No Sync Rules",
                         systemImage: "arrow.triangle.2.circlepath.circle",
-                        description: Text("Create automatic download sync rules from any TV show's detail page.")
+                        description: Text("Save sync rules from any TV show's detail page.")
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -185,6 +198,7 @@ struct DownloadsView: View {
                                             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(appState.pendingDownloads.contains(dl.id))
                                 }
                                 .padding(14)
                                 .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))
@@ -208,6 +222,15 @@ struct DownloadsView: View {
             }
         }
         #endif
+        .confirmationDialog("Restart download from zero?", isPresented: Binding(
+            get: { restartTarget != nil }, set: { if !$0 { restartTarget = nil } }
+        ), titleVisibility: .visible, presenting: restartTarget) { row in
+            Button("Restart from Zero", role: .destructive) { resume(row, restart: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            Text("Restarting \(row.title) discards the partial download and downloads the entire file again.")
+        }
+        .onChange(of: appState.profileRevision) { _, _ in restartTarget = nil }
         .onAppear { appState.refreshLocalState() }
     }
 

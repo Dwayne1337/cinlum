@@ -164,6 +164,8 @@ extension LiveTvChannel {
 }
 
 extension DownloadItem {
+    var canResume: Bool { status == .paused || status == .failed }
+
     static func offlineSession(id: String, profile: String, rows: [Self],
                                readable: (URL) -> Bool) -> (Self, PlaybackSessionInfo)? {
         guard let row = rows.first(where: { $0.id == id && $0.profileId == profile && $0.status == .completed }),

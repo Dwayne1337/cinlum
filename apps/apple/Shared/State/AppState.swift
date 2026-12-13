@@ -78,6 +78,7 @@ final class AppState: ObservableObject {
     @Published private(set) var dvr = RecordingSchedule()
     @Published private(set) var refreshingLiveTV = false
     @Published var downloads: [DownloadItem] = []
+    @Published private(set) var pendingDownloads = Set<String>()
     @Published var syncRules: [SyncRule] = []
     @Published var settings: AppSettings
 
@@ -649,6 +650,18 @@ final class AppState: ObservableObject {
             if action.revision == profileRevision { errorBanner = error.userFacingMessage }
             return false
         }
+    }
+
+    // A row may be visible in several windows while core resolves its edition.
+    func beginDownloadAction(_ row: DownloadItem) -> Bool {
+        guard row.profileId == activeProfile?.id, downloads.contains(where: {
+            $0.id == row.id && $0.profileId == row.profileId && $0.canResume
+        }) else { return false }
+        return pendingDownloads.insert(row.id).inserted
+    }
+
+    func finishDownloadAction(_ row: DownloadItem) {
+        pendingDownloads.remove(row.id)
     }
 
     func enqueue(_ item: MediaItem, action: MediaAction, versionID: String? = nil) async {

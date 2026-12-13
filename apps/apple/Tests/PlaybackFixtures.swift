@@ -129,6 +129,21 @@ enum PlaybackFixtures {
                 localPath: "/Media/My \($0).mp4", errorMessage: nil, profileId: "A", versionId: "edition-" + $0,
                 durationMs: 120_000, progressOwner: provider)
         }
+        let downloadState = AppState(engine: FeedFixtureEngine(noHandle: .init()), settings: settings)
+        downloadState.activeProfile = try downloadState.engine.activeProfile()
+        var row = downloads[0]
+        downloadState.downloads = [row]
+        precondition(!downloadState.beginDownloadAction(row))
+        for status in [DownloadStatus.failed, .paused] {
+            row.status = status
+            downloadState.downloads = [row]
+            precondition(downloadState.beginDownloadAction(row))
+            precondition(downloadState.pendingDownloads.contains(row.id) && !downloadState.beginDownloadAction(row))
+            downloadState.finishDownloadAction(row)
+            precondition(downloadState.pendingDownloads.isEmpty)
+        }
+        downloadState.downloads = []
+        precondition(!downloadState.beginDownloadAction(row))
         let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in true }
         precondition(offline?.1.progressOwner == provider && offline?.1.versionId == "edition-UHD")
         precondition(offline?.0.durationMs == 120_000)
