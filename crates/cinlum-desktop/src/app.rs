@@ -1125,8 +1125,9 @@ impl CinlumApp {
             if st.duration_ms > 0 {
                 v.duration_ms = st.duration_ms;
             }
-            if publish_room_video(&self.engine, v).is_err() {
-                self.error_banner = Some("Could not share this video with the room.".into());
+            if let Err(error) = publish_room_video(&self.engine, v) {
+                Self::set_video_toast(v, error.to_string());
+                self.error_banner = Some(error.to_string());
                 cx.notify();
             }
             v.is_playing = st.is_playing;
@@ -2912,6 +2913,16 @@ impl CinlumApp {
                 }
                 match res {
                     Ok(Ok((resolved_item, detail, mut session, restore))) => {
+                        if let Err(error) = crate::state::RoomPublication::validate_replacement(
+                            current.as_ref(),
+                            room_media.as_ref(),
+                            &resolved_item,
+                        ) {
+                            app.resume_after_failed_transition();
+                            app.report_room_switch_error(error);
+                            cx.notify();
+                            return;
+                        }
                         if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
                             if room.cinlum_server_id.as_ref() == Some(&resolved_item.server_id)
                                 && room.cinlum_item_id.as_ref() == Some(&resolved_item.id)
@@ -3130,6 +3141,16 @@ impl CinlumApp {
             cx.notify();
             return;
         }
+        if let Err(error) = crate::state::RoomPublication::validate_replacement(
+            current.as_ref(),
+            opening.video.room_media.as_ref(),
+            &opening.video.item,
+        ) {
+            self.cancel_opening_video();
+            self.report_room_switch_error(error);
+            cx.notify();
+            return;
+        }
         let Some(player) = &opening.video.player else {
             return;
         };
@@ -3262,9 +3283,10 @@ impl CinlumApp {
                 video.pending_publication = Some(crate::state::RoomPublication::new(wt));
                 if video.error.is_none()
                     && video.player.as_ref().is_some_and(|p| !p.is_loading())
-                    && publish_room_video(&self.engine, &mut video).is_err()
+                    && let Err(error) = publish_room_video(&self.engine, &mut video)
                 {
-                    self.error_banner = Some("Could not share this video with the room.".into());
+                    Self::set_video_toast(&mut video, error.to_string());
+                    self.error_banner = Some(error.to_string());
                 }
             } else if let Some(media) = &video.room_media {
                 media.report(&self.engine, "ready", Some("matched"));
@@ -3317,6 +3339,13 @@ impl CinlumApp {
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    fn report_room_switch_error(&mut self, error: cinlum_core::CinlumError) {
+        if let Some(video) = &mut self.active_video {
+            Self::set_video_toast(video, error.to_string());
+        }
+        self.error_banner = Some(error.to_string());
     }
 
     fn resume_after_failed_transition(&mut self) {

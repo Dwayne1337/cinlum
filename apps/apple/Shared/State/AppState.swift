@@ -888,6 +888,15 @@ final class AppState: ObservableObject {
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil, resume: resume, scene: scene)
                 return
             }
+            if roomEpoch == nil, let room, room.isConnected, room.isHost, resolvedItem.mediaType == .episode {
+                do {
+                    resolvedItem.grandparentTitle = try roomEpisodeSeries(item: resolvedItem)
+                } catch {
+                    if activeVideoSession != nil { playerMessages.send(error.userFacingMessage) }
+                    else { errorBanner = error.userFacingMessage }
+                    return
+                }
+            }
             if activeVideoSession != nil { retiringVideo.send(videoID) }
             musicPlayer.yieldToVideo()
             if live == nil && resolvedItem.mediaType != .channel {

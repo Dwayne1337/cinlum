@@ -243,6 +243,20 @@ pub struct RoomPublication {
 }
 
 impl RoomPublication {
+    pub fn validate_replacement(
+        room: Option<&WatchTogetherRoomState>,
+        request: Option<&RoomMedia>,
+        item: &MediaItem,
+    ) -> Result<(), cinlum_core::CinlumError> {
+        if request.is_none()
+            && room.is_some_and(|r| r.is_connected && r.is_host)
+            && item.media_type == cinlum_core::MediaType::Episode
+        {
+            cinlum_core::services::watch_together::room_episode_series(item)?;
+        }
+        Ok(())
+    }
+
     pub fn new(room: &WatchTogetherRoomState) -> Self {
         Self {
             target: RoomMedia::from_room(room),
@@ -2315,6 +2329,24 @@ mod tests {
         assert!(!RoomMedia::permits_launch(None, Some(&room)));
         room.is_host = true;
         assert!(RoomMedia::permits_launch(None, Some(&room)));
+        let mut offline = item("download", "Pilot");
+        offline.grandparent_title = None;
+        offline.subtitle = Some("Season 1".into());
+        assert!(RoomPublication::validate_replacement(Some(&room), None, &offline).is_err());
+        assert!(RoomPublication::validate_replacement(None, None, &offline).is_ok());
+        assert!(
+            RoomPublication::validate_replacement(Some(&room), Some(&launch), &offline).is_ok()
+        );
+        for provider in [
+            cinlum_core::ServerType::Jellyfin,
+            cinlum_core::ServerType::Emby,
+        ] {
+            offline.server_type = provider;
+            offline.subtitle = Some("Series".into());
+            assert!(RoomPublication::validate_replacement(Some(&room), None, &offline).is_ok());
+            offline.subtitle = Some("   ".into());
+            assert!(RoomPublication::validate_replacement(Some(&room), None, &offline).is_err());
+        }
         let pending = RoomPublication::new(&room);
         let now = Instant::now();
         let pending = pending

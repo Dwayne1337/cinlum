@@ -22,6 +22,29 @@ const MAX_OUTBOUND_MESSAGES: usize = 64;
 const MAX_PENDING_EVENTS: usize = 128;
 const MAX_OUTSTANDING_PINGS: usize = 16;
 
+/// Validate before replacing the host's current player and again at publication.
+/// Jellyfin and Emby store SeriesName in the download subtitle. Plex stores
+/// the season there, so it cannot supply a missing series title.
+#[uniffi::export]
+pub fn room_episode_series(item: &MediaItem) -> Result<String> {
+    item.grandparent_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| match item.server_type {
+            crate::ServerType::Jellyfin | crate::ServerType::Emby => item
+                .subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty()),
+            _ => None,
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| CinlumError::InvalidInput {
+            message: "Cannot share this episode without a series title.".into(),
+        })
+}
+
 #[derive(Debug, Clone)]
 pub struct RelayEntry {
     pub id: String,
@@ -848,14 +871,7 @@ impl WatchTogetherService {
                 media["year"] = json!(y);
             }
         } else {
-            let series = item
-                .grandparent_title
-                .as_deref()
-                .map(str::trim)
-                .filter(|title| !title.is_empty())
-                .ok_or_else(|| CinlumError::InvalidInput {
-                    message: "Cannot share this episode without a series title.".into(),
-                })?;
+            let series = room_episode_series(item)?;
             media["series"] = json!({ "title": series, "ids": {} });
             if let Some(s) = item.parent_index_number {
                 media["season"] = json!(s);

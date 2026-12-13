@@ -1044,6 +1044,25 @@ extension PlaybackFixtures {
         }
         state.stopWatchTogetherPolling()
         precondition(engine.polls >= 2 && engine.publications == [10_000, 60_000])
+        let previous = state.videoID
+        var episode = detail
+        episode.item.id = "episode"
+        episode.item.mediaType = .episode
+        episode.item.serverType = .plex
+        episode.item.grandparentTitle = nil
+        episode.item.subtitle = "Season 1"
+        var messages = [String]()
+        let observer = state.playerMessages.sink { messages.append($0) }
+        await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
+        await state.playMedia(episode.item)
+        observer.cancel()
+        precondition(state.videoID == previous && state.activeVideoItem == movie)
+        precondition(messages.last?.contains("series title") == true && engine.publications.count == 2)
+        episode.item.serverType = .jellyfin
+        episode.item.subtitle = "Example Series"
+        await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
+        await state.playMedia(episode.item)
+        precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
     }
 
     @MainActor
