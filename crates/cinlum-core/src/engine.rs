@@ -67,6 +67,18 @@ struct ResumeRead {
     position: std::sync::Mutex<Option<i64>>,
 }
 
+// A partial response can add or refresh sections, but cannot confirm removal.
+fn omitted_sections(
+    current: &[LibrarySection],
+    cached: Vec<LibrarySection>,
+) -> Vec<LibrarySection> {
+    let mut ids: std::collections::HashSet<_> = current.iter().map(|s| s.id.clone()).collect();
+    cached
+        .into_iter()
+        .filter(|s| ids.insert(s.id.clone()))
+        .collect()
+}
+
 type HomeRefreshLocks = std::sync::Mutex<
     std::collections::HashMap<(String, String), std::sync::Weak<tokio::sync::Mutex<()>>>,
 >;
@@ -468,12 +480,6 @@ impl CinlumEngine {
         self.home_for_server(self.storage.get_server(&server_id)?)
             .await
     }
-
-    async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
-        self.home_with_library_status(server)
-            .await
-            .map(|(home, _)| home)
-    }
 }
 
 impl CinlumEngine {
@@ -482,7 +488,7 @@ impl CinlumEngine {
     pub async fn get_libraries_with_completion(&self) -> Result<(Vec<LibrarySection>, bool)> {
         use futures_util::{StreamExt, stream};
         let results = stream::iter(self.list_servers()?)
-            .map(|s| self.home_with_library_status(s))
+            .map(|s| self.discover_sections(s))
             .buffered(8)
             .collect::<Vec<_>>()
             .await;
@@ -490,9 +496,9 @@ impl CinlumEngine {
         let mut complete = true;
         for result in results {
             match result {
-                Ok((home, loaded)) => {
+                Ok((libraries, loaded)) => {
                     complete &= loaded;
-                    sections.extend(home.libraries);
+                    sections.extend(libraries);
                 }
                 Err(_) => complete = false,
             }
@@ -500,26 +506,20 @@ impl CinlumEngine {
         Ok((sections, complete))
     }
 
-    async fn home_with_library_status(
-        &self,
-        server: ServerConnection,
-    ) -> Result<(ServerHomeSnapshot, bool)> {
-        // A playback link and Home can refresh the same cache entry. Order
-        // the entire read/merge/write cycle without blocking other servers.
-        let refresh = {
-            let mut locks = self.home_refreshes.lock().unwrap();
-            locks.retain(|_, lock| lock.strong_count() > 0);
-            let slot = locks
-                .entry((server.profile_id.clone(), server.id.clone()))
-                .or_default();
-            slot.upgrade().unwrap_or_else(|| {
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
-                *slot = Arc::downgrade(&lock);
-                lock
-            })
-        };
-        let _guard = refresh.lock().await;
-        let server = self.ensure_reachable_server(server).await;
+    fn home_refresh_lock(&self, server: &ServerConnection) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.home_refreshes.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let slot = locks
+            .entry((server.profile_id.clone(), server.id.clone()))
+            .or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            *slot = Arc::downgrade(&lock);
+            lock
+        })
+    }
+
+    fn home_snapshot(&self, server: &ServerConnection) -> Result<ServerHomeSnapshot> {
         let mut home = self
             .storage
             .cached_home_for_profile(&server.id, &server.profile_id)?
@@ -534,22 +534,87 @@ impl CinlumEngine {
                 error: None,
             });
         home.server = server.clone();
+        Ok(home)
+    }
+
+    async fn library_sections(
+        &self,
+        server: &ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
+        let (mut sections, complete) = match server.server_type {
+            ServerType::Plex => self.plex.get_libraries_with_completion(server).await?,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_libraries_with_completion(server).await?
+            }
+        };
+        let received = sections.len();
+        let mut ids = std::collections::HashSet::new();
+        sections.retain(|section| !section.id.trim().is_empty() && ids.insert(section.id.clone()));
+        let complete = complete && sections.len() == received;
+        Ok((sections, complete))
+    }
+
+    async fn discover_sections(
+        &self,
+        server: ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
+        // Discovery never waits for a Home feed or publishes over an in-flight
+        // refresh. Read the cache after the request so partial results can use
+        // the most recently published sections for this account.
+        let refresh = self.home_refresh_lock(&server);
+        let write = refresh.try_lock().ok();
+        let server = self.ensure_reachable_server(server).await;
+        let live = if server.server_type == ServerType::Plex && !server.is_online {
+            None
+        } else {
+            self.library_sections(&server).await.ok()
+        };
+        let cached = self.home_snapshot(&server);
+        let Some((mut sections, complete)) = live else {
+            return Ok((cached?.libraries, false));
+        };
+        if let Ok(mut home) = cached {
+            if !complete {
+                sections.extend(omitted_sections(&sections, home.libraries));
+            }
+            if write.is_some() {
+                if complete {
+                    let current: std::collections::HashSet<_> = sections
+                        .iter()
+                        .map(|s| format!("recent_library:{}:{}", server.id, s.id))
+                        .collect();
+                    home.hubs.retain(|h| {
+                        !h.hub_key.starts_with("recent_library:") || current.contains(&h.id)
+                    });
+                }
+                home.libraries = sections.clone();
+                // A failed cache write cannot change live discovery coverage.
+                let _ = self.storage.save_home(&home);
+            }
+        }
+        Ok((sections, complete))
+    }
+
+    async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
+        let refresh = self.home_refresh_lock(&server);
+        let _guard = refresh.lock().await;
+        let server = self.ensure_reachable_server(server).await;
+        let mut home = self.home_snapshot(&server)?;
         if server.server_type == ServerType::Plex && !server.is_online {
             home.error = Some(format!(
                 "{} is offline or unreachable. Showing saved library content.",
                 server.name
             ));
-            return Ok((home, false));
+            return Ok(home);
         }
         let mut feed_error = None;
         let (libraries, hubs) = match server.server_type {
-            ServerType::Plex => tokio::join!(
-                self.plex.get_libraries_with_completion(&server),
-                self.plex.get_hubs(&server)
-            ),
+            ServerType::Plex => {
+                tokio::join!(self.library_sections(&server), self.plex.get_hubs(&server))
+            }
             ServerType::Jellyfin | ServerType::Emby => {
                 let (libraries, refresh) = tokio::join!(
-                    self.jellyfin.get_libraries_with_completion(&server),
+                    self.library_sections(&server),
                     self.jellyfin.get_hubs(&server)
                 );
                 let hubs = refresh.map(|mut refresh| {
@@ -569,7 +634,6 @@ impl CinlumEngine {
             }
         };
         let libraries_loaded = libraries.is_ok();
-        let mut complete = false;
         let mut retained_sections = Vec::new();
         let cached_library_hubs: Vec<_> = home
             .hubs
@@ -588,20 +652,9 @@ impl CinlumEngine {
             .or_else(|| hubs.as_ref().err())
             .or(feed_error.as_ref())
             .map(ToString::to_string);
-        if let Ok((mut sections, all_returned)) = libraries {
-            let mut ids = std::collections::HashSet::new();
-            let received = sections.len();
-            sections
-                .retain(|section| !section.id.trim().is_empty() && ids.insert(section.id.clone()));
-            complete = all_returned && sections.len() == received;
+        if let Ok((sections, complete)) = libraries {
             if !complete {
-                // A partial response can add or refresh sections, but cannot
-                // confirm removal of other sections for this same account.
-                retained_sections = home
-                    .libraries
-                    .into_iter()
-                    .filter(|section| ids.insert(section.id.clone()))
-                    .collect();
+                retained_sections = omitted_sections(&sections, home.libraries);
                 home.error.get_or_insert_with(|| {
                     "Some libraries could not be refreshed. Please try again.".into()
                 });
@@ -684,7 +737,7 @@ impl CinlumEngine {
         if home.server.is_online {
             self.storage.save_home(&home)?;
         }
-        Ok((home, complete))
+        Ok(home)
     }
 }
 
@@ -3490,7 +3543,7 @@ mod home_tests {
         let (release, blocked) = tokio::sync::oneshot::channel();
         let provider = async {
             let mut gate = Some((ready, blocked));
-            for call in 0..9 {
+            for call in 0..6 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                 let body = if request.contains("/Views ") {
@@ -3502,9 +3555,7 @@ mod home_tests {
                         r#"{"Items":[{"Id":"B"},{"Id":"C"}],"TotalRecordCount":2}"#
                     }
                 } else {
-                    if call < 4 {
-                        assert!(!request.contains("ParentId=C"));
-                    }
+                    assert!(call > 0, "discovery must request only Views");
                     r#"{"Items":[]}"#
                 };
                 let response = format!(
@@ -3554,6 +3605,56 @@ mod home_tests {
     }
 
     #[tokio::test]
+    async fn link_discovery_needs_neither_home_feeds_nor_a_writable_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(format!("http://{}", listener.local_addr().unwrap()), "jf");
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_cache BEFORE INSERT ON home_cache
+             BEGIN SELECT RAISE(ABORT,'cache unavailable'); END;",
+        )
+        .unwrap();
+        let provider = async {
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let views = request.contains("/Views ");
+                if call < 2 {
+                    assert!(views, "Unexpected feed request during discovery");
+                }
+                let body = if views {
+                    r#"{"Items":[{"Id":"movies"}],"TotalRecordCount":1}"#
+                } else {
+                    r#"{"Items":[]}"#
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            let lock = engine.home_refresh_lock(&server);
+            for busy in [true, false] {
+                let _guard = busy.then(|| lock.try_lock().unwrap());
+                let result = engine.get_library_discovery().await.unwrap();
+                assert!(result.complete);
+                assert_eq!(result.sections[0].id, "movies");
+            }
+            assert!(engine.get_cached_home().unwrap().is_empty());
+            let error = engine.get_server_home(server.id).await.unwrap_err();
+            assert!(error.to_string().contains("cache unavailable"), "{error}");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(provider, client);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn partial_library_discovery_keeps_cached_sections_until_confirmed_removal() {
         let dir = tempfile::tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -3564,7 +3665,7 @@ mod home_tests {
         );
         server.server_type = ServerType::Jellyfin;
         server.user_id = Some("fixture".into());
-        engine.add_manual_server(server).unwrap();
+        engine.add_manual_server(server.clone()).unwrap();
         for (section, total, complete) in [
             ("movies", 1, true),
             ("music", 2, false),
@@ -3587,12 +3688,11 @@ mod home_tests {
                 }
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(engine.get_libraries_with_completion(), provider)
+                tokio::join!(engine.get_server_home(server.id.clone()), provider)
             })
             .await
             .unwrap();
-            let (sections, loaded) = result.unwrap();
-            assert_eq!(loaded, complete);
+            let sections = result.unwrap().libraries;
             let expected = if complete {
                 vec![section]
             } else {
@@ -3600,6 +3700,28 @@ mod home_tests {
             };
             assert_eq!(
                 sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            let discovery = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.contains("/Views "));
+                let body = serde_json::json!({"Items":[{"Id":section}],"TotalRecordCount":total})
+                    .to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let (live, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(engine.get_library_discovery(), discovery)
+            })
+            .await
+            .unwrap();
+            let live = live.unwrap();
+            assert_eq!(live.complete, complete);
+            assert_eq!(
+                live.sections
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>(),
                 expected
             );
             let cached = engine.get_cached_home().unwrap().remove(0);
