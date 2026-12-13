@@ -195,7 +195,7 @@ impl Storage {
                 code TEXT NOT NULL,
                 last_title TEXT,
                 last_joined_epoch INTEGER NOT NULL,
-                relay_url TEXT NOT NULL,
+                relay_url TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (profile_id, code, relay_url)
             );
             ",
@@ -216,7 +216,7 @@ impl Storage {
                 ALTER TABLE recent_watch_rooms RENAME TO recent_watch_rooms_legacy;
                 CREATE TABLE recent_watch_rooms (
                     profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
-                    last_joined_epoch INTEGER NOT NULL, relay_url TEXT NOT NULL,
+                    last_joined_epoch INTEGER NOT NULL, relay_url TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (profile_id, code, relay_url)
                 );
                 INSERT INTO recent_watch_rooms
@@ -969,18 +969,35 @@ impl Storage {
     }
 
     pub fn remove_server(&self, server_id: &str) -> Result<()> {
+        // Match save_library_if_current's lock order through commit and invalidation.
+        let mut revisions = self.library_revisions.lock().unwrap();
         let mut db = self.conn.lock().unwrap();
         let conn = db.transaction()?;
-        conn.execute("DELETE FROM library_cache WHERE server_id=?1 AND profile_id=(SELECT id FROM profiles WHERE is_active=1)", [server_id])?;
+        let profile_id: String =
+            conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
+                row.get(0)
+            })?;
+        conn.execute(
+            "DELETE FROM library_cache WHERE server_id=?1 AND profile_id=?2",
+            params![server_id, profile_id],
+        )?;
         conn.execute("DELETE FROM home_cache WHERE server_id = ?1 AND profile_id = (SELECT id FROM profiles WHERE is_active=1)", params![server_id])?;
         conn.execute("DELETE FROM servers WHERE id = ?1 AND profile_id = (SELECT id FROM profiles WHERE is_active=1)", params![server_id])?;
         conn.execute("DELETE FROM plex_links WHERE profile_id=(SELECT id FROM profiles WHERE is_active=1)
             AND NOT EXISTS (SELECT 1 FROM servers WHERE profile_id=plex_links.profile_id AND linked_owner=plex_links.owner_id)", [])?;
         conn.commit()?;
+        let revision = revisions.entry((profile_id, server_id.into())).or_default();
+        *revision = revision.wrapping_add(1);
         Ok(())
     }
 
     // ---- Settings ----
+
+    // URLs may contain private query parameters. Keep endpoints, keys and
+    // endpoint-specific transport permissions together on the original device.
+    fn local_setting(name: &str) -> bool {
+        name.ends_with("_token") || name.ends_with("_api_key") || name.ends_with("_url")
+    }
 
     pub fn get_settings(&self, profile_id: &str) -> Result<AppSettings> {
         let conn = self.conn.lock().unwrap();
@@ -1019,7 +1036,7 @@ impl Storage {
         let settings = self.get_settings(profile_id)?;
         let mut value = serde_json::to_value(settings)?;
         if let Some(fields) = value.as_object_mut() {
-            fields.retain(|name, _| !name.ends_with("_token") && !name.ends_with("_api_key"));
+            fields.retain(|name, _| !Self::local_setting(name));
         }
         Ok(serde_json::to_string_pretty(&value)?)
     }
@@ -1027,13 +1044,11 @@ impl Storage {
     pub fn import_settings_json(&self, profile_id: &str, json: &str) -> Result<AppSettings> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
         let current = serde_json::to_value(self.get_settings(profile_id)?)?;
-        let same_seerr = value["seerr_url"] == current["seerr_url"];
         if let (Some(fields), Some(previous)) = (value.as_object_mut(), current.as_object()) {
-            for (name, secret) in previous {
-                if (name.ends_with("_token") || name.ends_with("_api_key"))
-                    && (name != "seerr_api_key" || same_seerr)
-                {
-                    fields.entry(name).or_insert_with(|| secret.clone());
+            fields.retain(|name, _| !Self::local_setting(name));
+            for (name, setting) in previous {
+                if Self::local_setting(name) {
+                    fields.insert(name.clone(), setting.clone());
                 }
             }
         }

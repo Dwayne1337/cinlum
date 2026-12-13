@@ -211,6 +211,30 @@ mod tests {
         );
     }
     #[test]
+    fn removal_invalidates_inflight_saves_until_a_new_revision_is_captured() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path().join("cache.sqlite3")).unwrap();
+        let scope = LibraryCacheScope::new(&server(), &query(), false);
+        storage.upsert_server(&server()).unwrap();
+        let old = storage.library_cache_revision(&scope);
+        storage.save_library(&scope, &empty(), 100).unwrap();
+        storage.remove_server(&scope.server_id).unwrap();
+        assert!(storage.cached_library(&scope).unwrap().is_none());
+        storage.upsert_server(&server()).unwrap();
+        assert_eq!(
+            storage
+                .save_library_if_current(&scope, &empty(), 101, old)
+                .unwrap(),
+            None
+        );
+        storage.save_library(&scope, &empty(), 102).unwrap();
+        assert_eq!(
+            storage.cached_library(&scope).unwrap().unwrap().saved_at,
+            102
+        );
+    }
+
+    #[test]
     fn corrupt_cache_falls_back_to_network_and_disk_entry_count_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cache.sqlite3");

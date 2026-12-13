@@ -71,12 +71,13 @@ where
             let page = fetch(offset, page_size).await?;
             if let Some(total) = page.total_count {
                 let total = usize::try_from(total).map_err(|_| changed_library())?;
-                if expected.is_some_and(|prior| prior != total)
-                    || items.len() + page.items.len() > total
-                {
+                if expected.is_some_and(|prior| prior != total) {
                     return Err(changed_library());
                 }
                 expected = Some(total);
+            }
+            if expected.is_some_and(|total| items.len() + page.items.len() > total) {
+                return Err(changed_library());
             }
             if page.items.is_empty() {
                 if expected.is_some_and(|total| items.len() < total) {
@@ -168,6 +169,20 @@ mod tests {
         assert_eq!(result.total_count, Some(1600));
         assert_eq!(result.items.len(), 1600);
         assert_eq!(result.items.last().unwrap().id, "1599");
+    }
+
+    #[tokio::test]
+    async fn late_total_rejects_overflow_even_when_the_next_page_omits_it() {
+        let result = collect_all_pages(2, |offset, _| async move {
+            Ok(match offset {
+                0 => page(0, 2, None),
+                2 => page(2, 4, Some(5)),
+                4 => page(4, 6, None),
+                _ => page(6, 6, None),
+            })
+        })
+        .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]

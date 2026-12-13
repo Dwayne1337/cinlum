@@ -3203,10 +3203,13 @@ mod home_tests {
         settings.trakt_token = Some("fixture".into());
         settings.seerr_api_key = Some("key".into());
         settings.seerr_url = Some("https://example.org".into());
+        settings.watch_together_relay_url = "wss://relay.example/ws?token=dummy".into();
         engine.save_settings(settings).unwrap();
         let profile = engine.storage.active_profile().unwrap();
         let exported = engine.storage.export_settings_json(&profile.id).unwrap();
         assert!(!exported.contains("trakt_token") && !exported.contains("seerr_api_key"));
+        assert!(!exported.contains("watch_together_relay_url") && !exported.contains("dummy"));
+        assert!(!exported.contains("seerr_url") && !exported.contains("seerr_http_allowed_url"));
         let restored = engine
             .storage
             .import_settings_json(&profile.id, &exported)
@@ -3215,14 +3218,24 @@ mod home_tests {
         assert_eq!(restored.playback_defaults.zoom, 1.0);
         assert_eq!(restored.trakt_token.as_deref(), Some("fixture"));
         assert_eq!(restored.seerr_api_key.as_deref(), Some("key"));
-        let changed = exported.replace("example.org", "other.example.org");
-        assert!(
-            engine
-                .storage
-                .import_settings_json(&profile.id, &changed)
-                .unwrap()
-                .seerr_api_key
-                .is_none()
+        let mut changed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        changed["seerr_url"] = "http://other.example.org".into();
+        changed["seerr_http_allowed_url"] = changed["seerr_url"].clone();
+        changed["seerr_api_key"] = "other".into();
+        changed["watch_together_relay_url"] = "wss://other.example".into();
+        let imported = engine
+            .storage
+            .import_settings_json(&profile.id, &changed.to_string())
+            .unwrap();
+        assert_eq!(imported.seerr_url.as_deref(), Some("https://example.org"));
+        assert_eq!(imported.seerr_api_key.as_deref(), Some("key"));
+        assert_eq!(
+            imported.watch_together_relay_url,
+            "wss://relay.example/ws?token=dummy"
+        );
+        assert_ne!(
+            serde_json::to_value(imported).unwrap()["seerr_http_allowed_url"],
+            changed["seerr_http_allowed_url"]
         );
     }
 
