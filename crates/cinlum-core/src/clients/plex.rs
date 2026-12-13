@@ -832,7 +832,7 @@ impl PlexClient {
             params.join("&")
         );
         let json = self.get_json(server, &path).await?;
-        plex_library_page(server, &json)
+        plex_library_page(server, &json, query.offset)
     }
 
     pub async fn get_collections(
@@ -842,7 +842,7 @@ impl PlexClient {
     ) -> Result<Vec<MediaItem>> {
         let path = format!("/library/sections/{}/collections", library_id);
         let json = self.get_json(server, &path).await?;
-        Ok(plex_library_page(server, &json)?.items)
+        Ok(plex_library_page(server, &json, 0)?.items)
     }
 
     pub async fn get_playlists(&self, server: &ServerConnection) -> Result<Vec<MediaItem>> {
@@ -1039,7 +1039,7 @@ impl PlexClient {
                             base_url,
                             ..source.clone()
                         };
-                        plex_library_page(&child_server, &json).map(|page| page.items)
+                        plex_library_page(&child_server, &json, 0).map(|page| page.items)
                     });
             if expanded != 0 || item.media_type == MediaType::Season {
                 result?
@@ -2521,7 +2521,11 @@ fn plex_connection_key(server: &ServerConnection) -> String {
     .expect("Plex connection key contains only strings")
 }
 
-fn plex_library_page(server: &ServerConnection, json: &Value) -> Result<LibraryPage> {
+fn plex_library_page(
+    server: &ServerConnection,
+    json: &Value,
+    requested_offset: i32,
+) -> Result<LibraryPage> {
     let invalid = || CinlumError::Protocol {
         message: "Invalid Plex library container.".into(),
     };
@@ -2537,20 +2541,34 @@ fn plex_library_page(server: &ServerConnection, json: &Value) -> Result<LibraryP
     };
     let total = count("totalSize")?;
     let size = count("size")?;
-    // Plex may omit the result array entirely for an empty container.
-    let rows = match container
-        .get("Metadata")
-        .or_else(|| container.get("Directory"))
-    {
-        Some(value) => value.as_array().ok_or_else(invalid)?.as_slice(),
-        None if size.unwrap_or_default() == 0 && total.unwrap_or_default() == 0 => &[],
-        None => return Err(invalid()),
+    // Empty containers can omit both arrays. A folder page may include
+    // directories alongside media, and size describes the entire page.
+    let rows = |key| match container.get(key) {
+        Some(value) => value.as_array().map(Vec::as_slice).ok_or_else(invalid),
+        None => Ok(&[][..]),
     };
-    if rows.iter().any(|row| !row.is_object()) {
+    let directories = rows("Directory")?;
+    let metadata = rows("Metadata")?;
+    let returned = (directories.len() + metadata.len()) as u64;
+    let offset = count("offset")?.unwrap_or(requested_offset.max(0) as u64);
+    if size.is_some_and(|size| size != returned)
+        || total.is_some_and(|total| total.saturating_sub(offset) < returned)
+        || (returned == 0 && total.unwrap_or(0) > offset)
+    {
         return Err(invalid());
     }
+    let items = directories
+        .iter()
+        .chain(metadata)
+        .map(|row| {
+            if !row.is_object() {
+                return Err(invalid());
+            }
+            Ok(parse_plex_item(server, row))
+        })
+        .collect::<Result<_>>()?;
     Ok(LibraryPage {
-        items: rows.iter().map(|v| parse_plex_item(server, v)).collect(),
+        items,
         total_count: total.map(|n| n.min(i32::MAX as u64) as i32),
     })
 }
@@ -3210,16 +3228,22 @@ mod detail_loading_tests {
             r#"{"MediaContainer":[]}"#,
             r#"{"MediaContainer":{"Metadata":{}}}"#,
             r#"{"MediaContainer":{"size":1}}"#,
+            r#"{"MediaContainer":{"size":1,"Metadata":[]}}"#,
+            r#"{"MediaContainer":{"size":0,"Directory":[{"key":"/folder/1"}]}}"#,
+            r#"{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"1"}]}}"#,
+            r#"{"MediaContainer":{"totalSize":0,"Metadata":[{"ratingKey":"1"}]}}"#,
+            r#"{"MediaContainer":{"totalSize":1,"Metadata":[]}}"#,
             r#"{"MediaContainer":{"totalSize":"invalid"}}"#,
         ] {
-            assert!(plex_library_page(&server, &serde_json::from_str(body).unwrap()).is_err());
+            assert!(plex_library_page(&server, &serde_json::from_str(body).unwrap(), 0).is_err());
         }
         for body in [
             r#"{"MediaContainer":{}}"#,
             r#"{"MediaContainer":{"size":0}}"#,
+            r#"{"MediaContainer":{"size":0,"Directory":[],"Metadata":[]}}"#,
             r#"{"MediaContainer":{"Metadata":[]}}"#,
         ] {
-            let page = plex_library_page(&server, &serde_json::from_str(body).unwrap()).unwrap();
+            let page = plex_library_page(&server, &serde_json::from_str(body).unwrap(), 0).unwrap();
             assert!(page.items.is_empty());
             assert_eq!(page.total_count, None);
         }
@@ -3227,11 +3251,38 @@ mod detail_loading_tests {
             let page = plex_library_page(
                 &server,
                 &serde_json::json!({"MediaContainer":{key:[{"ratingKey":"1"}]}}),
+                0,
             )
             .unwrap();
             assert_eq!(page.items[0].id, "1");
             assert_eq!(page.total_count, None);
         }
+    }
+
+    #[test]
+    fn folder_page_counts_both_directories_and_media() {
+        let server = fixture_server("http://fixture".into());
+        let mut body = serde_json::json!({"MediaContainer":{
+            "size":2, "totalSize":5,
+            "Directory":[{"key":"/folder/1","title":"Subfolder"}],
+            "Metadata":[{"ratingKey":"2","type":"movie"}]
+        }});
+        let page = plex_library_page(&server, &body, 0).unwrap();
+        assert_eq!(page.total_count, Some(5));
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].media_type, MediaType::Folder);
+        assert_eq!(page.items[1].id, "2");
+        body["MediaContainer"]["Metadata"] = serde_json::json!([]);
+        assert!(plex_library_page(&server, &body, 0).is_err());
+        body["MediaContainer"]["size"] = 1.into();
+        assert_eq!(plex_library_page(&server, &body, 0).unwrap().items.len(), 1);
+        let end = serde_json::json!({"MediaContainer":{"size":0,"totalSize":5,"Metadata":[]}});
+        assert!(
+            plex_library_page(&server, &end, 5)
+                .unwrap()
+                .items
+                .is_empty()
+        );
     }
 
     #[tokio::test]
