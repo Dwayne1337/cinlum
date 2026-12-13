@@ -5070,16 +5070,8 @@ impl CinlumApp {
                         app.secondary.admin_snapshot = Some(snap);
                         app.secondary.admin_error = None;
                     }
-                    Ok(Err(e)) => {
-                        if !silent {
-                            app.secondary.admin_error = Some(e.to_string());
-                        }
-                    }
-                    Err(e) => {
-                        if !silent {
-                            app.secondary.admin_error = Some(e.to_string());
-                        }
-                    }
+                    Ok(Err(e)) => app.secondary.dashboard_refresh_failed(silent, e),
+                    Err(e) => app.secondary.dashboard_refresh_failed(silent, e),
                 }
                 cx.notify();
             });

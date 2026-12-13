@@ -1306,6 +1306,16 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn dashboard_refresh_failed(&mut self, silent: bool, error: impl std::fmt::Display) {
+        // Keep the dashboard visible, but require a new share list before editing or saving.
+        if let Some(snapshot) = &mut self.admin_snapshot {
+            snapshot.shared_servers_loaded = false;
+        }
+        if !silent {
+            self.admin_error = Some(error.to_string());
+        }
+    }
+
     pub fn share_editable(&self, server_id: &str, user_id: &str, share_id: &str) -> bool {
         self.admin_snapshot.as_ref().is_some_and(|snap| {
             snap.server_id == server_id

@@ -592,6 +592,21 @@ fn share_editor_requires_a_known_share_or_confirmed_absence() {
         .sections
         .reverse();
     assert!(data.share_unchanged("s", &original));
+    for silent in [true, false] {
+        let confirmed = data.admin_snapshot.clone();
+        data.dashboard_refresh_failed(silent, "Refresh failed");
+        assert_eq!(data.admin_error.is_none(), silent);
+        assert_eq!(
+            data.admin_snapshot.as_ref().unwrap().users[0]
+                .sections
+                .len(),
+            2
+        );
+        assert!(!data.share_editable("s", "u", "share"));
+        assert!(!data.share_unchanged("s", &original));
+        data.admin_snapshot = confirmed;
+        assert!(data.share_unchanged("s", &original));
+    }
     data.admin_snapshot.as_mut().unwrap().users[0].sections[0].is_shared = false;
     assert!(!data.share_unchanged("s", &original));
     let current = &mut data.admin_snapshot.as_mut().unwrap().users[0];
