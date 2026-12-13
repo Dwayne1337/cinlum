@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,20 +28,23 @@ class ReleaseQueues(unittest.TestCase):
         workflows = ROOT / ".github/workflows"
         release = (workflows / "release.yml").read_text(encoding="utf-8")
         finalizer = (workflows / "finalize-release.yml").read_text(encoding="utf-8")
-        self.assertIn("""\nconcurrency:
-  group: release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
-  cancel-in-progress: false
-  queue: max
-""", release)
-        for text, job, count in ((release, "publish", 2), (finalizer, "finalize", 1)):
+        channel = "release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}"
+        publication = "cinlum-release-publication"
+        for text, job, groups in ((release, "publish", [channel, publication]),
+                                  (finalizer, "finalize", [publication])):
             with self.subTest(job=job):
-                self.assertEqual(text.count("queue:"), count)
-                body = text.split(f"\n  {job}:\n", 1)[1]
-                self.assertIn("""\n    concurrency:
-      group: cinlum-release-publication
-      cancel-in-progress: false
-      queue: max
-""", body)
+                # Match the entire mapping, including indentation, so an extra
+                # key or a changed cancellation policy also fails the gate.
+                blocks = re.findall(r"(?m)^( *)concurrency:\n((?:\1  [^\n]+\n)+)", text)
+                expected = []
+                for group in groups:
+                    indent = "" if group == channel else "    "
+                    fields = (f"group: {group}", "cancel-in-progress: false", "queue: max")
+                    expected.append((indent, "".join(f"{indent}  {field}\n" for field in fields)))
+                self.assertEqual(blocks, expected)
+                self.assertEqual(len(re.findall(r"(?m)^ *[\"']?queue[\"']? *:", text)), len(groups))
+                job_body = text.split(f"\n  {job}:\n", 1)[1]
+                self.assertIn("    concurrency:\n" + expected[-1][1], re.split(r"\n  \S", job_body)[0])
 
 
 class AndroidAudit(unittest.TestCase):
