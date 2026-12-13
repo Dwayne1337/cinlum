@@ -87,6 +87,23 @@ enum PlaybackFixtures {
         precondition(!scenes.accepts(left) && scenes.accepts(right) && scenes.owns(right))
         scenes.present(in: nil)
         precondition(!scenes.owns(right) && scenes.accepts(nil))
+        var settings = AppState.defaultSettings()
+        let presets = settings.playbackDefaults.speedOptions
+        precondition(presets.count == 7 && Set(presets).count == 7)
+        settings.playbackDefaults.speed = 3
+        precondition(settings.playbackDefaults.speedOptions == presets + [3])
+        settings.seerrAddress = " http://fixture.invalid/path "
+        precondition(!settings.allowsSeerrHTTP)
+        settings.allowsSeerrHTTP = true
+        precondition(settings.seerrHttpAllowedUrl == "http://fixture.invalid/path")
+        settings.seerrAddress = "http://fixture.invalid/other"
+        precondition(settings.seerrHttpAllowedUrl == nil && !settings.allowsSeerrHTTP)
+        settings.allowsSeerrHTTP = true
+        settings.allowsSeerrHTTP = false
+        precondition(settings.seerrHttpAllowedUrl == nil)
+        settings.seerrAddress = "https://fixture.invalid"
+        settings.allowsSeerrHTTP = true
+        precondition(!settings.allowsSeerrHTTP && settings.seerrHttpAllowedUrl == nil)
         let protected = UserProfile(id: "target", name: "Guest", avatarUrl: nil, plexHomeUuid: nil,
             isPinProtected: true, isActive: false)
         var collision = protected

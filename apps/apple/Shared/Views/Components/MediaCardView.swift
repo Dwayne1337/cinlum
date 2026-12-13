@@ -32,7 +32,7 @@ struct MediaCardView: View {
         if let gridWidth {
             return CGSize(width: gridWidth, height: style == .square ? gridWidth : gridWidth * 1.5)
         }
-        let scale = CinlumLayout.tv(appState.settings.forceTvMode ? 1.22 : 1, 1.6)
+        let scale: CGFloat = CinlumLayout.tv(1, 1.6) * (appState.settings.forceTvMode ? 1.22 : 1)
         switch style {
         case .poster: return CGSize(width: 158 * scale, height: 237 * scale)
         case .landscape: return CGSize(width: 280 * scale, height: 158 * scale)

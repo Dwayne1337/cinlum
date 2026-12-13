@@ -204,6 +204,7 @@ final class AppState: ObservableObject {
             anilistToken: nil,
             seerrUrl: nil,
             seerrApiKey: nil,
+            seerrHttpAllowedUrl: nil,
             mdblistApiKey: nil,
             hotkeys: [],
             hiddenSidebarItems: [],

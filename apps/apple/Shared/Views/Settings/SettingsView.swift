@@ -280,7 +280,7 @@ struct SettingsView: View {
                     Text("Stretch").tag(VideoFit.stretch)
                 }
                 Picker("Speed", selection: $appState.settings.playbackDefaults.speed) {
-                    ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
+                    ForEach(appState.settings.playbackDefaults.speedOptions, id: \.self) { value in
                         Text(String(format: "%g×", value)).tag(value)
                     }
                 }
@@ -296,6 +296,11 @@ struct SettingsView: View {
                 }
             } header: { Text("Video defaults") } footer: {
                 Text("Pinch to zoom during playback. Double-tap either side to skip 10 seconds.")
+            }
+            Section {
+                shaderPicker
+            } footer: {
+                Text("Applies to libmpv video. NVScaler requires SDR input. AVPlayer plays without shaders.")
             }
             Section("Episodes") {
                 Toggle("Play next episode", isOn: $appState.settings.autoPlayNext)
@@ -450,7 +455,7 @@ struct SettingsView: View {
             settingsCard(title: "Interface & Layout") {
                 VStack(spacing: 0) {
                     #if !os(iOS)
-                    settingsRow(title: "TV / Couch Mode Layout", subtitle: "Larger cards and 10-foot focus styling") {
+                    settingsRow(title: "TV / Couch Mode Layout", subtitle: "Enlarge cards in scrolling media rows for viewing from a distance.") {
                         Toggle("", isOn: $appState.settings.forceTvMode).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
@@ -669,7 +674,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.hdrEnabled).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Hardware Decoding", subtitle: "Use Apple VideoToolbox acceleration") {
+                    settingsRow(title: "Hardware Decoding", subtitle: decodingDescription) {
                         Toggle("", isOn: $appState.settings.hardwareDecoding).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
@@ -681,14 +686,8 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.ambientLighting).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "GLSL Shader Preset", subtitle: "For supported libmpv video output. AVPlayer and Apple TV play without shaders.") {
-                        Picker("", selection: $appState.settings.shaderPreset) {
-                            Text("None").tag("none")
-                            Text("Anime4K Fast").tag("anime4k_fast")
-                            Text("Anime4K HQ").tag("anime4k_hq")
-                            Text("ArtCNN").tag("artcnn")
-                            Text("NVScaler").tag("nvscaler")
-                        }
+                    settingsRow(title: "GLSL Shader Preset", subtitle: shaderDescription) {
+                        shaderPicker
                         .labelsHidden()
                         .frame(width: CinlumLayout.tv(160, 420))
                     }
@@ -798,12 +797,46 @@ struct SettingsView: View {
         }
     }
 
+    private var shaderPicker: some View {
+        Picker("Shader preset", selection: $appState.settings.shaderPreset) {
+            Text("None").tag("none")
+            Text("Anime4K Fast").tag("anime4k_fast")
+            Text("Anime4K HQ").tag("anime4k_hq")
+            Text("ArtCNN").tag("artcnn")
+            Text("NVScaler").tag("nvscaler")
+        }
+    }
+
+    private var decodingDescription: String {
+        #if os(tvOS)
+        "Apple TV manages decoding automatically. Save this preference for export."
+        #else
+        "Use Apple VideoToolbox acceleration."
+        #endif
+    }
+
+    private var shaderDescription: String {
+        #if os(tvOS)
+        "Apple TV plays without shaders. This saves the preset for export to a device using libmpv."
+        #else
+        "Applies to supported libmpv video output. AVPlayer plays without shaders."
+        #endif
+    }
+
+    private var discordDescription: String {
+        #if os(tvOS)
+        "Presence is unavailable on Apple TV. Save this preference for export to a supported desktop."
+        #else
+        "Show what you're watching on Discord."
+        #endif
+    }
+
     private var servicesSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             settingsCard(title: "Watch Party & Remote") {
                 VStack(spacing: 0) {
                     #if !os(iOS)
-                    settingsRow(title: "Discord Rich Presence", subtitle: "Show what you're watching on Discord") {
+                    settingsRow(title: "Discord Rich Presence", subtitle: discordDescription) {
                         Toggle("", isOn: $appState.settings.discordRpcEnabled).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
@@ -826,11 +859,18 @@ struct SettingsView: View {
             settingsCard(title: "Requests & Ratings") {
                 VStack(spacing: 0) {
                     settingsRow(title: "Seerr URL", subtitle: "Overseerr or Jellyseerr instance URL", stacked: true) {
-                        TextField("https://seerr.example.com", text: optionalBinding(\.seerrUrl))
+                        TextField("https://seerr.example.com", text: $appState.settings.seerrAddress)
                             .cinlumFieldStyle()
                             .frame(maxWidth: CinlumLayout.tv(320, 600))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
+                    if appState.settings.seerrHTTPAddress != nil {
+                        settingsRow(title: "Allow HTTP for this Seerr URL",
+                                    subtitle: "HTTP sends your API key and requests without encryption. Use only on a trusted network. Editing the URL clears permission.") {
+                            Toggle("Allow unencrypted Seerr requests", isOn: $appState.settings.allowsSeerrHTTP).labelsHidden()
+                        }
+                        Divider().opacity(0.35).padding(.leading, 14)
+                    }
                     settingsRow(title: "Seerr API Key", subtitle: "Used for submitting 4K and season requests", stacked: true) {
                         SecureField("API Key", text: optionalBinding(\.seerrApiKey))
                             .cinlumFieldStyle()
@@ -916,10 +956,11 @@ struct SettingsView: View {
                     if PlatformPasteboard.isSupported {
                         CinlumLayout.adaptiveRow(spacing: 12) {
                             Button {
-                                if let json = try? appState.engine.exportSettingsJson() {
+                                do {
+                                    let json = try appState.engine.exportSettingsJson()
                                     PlatformPasteboard.copy(json)
                                     exportStatus = "Settings JSON copied to clipboard."
-                                }
+                                } catch { exportStatus = error.userFacingMessage }
                             } label: {
                                 Label("Export JSON to Clipboard", systemImage: "square.and.arrow.up")
                             }

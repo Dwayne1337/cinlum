@@ -104,3 +104,32 @@ extension MetadataEditPayload {
         return year
     }
 }
+
+extension AppSettings {
+    var seerrAddress: String {
+        get { seerrUrl ?? "" }
+        set {
+            if newValue != seerrAddress { seerrHttpAllowedUrl = nil }
+            seerrUrl = newValue.isEmpty ? nil : newValue
+        }
+    }
+
+    var seerrHTTPAddress: String? {
+        let address = seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URLComponents(string: address), url.scheme?.lowercased() == "http",
+              let host = url.host, !host.isEmpty else { return nil }
+        return address
+    }
+
+    var allowsSeerrHTTP: Bool {
+        get { seerrHTTPAddress != nil && seerrHttpAllowedUrl == seerrHTTPAddress }
+        set { seerrHttpAllowedUrl = newValue ? seerrHTTPAddress : nil }
+    }
+}
+
+extension PlaybackDefaults {
+    var speedOptions: [Double] {
+        let presets = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2.0]
+        return presets.contains(speed) ? presets : (presets + [speed]).sorted()
+    }
+}
