@@ -731,7 +731,7 @@ impl CinlumApp {
         let mut report_payload = None;
         let mut play_next: Option<MediaItem> = None;
 
-        let can_control = self.can_control_video();
+        let (can_control, can_advance) = self.video_permissions();
         if let Some(v) = &mut self.active_video
             && !v.transitioning
             && let Some(player) = &v.player
@@ -764,7 +764,9 @@ impl CinlumApp {
                 && let Some(pending) = v.pending_publication.take()
             {
                 let room = self.engine.wt_state();
-                if pending.is_current(room.as_ref()) && room.is_some_and(|r| r.can_control) {
+                if pending.is_current(room.as_ref())
+                    && room.is_some_and(|r| r.is_host && r.can_control)
+                {
                     publish_room_video(&self.engine, v);
                 }
             }
@@ -804,7 +806,7 @@ impl CinlumApp {
                         v.auto_skip_started_epoch_ms = None;
                         v.active_skip_key = Some(key.clone());
                     }
-                    if v.cancelled_auto_skip.contains(&key) {
+                    if v.cancelled_auto_skip.contains(&key) || !can_advance {
                         prompt.mode = SkipMode::ShowButton;
                     }
                     if prompt.mode == SkipMode::AutoSkip && v.is_playing && !v.is_buffering {
@@ -854,7 +856,7 @@ impl CinlumApp {
             if st.eof_reached && st.error.is_none() && !v.ended_notified && v.duration_ms > 0 {
                 v.ended_notified = true;
                 report_payload = Progress::video(v, v.duration_ms, "stopped");
-                if can_control
+                if can_advance
                     && self.settings.auto_play_next
                     && !v.sleep_at_end
                     && !v.next_up_cancelled
@@ -2296,7 +2298,7 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if room_media.is_none() && !self.can_control_video() {
+        if !RoomMedia::permits_launch(room_media.as_ref(), self.engine.wt_state().as_ref()) {
             self.playback_restore = None;
             self.error_banner = Some("The host controls room playback.".into());
             cx.notify();
@@ -2695,6 +2697,7 @@ impl CinlumApp {
             && wt.is_connected
         {
             if video.room_media.is_none()
+                && wt.is_host
                 && wt.can_control
                 && video.item.media_type != MediaType::Channel
             {
@@ -3782,7 +3785,7 @@ impl CinlumApp {
             self.play_by_id(channel.server_id, channel.id, channel.name, window, cx);
             return;
         }
-        if !self.can_control_video() {
+        if !RoomMedia::permits_launch(None, self.engine.wt_state().as_ref()) {
             self.error_banner = Some("The host controls room playback.".into());
             cx.notify();
             return;

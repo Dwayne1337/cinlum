@@ -442,7 +442,7 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_control_video() {
+        if !self.can_advance_video() {
             return;
         }
         if let Some(v) = &self.active_video {
@@ -971,8 +971,25 @@ impl CinlumApp {
 }
 
 impl CinlumApp {
+    pub(crate) fn video_permissions(&self) -> (bool, bool) {
+        let room = self.engine.wt_state();
+        let active = self
+            .active_video
+            .as_ref()
+            .and_then(|v| v.room_media.as_ref());
+        let transport = crate::state::RoomMedia::permits_transport(active, room.as_ref());
+        (
+            transport,
+            transport && crate::state::RoomMedia::permits_launch(None, room.as_ref()),
+        )
+    }
+
     pub fn can_control_video(&self) -> bool {
-        crate::state::RoomMedia::permits_launch(None, self.engine.wt_state().as_ref())
+        self.video_permissions().0
+    }
+
+    pub fn can_advance_video(&self) -> bool {
+        self.video_permissions().1
     }
     pub fn run_player_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {

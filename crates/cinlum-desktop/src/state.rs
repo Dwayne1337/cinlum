@@ -127,8 +127,23 @@ impl RoomMedia {
     ) -> bool {
         match request {
             Some(media) => media.is_current(current),
-            None => current.is_none_or(|room| !room.is_connected || room.can_control),
+            None => {
+                current.is_none_or(|room| !room.is_connected || (room.is_host && room.can_control))
+            }
         }
+    }
+
+    /// Shared controls only drive the edition that actually opened for this epoch.
+    pub fn permits_transport(
+        active: Option<&Self>,
+        current: Option<&WatchTogetherRoomState>,
+    ) -> bool {
+        let Some(room) = current.filter(|r| r.is_connected) else {
+            return true;
+        };
+        room.can_control
+            && (active.is_some_and(|media| media.is_current(Some(room)))
+                || (room.is_host && room.current_title.is_none()))
     }
 
     pub fn matches_session(&self, item: &MediaItem, session: &PlaybackSessionInfo) -> bool {
@@ -1149,12 +1164,19 @@ mod tests {
         assert!(!RoomMedia::permits_launch(Some(&launch), None));
         assert!(RoomMedia::permits_launch(None, None));
         room.can_control = true;
+        assert!(RoomMedia::permits_transport(Some(&launch), Some(&room)));
+        assert!(!RoomMedia::permits_transport(None, Some(&room)));
+        assert!(!RoomMedia::permits_launch(None, Some(&room)));
+        room.is_host = true;
         assert!(RoomMedia::permits_launch(None, Some(&room)));
+        room.is_host = false;
         assert!(launch.is_current(Some(&room)));
         assert!(!launch.is_current(None));
         let mut changed = room.clone();
         changed.media_epoch += 1;
         assert!(!launch.is_current(Some(&changed)));
+        assert!(!RoomMedia::permits_transport(Some(&launch), Some(&changed)));
+        assert!(RoomMedia::permits_transport(Some(&launch), None));
         changed = room.clone();
         changed.relay_url = "ws://different".into();
         assert!(!launch.is_current(Some(&changed)));

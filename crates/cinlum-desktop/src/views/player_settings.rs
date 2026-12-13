@@ -572,7 +572,7 @@ pub fn render_panel(
                     item.id == v.item.id,
                     p,
                     move |app, window, cx| {
-                        if app.can_control_video() {
+                        if app.can_advance_video() {
                             app.play_item(item.clone(), None, window, cx);
                         }
                     },

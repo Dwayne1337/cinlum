@@ -220,7 +220,7 @@ pub fn render_video_player(
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms))
                 && v.session.next_item.is_some()
-                && this.can_control_video(),
+                && this.can_advance_video(),
             |el| {
                 let next = v.session.next_item.as_ref().unwrap().clone();
                 el.child(
@@ -259,7 +259,9 @@ pub fn render_video_player(
                                     true,
                                     p,
                                     move |app, window, cx| {
-                                        app.play_item(next.clone(), None, window, cx)
+                                        if app.can_advance_video() {
+                                            app.play_item(next.clone(), None, window, cx)
+                                        }
                                     },
                                     cx,
                                 ))
