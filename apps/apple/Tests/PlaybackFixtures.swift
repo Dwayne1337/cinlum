@@ -30,7 +30,7 @@ enum PlaybackFixtures {
         }
         let channels = ["A", "B"].map {
             LiveTvChannel(id: "same", serverId: $0, serverName: $0, number: "1", callSign: "ABC",
-                          name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil)
+                          name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: nil)
         }
         precondition(channels[0].requiresPlexTune(provider: .plex))
         precondition(!channels[1].requiresPlexTune(provider: .jellyfin))

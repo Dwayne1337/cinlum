@@ -420,6 +420,9 @@ pub struct LiveTvChannel {
     pub thumb_url: Option<String>,
     pub is_favorite: bool,
     pub current_program: Option<LiveTvProgram>,
+    /// Plex DVR that supplied this lineup. Guide IDs are not tuner IDs.
+    #[serde(default)]
+    pub dvr_key: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

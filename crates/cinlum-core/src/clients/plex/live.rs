@@ -11,15 +11,10 @@ impl PlexClient {
         mut server: ServerConnection,
         channel: LiveTvChannel,
     ) -> Result<PreparedPlayback> {
-        let dvrs = self.get_json(&server, "/livetv/dvrs").await?;
-        // Channel discovery uses the first DVR's lineup.
-        let dvr = &dvrs["MediaContainer"]["Dvr"][0];
-        let id = dvr["key"]
-            .as_u64()
-            .or_else(|| dvr["key"].as_str()?.parse().ok())
-            .ok_or_else(|| CinlumError::NotFound {
-                message: "No Plex DVR is configured.".into(),
-            })?;
+        // The DVR list can be reordered between opening the guide and Play.
+        let id = channel.dvr_key.ok_or_else(|| CinlumError::NotFound {
+            message: "This channel has no Plex DVR. Refresh the channel list.".into(),
+        })?;
         let number = if channel.number.trim().is_empty() {
             let details = self
                 .get_json(&server, &format!("/livetv/dvrs/{id}"))

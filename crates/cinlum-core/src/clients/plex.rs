@@ -1429,11 +1429,11 @@ impl PlexClient {
         server: &ServerConnection,
     ) -> Result<Vec<LiveTvChannel>> {
         let dvr_json = self.get_json(server, "/livetv/dvrs").await?;
-        let lineup = dvr_json["MediaContainer"]["Dvr"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|d| d["lineup"].as_str())
-            .unwrap_or("");
+        let dvr = &dvr_json["MediaContainer"]["Dvr"][0];
+        let lineup = dvr["lineup"].as_str().unwrap_or("");
+        let dvr_key = dvr["key"]
+            .as_u64()
+            .or_else(|| dvr["key"].as_str()?.parse().ok());
         if lineup.is_empty() {
             return Ok(Vec::new());
         }
@@ -1457,6 +1457,7 @@ impl PlexClient {
                     thumb_url: Self::image_url(server, ch["thumb"].as_str()),
                     is_favorite: ch["favorite"].as_bool().unwrap_or(false),
                     current_program: None,
+                    dvr_key,
                 });
             }
         }

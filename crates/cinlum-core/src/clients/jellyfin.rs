@@ -995,6 +995,7 @@ impl JellyfinClient {
                     thumb_url: Some(Self::image_url(server, &cid, "Primary")),
                     is_favorite: ch["UserData"]["IsFavorite"].as_bool().unwrap_or(false),
                     current_program,
+                    dvr_key: None,
                 });
             }
         }

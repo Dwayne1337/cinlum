@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 
 class Server(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != '/livetv/dvrs/28/channels/2.1/tune':
+        if self.path != f'/livetv/dvrs/{self.server.dvr_key}/channels/2.1/tune':
             self.send_error(404)
             return
         part = {'key': '/livetv/sessions/tuner/consumer/index.m3u8'}
@@ -41,8 +41,8 @@ class Server(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == '/livetv/dvrs':
-            body = {'MediaContainer': {'Dvr': [{'key': '28', 'lineup': 'demo'}]}}
-        elif url.path == '/livetv/dvrs/28':
+            body = {'MediaContainer': {'Dvr': [{'key': self.server.dvr_key, 'lineup': 'demo'}]}}
+        elif url.path == f'/livetv/dvrs/{self.server.dvr_key}':
             body = {'MediaContainer': {'ChannelMapping': [
                 {'lineupIdentifier': '001', 'enabled': '1', 'deviceIdentifier': '2.1'}
             ]}}
@@ -105,6 +105,7 @@ with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
     for server, machine, key in [(primary, 'fixture', 'CINLUM_TEST_SERVER'),
                                  (secondary, 'fixture2', 'CINLUM_SECOND_SERVER')]:
         server.machine_id = machine
+        server.dvr_key = '28' if server is primary else 39
         server.progress = []
         env[key] = f'http://127.0.0.1:{server.server_port}'
         threading.Thread(target=server.serve_forever, daemon=True).start()

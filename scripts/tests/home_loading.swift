@@ -53,6 +53,13 @@ struct HomeLoadingCheck {
         ))
         let channels = try await engine.getLiveTvChannels()
         precondition(channels.count == 1 && channels[0].id == "001")
+        precondition(channels[0].dvrKey == 28)
+        var unassigned = channels[0]
+        unassigned.dvrKey = nil
+        do {
+            _ = try await engine.tunePlexChannel(channel: unassigned)
+            fatalError("A channel without a DVR must never tune the first available lineup")
+        } catch CinlumError.NotFound { }
         let broadcast = try await engine.tunePlexChannel(channel: channels[0])
         precondition(broadcast.detail?.item.mediaType == .channel && broadcast.detail?.item.title == "News")
         precondition(URL(string: broadcast.session.streamUrl)?.path == "/livetv/sessions/tuner/consumer/index.m3u8")
