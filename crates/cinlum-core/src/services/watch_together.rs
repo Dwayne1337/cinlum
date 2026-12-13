@@ -209,7 +209,7 @@ struct SessionInternals {
     base_position_ms: i64,
     clock: ClockTracker,
     player_state: String,
-    match_state: Option<String>,
+    match_state: &'static str,
     local_offset_ms: i64,
 }
 
@@ -224,7 +224,7 @@ impl Default for SessionInternals {
             base_position_ms: 0,
             clock: ClockTracker::default(),
             player_state: "idle".into(),
-            match_state: None,
+            match_state: "unavailable",
             local_offset_ms: 0,
         }
     }
@@ -245,15 +245,21 @@ struct PendingJoin<'a> {
     completed: bool,
 }
 impl PendingJoin<'_> {
-    fn finish(mut self, result: Result<WatchTogetherRoomState>) -> Result<WatchTogetherRoomState> {
-        let state = self.service.internals.lock().unwrap();
+    fn finish(mut self, result: Result<()>) -> Result<WatchTogetherRoomState> {
+        let mut state = self.service.internals.lock().unwrap();
         if state.generation != self.generation {
             return Err(CinlumError::Auth {
                 message: "The room request was cancelled.".into(),
             });
         }
-        self.completed = result.is_ok();
-        result
+        result?;
+        let room = projected_state(&mut state)
+            .filter(|room| room.is_connected)
+            .ok_or_else(|| CinlumError::Network {
+                message: "Connection closed while joining the room.".into(),
+            })?;
+        self.completed = true;
+        Ok(room)
     }
 }
 
@@ -516,7 +522,7 @@ impl WatchTogetherService {
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::channel::<String>(MAX_OUTBOUND_MESSAGES);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<String>();
-        let (joined_tx, joined_rx) = oneshot::channel::<Result<WatchTogetherRoomState>>();
+        let (joined_tx, joined_rx) = oneshot::channel::<Result<()>>();
 
         // The socket task and caller can wake in either order. Both must report
         // the same timeout, while an actual socket close remains distinguishable.
@@ -613,8 +619,8 @@ impl WatchTogetherService {
                                             }
                                             "joined" => {
                                                 if joined_tx_opt.is_none() {continue;}
-                                                let Some(st) = apply_joined_snapshot(&internals_ref, &relay_clone, &v, generation) else { continue };
-                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(st)).is_err() {break;}
+                                                let Some(_) = apply_joined_snapshot(&internals_ref, &relay_clone, &v, generation) else { continue };
+                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(())).is_err() {break;}
                                             }
                                             "room" => {
                                                 apply_room_snapshot(&internals_ref, &events_ref, &v, generation);
@@ -816,7 +822,7 @@ impl WatchTogetherService {
         }
         let identity = (room.room_code.clone(), room.relay_url.clone());
         state.player_state = "ready".into();
-        state.match_state = Some("matched".into());
+        state.match_state = "matched";
         self.enqueue_status(current, &state);
         Some(identity)
     }
@@ -854,10 +860,11 @@ impl WatchTogetherService {
         }
         state.player_state = player_state.to_owned();
         // Older callers used "unmatched", which is not a v1 match state.
-        state.match_state = match_state.map(|value| match value {
-            "unmatched" => "unavailable".into(),
-            other => other.to_owned(),
-        });
+        state.match_state = match match_state {
+            Some("matched") => "matched",
+            Some("mismatched") => "mismatched",
+            _ => "unavailable",
+        };
         self.enqueue_status(current, &state)
     }
 
@@ -867,10 +874,8 @@ impl WatchTogetherService {
             "epoch": state.epoch,
             "player": state.player_state,
             "offsetMs": state.local_offset_ms,
+            "match": {"state": state.match_state},
         });
-        if let Some(ms) = &state.match_state {
-            msg["match"] = json!({ "state": ms });
-        }
         if let Some(rtt) = state.clock.best_rtt_ms {
             msg["rttMs"] = json!(rtt);
         }
@@ -1392,8 +1397,40 @@ mod lifecycle_tests {
             generation: 0,
             completed: false,
         };
-        assert!(retired.finish(Ok(initial)).is_err());
+        assert!(retired.finish(Ok(())).is_err());
         assert!(service.current_state().is_some());
+    }
+
+    #[test]
+    fn finishing_join_projects_the_latest_state_or_fails_after_disconnect() {
+        for connected in [true, false] {
+            let service = WatchTogetherService::new();
+            let pending = PendingJoin {
+                service: &service,
+                generation: 0,
+                completed: false,
+            };
+            let joined = json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"rev":1,"phase":"paused","positionMs":150}});
+            apply_joined_snapshot(&service.internals, &default_public_relays()[0], &joined, 0)
+                .unwrap();
+            let update = json!({"rev":2,"phase":"paused","positionMs":400});
+            apply_room_snapshot(&service.internals, &service.events, &update, 0);
+            service
+                .internals
+                .lock()
+                .unwrap()
+                .state
+                .as_mut()
+                .unwrap()
+                .is_connected = connected;
+            let result = pending.finish(Ok(()));
+            if connected {
+                assert_eq!(result.unwrap().position_ms, 400);
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+                assert!(service.current_state().is_none());
+            }
+        }
     }
 
     #[test]
@@ -1546,6 +1583,15 @@ mod lifecycle_tests {
         assert_eq!(status["player"], "idle");
         assert_eq!(status["match"]["state"], "unavailable");
         assert_eq!(status["epoch"], 1);
+        for (supplied, expected) in [
+            (None, "unavailable"),
+            (Some("matched"), "matched"),
+            (Some("invalid"), "unavailable"),
+        ] {
+            service.report_player_status("idle", supplied);
+            let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(status["match"]["state"], expected);
+        }
         service.internals.lock().unwrap().local_offset_ms = 20;
         service.send_pause(50);
         service.send_seek(10);
