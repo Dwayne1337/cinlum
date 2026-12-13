@@ -426,7 +426,6 @@ impl CinlumApp {
                 .collect();
         }
         let sid = v.item.server_id.clone();
-        let iid = v.item.id.clone();
         let parent = v.item.parent_id.clone();
         let show = v.item.grandparent_id.clone();
         let episode = v.item.media_type == MediaType::Episode;
@@ -478,7 +477,7 @@ impl CinlumApp {
                     if let Some(v) = &mut app.active_video {
                         crate::state::order_episode_queue(
                             &mut queue,
-                            &iid,
+                            &v.item,
                             &mut v.session.next_item,
                         );
                         v.queue = queue;
