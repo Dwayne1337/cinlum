@@ -47,6 +47,8 @@ final class AppState: ObservableObject {
     @Published var discoverHubs: [Hub] = []
     @Published var exploreRows: [CatalogRow] = []
     @Published var liveChannels: [LiveTvChannel] = []
+    @Published private(set) var incompleteLineup = false
+    private var lineupRequest = UUID()
     @Published var dvrRecordings: [DvrRecording] = []
     @Published var downloads: [DownloadItem] = []
     @Published var syncRules: [SyncRule] = []
@@ -245,6 +247,7 @@ final class AppState: ObservableObject {
             exploreID = UUID()
             isLoadingExplore = false
             exploreRows = []; liveChannels = []; dvrRecordings = []
+            incompleteLineup = false
             restoreCachedHome()
         } else {
             servers = zip(nextServers, servers).map { server, previous in
@@ -423,12 +426,17 @@ final class AppState: ObservableObject {
 
     func refreshLiveTV() async {
         let revision = homeRevision
-        async let chTask = try? engine.getLiveTvChannels()
+        let request = UUID()
+        lineupRequest = request
+        async let chTask = try? engine.getLiveTvLineup()
         async let dvrTask = try? engine.getDvrRecordings()
-        let (channels, recordings) = await (chTask, dvrTask)
-        guard revision == homeRevision else { return }
-        liveChannels = channels ?? []
-        dvrRecordings = recordings ?? []
+        let (lineup, recordings) = await (chTask, dvrTask)
+        guard revision == homeRevision, request == lineupRequest, !Task.isCancelled else { return }
+        if let recordings { dvrRecordings = recordings }
+        guard let lineup else { incompleteLineup = true; return }
+        let failed = Set(lineup.failedServerIds)
+        incompleteLineup = !failed.isEmpty
+        liveChannels = lineup.channels + liveChannels.filter { failed.contains($0.serverId) }
     }
 
     func setRemoteForeground(_ foreground: Bool) {

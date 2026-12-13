@@ -3560,7 +3560,7 @@ impl CinlumApp {
         let refresh = self.secondary.playlist_refresh.start(1);
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let res = tk.spawn(async move { engine.get_playlists().await }).await;
+            let res = tk.spawn(async move { engine.playlists_with_failures().await }).await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != profile_generation
                     || !app.secondary.playlist_refresh.finish(refresh)
@@ -3568,7 +3568,13 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok(pl)) => app.secondary.playlists = pl,
+                    Ok(Ok((mut items, failed))) => {
+                        if !failed.is_empty() {
+                            items.extend(app.secondary.playlists.drain(..).filter(|row| failed.contains(&row.server_id)));
+                            app.secondary.playlist_refresh.error = Some("Some servers did not respond. Their previous playlists are retained.".into());
+                        }
+                        app.secondary.playlists = items;
+                    }
                     Ok(Err(e)) => app.secondary.playlist_refresh.error = Some(e.to_string()),
                     Err(e) => app.secondary.playlist_refresh.error = Some(e.to_string()),
                 }
@@ -3792,7 +3798,7 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let ch = engine.get_live_tv_channels().await;
+                    let ch = engine.get_live_tv_lineup().await;
                     let dvr = engine.get_dvr_recordings().await;
                     (ch, dvr)
                 })
@@ -3806,7 +3812,14 @@ impl CinlumApp {
                 match res {
                     Ok((channels, recordings)) => {
                         match channels {
-                            Ok(ch) => app.secondary.live_channels = ch,
+                            Ok(mut lineup) => {
+                                if !lineup.failed_server_ids.is_empty() {
+                                    lineup.channels.extend(app.secondary.live_channels.drain(..)
+                                        .filter(|row| lineup.failed_server_ids.contains(&row.server_id)));
+                                    app.secondary.live_refresh.error = Some("Some servers did not respond. Their previous channels are retained.".into());
+                                }
+                                app.secondary.live_channels = lineup.channels;
+                            }
                             Err(e) => app.secondary.live_refresh.error = Some(e.to_string()),
                         }
                         match recordings {

@@ -430,6 +430,12 @@ pub struct LyricsLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LiveTvLineup {
+    pub channels: Vec<LiveTvChannel>,
+    pub failed_server_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct LiveTvChannel {
     pub id: String,

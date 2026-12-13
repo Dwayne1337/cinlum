@@ -606,16 +606,13 @@ impl CinlumEngine {
     }
 
     pub async fn get_playlists(&self) -> Result<Vec<MediaItem>> {
-        let servers = self.list_servers()?;
-        let mut all = Vec::new();
-        for server in servers
-            .into_iter()
-            .filter(|s| s.server_type == ServerType::Plex)
-        {
-            let server = self.reachable_media_server(server).await?;
-            all.extend(self.plex.get_playlists(&server).await?);
+        let (items, failed) = self.playlists_with_failures().await?;
+        if items.is_empty() && !failed.is_empty() {
+            return Err(CinlumError::Network {
+                message: "Could not load playlists from every Plex server.".into(),
+            });
         }
-        Ok(all)
+        Ok(items)
     }
 
     pub async fn get_media_detail(
@@ -993,19 +990,36 @@ impl CinlumEngine {
     }
 
     pub async fn get_live_tv_channels(&self) -> Result<Vec<LiveTvChannel>> {
-        let servers = self.list_servers()?;
-        let mut all = Vec::new();
-        for server in servers {
-            let server = &self.reachable_media_server(server).await?;
-            let res = match server.server_type {
-                ServerType::Plex => self.plex.get_live_tv_channels(server).await,
-                ServerType::Jellyfin | ServerType::Emby => {
-                    self.jellyfin.get_live_tv_channels(server).await
-                }
-            };
-            all.extend(res?);
+        let lineup = self.get_live_tv_lineup().await?;
+        if lineup.channels.is_empty() && !lineup.failed_server_ids.is_empty() {
+            return Err(CinlumError::Network {
+                message: "Could not load channels from every server.".into(),
+            });
         }
-        Ok(all)
+        Ok(lineup.channels)
+    }
+
+    pub async fn get_live_tv_lineup(&self) -> Result<LiveTvLineup> {
+        let mut channels = Vec::new();
+        let mut failed_server_ids = Vec::new();
+        for server in self.list_servers()? {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(s) if s.server_type == ServerType::Plex => {
+                    self.plex.get_live_tv_channels(&s).await
+                }
+                Ok(s) => self.jellyfin.get_live_tv_channels(&s).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => channels.extend(rows),
+                Err(_) => failed_server_ids.push(id),
+            }
+        }
+        Ok(LiveTvLineup {
+            channels,
+            failed_server_ids,
+        })
     }
 
     pub async fn get_dvr_recordings(&self) -> Result<Vec<DvrRecording>> {
@@ -1718,6 +1732,27 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    pub async fn playlists_with_failures(&self) -> Result<(Vec<MediaItem>, Vec<String>)> {
+        let mut items = Vec::new();
+        let mut failed = Vec::new();
+        for server in self
+            .list_servers()?
+            .into_iter()
+            .filter(|s| s.server_type == ServerType::Plex)
+        {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(s) => self.plex.get_playlists(&s).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => items.extend(rows),
+                Err(_) => failed.push(id),
+            }
+        }
+        Ok((items, failed))
+    }
+
     pub fn wt_report_status_for_epoch(
         &self,
         room_code: &str,
@@ -2387,6 +2422,12 @@ mod home_tests {
                     let path = request.split_whitespace().nth(1).unwrap_or("");
                     let body = if path.starts_with("/identity") {
                         r#"{"MediaContainer":{"machineIdentifier":"test"}}"#
+                    } else if path.starts_with("/playlists") {
+                        r#"{"MediaContainer":{"Metadata":[{"ratingKey":"list","type":"playlist","title":"My list"}]}}"#
+                    } else if path.starts_with("/livetv/dvrs") {
+                        r#"{"MediaContainer":{"Dvr":[{"key":17,"lineup":"demo"}]}}"#
+                    } else if path.starts_with("/livetv/epg/channels") {
+                        r#"{"MediaContainer":{"Channel":[{"identifier":"news","title":"News"}]}}"#
                     } else if path.contains("/recentlyAdded") {
                         r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"Example Movie","type":"movie","year":2026}]}}"#
                     } else if path.starts_with("/library/sections") {
@@ -2751,6 +2792,37 @@ mod home_tests {
         assert_eq!(download.item_id, "episode");
         assert_eq!(download.media_type, MediaType::Episode);
         engine.delete_download(download.id).unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn listings_keep_healthy_servers_and_identify_failed_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        engine
+            .add_manual_server(server("http://127.0.0.1:1".into(), "offline"))
+            .unwrap();
+        engine.add_manual_server(server(url, "healthy")).unwrap();
+        let lineup = engine.get_live_tv_lineup().await.unwrap();
+        assert_eq!(lineup.failed_server_ids, ["offline"]);
+        assert_eq!(lineup.channels.len(), 1);
+        assert_eq!(lineup.channels[0].dvr_key, Some(17));
+        assert_eq!(lineup.channels[0].server_id, "healthy");
+        let (lists, failed) = engine.playlists_with_failures().await.unwrap();
+        assert_eq!(failed, ["offline"]);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].server_id, "healthy");
+        engine.remove_server("offline".into()).unwrap();
+        assert!(
+            engine
+                .get_live_tv_lineup()
+                .await
+                .unwrap()
+                .failed_server_ids
+                .is_empty()
+        );
+        assert!(engine.playlists_with_failures().await.unwrap().1.is_empty());
         task.abort();
     }
 

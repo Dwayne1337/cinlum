@@ -60,10 +60,14 @@ struct LiveTVView: View {
             Divider().opacity(0.25)
 
             if selectedTab == 0 {
+                if appState.incompleteLineup {
+                    Text("Some channel lists could not be refreshed. Previously loaded channels may be out of date.")
+                    Button("Retry") { Task { await appState.refreshLiveTV() } }
+                }
                 if favoritesOnly && filteredChannels.isEmpty && !appState.liveChannels.isEmpty {
                     ContentUnavailableView("No Favorite Channels", systemImage: "star")
                     Button("Show All Channels") { favoritesOnly = false }
-                } else if filteredChannels.isEmpty {
+                } else if filteredChannels.isEmpty && !appState.incompleteLineup {
                     ContentUnavailableView(
                         "No Live TV Channels",
                         systemImage: "tv.and.mediabox",
