@@ -225,6 +225,15 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
+    func receiveRemote(_ command: String) {
+        guard currentTrack != nil, playbackError == nil else { return }
+        switch CompanionAction.resolve(command, playing: isPlaying, position: currentTimeMs, duration: durationMs) {
+        case .toggle: togglePlayPause()
+        case .seek(let target): seek(toMs: target)
+        case nil: break
+        }
+    }
+
     func togglePlayPause() {
         guard currentTrack != nil else { return }
         if playbackError != nil { retry(); return }

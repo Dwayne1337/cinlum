@@ -83,3 +83,23 @@ extension DownloadItem {
             resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil))
     }
 }
+
+enum CompanionAction: Equatable {
+    case toggle
+    case seek(Int64)
+
+    static func resolve(_ command: String, playing: Bool, position: Int64, duration: Int64) -> Self? {
+        switch command {
+        case "play" where !playing, "pause" where playing, "toggle": return .toggle
+        case "seek_forward": return .seek(localTarget(position, offset: 10_000, duration: duration))
+        case "seek_backward": return .seek(localTarget(position, offset: -10_000, duration: duration))
+        default: return nil
+        }
+    }
+}
+
+func localTarget(_ position: Int64, offset: Int64, duration: Int64) -> Int64 {
+    let (sum, overflow) = position.addingReportingOverflow(offset)
+    let target = overflow ? (offset < 0 ? 0 : Int64.max) : max(0, sum)
+    return duration > 0 ? min(target, duration) : target
+}

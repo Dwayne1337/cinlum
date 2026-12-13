@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -81,6 +82,11 @@ final class AppState: ObservableObject {
 
     // Music Engine
     let musicPlayer = MusicPlayerEngine()
+
+    @Published private(set) var pairingCode: String?
+    let videoCommands = PassthroughSubject<String, Never>()
+    private var remoteTask: Task<Void, Never>?
+    private var remoteForeground = true
 
     // Watch Together
     @Published var watchTogetherState: WatchTogetherRoomState?
@@ -225,11 +231,8 @@ final class AppState: ObservableObject {
         }
         downloads = (try? engine.listDownloads()) ?? []
         syncRules = (try? engine.listSyncRules()) ?? []
-        if let s = try? engine.getSettings() {
-            settings = s
-        }
-        settings.companionRemoteEnabled = false
-        engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
+        settings = (try? engine.getSettings()) ?? Self.defaultSettings()
+        reconcileRemote()
     }
 
     func canManageServer(_ id: String) -> Bool {
@@ -404,12 +407,51 @@ final class AppState: ObservableObject {
         dvrRecordings = recordings ?? []
     }
 
+    func setRemoteForeground(_ foreground: Bool) {
+        remoteForeground = foreground
+        reconcileRemote()
+    }
+
+    private func reconcileRemote() {
+        let revision = profileRevision
+        remoteTask?.cancel()
+        remoteTask = nil
+        let enabled = remoteForeground && settings.companionRemoteEnabled &&
+            activeProfile != nil && activeProfile?.id == (try? engine.activeProfile().id)
+        do {
+            pairingCode = try engine.configureCompanionRemote(enabled: enabled, port: settings.companionRemotePort)
+        } catch {
+            pairingCode = nil
+            engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
+            settings.companionRemoteEnabled = false
+            errorBanner = "Companion Remote could not start. \(error.userFacingMessage)"
+        }
+        guard pairingCode != nil else { return }
+        remoteTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self, !Task.isCancelled, self.profileRevision == revision else { return }
+                for command in self.engine.drainRemoteCommands() {
+                    if self.activeVideoSession != nil {
+                        self.videoCommands.send(command)
+                    } else {
+                        self.musicPlayer.receiveRemote(command)
+                    }
+                }
+            }
+        }
+    }
+
     func saveSettings() {
-        settings.companionRemoteEnabled = false
-        engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
+        guard activeProfile?.id == (try? engine.activeProfile().id) else { return }
+        reconcileRemote()
         do {
             try engine.saveSettings(settings: settings)
         } catch {
+            if pairingCode != nil {
+                settings.companionRemoteEnabled = false
+                reconcileRemote()
+            }
             errorBanner = "Failed to save settings: \(error.userFacingMessage)"
         }
     }

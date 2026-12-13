@@ -796,8 +796,11 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     #endif
-                    settingsRow(title: "Cinlum Companion Remote", subtitle: "Unavailable in this build") {
-                        Toggle("", isOn: .constant(false)).labelsHidden().disabled(true)
+                    settingsRow(title: "Cinlum Companion Remote", subtitle: "Allow paired playback controls over unencrypted WebSocket on a trusted network. Port \(String(appState.settings.companionRemotePort)).") {
+                        Toggle("Companion Remote", isOn: $appState.settings.companionRemoteEnabled).labelsHidden()
+                    }
+                    if let code = appState.pairingCode {
+                        Text("Pairing code  \(code)").monospaced().privacySensitive().padding()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "Watch Together Relay", subtitle: "Custom or public Open Watch Party relay URL", stacked: true) {

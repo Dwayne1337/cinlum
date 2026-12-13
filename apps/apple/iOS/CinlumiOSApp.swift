@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct CinlumiOSApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var appState = AppState()
 
     #if CINLUM_PLAYBACK_CHECK
@@ -15,6 +16,9 @@ struct CinlumiOSApp: App {
                 .fullScreenCover(isPresented: $check) { PlaybackCheck() }
                 #endif
                 .environmentObject(appState)
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    appState.setRemoteForeground(phase == .active)
+                }
                 .onOpenURL { url in
                     appState.handleDeepLink(url)
                 }

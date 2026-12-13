@@ -59,6 +59,7 @@ struct tvOSRootView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(SidebarDestination.settings)
         }
+        .safeAreaInset(edge: .bottom) { MusicMiniPlayerView(music: appState.musicPlayer) }
         .id(appState.homeRevision)
         .sheet(item: $appState.copyPickerItem) { item in CopyPickerSheet(item: item) }
         .fullScreenCover(isPresented: Binding(

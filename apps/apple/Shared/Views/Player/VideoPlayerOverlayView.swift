@@ -271,6 +271,14 @@ struct VideoPlayerOverlayView: View {
             )
             scheduleControlsHide()
         }
+        .onReceive(appState.videoCommands) { command in
+            guard appState.videoID == videoID, player.playbackError == nil else { return }
+            switch CompanionAction.resolve(command, playing: player.isPlaying, position: player.currentTimeMs, duration: player.durationMs) {
+            case .toggle: togglePlayback()
+            case .seek(let target): seekFromControls(to: target)
+            case nil: break
+            }
+        }
         .onChange(of: appState.settings) { _, settings in player.updateSettings(settings) }
         .task {
             // Poll Open Watch Party remote sync events while playing

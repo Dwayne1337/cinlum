@@ -25,6 +25,15 @@ enum PlaybackFixtures {
         precondition(offline?.1.streamUrl == "file:///Media/My%20UHD.mp4" && offline?.1.isOffline == true)
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "B", rows: downloads) { _ in true } == nil)
         precondition(DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in false } == nil)
+        func action(_ command: String, playing: Bool = false) -> CompanionAction? {
+            CompanionAction.resolve(command, playing: playing, position: 2_000, duration: 9_000)
+        }
+        precondition(action("play") == .toggle && action("play", playing: true) == nil)
+        precondition(action("pause", playing: true) == .toggle && action("pause") == nil)
+        precondition(action("toggle") == .toggle && action("stop") == nil)
+        precondition(action("seek_forward") == .seek(9_000) && action("seek_backward") == .seek(0))
+        precondition(localTarget(10_000, offset: 3000, duration: 90_000) == 13_000)
+        precondition(localTarget(.max, offset: 1, duration: 20_000) == 20_000)
         var profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "shared", itemID: "track")
         var reports: [(PlaybackOwner, Int64, String)] = []
