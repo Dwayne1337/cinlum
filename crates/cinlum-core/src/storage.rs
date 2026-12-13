@@ -1121,8 +1121,10 @@ impl Storage {
     // URLs may contain private query parameters. Keep endpoints, keys and
     // endpoint-specific transport permissions together on the original device.
     fn local_setting(name: &str) -> bool {
-        name == "download_directory"
-            || name.ends_with("_token")
+        matches!(
+            name,
+            "download_directory" | "companion_remote_enabled" | "companion_remote_port"
+        ) || name.ends_with("_token")
             || name.ends_with("_api_key")
             || name.ends_with("_url")
     }
@@ -1789,6 +1791,31 @@ fn hash_pin(pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn companion_remote_configuration_stays_on_the_receiving_device() {
+        let storage = Storage::open(":memory:").unwrap();
+        let profile = storage.active_profile().unwrap().id;
+        for enabled in [false, true] {
+            let mut local = storage.get_settings(&profile).unwrap();
+            local.companion_remote_enabled = enabled;
+            local.companion_remote_port = 47001;
+            storage.save_settings(&profile, &local).unwrap();
+            let exported = storage.export_settings_json(&profile).unwrap();
+            let mut legacy: serde_json::Value = serde_json::from_str(&exported).unwrap();
+            assert!(legacy.get("companion_remote_enabled").is_none());
+            assert!(legacy.get("companion_remote_port").is_none());
+            legacy["companion_remote_enabled"] = (!enabled).into();
+            legacy["companion_remote_port"] = 47002.into();
+            for json in [exported, legacy.to_string()] {
+                let imported = storage.import_settings_json(&profile, &json).unwrap();
+                for settings in [imported, storage.get_settings(&profile).unwrap()] {
+                    assert_eq!(settings.companion_remote_enabled, enabled);
+                    assert_eq!(settings.companion_remote_port, 47001);
+                }
+            }
+        }
+    }
 
     #[test]
     fn download_directory_stays_on_the_receiving_device() {
