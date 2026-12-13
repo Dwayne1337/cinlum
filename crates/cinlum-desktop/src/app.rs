@@ -205,6 +205,7 @@ pub struct CinlumApp {
 
     pub library_view: LibraryViewState,
     pub detail_view: DetailViewState,
+    detail_reads: crate::state::DetailReads,
     detail_cache: HashMap<(String, String), cinlum_core::MediaDetail>,
     pub settings_menu: Option<&'static str>,
     pub secondary: SecondaryData,
@@ -479,6 +480,7 @@ impl CinlumApp {
             library_view: LibraryViewState::default(),
             detail_view: DetailViewState::default(),
             detail_cache: HashMap::new(),
+            detail_reads: Default::default(),
             settings_menu: None,
             secondary: SecondaryData::default(),
             opening_video: None,
@@ -1645,6 +1647,7 @@ impl CinlumApp {
     pub fn shuffle_current_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sid = self.library_view.server_id.clone();
         let lid = self.library_view.library_id.clone();
+        let generation = self.profile_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {
@@ -1655,7 +1658,9 @@ impl CinlumApp {
                 && let Some(first) = items.into_iter().next()
             {
                 let _ = weak.update_in(cx, |app, window, cx| {
-                    app.play_item(first, None, window, cx);
+                    if app.profile_generation == generation {
+                        app.play_item(first, None, window, cx);
+                    }
                 });
             }
         })
@@ -1791,8 +1796,8 @@ impl CinlumApp {
 
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        // Profile ID prevents a request started by the previous profile from repopulating its cache.
-        let profile_id = self.active_profile.as_ref().map(|p| p.id.clone());
+        let read = self.detail_reads.start(key);
+        let generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let sid = server_id.clone();
             let iid = item_id.clone();
@@ -1802,12 +1807,13 @@ impl CinlumApp {
                 .await;
             let overview_ok = matches!(&overview, Ok(Ok(_)));
             let _ = weak.update(cx, |app, cx| {
-                if app.active_profile.as_ref().map(|p| p.id.clone()) != profile_id {
+                if app.profile_generation != generation {
                     return;
                 }
                 if app.detail_view.server_id == server_id && app.detail_view.item_id == item_id {
                     match overview {
-                        Ok(Ok(detail)) => {
+                        Ok(Ok(mut detail)) => {
+                            read.apply(&mut detail.item);
                             if !has_cached_detail {
                                 app.accept_detail(detail, cx);
                             }
@@ -1828,10 +1834,11 @@ impl CinlumApp {
                 .spawn(async move { engine.get_media_detail(sid, iid).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.active_profile.as_ref().map(|p| p.id.clone()) != profile_id {
+                if app.profile_generation != generation {
                     return;
                 }
-                if let Ok(Ok(detail)) = result {
+                if let Ok(Ok(mut detail)) = result {
+                    read.apply(&mut detail.item);
                     if app.detail_cache.len() >= 48 {
                         app.detail_cache.clear();
                     }
@@ -2118,6 +2125,7 @@ impl CinlumApp {
                     cx.notify();
                     return;
                 }
+                app.detail_reads.confirm(&item, Some(next), None);
                 app.detail_cache
                     .remove(&(item.server_id.clone(), item.id.clone()));
                 if let Some(d) = &mut app.detail_view.detail
@@ -2157,6 +2165,7 @@ impl CinlumApp {
                     cx.notify();
                     return;
                 }
+                app.detail_reads.confirm(&item, None, Some(next));
                 app.detail_cache
                     .remove(&(item.server_id.clone(), item.id.clone()));
                 if let Some(d) = &mut app.detail_view.detail
@@ -3246,18 +3255,27 @@ impl CinlumApp {
                 return;
             }
             let mut requests = tokio::task::JoinSet::new();
-            for (id, name) in &servers {
+            for (index, (id, name)) in servers.iter().enumerate() {
                 let engine = Arc::clone(&engine);
                 let query = query.clone();
                 let id = id.clone();
                 let name = name.clone();
                 requests.spawn_on(
-                    async move { (name, engine.search_server(id, query).await) },
+                    async move {
+                        (
+                            name,
+                            engine
+                                .search_server(id, query)
+                                .await
+                                .map(|rows| (index, rows)),
+                        )
+                    },
                     &tk,
                 );
             }
             let mut received = 0;
-            let mut succeeded = 0;
+            // Rebuild each display in server order from all provider aliases.
+            let mut raw = std::collections::BTreeMap::new();
             let mut failed = Vec::new();
             while let Some(response) = requests.join_next().await {
                 let response = match response {
@@ -3278,46 +3296,15 @@ impl CinlumApp {
                         }
                         app.secondary.search_loading = received < servers.len();
                         match response {
-                            Ok(mut result) => {
-                                succeeded += 1;
-                                let all = app.secondary.search_results.get_or_insert_with(|| {
-                                    cinlum_core::SearchResults {
-                                        failed_servers: vec![],
-                                        movies: vec![],
-                                        shows: vec![],
-                                        episodes: vec![],
-                                        music: vec![],
-                                        people: vec![],
-                                    }
-                                });
+                            Ok((index, mut result)) => {
                                 failed.append(&mut result.failed_servers);
-                                all.movies.append(&mut result.movies);
-                                all.shows.append(&mut result.shows);
-                                all.episodes.append(&mut result.episodes);
-                                all.music.append(&mut result.music);
-                                all.people.append(&mut result.people);
-                                all.movies =
-                                    cinlum_core::services::dedup::deduplicate_continue_watching(
-                                        std::mem::take(&mut all.movies),
-                                    );
-                                all.shows =
-                                    cinlum_core::services::dedup::deduplicate_continue_watching(
-                                        std::mem::take(&mut all.shows),
-                                    );
-                                all.episodes =
-                                    cinlum_core::services::dedup::deduplicate_continue_watching(
-                                        std::mem::take(&mut all.episodes),
-                                    );
-                                all.music =
-                                    cinlum_core::services::dedup::deduplicate_continue_watching(
-                                        std::mem::take(&mut all.music),
-                                    );
-                                let mut seen = HashSet::new();
-                                all.people.retain(|p| seen.insert(p.name.to_lowercase()));
+                                raw.insert(index, result);
+                                app.secondary.search_results =
+                                    Some(crate::state::search_display(raw.values()));
                                 app.secondary.search_error = None;
                             }
                             Err(error) => {
-                                if succeeded == 0 {
+                                if raw.is_empty() {
                                     app.secondary.search_error = Some(error.to_string());
                                 }
                             }
@@ -3337,14 +3324,8 @@ impl CinlumApp {
                 let _ = weak.update(cx, |app, cx| {
                     if app.search_generation == generation {
                         app.secondary.search_loading = false;
-                        app.secondary.search_results = Some(cinlum_core::SearchResults {
-                            failed_servers: vec![],
-                            movies: vec![],
-                            shows: vec![],
-                            episodes: vec![],
-                            music: vec![],
-                            people: vec![],
-                        });
+                        app.secondary.search_results =
+                            Some(crate::state::search_display(raw.values()));
                         cx.notify();
                     }
                 });
@@ -4208,12 +4189,26 @@ impl CinlumApp {
                                 Some(session),
                             )));
                         }
-                        if server.is_some() {
-                            let detail = engine.get_media_playback_detail(sid, iid).await?;
+                        if server.is_some()
+                            && let Ok(detail) = engine.get_media_playback_detail(sid, iid).await
+                        {
                             return Ok(Some((detail.item, version, None)));
                         }
+                        // A known server can be unreachable, or no longer carry this copy.
+                        // Continue with the same identity checks as an unknown source.
                     }
-                    let Some(title) = room.current_title.clone() else {
+                    let Some(title) = room
+                        .current_title
+                        .clone()
+                        .filter(|t| !t.trim().is_empty())
+                        .or_else(|| {
+                            let ids = room.current_external_ids.as_ref()?;
+                            ids.imdb
+                                .clone()
+                                .or_else(|| ids.tmdb.clone())
+                                .or_else(|| ids.tvdb.clone())
+                        })
+                    else {
                         return Ok(None);
                     };
                     let results = engine.search_all_servers(title).await?;
@@ -4912,6 +4907,7 @@ impl CinlumApp {
         self.profile_generation = self.profile_generation.wrapping_add(1);
         self.server_home_snapshots.clear();
         self.detail_cache.clear();
+        self.detail_reads = Default::default();
         self.libraries.clear();
         self.all_hubs.clear();
         self.server_statuses.clear();

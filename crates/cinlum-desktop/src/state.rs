@@ -13,6 +13,80 @@ use gpui::{Bounds, Pixels, RenderImage};
 use crate::mpv::MpvPlayer;
 use crate::theme::{effective_skip_credits, effective_skip_intro, effective_skip_recap};
 
+// Only reads already in flight at the time of a confirmed mutation need
+// overlays. A later refresh must be free to observe changes from other clients.
+#[derive(Default)]
+pub struct DetailReads(Vec<std::rc::Weak<DetailRead>>);
+
+#[derive(Default)]
+pub struct DetailRead {
+    key: (String, String),
+    watched: std::cell::Cell<Option<bool>>,
+    favorite: std::cell::Cell<Option<bool>>,
+}
+
+impl DetailReads {
+    pub fn start(&mut self, key: (String, String)) -> std::rc::Rc<DetailRead> {
+        self.0.retain(|read| read.strong_count() > 0);
+        let read = std::rc::Rc::new(DetailRead {
+            key,
+            ..Default::default()
+        });
+        self.0.push(std::rc::Rc::downgrade(&read));
+        read
+    }
+
+    pub fn confirm(&self, item: &MediaItem, watched: Option<bool>, favorite: Option<bool>) {
+        for read in self.0.iter().filter_map(std::rc::Weak::upgrade) {
+            if read.key.0 == item.server_id && read.key.1 == item.id {
+                if watched.is_some() {
+                    read.watched.set(watched);
+                }
+                if favorite.is_some() {
+                    read.favorite.set(favorite);
+                }
+            }
+        }
+    }
+}
+
+impl DetailRead {
+    pub fn apply(&self, item: &mut MediaItem) {
+        if let Some(value) = self.watched.get() {
+            item.is_watched = value;
+        }
+        if let Some(value) = self.favorite.get() {
+            item.is_favorite = value;
+        }
+    }
+}
+
+pub fn search_display<'a>(providers: impl Iterator<Item = &'a SearchResults>) -> SearchResults {
+    use cinlum_core::services::dedup::deduplicate_continue_watching;
+    let mut all = SearchResults {
+        failed_servers: vec![],
+        movies: vec![],
+        shows: vec![],
+        episodes: vec![],
+        music: vec![],
+        people: vec![],
+    };
+    for rows in providers {
+        all.movies.extend_from_slice(&rows.movies);
+        all.shows.extend_from_slice(&rows.shows);
+        all.episodes.extend_from_slice(&rows.episodes);
+        all.music.extend_from_slice(&rows.music);
+        all.people.extend_from_slice(&rows.people);
+    }
+    all.movies = deduplicate_continue_watching(all.movies);
+    all.shows = deduplicate_continue_watching(all.shows);
+    all.episodes = deduplicate_continue_watching(all.episodes);
+    all.music = deduplicate_continue_watching(all.music);
+    let mut seen = HashSet::new();
+    all.people.retain(|p| seen.insert(p.name.to_lowercase()));
+    all
+}
+
 pub const HOME_CONTINUE_WATCHING_ID: &str = "home:continue_watching";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1119,6 +1193,82 @@ mod tests {
         assert!(refresh.finish(current));
         assert!(!refresh.loading());
         assert!(!refresh.finish(current));
+    }
+
+    fn search_item(id: &str) -> MediaItem {
+        serde_json::from_value(serde_json::json!({
+            "id":id,"server_id":"s","server_name":"s","server_type":"Plex","media_type":"Movie",
+            "title":id,"duration_ms":1000,"view_offset_ms":0,"is_watched":false,"is_favorite":false,
+            "genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+            "external_ids":{},"alternate_copies":[]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn confirmed_flags_update_only_older_matching_detail_reads() {
+        let mut reads = DetailReads::default();
+        let key = ("s".into(), "movie".into());
+        let early = reads.start(key.clone());
+        let other = reads.start(("other".into(), "movie".into()));
+        let mut item = search_item("movie");
+        reads.confirm(&item, Some(true), None);
+        reads.confirm(&item, None, Some(true));
+        let fresh = reads.start(key);
+        fresh.apply(&mut item);
+        other.apply(&mut item);
+        assert!(!item.is_watched && !item.is_favorite);
+        item.title = "Updated".into();
+        early.apply(&mut item);
+        assert!(item.is_watched && item.is_favorite);
+        assert_eq!(item.title, "Updated");
+        reads.confirm(&item, Some(false), None);
+        early.apply(&mut item);
+        assert!(!item.is_watched && item.is_favorite);
+    }
+
+    #[test]
+    fn partial_search_preserves_bridging_aliases_in_every_section() {
+        let mut a = search_item("a");
+        a.external_ids.imdb = Some("tt1".into());
+        let mut b = search_item("b");
+        b.external_ids.tmdb = Some("1".into());
+        let mut bridge = search_item("c");
+        bridge.external_ids.imdb.clone_from(&a.external_ids.imdb);
+        bridge.external_ids.tmdb.clone_from(&b.external_ids.tmdb);
+        let rows = [a, b, bridge].map(|item| SearchResults {
+            movies: vec![item.clone()],
+            shows: vec![item.clone()],
+            episodes: vec![item.clone()],
+            music: vec![item],
+            people: vec![],
+            failed_servers: vec![],
+        });
+        for order in [[0, 2, 1], [1, 2, 0], [0, 1, 2]] {
+            let mut raw = std::collections::BTreeMap::new();
+            for index in order {
+                raw.insert(index, &rows[index]);
+                let display = search_display(raw.values().copied());
+                for group in [
+                    display.movies,
+                    display.shows,
+                    display.episodes,
+                    display.music,
+                ] {
+                    assert_eq!(
+                        group
+                            .iter()
+                            .map(|i| 1 + i.alternate_copies.len())
+                            .sum::<usize>(),
+                        raw.len()
+                    );
+                    if raw.len() == 3 {
+                        assert_eq!(group.len(), 1);
+                        assert_eq!(group[0].id, "a");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
