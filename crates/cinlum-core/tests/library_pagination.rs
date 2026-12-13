@@ -94,7 +94,11 @@ async fn fixture(plex: bool) -> (String, tokio::task::JoinHandle<Vec<String>>) {
             let (mut socket, _) = listener.accept().await.unwrap();
             paths.push(request_target(&mut socket).await);
             let items: Vec<_> = (offset..offset + 120).map(|id| if plex {
-                serde_json::json!({"ratingKey":id.to_string(),"title":format!("The Movie {id}"),"titleSort":format!("Movie {id}"),"type":"movie"})
+                let mut row = serde_json::json!({"ratingKey":id.to_string(),"title":format!("The Movie {id}"),"titleSort":format!("Movie {id}"),"type":"movie"});
+                if paths.last().unwrap().contains("includeGuids=1") {
+                    row["Guid"] = serde_json::json!([{"id":"tmdb://042"}]);
+                }
+                row
             } else {
                 serde_json::json!({"Id":id.to_string(),"Name":format!("The Movie {id}"),"SortName":format!("Movie {id}"),"Type":"Movie"})
             }).collect();
@@ -128,6 +132,8 @@ async fn plex_preserves_filtered_total_and_pages_without_repeating_items() {
     assert_eq!(first.total_count, Some(345));
     assert_eq!(second.total_count, Some(345));
     assert_eq!(first.items.len(), 120);
+    assert_eq!(first.items[0].external_ids.tmdb.as_deref(), Some("42"));
+    assert_eq!(second.items[0].external_ids.tmdb.as_deref(), Some("42"));
     assert_eq!(first.items[0].sort_title.as_deref(), Some("Movie 0"));
     // Older disk snapshots without the new ordering key remain readable.
     let mut legacy = serde_json::to_value(&first.items[0]).unwrap();

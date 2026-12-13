@@ -769,8 +769,31 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func activeProfile() throws -> UserProfile {
         UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
     }
+    var linkSearchFailed = false
+    var linkDiscoveryComplete = true
+    var linkPageFailed = false
+    var nestedShow: MediaItem?
+    override func searchAllServers(query: String) async throws -> SearchResults {
+        precondition(query == "42")
+        return SearchResults(failedServers: linkSearchFailed ? ["A"] : [], movies: [], shows: [],
+                             episodes: [], music: [], people: [])
+    }
+    override func getLibraryDiscovery() async throws -> LibraryDiscovery {
+        let shows = LibrarySection(id: "shows", serverId: "A", serverName: "A", serverType: .jellyfin,
+                                   title: "Series", kind: .shows, itemCount: nil, artUrl: nil)
+        return LibraryDiscovery(sections: [shows], complete: linkDiscoveryComplete)
+    }
+    override func getCompleteLibrary(query: LibraryQuery) async throws -> LibraryPage {
+        precondition(query.libraryId == "shows" && !query.folderMode && query.folderId == nil)
+        if linkPageFailed { throw CinlumError.Network(message: "Page unavailable") }
+        return LibraryPage(items: nestedShow.map { [$0] } ?? [], totalCount: nil)
+    }
     override func parseDeepLink(rawUrl: String) throws -> DeepLinkAction {
-        .tuneLiveChannel(channel: "1", serverId: "A", start: "live", profile: nil)
+        if rawUrl.hasPrefix("cinlum://play") {
+            return .playByExternalId(mediaType: .show, tmdb: "42", tvdb: nil, imdb: nil,
+                                     plex: nil, mode: "next", profile: nil)
+        }
+        return .tuneLiveChannel(channel: "1", serverId: "A", start: "live", profile: nil)
     }
     override func getLiveTvLineup() async throws -> LiveTvLineup { await responses.lineup() }
     override func getDvrSchedule() async throws -> DvrSchedule { DvrSchedule(recordings: [], failedServerIds: []) }
@@ -1132,6 +1155,30 @@ extension PlaybackFixtures {
                 try await Task.sleep(for: .milliseconds(10))
             }
             fatalError("Timed out waiting for fixture")
+        }
+
+        for scenario in ["search", "discovery", "page", "empty", "nested"] {
+            let links = FeedFixtureEngine(noHandle: .init())
+            let player = AppState(engine: links, settings: AppState.defaultSettings())
+            player.activeProfile = try links.activeProfile()
+            links.linkSearchFailed = scenario == "search"
+            links.linkDiscoveryComplete = scenario != "discovery" && scenario != "nested"
+            links.linkPageFailed = scenario == "page"
+            if scenario == "nested" {
+                var show = track
+                show.mediaType = .show
+                show.serverId = "A"
+                show.externalIds.tmdb = "42"
+                links.nestedShow = show
+            }
+            player.handleDeepLink(URL(string: "cinlum://play?type=show&tmdb=42")!)
+            if scenario == "nested" {
+                try await wait { await links.responses.attempted == ["A"] }
+            } else {
+                try await wait { player.errorBanner != nil }
+                let message = scenario == "empty" ? "No matching title" : "incomplete"
+                precondition(player.errorBanner?.contains(message) == true)
+            }
         }
 
         let visible = AppState(engine: engine, settings: AppState.defaultSettings())

@@ -690,6 +690,11 @@ impl CinlumEngine {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl CinlumEngine {
+    pub async fn get_library_discovery(&self) -> Result<LibraryDiscovery> {
+        let (sections, complete) = self.get_libraries_with_completion().await?;
+        Ok(LibraryDiscovery { sections, complete })
+    }
+
     pub async fn get_libraries(&self) -> Result<Vec<LibrarySection>> {
         self.get_libraries_with_completion()
             .await

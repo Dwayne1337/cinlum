@@ -1139,26 +1139,31 @@ final class AppState: ObservableObject {
             item.mediaType == type && ids.compare(to: item.externalIds) == .verified
         }
         let results = try? await engine.searchAllServers(query: query)
-        guard launchID == request, !Task.isCancelled else { return }
+        guard launchID == request, !Task.isCancelled, playbackScenes.accepts(scene) else { return }
         if let results, let item = (results.movies + results.shows).first(where: verified) {
             await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, scene: scene)
             return
         }
-        // Some providers only search titles. Check their library metadata by ID.
-        let sections = (try? await engine.getLibraries()) ?? libraries
-        for section in sections where section.kind == .mixed || section.kind == (type == .movie ? .movies : .shows) {
-            guard launchID == request, !Task.isCancelled else { return }
+        // Some providers only search titles. Check nested library metadata
+        // and distinguish a complete miss from an unavailable server or page.
+        let discovery = try? await engine.getLibraryDiscovery()
+        guard launchID == request, !Task.isCancelled, playbackScenes.accepts(scene) else { return }
+        var incomplete = results?.failedServers.isEmpty != true || discovery?.complete != true
+        for section in discovery?.sections ?? libraries where section.kind == .mixed || section.kind == (type == .movie ? .movies : .shows) {
             let query = LibraryQuery(serverId: section.serverId, libraryId: section.id, sortBy: "title",
                 sortDescending: false, unwatchedOnly: false, favoritesOnly: false, genre: nil, year: nil,
-                letter: nil, folderMode: type == .show && section.serverType != .plex, folderId: nil, offset: 0, limit: 120)
+                letter: nil, folderMode: false, folderId: nil, offset: 0, limit: 120)
             let page = try? await engine.getCompleteLibrary(query: query)
-            guard launchID == request, !Task.isCancelled else { return }
-            if let item = page?.items.first(where: verified) {
+            guard launchID == request, !Task.isCancelled, playbackScenes.accepts(scene) else { return }
+            guard let page else { incomplete = true; continue }
+            if let item = page.items.first(where: verified) {
                 await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, scene: scene)
                 return
             }
         }
-        if launchID == request { errorBanner = "No matching title for this link was found in your libraries." }
+        errorBanner = incomplete
+            ? "The title lookup was incomplete. Some libraries could not be checked. Try again."
+            : "No matching title for this link was found in your libraries."
     }
 
     func handleDeepLink(_ url: URL, scene: UUID? = nil) {

@@ -311,6 +311,12 @@ pub struct Hub {
     pub items: Vec<MediaItem>,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LibraryDiscovery {
+    pub sections: Vec<LibrarySection>,
+    pub complete: bool,
+}
+
 /// A server page, including the total after applying the current filters.
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct LibraryPage {

@@ -832,6 +832,7 @@ impl PlexClient {
         let mut params = vec![
             format!("X-Plex-Container-Start={}", query.offset),
             format!("X-Plex-Container-Size={}", query.limit),
+            "includeGuids=1".to_string(),
             format!("sort={sort_field}:{dir}"),
         ];
         if query.unwatched_only {
