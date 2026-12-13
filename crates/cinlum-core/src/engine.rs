@@ -67,6 +67,10 @@ struct ResumeRead {
     position: std::sync::Mutex<Option<i64>>,
 }
 
+type HomeRefreshLocks = std::sync::Mutex<
+    std::collections::HashMap<(String, String), std::sync::Weak<tokio::sync::Mutex<()>>>,
+>;
+
 type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
 /// A single-use report for clients that stage locally ahead of their network FIFO.
@@ -126,6 +130,7 @@ pub struct CinlumEngine {
     discord: DiscordRpc,
     remote: CompanionRemoteService,
     data_dir: PathBuf,
+    home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
     live_watch_rows: LiveWatchRows,
     resume_reads: std::sync::Mutex<Vec<std::sync::Weak<ResumeRead>>>,
@@ -153,6 +158,7 @@ impl CinlumEngine {
             discord: DiscordRpc::new(),
             remote: CompanionRemoteService::new(),
             data_dir: dir,
+            home_refreshes: Default::default(),
             watch_writes: tokio::sync::Mutex::new(()),
             live_watch_rows: LiveWatchRows::default(),
             resume_reads: Default::default(),
@@ -498,6 +504,21 @@ impl CinlumEngine {
         &self,
         server: ServerConnection,
     ) -> Result<(ServerHomeSnapshot, bool)> {
+        // A playback link and Home can refresh the same cache entry. Order
+        // the entire read/merge/write cycle without blocking other servers.
+        let refresh = {
+            let mut locks = self.home_refreshes.lock().unwrap();
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let slot = locks
+                .entry((server.profile_id.clone(), server.id.clone()))
+                .or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        let _guard = refresh.lock().await;
         let server = self.ensure_reachable_server(server).await;
         let mut home = self
             .storage
@@ -3443,6 +3464,85 @@ mod home_tests {
                 .is_err()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_home_and_link_discovery_publish_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let provider = async {
+            let mut gate = Some((ready, blocked));
+            for call in 0..9 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if request.contains("/Views ") {
+                    if let Some((ready, blocked)) = gate.take() {
+                        ready.send(()).unwrap();
+                        blocked.await.unwrap();
+                        r#"{"Items":[{"Id":"B"}],"TotalRecordCount":2}"#
+                    } else {
+                        r#"{"Items":[{"Id":"B"},{"Id":"C"}],"TotalRecordCount":2}"#
+                    }
+                } else {
+                    if call < 4 {
+                        assert!(!request.contains("ParentId=C"));
+                    }
+                    r#"{"Items":[]}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        let home = async {
+            wait.await.unwrap();
+            let request = engine.get_server_home(server.id.clone());
+            tokio::pin!(request);
+            assert!(futures_util::poll!(&mut request).is_pending());
+            // The newer operation must not even start a provider read until
+            // the older refresh can publish its partial result.
+            let lock = engine
+                .home_refreshes
+                .lock()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            assert_eq!(Arc::strong_count(&lock), 3);
+            release.send(()).unwrap();
+            request.await.unwrap()
+        };
+        let (lookup, latest, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(engine.get_libraries_with_completion(), home, provider)
+        })
+        .await
+        .unwrap();
+        assert!(!lookup.unwrap().1);
+        for snapshot in [latest, engine.get_cached_home().unwrap().remove(0)] {
+            assert!(snapshot.error.is_none());
+            assert_eq!(
+                snapshot
+                    .libraries
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["B", "C"]
+            );
+        }
     }
 
     #[tokio::test]
