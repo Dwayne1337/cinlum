@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,6 +50,30 @@ class AccountSettingsTest {
         compose.onNodeWithText("Reset").assertIsEnabled().performClick()
         compose.onNodeWithText("100%").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(1.0), writes) }
+    }
+
+    @Test fun failedZoomSavesReturnToThePersistedValueEveryTime() {
+        val saving = mutableStateOf(false)
+        val writes = mutableListOf<Double>()
+        fixture {
+            ZoomSetting(1.0, saving.value) {
+                writes.add(it)
+                saving.value = true
+            }
+        }
+        val slider = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        for (requested in listOf(2f, 1.5f)) {
+            slider.performSemanticsAction(SemanticsActions.SetProgress) { it(requested) }
+            compose.onNodeWithText("Reset").assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals(requested.toDouble(), writes.last(), 0.001)
+                // A failed write completes without publishing new settings.
+                saving.value = false
+            }
+            slider.assertIsEnabled()
+            compose.onNodeWithText("100%").assertIsDisplayed()
+        }
+        compose.runOnIdle { assertEquals(2, writes.size) }
     }
 
     @Test fun missingBrowserKeepsThePlexCodeVisible() {
