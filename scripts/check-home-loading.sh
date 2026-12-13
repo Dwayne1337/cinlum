@@ -28,6 +28,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import wave
 from urllib.parse import parse_qs, urlsplit
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -95,6 +96,9 @@ with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
      http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as primary, \
      http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as secondary:
     env = dict(os.environ, CINLUM_DATA_DIR=directory)
+    with wave.open(os.path.join(directory, 'silence.wav'), 'wb') as audio:
+        audio.setparams((1, 2, 8000, 0, 'NONE', ''))
+        audio.writeframes(bytes(30 * 8000 * 2))
     # Reserve the listener's actual wildcard address. A loopback-only HTTP
     # fixture may coexist with a wildcard listener on macOS.
     busy.bind(('0.0.0.0', 0))

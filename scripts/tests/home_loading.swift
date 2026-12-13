@@ -1,7 +1,85 @@
+import Combine
 import Foundation
 
 @main
 struct HomeLoadingCheck {
+    @MainActor
+    private static func waitFor(_ description: String, _ ready: () -> Bool) async throws {
+        for _ in 0..<150 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        fatalError("Timed out waiting for \(description)")
+    }
+
+    @MainActor
+    private static func checkRemote(_ state: AppState, port: UInt16, directory: String) async throws {
+        guard let code = state.pairingCode, var track = state.activeVideoItem,
+              var session = state.activeVideoSession else { fatalError("Missing video fixture") }
+        let client = URLSession(configuration: .ephemeral)
+        let socket = client.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)")!)
+        socket.resume()
+        defer { client.invalidateAndCancel() }
+        _ = try await socket.receive()
+        try await socket.send(.string(#"{"pair":"\#(code)"}"#))
+        var video = [String]()
+        let observer = state.videoCommands.sink { video.append($0) }
+        defer { observer.cancel() }
+        try await socket.send(.string(#"{"command":"seek_forward"}"#))
+        try await waitFor("paired video dispatch") { video == ["seek_forward"] }
+        state.closeVideoPlayer()
+        track.mediaType = .track
+        track.durationMs = 30_000
+        session.streamUrl = URL(fileURLWithPath: directory).appendingPathComponent("silence.wav").absoluteString
+        session.isOffline = true
+        session.hlsStreamUrl = nil
+        session.headers = []
+        session.progressOwner = nil
+        await state.musicPlayer.playTracks([track], offline: session)
+        precondition(state.musicPlayer.isPlaying)
+        try await socket.send(.string(#"{"command":"pause"}"#))
+        try await waitFor("music pause") { !state.musicPlayer.isPlaying }
+        precondition(state.musicPlayer.playbackError == nil)
+        try await socket.send(.string(#"{"command":"play"}"#))
+        try await waitFor("music resume") { state.musicPlayer.isPlaying }
+        precondition(video == ["seek_forward"])
+        state.musicPlayer.stop()
+    }
+
+    @MainActor
+    private static func checkProtectedLinks(_ state: AppState, guest: UserProfile, address: String) async throws {
+        let locked = try state.engine.createProfile(name: "Locked", avatarUrl: nil, plexHomeUuid: nil, pin: "1234")
+        try await state.switchProfile(identifier: locked.id, pin: "1234")
+        try state.engine.addManualServer(server: ServerConnection(
+            id: "local", name: "Library", serverType: .plex, baseUrl: address,
+            alternateUrls: [], accessToken: "fixture", userId: nil, machineId: "fixture",
+            isOwned: true, isOnline: true, profileId: locked.id
+        ))
+        try await state.switchProfile(identifier: "default", pin: nil)
+        let url = URL(string: "cinlum://play?profile=Locked&server=local&id=2")!
+        state.handleDeepLink(url)
+        try await waitFor("locked profile prompt") { state.pendingLinkProfile?.id == locked.id }
+        state.showProfileSwitcher = false
+        precondition(state.pendingLinkProfile == nil && state.activeVideoSession == nil)
+        state.handleDeepLink(url)
+        try await waitFor("second profile prompt") { state.pendingLinkProfile?.id == locked.id }
+        try await state.switchProfile(identifier: guest.id, pin: nil)
+        precondition(state.pendingLinkProfile == nil && state.activeVideoSession == nil)
+        state.showProfileSwitcher = false
+        state.handleDeepLink(url)
+        try await waitFor("unlock to play") { state.pendingLinkProfile?.id == locked.id }
+        do {
+            try await state.switchProfile(identifier: locked.id, pin: "0000")
+            fatalError("Incorrect fixture PIN accepted")
+        } catch CinlumError.Auth { }
+        precondition(state.activeProfile?.id == guest.id && state.pendingLinkProfile?.id == locked.id)
+        try await state.switchProfile(identifier: locked.id, pin: "1234")
+        try await waitFor("original linked movie") { state.activeVideoItem?.id == "2" }
+        precondition(state.pendingLinkProfile == nil && !state.showProfileSwitcher)
+        precondition(state.videoReporter?.owner.profileID == locked.id)
+        precondition(state.activeVideoItem?.serverId == "local")
+    }
+
     private static func configuration(_ environment: [String: String]) -> (String, String, String)? {
         guard let directory = environment["CINLUM_DATA_DIR"],
               !directory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -233,6 +311,7 @@ struct HomeLoadingCheck {
         state.setRemoteForeground(true)
         let foregroundPairing = state.pairingCode
         precondition(foregroundPairing != nil && foregroundPairing != firstPairing)
+        try await checkRemote(state, port: remotePort, directory: directory)
         await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
         guard let reporter = state.videoReporter, state.activeVideoSession != nil else {
             fatalError("The original profile did not start playback")
@@ -274,6 +353,7 @@ struct HomeLoadingCheck {
         precondition(state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.servers.count == 2 && state.libraries.count == 2)
         precondition(state.canManageServer("test-server") && !state.canManageServer("second"))
-        print("Optimized Swift home, server controls, local profiles, layout, episode metadata and skip checks passed")
+        try await checkProtectedLinks(state, guest: guest, address: address)
+        print("Optimized Swift home, playback, paired Remote, profile, protected link and layout checks passed")
     }
 }
