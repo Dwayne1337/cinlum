@@ -350,6 +350,8 @@ enum PlaybackFixtures {
         precondition(cappedPage.nextOffset(after: 30) == 60)
         precondition(LibraryPage(items: [], totalCount: nil).nextOffset(after: 60) == nil)
         let duplicatePage = LibraryPage(items: [movie, movie], totalCount: 6)
+        let entries = duplicatePage.items.enumerated().map { DetailEntry(position: $0.offset, item: $0.element) }
+        precondition(entries[0].id != entries[1].id && entries[0].item == entries[1].item)
         precondition(duplicatePage.nextOffset(after: 2) == 4)
         precondition(duplicatePage.nextOffset(after: 4) == nil)
         precondition(duplicatePage.nextOffset(after: .max) == nil)

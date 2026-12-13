@@ -492,14 +492,16 @@ fn render_detail_view(
             let ep_rows: Vec<AnyElement> = dv
                 .episodes
                 .iter()
-                .map(|ep| render_episode_row(this, ep, p, cx))
+                .enumerate()
+                .map(|(index, child)| render_episode_row(this, index, child, p, cx))
                 .collect();
             body = body.child(div().flex().flex_col().gap(px(10.0)).children(ep_rows));
         } else {
             let child_rows: Vec<AnyElement> = detail
                 .children
                 .iter()
-                .map(|child| render_episode_row(this, child, p, cx))
+                .enumerate()
+                .map(|(index, child)| render_episode_row(this, index, child, p, cx))
                 .collect();
             body = body.child(div().flex().flex_col().gap(px(8.0)).children(child_rows));
         }
@@ -848,8 +850,19 @@ pub fn render_catalog_detail(
     render_detail_view(this, &dv, p, window, cx)
 }
 
+fn detail_row_id(index: usize, server: &str, item: &str) -> SharedString {
+    format!("ep-row-{index}-{server}-{item}").into()
+}
+
+#[test]
+fn repeated_playlist_entries_have_distinct_interaction_state() {
+    assert_ne!(detail_row_id(0, "A", "7"), detail_row_id(2, "A", "7"));
+    assert_ne!(detail_row_id(0, "A", "7"), detail_row_id(0, "A", "8"));
+}
+
 fn render_episode_row(
     this: &CinlumApp,
+    index: usize,
     ep: &MediaItem,
     p: Palette,
     cx: &mut Context<CinlumApp>,
@@ -873,7 +886,7 @@ fn render_episode_row(
     };
 
     div()
-        .id(SharedString::from(format!("ep-row-{}", ep.id)))
+        .id(detail_row_id(index, &ep.server_id, &ep.id))
         .w_full()
         .flex_none()
         .p(px(12.0))

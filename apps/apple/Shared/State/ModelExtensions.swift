@@ -2,6 +2,19 @@ import Foundation
 
 extension MediaItem: Identifiable {}
 
+// The same track or video may appear at several positions in one playlist.
+struct DetailEntry: Identifiable {
+    struct ID: Hashable {
+        let position: Int
+        let server: String
+        let item: String
+    }
+
+    let position: Int
+    let item: MediaItem
+    var id: ID { ID(position: position, server: item.serverId, item: item.id) }
+}
+
 extension Array where Element == MediaItem {
     mutating func updateWatched(_ updated: MediaItem) {
         for index in indices where self[index].serverId == updated.serverId && self[index].id == updated.id {

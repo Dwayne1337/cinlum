@@ -447,9 +447,12 @@ struct MediaDetailView: View {
                 .font(.title3.bold())
                 .padding(.horizontal, CinlumLayout.inset)
 
+            let entries = children.enumerated().map { DetailEntry(position: $0.offset, item: $0.element) }
             if item.mediaType == .album {
                 VStack(spacing: 4) {
-                    ForEach(Array(children.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(entries) { entry in
+                        let idx = entry.position
+                        let track = entry.item
                         let trackNum = track.indexNumber.map(Int.init) ?? (idx + 1)
                         HStack(spacing: 12) {
                             Button {
@@ -485,7 +488,8 @@ struct MediaDetailView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 16) {
-                        ForEach(children, id: \.id) { child in
+                        ForEach(entries) { entry in
+                            let child = entry.item
                             MediaCardView(
                                 item: child,
                                 style: child.mediaType == .episode ? .landscape : .poster,
