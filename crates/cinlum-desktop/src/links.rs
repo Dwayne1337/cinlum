@@ -326,13 +326,12 @@ mod tests {
         let movies = r#"{"Items":[{"Id":"movies","CollectionType":"movies"}]}"#;
         let first = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Other"}]}"#;
         let found = r#"{"Items":[{"Id":"2","Type":"Movie","Name":"Match","ProviderIds":{"Tmdb":"0042"}}],"TotalRecordCount":1}"#;
-        for (views_code, views_body, feeds_code, search_code, pages, expected) in [
-            (503, "{}", 200, 200, vec![], "incomplete"),
-            (200, "{}", 200, 200, vec![], "incomplete"),
+        for (views_code, views_body, search_code, pages, expected) in [
+            (503, "{}", 200, vec![], "incomplete"),
+            (200, "{}", 200, vec![], "incomplete"),
             (
                 200,
                 r#"{"Items":[],"TotalRecordCount":1}"#,
-                200,
                 200,
                 vec![],
                 "incomplete",
@@ -341,41 +340,19 @@ mod tests {
                 200,
                 r#"{"Items":[{"Id":"music","CollectionType":"music"}],"TotalRecordCount":2}"#,
                 200,
-                200,
                 vec![],
                 "incomplete",
             ),
-            (200, empty, 503, 200, vec![], "No title"),
-            (200, movies, 200, 503, vec![empty], "No title"),
-            (200, movies, 200, 503, vec!["{}"], "incomplete"),
-            (200, movies, 200, 503, vec![found], "Match"),
-            (200, movies, 200, 200, vec!["{}"], "incomplete"),
-            (
-                200,
-                movies,
-                200,
-                200,
-                vec![r#"{"Items":null}"#],
-                "incomplete",
-            ),
-            (
-                200,
-                movies,
-                200,
-                200,
-                vec![r#"{"Items":[null]}"#],
-                "incomplete",
-            ),
-            (200, movies, 200, 200, vec![first, "{}"], "incomplete"),
-            (
-                200,
-                movies,
-                200,
-                200,
-                vec![first, r#"{"Items":[]}"#],
-                "No title",
-            ),
-            (200, movies, 200, 200, vec![found], "Match"),
+            (200, empty, 200, vec![], "No title"),
+            (200, movies, 503, vec![empty], "No title"),
+            (200, movies, 503, vec!["{}"], "incomplete"),
+            (200, movies, 503, vec![found], "Match"),
+            (200, movies, 200, vec!["{}"], "incomplete"),
+            (200, movies, 200, vec![r#"{"Items":null}"#], "incomplete"),
+            (200, movies, 200, vec![r#"{"Items":[null]}"#], "incomplete"),
+            (200, movies, 200, vec![first, "{}"], "incomplete"),
+            (200, movies, 200, vec![first, r#"{"Items":[]}"#], "No title"),
+            (200, movies, 200, vec![found], "Match"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -398,9 +375,7 @@ mod tests {
             let provider = async {
                 let mut saw_search = false;
                 let mut saw_views = false;
-                let views: serde_json::Value = serde_json::from_str(views_body).unwrap();
-                let sections = views["Items"].as_array().map_or(0, Vec::len);
-                let calls = 4 + sections + pages.len();
+                let calls = 2 + pages.len();
                 let mut pages = pages.into_iter();
                 for _ in 0..calls {
                     let (mut socket, _) = listener.accept().await.unwrap();
@@ -420,7 +395,7 @@ mod tests {
                     } else if request.contains("ParentId=movies&StartIndex=") {
                         (200, pages.next().unwrap())
                     } else {
-                        (feeds_code, empty)
+                        panic!("Unexpected request during library discovery")
                     };
                     let response = format!(
                         "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
