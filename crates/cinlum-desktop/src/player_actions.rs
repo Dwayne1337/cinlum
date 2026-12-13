@@ -812,6 +812,8 @@ impl CinlumApp {
 
 impl CinlumApp {
     pub fn video_return_from_pip(&mut self, cx: &mut Context<Self>) {
+        self.pip_generation = self.pip_generation.wrapping_add(1);
+        self.pip_opening = false;
         let Some(pip) = self.pip_window.take() else {
             return;
         };
@@ -874,6 +876,7 @@ impl CinlumApp {
             ..velorra::floating_window_options()
         };
         self.pip_opening = true;
+        let generation = self.pip_generation;
         let opening = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 crate::views::player::FloatingPlayer::new(
@@ -884,14 +887,18 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let result = opening.await;
             let _ = weak.update_in(cx, |app, window, cx| {
-                app.pip_opening = false;
+                let current = generation == app.pip_generation;
+                if current {
+                    app.pip_opening = false;
+                }
                 match result {
                     Ok(handle) => {
-                        if app
-                            .active_video
-                            .as_ref()
-                            .map(|video| (&video.item.server_id, &video.item.id))
-                            != Some((&item_key.0, &item_key.1))
+                        if !current
+                            || app
+                                .active_video
+                                .as_ref()
+                                .map(|video| (&video.item.server_id, &video.item.id))
+                                != Some((&item_key.0, &item_key.1))
                         {
                             cx.defer(move |cx| {
                                 let _ = handle.update(cx, |view, window, _| {
@@ -925,6 +932,7 @@ impl CinlumApp {
                         }
                         crate::views::floating_player::hide_main_window(window);
                     }
+                    Err(_) if !current => return,
                     Err(error) => {
                         app.error_banner = Some(format!("Couldn't open mini player: {error}"))
                     }

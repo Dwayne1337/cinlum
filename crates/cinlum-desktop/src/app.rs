@@ -90,6 +90,7 @@ pub struct CinlumApp {
     pub playback_generation: u64,
     pub playback_restore: Option<crate::player_actions::PlaybackRestore>,
     pub pip_opening: bool,
+    pub pip_generation: u64,
     pub pip_window: Option<gpui::WindowHandle<crate::views::player::FloatingPlayer>>,
     pub pip_closed_subscription: Option<gpui::Subscription>,
     pub mini_player: Option<views::mini_player::MiniPlayerState>,
@@ -106,6 +107,8 @@ pub struct CinlumApp {
     pub plex_accounts: Vec<cinlum_core::LinkedPlexAccount>,
     plex_task: Option<gpui::Task<()>>,
     pub wt_allow_everyone: bool,
+    room_generation: u64,
+    observed_media: Option<RoomMedia>,
     pub toast: Option<String>,
     pub error_banner: Option<String>,
 
@@ -394,6 +397,7 @@ impl CinlumApp {
             playback_restore: None,
             pip_window: None,
             pip_opening: false,
+            pip_generation: 0,
             mini_player: None,
             mini_player_focus: cx.focus_handle(),
             pip_closed_subscription: None,
@@ -416,6 +420,8 @@ impl CinlumApp {
             plex_accounts: Vec::new(),
             plex_task: None,
             wt_allow_everyone: false,
+            room_generation: 0,
+            observed_media: None,
             toast: None,
             error_banner: None,
             search_input,
@@ -640,6 +646,14 @@ impl CinlumApp {
                 return;
             }
             if let Some(error) = &st.error {
+                if v.error.is_none()
+                    && v.room_media
+                        .as_ref()
+                        .is_some_and(|media| media.is_current(self.engine.wt_state().as_ref()))
+                {
+                    self.engine
+                        .wt_report_status("idle".into(), Some("unmatched".into()));
+                }
                 v.error = Some(format!("Playback failed: {error}"));
                 v.is_playing = false;
                 v.is_buffering = false;
@@ -2380,6 +2394,10 @@ impl CinlumApp {
                         if (app.active_video.is_some() || room_media.is_some())
                             && let Err(error) = &loaded
                         {
+                            if room_media.is_some() {
+                                app.engine
+                                    .wt_report_status("idle".into(), Some("unmatched".into()));
+                            }
                             app.resume_after_failed_transition(was_playing);
                             app.error_banner = Some(format!("Playback failed: {error}"));
                             cx.notify();
@@ -2463,11 +2481,19 @@ impl CinlumApp {
                         }
                     }
                     Ok(Err(e)) => {
+                        if room_media.is_some() {
+                            app.engine
+                                .wt_report_status("idle".into(), Some("unmatched".into()));
+                        }
                         app.resume_after_failed_transition(was_playing);
                         app.error_banner = Some(format!("Playback failed: {e}"));
                         cx.notify();
                     }
                     Err(e) => {
+                        if room_media.is_some() {
+                            app.engine
+                                .wt_report_status("idle".into(), Some("unmatched".into()));
+                        }
                         app.resume_after_failed_transition(was_playing);
                         app.error_banner = Some(format!("Playback task error: {e}"));
                         cx.notify();
@@ -2496,6 +2522,10 @@ impl CinlumApp {
             return;
         }
         if let Some(error) = stats.error {
+            if opening.video.room_media.is_some() {
+                self.engine
+                    .wt_report_status("idle".into(), Some("unmatched".into()));
+            }
             self.error_banner = Some(format!("Playback failed: {error}"));
             self.cancel_opening_video();
             cx.notify();
@@ -3783,6 +3813,17 @@ impl CinlumApp {
 
     // ---- Watch Together ----
 
+    pub fn leave_room(&mut self, end: bool, cx: &mut Context<Self>) {
+        self.room_generation = self.room_generation.wrapping_add(1);
+        self.observed_media = None;
+        if end {
+            self.engine.wt_end_room();
+        } else {
+            self.engine.wt_leave_room();
+        }
+        self.sync_wt_state(cx);
+    }
+
     pub fn sync_wt_state(&mut self, cx: &mut Context<Self>) {
         self.secondary.wt_state = self.engine.wt_state();
         self.secondary.wt_recent = self.engine.wt_list_recent_rooms().unwrap_or_default();
@@ -3790,8 +3831,11 @@ impl CinlumApp {
     }
 
     fn poll_watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.secondary.wt_state = self.engine.wt_state();
         let events = self.engine.wt_drain_events();
+        let current = self.engine.wt_state();
+        let view_changed =
+            crate::state::room_view_changed(self.secondary.wt_state.as_ref(), current.as_ref());
+        self.secondary.wt_state = current;
         for event in &events {
             match event.kind.as_str() {
                 "warning" | "error" | "closed" => {
@@ -3805,23 +3849,28 @@ impl CinlumApp {
                 _ => {}
             }
         }
-        if events.iter().any(|e| e.kind == "media_changed")
-            && let Some(room) = self
-                .secondary
-                .wt_state
-                .clone()
-                .filter(|r| r.is_connected && r.current_title.is_some())
-        {
-            let media = RoomMedia::from_room(&room);
-            if let Some(video) = &mut self.active_video
-                && media.matches_session(&video.item, &video.session)
-                && video.player.is_some()
-            {
-                video.room_media = Some(media);
-                self.engine
-                    .wt_report_status("ready".into(), Some("matched".into()));
-            } else if !room.is_host {
-                self.open_wt_room_media(room, window, cx);
+        // Reconcile the current epoch even when its notification was coalesced or dropped.
+        let room = self
+            .secondary
+            .wt_state
+            .as_ref()
+            .filter(|r| r.is_connected && r.current_title.is_some());
+        let media = room.map(RoomMedia::from_room);
+        if media != self.observed_media {
+            self.observed_media = media.clone();
+            if let (Some(room), Some(media)) = (room, media) {
+                if let Some(video) = &mut self.active_video
+                    && !video.transitioning
+                    && video.error.is_none()
+                    && video.player.as_ref().is_some_and(|p| !p.is_loading())
+                    && media.matches_session(&video.item, &video.session)
+                {
+                    video.room_media = Some(media);
+                    self.engine
+                        .wt_report_status("ready".into(), Some("matched".into()));
+                } else if !room.is_host {
+                    self.open_wt_room_media(room.clone(), window, cx);
+                }
             }
         }
         // Follow the current timeline, including actionless barrier releases and
@@ -3831,6 +3880,7 @@ impl CinlumApp {
             && room.is_connected
             && room.current_title.is_some()
             && !video.transitioning
+            && video.error.is_none()
             && video
                 .room_media
                 .as_ref()
@@ -3856,7 +3906,7 @@ impl CinlumApp {
                 player.set_flag("pause", !room.is_playing);
             }
         }
-        if !events.is_empty() {
+        if view_changed || !events.is_empty() {
             cx.notify();
         }
     }
@@ -3872,13 +3922,15 @@ impl CinlumApp {
         let allow_all = self.wt_allow_everyone;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        self.room_generation = self.room_generation.wrapping_add(1);
+        let request = self.room_generation;
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move { engine.wt_create_room(display, allow_all).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation || app.room_generation != request {
                     return;
                 }
                 match res {
@@ -3930,6 +3982,8 @@ impl CinlumApp {
         };
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        self.room_generation = self.room_generation.wrapping_add(1);
+        let request = self.room_generation;
         let profile_generation = self.profile_generation;
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
@@ -3942,17 +3996,15 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation || app.room_generation != request {
                     return;
                 }
                 match res {
                     Ok(Ok(room)) => {
-                        app.secondary.wt_state = Some(room.clone());
+                        app.secondary.wt_state = Some(room);
                         app.secondary.wt_recent =
                             app.engine.wt_list_recent_rooms().unwrap_or_default();
-                        if room.current_title.is_some() {
-                            app.open_wt_room_media(room, window, cx);
-                        }
+                        app.poll_watch_together(window, cx);
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
@@ -4649,6 +4701,7 @@ impl CinlumApp {
         self.library_artwork_target = None;
         self.library_view = LibraryViewState::default();
         self.detail_view = DetailViewState::default();
+        self.observed_media = None;
         self.secondary = SecondaryData::default();
         self.playback_restore = None;
         self.search_input

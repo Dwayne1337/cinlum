@@ -364,12 +364,10 @@ fn attach_debug_bridge(cx: &mut App) {
                         }
                     }
                     "wt_leave" => {
-                        app.engine.wt_leave_room();
-                        app.sync_wt_state(cx);
+                        app.leave_room(false,cx);
                     }
                     "wt_end" => {
-                        app.engine.wt_end_room();
-                        app.sync_wt_state(cx);
+                        app.leave_room(true,cx);
                     }
                     "admin" => {
                         let id = cmd.get("server_id").and_then(Value::as_str).ok_or("Missing server_id")?;

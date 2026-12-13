@@ -39,7 +39,7 @@ pub fn render_watch_together(
         let code_copy = room.room_code.clone();
         let locked = room.is_locked;
         let allow_all = room.shared_control;
-        let is_host = room.is_host;
+        let is_host = room.is_host && room.is_connected;
         let room_clone = room.clone();
 
         let participants: Vec<AnyElement> = room
@@ -139,7 +139,7 @@ pub fn render_watch_together(
                                     if room.is_connected {
                                         "CONNECTED"
                                     } else {
-                                        "RECONNECTING"
+                                        "DISCONNECTED"
                                     },
                                     if room.is_connected {
                                         rgba(0x22C55E28)
@@ -206,45 +206,43 @@ pub fn render_watch_together(
                                     if is_host { "End Party" } else { "Leave Room" },
                                     p,
                                     move |app, _, cx| {
-                                        if is_host {
-                                            app.engine.wt_end_room();
-                                        } else {
-                                            app.engine.wt_leave_room();
-                                        }
-                                        app.sync_wt_state(cx);
+                                        app.leave_room(is_host, cx);
                                     },
                                     cx,
                                 )),
                         ),
                 )
-                .when_some(room.current_title.clone(), |el, title| {
-                    el.child(
-                        div()
-                            .p(px(12.0))
-                            .rounded(px(10.0))
-                            .bg(p.elevated)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(SharedString::from(format!("Room Media: {title}"))),
-                            )
-                            .child(primary_icon_button(
-                                "wt-open-media",
-                                Some("icons/play.svg"),
-                                "Watch Together",
-                                p,
-                                move |app, window, cx| {
-                                    app.open_wt_room_media(room_clone.clone(), window, cx)
-                                },
-                                cx,
-                            )),
-                    )
-                })
+                .when_some(
+                    room.current_title.clone().filter(|_| room.is_connected),
+                    |el, title| {
+                        el.child(
+                            div()
+                                .p(px(12.0))
+                                .rounded(px(10.0))
+                                .bg(p.elevated)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child(SharedString::from(format!("Room Media: {title}"))),
+                                )
+                                .child(primary_icon_button(
+                                    "wt-open-media",
+                                    Some("icons/play.svg"),
+                                    "Watch Together",
+                                    p,
+                                    move |app, window, cx| {
+                                        app.open_wt_room_media(room_clone.clone(), window, cx)
+                                    },
+                                    cx,
+                                )),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .flex()

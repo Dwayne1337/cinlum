@@ -12,6 +12,7 @@ use velorra::PressIconButton;
 pub struct FloatingPlayer {
     app: Entity<CinlumApp>,
     frame: Option<Arc<RenderImage>>,
+    error: Option<String>,
     playing: bool,
     zoom: f64,
     fit: VideoFit,
@@ -51,21 +52,24 @@ impl FloatingPlayer {
                                 (
                                     changed,
                                     v.current_frame.clone(),
+                                    v.error.clone(),
                                     v.is_playing,
                                     v.zoom,
                                     v.fit_mode,
                                 )
                             })
                         });
-                        if let Some((changed, frame, playing, zoom, fit)) = snapshot {
+                        if let Some((changed, frame, error, playing, zoom, fit)) = snapshot {
                             let controls = this.last_interaction.elapsed() < Duration::from_secs(2);
                             if changed
+                                || this.error != error
                                 || this.playing != playing
                                 || this.zoom != zoom
                                 || this.fit != fit
                                 || this.show_controls != controls
                             {
                                 this.frame = frame;
+                                this.error = error;
                                 this.playing = playing;
                                 this.zoom = zoom;
                                 this.fit = fit;
@@ -84,6 +88,7 @@ impl FloatingPlayer {
         Self {
             app,
             frame,
+            error: None,
             playing,
             zoom,
             fit,
@@ -175,8 +180,7 @@ impl Render for FloatingPlayer {
                     }),
             )
         })
-        // X11 drag uses bubbling; keep the parent hover live over controls.
-        .when(self.show_controls || !self.playing, |el| {
+        .when_some(self.error.clone(), |el, error| {
             el.child(
                 div()
                     .absolute()
@@ -184,36 +188,58 @@ impl Render for FloatingPlayer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        PressIconButton::new(
-                            "pip-play-pause",
-                            if self.playing {
-                                "icons/pause.svg"
-                            } else {
-                                "icons/play.svg"
-                            },
-                        )
-                        .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                        .size(56.0)
-                        .icon_size(30.0)
-                        .on_press(cx.listener(|this, _, window, cx| {
-                            window.focus(&this.focus_handle, cx);
-                            this.last_interaction = Instant::now();
-                            this.app
-                                .update(cx, |app, cx| app.video_toggle_play_pause(cx));
-                        })),
-                    ),
-            )
-            .child(
-                div().absolute().top(px(6.0)).right(px(6.0)).child(
-                    PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
-                        .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                        .size(40.0)
-                        .icon_size(20.0)
-                        .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
-                ),
+                    .bg(rgb(0))
+                    .px(px(40.))
+                    .text_color(rgb(0xffffff))
+                    .child(error),
             )
         })
+        // X11 drag uses bubbling; keep the parent hover live over controls.
+        .when(
+            self.show_controls || !self.playing || self.error.is_some(),
+            |el| {
+                el.when(self.error.is_none(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                PressIconButton::new(
+                                    "pip-play-pause",
+                                    if self.playing {
+                                        "icons/pause.svg"
+                                    } else {
+                                        "icons/play.svg"
+                                    },
+                                )
+                                .when(!cfg!(target_os = "linux"), |button| button.occlude())
+                                .size(56.0)
+                                .icon_size(30.0)
+                                .on_press(cx.listener(
+                                    |this, _, window, cx| {
+                                        window.focus(&this.focus_handle, cx);
+                                        this.last_interaction = Instant::now();
+                                        this.app
+                                            .update(cx, |app, cx| app.video_toggle_play_pause(cx));
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .child(
+                    div().absolute().top(px(6.0)).right(px(6.0)).child(
+                        PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
+                            .when(!cfg!(target_os = "linux"), |button| button.occlude())
+                            .size(40.0)
+                            .icon_size(20.0)
+                            .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
+                    ),
+                )
+            },
+        )
         .child(velorra::window_resize_handles(window))
     }
 }

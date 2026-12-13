@@ -58,6 +58,30 @@ pub struct RoomMedia {
     title: Option<String>,
 }
 
+pub fn room_view_changed(
+    old: Option<&WatchTogetherRoomState>,
+    new: Option<&WatchTogetherRoomState>,
+) -> bool {
+    let (Some(a), Some(b)) = (old, new) else {
+        return old.is_some() != new.is_some();
+    };
+    a.room_code != b.room_code
+        || a.is_connected != b.is_connected
+        || a.is_host != b.is_host
+        || a.can_control != b.can_control
+        || a.shared_control != b.shared_control
+        || a.is_locked != b.is_locked
+        || a.current_title != b.current_title
+        || a.media_epoch != b.media_epoch
+        || a.participants.len() != b.participants.len()
+        || a.participants.iter().zip(&b.participants).any(|(x, y)| {
+            x.peer_id != y.peer_id
+                || x.display_name != y.display_name
+                || x.is_host != y.is_host
+                || x.player_state != y.player_state
+        })
+}
+
 impl RoomMedia {
     pub fn from_room(room: &WatchTogetherRoomState) -> Self {
         Self {
@@ -133,7 +157,8 @@ pub fn matching_room_item(
         .filter(|item| match room.current_kind.as_deref() {
             Some("episode") => item.media_type == cinlum_core::MediaType::Episode,
             Some("movie") => item.media_type == cinlum_core::MediaType::Movie,
-            _ => true,
+            None => true,
+            _ => false,
         })
         .collect();
     if let Some(ids) = &room.current_external_ids {
@@ -141,6 +166,18 @@ pub fn matching_room_item(
             .iter()
             .copied()
             .filter(|item| {
+                // Numeric provider IDs can be reused across media kinds.
+                if room.current_kind.is_none()
+                    && !(room
+                        .current_title
+                        .as_deref()
+                        .is_some_and(|t| item.title.eq_ignore_ascii_case(t))
+                        && room.current_year.is_none_or(|year| item.year == Some(year))
+                        && (item.media_type != cinlum_core::MediaType::Episode
+                            || episode_context_matches(room, item)))
+                {
+                    return false;
+                }
                 let pairs = [
                     (&ids.imdb, &item.external_ids.imdb),
                     (&ids.tmdb, &item.external_ids.tmdb),
@@ -1001,6 +1038,22 @@ mod tests {
         room.current_external_ids = Some(ids.clone());
         results.episodes[1].external_ids = ids;
         assert_eq!(matching_room_item(&room, &results).unwrap().id, "right");
+        let mut movie = item("movie", "Film");
+        movie.media_type = cinlum_core::MediaType::Movie;
+        movie.external_ids.tmdb = Some("42".into());
+        room.current_external_ids = Some(movie.external_ids.clone());
+        results.episodes[1].external_ids = movie.external_ids.clone();
+        results.movies.push(movie);
+        assert_eq!(matching_room_item(&room, &results).unwrap().id, "right");
+        room.current_kind = Some("movie".into());
+        assert_eq!(matching_room_item(&room, &results).unwrap().id, "movie");
+        room.current_kind = None;
+        assert_eq!(matching_room_item(&room, &results).unwrap().id, "right");
+        let mut next = room.clone();
+        next.position_ms += 300;
+        assert!(!room_view_changed(Some(&room), Some(&next)));
+        next.is_locked = true;
+        assert!(room_view_changed(Some(&room), Some(&next)));
         results.episodes.clear();
         assert!(
             matching_room_item(&room, &results).is_none(),
