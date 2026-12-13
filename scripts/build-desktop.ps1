@@ -19,6 +19,10 @@ cargo build --workspace --bin cinlum --release --locked
 if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
 
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $RootDir "target" }
+# Cargo runs at the repository root. .NET file APIs use the process directory.
+if (-not [System.IO.Path]::IsPathRooted($TargetDir)) {
+    $TargetDir = Join-Path $RootDir $TargetDir
+}
 $BinaryPath = Join-Path $TargetDir "release\cinlum.exe"
 $BinaryText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($BinaryPath))
 foreach ($Marker in @("VELORRA_DEBUG_DIR", "VELORRA_BACKGROUND", "VELORRA_WINDOW_SIZE", "command.json", "response.json", "state.json", "Unknown cinlum debug action")) {

@@ -1,0 +1,78 @@
+"""Build wrapper path selection with fixture Gradle and Cargo commands."""
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+class BuildPathTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.project = self.root / "fixture project"
+        (self.project / "scripts").mkdir(parents=True)
+
+    def test_android_sdk_precedence_and_missing_root_fallback(self):
+        script = self.project / "scripts/build-android.sh"
+        shutil.copyfile(SCRIPTS / script.name, script)
+        android = self.project / "apps/android"
+        android.mkdir(parents=True)
+        gradle = android / "gradlew"
+        gradle.write_text('#!/bin/bash\nprintf "%s\\n" "${ANDROID_HOME-unset}" "$@"\n', encoding="utf-8")
+        gradle.chmod(0o755)
+        default = self.root / ("Library/Android/sdk" if platform.system() == "Darwin" else "Android/Sdk")
+        default.mkdir(parents=True)
+        alternate = self.root / "alternate sdk"
+        alternate.mkdir()
+        for sdk, home, local, expected in (
+                (str(alternate), None, False, "unset"),
+                (None, None, False, str(default)),
+                ("", None, False, str(default)),
+                (str(self.root / "missing"), None, False, str(default)),
+                (None, str(alternate), False, str(alternate)),
+                (None, None, True, "unset")):
+            with self.subTest(sdk=sdk, home=home, local=local):
+                env = {"HOME": str(self.root), "PATH": os.defpath}
+                if sdk is not None:
+                    env["ANDROID_SDK_ROOT"] = sdk
+                if home is not None:
+                    env["ANDROID_HOME"] = home
+                if local:
+                    (android / "local.properties").touch()
+                result = subprocess.run(["bash", str(script), "--offline"], cwd=self.root, env=env,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.splitlines(), [expected, ":app:assembleDebug", "--offline"])
+
+    @unittest.skipUnless(shutil.which("pwsh"), "Requires PowerShell")
+    def test_powershell_reads_cargo_output_when_invoked_outside_project(self):
+        script = self.project / "scripts/build-desktop.ps1"
+        shutil.copyfile(SCRIPTS / script.name, script)
+        # Stop just after ReadAllBytes. No compilation or packaging is needed.
+        probe = """
+            function cargo {
+                if ($args[0] -eq 'metadata') { throw 'reached metadata' }
+                if ($args[0] -ne 'build') { throw 'unexpected cargo command' }
+                $global:LASTEXITCODE = 0
+            }
+            try { & $env:FIXTURE_SCRIPT }
+            catch {
+                if ($_.Exception.Message -ne 'reached metadata') { throw }
+                exit 0
+            }
+            exit 1
+        """
+        for target in ("out", str(self.root / "absolute target")):
+            with self.subTest(target=target):
+                binary = self.project / target / "release/cinlum.exe"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"fixture")
+                result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", probe],
+                                        cwd=self.root, capture_output=True, text=True,
+                                        env=dict(os.environ, CARGO_TARGET_DIR=target, FIXTURE_SCRIPT=str(script)))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
