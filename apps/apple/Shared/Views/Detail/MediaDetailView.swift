@@ -613,11 +613,9 @@ struct EditMetadataSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
-                    let value = year.trimmingCharacters(in: .whitespaces)
-                    guard value.isEmpty || (Int32(value) ?? 0) > 0 else {
-                        saveError = "Enter a valid year."
-                        return
-                    }
+                    let editedYear: Int32?
+                    do { editedYear = try MetadataEditPayload.editedYear(year, previous: item.year) }
+                    catch { saveError = error.userFacingMessage; return }
                     guard !isSaving else { return }
                     isSaving = true
                     Task {
@@ -627,7 +625,7 @@ struct EditMetadataSheet: View {
                             sortTitle: nil,
                             summary: summary == (item.summary ?? "") ? nil : summary,
                             tagline: tagline == (item.tagline ?? "") ? nil : tagline,
-                            year: Int32(value),
+                            year: editedYear,
                             contentRating: item.contentRating,
                             genres: item.genres
                         )

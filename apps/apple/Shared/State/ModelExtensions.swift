@@ -72,3 +72,35 @@ extension LiveTvChannel {
 extension DvrRecording {
     var scopedID: [String] { [serverId, id] }
 }
+
+extension LibraryPage {
+    /// Offset belongs to the provider's page, including duplicate rows.
+    func nextOffset(after offset: Int32, limit: Int32) -> Int32? {
+        guard !items.isEmpty, let end = Int32(exactly: Int(offset) + items.count), end > offset else { return nil }
+        let more = totalCount.map { end < $0 } ?? (items.count >= Int(limit))
+        return more ? end : nil
+    }
+}
+
+extension Array where Element == String {
+    /// Keep unavailable IDs in their slots and add newly discovered rows in display order.
+    func swapping(_ first: String, with second: String, visible: [String]) -> [String] {
+        var known = Set(self)
+        var order = self + visible.filter { known.insert($0).inserted }
+        guard let a = order.firstIndex(of: first), let b = order.firstIndex(of: second) else { return self }
+        order.swapAt(a, b)
+        return order
+    }
+}
+
+extension MetadataEditPayload {
+    static func editedYear(_ input: String, previous: Int32?) throws -> Int32? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty {
+            guard previous == nil else { throw CinlumError.InvalidInput(message: "Plex requires a replacement year.") }
+            return nil
+        }
+        guard let year = Int32(value), year > 0 else { throw CinlumError.InvalidInput(message: "Enter a valid year.") }
+        return year
+    }
+}

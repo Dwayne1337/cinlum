@@ -527,8 +527,9 @@ struct VideoPlayerOverlayView: View {
                 }
             } else if let group = player.avSubtitles { trackOptions(group) }
             else { Text("No subtitles in this stream").foregroundStyle(.secondary) }
-            if !session.isOffline {
+            if !session.isOffline && item.serverType == .plex {
                 Button("Search Online") {
+                    clearSubtitleSearch()
                     showTracksPopover = false
                     showSubtitleSearchSheet = true
                 }
@@ -953,14 +954,19 @@ struct VideoPlayerOverlayView: View {
                     }
                     Spacer()
                     Button("Download") {
+                        let request = subtitleRequest
                         Task {
                             do {
                                 try await appState.engine.downloadOnlineSubtitle(
                                     serverId: item.serverId, itemId: item.id, downloadKey: sub.downloadKey
                                 )
+                                guard request == subtitleRequest, showSubtitleSearchSheet else { return }
                                 player.showToast("Subtitle downloaded to server")
                                 showSubtitleSearchSheet = false
-                            } catch { subtitleMessage = "The server could not download this subtitle." }
+                            } catch {
+                                guard request == subtitleRequest, showSubtitleSearchSheet else { return }
+                                subtitleMessage = "The server could not download this subtitle."
+                            }
                         }
                     }
                 }

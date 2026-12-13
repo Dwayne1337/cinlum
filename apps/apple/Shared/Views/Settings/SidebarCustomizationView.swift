@@ -146,10 +146,10 @@ struct SidebarCustomizationView: View {
         Binding(get: { appState.sidebarVisible(key) }, set: { appState.setSidebarVisible(key, visible: $0) })
     }
     private func move(_ library: LibrarySection, by offset: Int) {
-        var keys = orderedLibraries.map(\.scopedID)
+        let keys = orderedLibraries.map(\.scopedID)
         guard let index = keys.firstIndex(of: library.scopedID), keys.indices.contains(index + offset) else { return }
-        keys.swapAt(index, index + offset)
-        appState.settings.sidebarLibraryOrder = keys + appState.settings.sidebarLibraryOrder.filter { !keys.contains($0) }
+        appState.settings.sidebarLibraryOrder = appState.settings.sidebarLibraryOrder.swapping(
+            library.scopedID, with: keys[index + offset], visible: keys)
         appState.saveSettings()
     }
 }

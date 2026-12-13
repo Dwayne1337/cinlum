@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var nextOffset: Int32?
+    private var fixedShowRoot: Bool { section.kind == .shows && section.serverType != .plex }
     private var supportsFilters: Bool { !collectionsMode && !(folderMode && section.serverType == .plex) }
     @State private var loadToken = UUID()
     @State private var sortBy = "title"
@@ -327,12 +328,16 @@ struct LibraryView: View {
             }.disabled(!supportsFilters)
         }
 
-        filterPill("Folders", active: folderMode) {
-            selectedLetter = nil
-            folderMode.toggle()
-            collectionsMode = false
-            folderStack = []
-            reload()
+        if fixedShowRoot {
+            if !collectionsMode { Label("Shows only", systemImage: "tv").foregroundStyle(.secondary) }
+        } else {
+            filterPill("Folders", active: folderMode) {
+                selectedLetter = nil
+                folderMode.toggle()
+                collectionsMode = false
+                folderStack = []
+                reload()
+            }
         }
 
         filterPill("Collections", active: collectionsMode) {
@@ -431,7 +436,7 @@ struct LibraryView: View {
             letter: selectedLetter,
             // The recursive Jellyfin/Emby endpoint also returns every season and episode.
             // Browse the root of TV libraries first; drill down through the show detail.
-            folderMode: folderMode || (section.kind == .shows && section.serverType != .plex),
+            folderMode: folderMode || fixedShowRoot,
             folderId: folderStack.last?.id,
             offset: offset,
             limit: 120
@@ -442,9 +447,7 @@ struct LibraryView: View {
             var seen = Set(items.map(\.scopedID))
             let fresh = page.items.filter { seen.insert($0.scopedID).inserted }
             items.append(contentsOf: fresh)
-            let end = Int(offset) + page.items.count
-            let hasMore = page.totalCount.map { end < Int($0) } ?? (page.items.count >= Int(query.limit))
-            nextOffset = hasMore && !fresh.isEmpty ? Int32(exactly: end) : nil
+            nextOffset = page.nextOffset(after: offset, limit: query.limit)
         } catch { if token == loadToken { loadError = error.userFacingMessage } }
     }
 }

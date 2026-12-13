@@ -423,10 +423,8 @@ final class AppState: ObservableObject {
     func moveHomeSection(_ id: String, by offset: Int) {
         let hubs = orderedHomeHubs
         guard let index = hubs.firstIndex(where: { $0.id == id }), hubs.indices.contains(index + offset) else { return }
-        var order = hubs.map(\.id)
-        order.swapAt(index, index + offset)
-        // Preserve preferences for temporarily absent sections, e.g. from an offline server.
-        settings.homeSectionOrder = order + settings.homeSectionOrder.filter { !order.contains($0) }
+        settings.homeSectionOrder = settings.homeSectionOrder.swapping(
+            id, with: hubs[index + offset].id, visible: hubs.map(\.id))
         saveSettings()
     }
 
@@ -606,6 +604,19 @@ final class AppState: ObservableObject {
 
     func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil, scene: UUID? = nil) async {
         guard playbackScenes.accepts(scene) else { return }
+        if item.mediaType == .artist || item.mediaType == .album {
+            let request = UUID()
+            launchID = request
+            let revision = profileRevision
+            do {
+                let detail = try await engine.getMediaDetail(serverId: item.serverId, itemId: item.id)
+                guard request == launchID, revision == profileRevision, playbackScenes.accepts(scene), !Task.isCancelled else { return }
+                await playMusicCollection(detail.children)
+            } catch {
+                if request == launchID, revision == profileRevision, !Task.isCancelled { errorBanner = error.userFacingMessage }
+            }
+            return
+        }
         if !item.alternateCopies.isEmpty && versionId == nil {
             launchID = UUID()
             copyPickerScene = scene

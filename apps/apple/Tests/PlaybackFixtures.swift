@@ -160,6 +160,22 @@ enum PlaybackFixtures {
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
                 audioChannels: nil, isAtmos: false), externalIds: external, addedAt: nil, alternateCopies: [])
+        let duplicatePage = LibraryPage(items: [movie, movie], totalCount: 6)
+        precondition(duplicatePage.nextOffset(after: 2, limit: 2) == 4)
+        precondition(duplicatePage.nextOffset(after: 4, limit: 2) == nil)
+        precondition(duplicatePage.nextOffset(after: .max, limit: 2) == nil)
+        precondition(LibraryPage(items: [], totalCount: 6).nextOffset(after: 2, limit: 2) == nil)
+        let visible = ["A", "C", "D", "E"]
+        let saved = ["A", "B", "C", "D"]
+        precondition(saved.swapping("D", with: "C", visible: visible) == ["A", "B", "D", "C", "E"])
+        precondition(saved.swapping("E", with: "D", visible: visible) == ["A", "B", "C", "E", "D"])
+        let blank = try MetadataEditPayload.editedYear(" ", previous: nil)
+        let replacement = try MetadataEditPayload.editedYear(" 2026 ", previous: 2020)
+        precondition(blank == nil && replacement == 2026)
+        do {
+            _ = try MetadataEditPayload.editedYear(" ", previous: 2020)
+            fatalError("Clearing a populated year cannot be encoded")
+        } catch CinlumError.InvalidInput { }
         var preview = movie
         preview.alternateCopies = [ServerCopyRef(libraryTitle: nil, serverId: "Z", serverName: "Z",
             itemId: movie.id, resolution: nil)]

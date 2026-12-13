@@ -16,7 +16,7 @@ struct SearchView: View {
             CinlumSearchBar(
                 placeholder: "Search all libraries",
                 text: $query,
-                onSubmit: performSearch,
+                onSubmit: { performSearch(query) },
                 onClear: clearSearch
             )
             .padding(.horizontal, CinlumLayout.inset)
@@ -25,14 +25,14 @@ struct SearchView: View {
 
             if let failed = results?.failedServers, !failed.isEmpty {
                 Text("Search incomplete. Could not reach " + failed.joined(separator: ", ")).foregroundStyle(.secondary)
-                Button("Retry", action: performSearch)
+                Button("Retry") { performSearch(submittedQuery) }
             }
             if isSearching {
                 ProgressView("Searching all connected servers...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let searchError {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(searchError))
-                Button("Retry", action: performSearch)
+                Button("Retry") { performSearch(submittedQuery) }
             } else if let res = results, res.movies.isEmpty && res.shows.isEmpty && res.episodes.isEmpty && res.music.isEmpty && res.people.isEmpty {
                 if res.failedServers.isEmpty {
                     ContentUnavailableView.search(text: submittedQuery)
@@ -107,8 +107,8 @@ struct SearchView: View {
         isSearching = false
     }
 
-    private func performSearch() {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+    private func performSearch(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         clearSearch()
         submittedQuery = trimmed
