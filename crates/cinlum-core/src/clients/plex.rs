@@ -1408,19 +1408,23 @@ impl PlexClient {
             .unwrap_or_default())
     }
 
+    fn lyric_stream(versions: &[MediaVersion]) -> Option<(&MediaStream, &str)> {
+        versions.first()?.streams.iter().find_map(|stream| {
+            let url = stream.external_url.as_deref()?.trim();
+            (stream.kind == StreamKind::Lyrics
+                && !url.is_empty()
+                && (stream.codec.eq_ignore_ascii_case("lrc")
+                    || stream.codec.eq_ignore_ascii_case("txt")))
+            .then_some((stream, url))
+        })
+    }
+
     pub async fn get_lyrics(
         &self,
         server: &ServerConnection,
         detail: &MediaDetail,
     ) -> Result<Vec<LyricsLine>> {
-        let lyric_stream = detail.versions.first().and_then(|v| {
-            v.streams
-                .iter()
-                .find(|s| s.codec == "lrc" || s.codec == "txt")
-        });
-        if let Some(stream) = lyric_stream
-            && let Some(url) = &stream.external_url
-        {
+        if let Some((stream, url)) = Self::lyric_stream(&detail.versions) {
             let request = if super::http_policy::same_http_origin(&server.base_url, url) {
                 let route = self.verified_base(server).await?;
                 if !super::http_policy::same_http_origin(&route, url) {
@@ -2629,17 +2633,29 @@ mod connection_validation_tests {
 }
 
 #[cfg(test)]
+async fn read_fixture_headers(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut buffer = [0; 8192];
+        let mut n = 0;
+        while !buffer[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+            assert!(n < buffer.len(), "fixture headers exceed 8192 bytes");
+            let size = socket.read(&mut buffer[n..]).await.unwrap();
+            assert_ne!(size, 0, "incomplete fixture headers");
+            n += size;
+        }
+        String::from_utf8_lossy(&buffer[..n]).into_owned()
+    })
+    .await
+    .expect("timed out waiting for fixture headers")
+}
+
+#[cfg(test)]
 pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: &str) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let (mut socket, _) = listener.accept().await.unwrap();
-    let mut buffer = [0; 8192];
-    let mut n = 0;
-    while !buffer[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-        let size = socket.read(&mut buffer[n..]).await.unwrap();
-        assert_ne!(size, 0);
-        n += size;
-    }
-    assert!(buffer.starts_with(b"GET /identity "));
+    let request = read_fixture_headers(&mut socket).await;
+    assert!(request.starts_with("GET /identity "));
     let body = serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();
     socket
         .write_all(
@@ -2656,10 +2672,17 @@ pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: 
 #[cfg(test)]
 mod detail_loading_tests {
     use super::*;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    #[tokio::test]
+    async fn split_headers_are_read_until_complete() {
+        let (mut writer, mut reader) = tokio::io::duplex(8);
+        let (_, request) = tokio::join!(
+            writer.write_all(b"GET / HTTP/1.1\r\nX-Fixture: yes\r\n\r\n"),
+            read_fixture_headers(&mut reader)
+        );
+        assert!(request.ends_with("X-Fixture: yes\r\n\r\n"));
+    }
 
     #[tokio::test]
     async fn catalog_artwork_fallback_preserves_identity_and_credential_boundaries() {
@@ -2675,9 +2698,7 @@ mod detail_loading_tests {
             serve_test_identity(&listener, "test").await;
             for call in 0..4 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buffer = [0; 4096];
-                let length = socket.read(&mut buffer).await.unwrap();
-                let request = String::from_utf8_lossy(&buffer[..length]);
+                let request = read_fixture_headers(&mut socket).await;
                 let body = if call % 2 == 0 {
                     assert!(request.starts_with("GET /library/metadata/7 "));
                     assert!(request.to_ascii_lowercase().contains("x-plex-token: server-session"));
@@ -2789,9 +2810,7 @@ mod detail_loading_tests {
         let task = tokio::spawn(async move {
             serve_test_identity(&listener, "test").await;
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0; 4096];
-            let count = socket.read(&mut buf).await.unwrap();
-            let request = String::from_utf8_lossy(&buf[..count]);
+            let request = read_fixture_headers(&mut socket).await;
             assert!(
                 request.starts_with("GET /library/all?actor=42&"),
                 "Plex actor.id can return unrelated credits: {request}"
@@ -2837,9 +2856,7 @@ mod detail_loading_tests {
             serve_test_identity(&listener, "m").await;
             for expanded in [true, false] {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = vec![0; 8192];
-                let n = socket.read(&mut request).await.unwrap();
-                let request = String::from_utf8_lossy(&request[..n]);
+                let request = read_fixture_headers(&mut socket).await;
                 assert!(request.starts_with("GET /library/metadata/42?"));
                 assert_eq!(request.contains("includeMarkers=1"), expanded);
                 assert!(request.to_lowercase().contains("x-plex-token: test"));
@@ -2872,10 +2889,9 @@ mod detail_loading_tests {
             let mut paths = Vec::new();
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = vec![0; 8192];
-                let n = socket.read(&mut request).await.unwrap();
                 paths.push(
-                    String::from_utf8_lossy(&request[..n])
+                    read_fixture_headers(&mut socket)
+                        .await
                         .split_whitespace()
                         .nth(1)
                         .unwrap()
@@ -2910,6 +2926,19 @@ mod detail_loading_tests {
             &serde_json::json!({"Media":[{"id":1,"container":"mkv","Part":[{"id":7,"key":"/parts/7/file.mkv","Stream":[{"id":9,"streamType":3,"codec":"srt","key":"/library/streams/9"},{"id":10,"streamType":4,"codec":"lrc","key":"/library/streams/10"}]}]}]}),
         );
         assert_eq!(versions[0].streams[1].kind, StreamKind::Lyrics);
+        let mut candidates = versions.clone();
+        let streams = &mut candidates[0].streams;
+        streams[0].codec = "txt".into(); // a subtitle, not lyrics
+        let mut unkeyed = streams[1].clone();
+        unkeyed.codec = "txt".into();
+        unkeyed.external_url = None;
+        streams.insert(1, unkeyed);
+        assert_eq!(PlexClient::lyric_stream(&candidates).unwrap().0.id, "10");
+        candidates[0].streams[1].external_url = Some("https://example.org/song.txt".into());
+        assert_eq!(
+            PlexClient::lyric_stream(&candidates).unwrap().0.codec,
+            "txt"
+        );
         let subtitle_url = versions[0].streams[0].external_url.as_ref().unwrap();
         assert!(subtitle_url.contains("/library/streams/9?"));
         assert!(!subtitle_url.contains("photo/:/transcode"));

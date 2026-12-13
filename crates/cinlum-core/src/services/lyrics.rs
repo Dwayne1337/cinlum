@@ -7,6 +7,7 @@ pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
 }
 
 pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     if codec.eq_ignore_ascii_case("txt") {
         return input
             .lines()
@@ -56,9 +57,24 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
             });
         }
     }
-    if lines.iter().all(|line| line.timestamp_ms.is_some()) {
-        lines.sort_by_key(|line| line.timestamp_ms);
+    // Keep headings and other plain text in their original slots.
+    let mut timed = Vec::new();
+    let mut plain = Vec::new();
+    for (index, line) in lines.into_iter().enumerate() {
+        if line.timestamp_ms.is_some() {
+            timed.push(line);
+        } else {
+            plain.push((index, line));
+        }
     }
+    timed.sort_by_key(|line| line.timestamp_ms);
+    let mut lines = Vec::with_capacity(timed.len() + plain.len());
+    let mut timed = timed.into_iter();
+    for (index, line) in plain {
+        lines.extend(timed.by_ref().take(index - lines.len()));
+        lines.push(line);
+    }
+    lines.extend(timed);
     lines
 }
 
@@ -91,4 +107,20 @@ fn lyrics_preserve_unicode_plain_sections_and_scale_fractions() {
         parse_for_codec("[Chorus] Sing along", "txt")[0].text,
         "[Chorus] Sing along"
     );
+}
+
+#[test]
+fn mixed_lyrics_sort_timed_slots_and_strip_only_the_initial_bom() {
+    let source = "\u{feff}[00:01][00:10] Refrain\nIntro\n[00:05] Ve\u{feff}rse";
+    let lines = parse_lyrics(source);
+    assert_eq!(
+        lines.iter().map(|l| l.timestamp_ms).collect::<Vec<_>>(),
+        [Some(1000), Some(5000), None, Some(10000)]
+    );
+    assert_eq!(lines[1].text, "Ve\u{feff}rse");
+    assert_eq!(lines[2].text, "Intro");
+    let plain = parse_for_codec(source, "txt");
+    assert_eq!(plain[0].text, "[00:01][00:10] Refrain");
+    assert_eq!(plain[1].text, "Intro");
+    assert_eq!(plain[2].text, "[00:05] Ve\u{feff}rse");
 }
