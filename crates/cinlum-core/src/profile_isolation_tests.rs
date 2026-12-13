@@ -31,7 +31,10 @@ fn profile_transition_retires_authorization_and_room_history_context() {
         .create_profile("Other".into(), None, None, None)
         .unwrap();
     let (context, _, _) = engine.begin_profile_room(None, None).unwrap();
-    engine.remember_plex_pin(7, context.clone()).unwrap();
+    let (_, attempt) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
+    engine
+        .remember_plex_pin(7, context.clone(), attempt)
+        .unwrap();
 
     engine.switch_profile(other.id, None).unwrap();
     assert!(engine.pending_plex_context(7).is_err());
@@ -65,7 +68,10 @@ fn profile_transition_retires_authorization_and_room_history_context() {
 fn selecting_the_current_profile_preserves_pending_authorization() {
     let (_data, engine) = engine();
     let context = engine.profile_context().unwrap();
-    engine.remember_plex_pin(7, context.clone()).unwrap();
+    let (_, attempt) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
+    engine
+        .remember_plex_pin(7, context.clone(), attempt)
+        .unwrap();
     engine.switch_profile(context.id.clone(), None).unwrap();
     assert_eq!(
         engine.pending_plex_context(7).unwrap().revision,
@@ -77,8 +83,14 @@ fn selecting_the_current_profile_preserves_pending_authorization() {
 fn replacement_authorization_owns_completion() {
     let (_data, engine) = engine();
     let context = engine.profile_context().unwrap();
-    engine.remember_plex_pin(7, context.clone()).unwrap();
-    engine.remember_plex_pin(8, context.clone()).unwrap();
+    let (_, attempt) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
+    engine
+        .remember_plex_pin(7, context.clone(), attempt)
+        .unwrap();
+    let (_, older) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
+    let (_, newer) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
+    engine.remember_plex_pin(8, context.clone(), newer).unwrap();
+    assert!(engine.remember_plex_pin(9, context.clone(), older).is_err());
     assert!(engine.finish_plex_pin(7, &context).is_err());
     assert!(engine.pending_plex_context(8).is_ok());
     engine.finish_plex_pin(8, &context).unwrap();
@@ -545,4 +557,94 @@ async fn catalog_and_secondary_refreshes_distinguish_empty_from_unavailable() {
     task.await.unwrap();
     assert!(!complete);
     assert_eq!(detail.local_items.len(), 1);
+}
+
+#[tokio::test]
+async fn quick_connect_pending_is_bound_to_profile_revision_and_server() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, engine) = engine();
+    let original = engine.active_profile().unwrap();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        for body in [
+            r#"{"Secret":"fixture","Code":"123"}"#,
+            r#"{"Authenticated":false}"#,
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let state = engine
+        .jellyfin_start_quick_connect(base.clone())
+        .await
+        .unwrap();
+    assert!(
+        engine
+            .jellyfin_poll_quick_connect(format!("{base}/other"), state.secret.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        engine
+            .jellyfin_poll_quick_connect(base.clone(), state.secret.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fixture.await.unwrap();
+    let pending = engine
+        .profile_session
+        .lock()
+        .unwrap()
+        .pending_quick
+        .clone()
+        .unwrap();
+    engine.switch_profile(other.id, None).unwrap();
+    engine.switch_profile(original.id.clone(), None).unwrap();
+    assert!(matches!(
+        engine.jellyfin_poll_quick_connect(base, state.secret).await,
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(
+        engine
+            .commit_sign_in(
+                &pending.profile,
+                server(&original.id, "late", ServerType::Jellyfin),
+                Some(pending.attempt)
+            )
+            .is_err()
+    );
+    assert!(engine.list_servers().unwrap().is_empty());
+}
+
+#[test]
+fn late_sign_in_cannot_restore_a_deleted_profile_connection() {
+    let (_data, engine) = engine();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(other.id.clone(), None).unwrap();
+    let profile = engine.profile_context().unwrap();
+    engine.delete_profile(other.id.clone()).unwrap();
+    assert!(
+        engine
+            .commit_sign_in(&profile, server(&other.id, "late", ServerType::Emby), None)
+            .is_err()
+    );
+    assert!(engine.storage.list_servers(&other.id).unwrap().is_empty());
 }

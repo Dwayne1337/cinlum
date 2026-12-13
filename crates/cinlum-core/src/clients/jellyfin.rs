@@ -128,10 +128,7 @@ impl JellyfinClient {
         let resp: Value = response.error_for_status()?.json().await?;
 
         let (access_token, user_id) = authentication_credentials(&resp)?;
-        let server_id = resp["ServerId"]
-            .as_str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let server_id = authentication_server_id(&resp, base, server_type)?;
 
         let name = self.server_name(base, server_type).await;
         let prefix = match server_type {
@@ -209,6 +206,17 @@ impl JellyfinClient {
         secret: &str,
         profile_id: &str,
     ) -> Result<Option<ServerConnection>> {
+        self.poll_quick_connect_guarded(base_url, secret, profile_id, || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn poll_quick_connect_guarded(
+        &self,
+        base_url: &str,
+        secret: &str,
+        profile_id: &str,
+        before_exchange: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<ServerConnection>> {
         let base = base_url.trim_end_matches('/');
         let check_url = format!(
             "{}/QuickConnect/Connect?secret={}",
@@ -229,6 +237,7 @@ impl JellyfinClient {
             return Ok(None);
         }
 
+        before_exchange()?;
         let auth_url = format!("{}/Users/AuthenticateWithQuickConnect", base);
         let resp: Value = self
             .http
@@ -242,10 +251,7 @@ impl JellyfinClient {
             .await?;
 
         let (access_token, user_id) = authentication_credentials(&resp)?;
-        let server_id = resp["ServerId"]
-            .as_str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let server_id = authentication_server_id(&resp, base, ServerType::Jellyfin)?;
 
         Ok(Some(ServerConnection {
             id: format!("jf-{}", server_id),
@@ -1004,6 +1010,31 @@ impl JellyfinClient {
     }
 }
 
+fn authentication_server_id(response: &Value, base: &str, kind: ServerType) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    if let Some(value) = response.get("ServerId") {
+        return value
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| CinlumError::Protocol {
+                message: "Invalid sign-in server ID.".into(),
+            });
+    }
+    // Some compatible servers omit this field. Include the reverse-proxy path
+    // and provider so unrelated servers on one origin remain distinct.
+    let url =
+        url::Url::parse(base.trim_end_matches('/')).map_err(|_| CinlumError::InvalidInput {
+            message: "Invalid server URL.".into(),
+        })?;
+    let identity = serde_json::to_vec(&(kind, url.as_str()))?;
+    Ok(format!(
+        "endpoint-{}",
+        crate::encoding::hex_lower(&Sha256::digest(identity))
+    ))
+}
+
 fn authentication_credentials(response: &Value) -> Result<(String, String)> {
     let nonempty = |value: &Value| {
         value
@@ -1267,6 +1298,28 @@ mod authentication_tests {
                 .unwrap()
                 .id,
             "uhd"
+        );
+    }
+
+    #[test]
+    fn authentication_requires_nonblank_or_stable_endpoint_identity() {
+        let id =
+            |response: &Value, base: &str, kind| authentication_server_id(response, base, kind);
+        let jf = ServerType::Jellyfin;
+        for bad in [json!(" "), json!(""), json!(null), json!(5)] {
+            assert!(id(&json!({"ServerId":bad}), "http://fixture", jf).is_err());
+        }
+        let missing = json!({});
+        let first = id(&missing, "http://fixture/a", jf).unwrap();
+        assert_eq!(first, id(&missing, "http://FIXTURE:80/a/", jf).unwrap());
+        assert_ne!(first, id(&missing, "http://fixture/b", jf).unwrap());
+        assert_ne!(
+            first,
+            id(&missing, "http://fixture/a", ServerType::Emby).unwrap()
+        );
+        assert_eq!(
+            id(&json!({"ServerId":"stable"}), "http://fixture", jf).unwrap(),
+            "stable"
         );
     }
 

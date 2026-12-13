@@ -20,10 +20,26 @@ struct ProfileContext {
     revision: u64,
 }
 
+enum SignInProvider {
+    Plex,
+    QuickConnect,
+}
+
+#[derive(Clone)]
+struct QuickAttempt {
+    profile: ProfileContext,
+    attempt: u64,
+    base_url: String,
+    secret: String,
+}
+
 #[derive(Default)]
 struct ProfileSession {
     revision: u64,
+    plex_attempt: u64,
     pending_plex_pin: Option<(i64, ProfileContext)>,
+    quick_attempt: u64,
+    pending_quick: Option<QuickAttempt>,
 }
 
 #[derive(uniffi::Object)]
@@ -221,9 +237,9 @@ impl CinlumEngine {
     // ---- Auth & Server Management ----
 
     pub async fn plex_start_pin_auth(&self) -> Result<PlexPinAuth> {
-        let context = self.profile_context()?;
+        let (context, attempt) = self.begin_sign_in(SignInProvider::Plex)?;
         let pin = self.plex.create_pin().await?;
-        self.remember_plex_pin(pin.pin_id, context)?;
+        self.remember_plex_pin(pin.pin_id, context, attempt)?;
         Ok(pin)
     }
 
@@ -238,20 +254,32 @@ impl CinlumEngine {
         password: String,
         server_type: ServerType,
     ) -> Result<ServerConnection> {
-        let profile = self.storage.active_profile()?;
+        let profile = self.profile_context()?;
         let conn = self
             .jellyfin
             .authenticate(&base_url, &username, &password, server_type, &profile.id)
             .await?;
-        self.storage.upsert_server(&conn)?;
-        Ok(conn)
+        self.commit_sign_in(&profile, conn, None)
     }
 
     pub async fn jellyfin_start_quick_connect(
         &self,
         base_url: String,
     ) -> Result<QuickConnectState> {
-        self.jellyfin.initiate_quick_connect(&base_url).await
+        let (profile, attempt) = self.begin_sign_in(SignInProvider::QuickConnect)?;
+        let state = self.jellyfin.initiate_quick_connect(&base_url).await?;
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &profile)?;
+        if session.quick_attempt != attempt {
+            return Err(Self::expired_quick());
+        }
+        session.pending_quick = Some(QuickAttempt {
+            profile,
+            attempt,
+            base_url: base_url.trim_end_matches('/').into(),
+            secret: state.secret.clone(),
+        });
+        Ok(state)
     }
 
     pub async fn jellyfin_poll_quick_connect(
@@ -259,16 +287,27 @@ impl CinlumEngine {
         base_url: String,
         secret: String,
     ) -> Result<Option<ServerConnection>> {
-        let profile = self.storage.active_profile()?;
-        if let Some(conn) = self
+        let pending = {
+            let session = self.profile_session.lock().unwrap();
+            let pending = session
+                .pending_quick
+                .as_ref()
+                .filter(|q| q.base_url == base_url.trim_end_matches('/') && q.secret == secret)
+                .ok_or_else(Self::expired_quick)?;
+            self.require_profile_context(&session, &pending.profile)?;
+            pending.clone()
+        };
+        let result = self
             .jellyfin
-            .poll_quick_connect(&base_url, &secret, &profile.id)
-            .await?
-        {
-            self.storage.upsert_server(&conn)?;
-            return Ok(Some(conn));
-        }
-        Ok(None)
+            .poll_quick_connect_guarded(&pending.base_url, &secret, &pending.profile.id, || {
+                let session = self.profile_session.lock().unwrap();
+                self.require_profile_context(&session, &pending.profile)?;
+                Self::require_quick(&session, pending.attempt)
+            })
+            .await?;
+        result
+            .map(|conn| self.commit_sign_in(&pending.profile, conn, Some(pending.attempt)))
+            .transpose()
     }
 
     pub fn add_manual_server(&self, server: ServerConnection) -> Result<()> {
@@ -2084,16 +2123,73 @@ impl CinlumEngine {
 
     fn retire_profile_session(&self, session: &mut ProfileSession) {
         session.revision = session.revision.wrapping_add(1);
+        session.pending_quick = None;
         session.pending_plex_pin = None;
         self.remote.stop();
         self.discord.clear_presence();
         self.watch_together.leave_room();
     }
 
-    fn remember_plex_pin(&self, pin_id: i64, context: ProfileContext) -> Result<()> {
+    fn begin_sign_in(&self, provider: SignInProvider) -> Result<(ProfileContext, u64)> {
+        let mut session = self.profile_session.lock().unwrap();
+        let context = ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        };
+        let attempt = if matches!(provider, SignInProvider::Plex) {
+            session.pending_plex_pin = None;
+            &mut session.plex_attempt
+        } else {
+            session.pending_quick = None;
+            &mut session.quick_attempt
+        };
+        *attempt = attempt.wrapping_add(1);
+        Ok((context, *attempt))
+    }
+
+    fn expired_quick() -> CinlumError {
+        CinlumError::Auth {
+            message: "Quick Connect expired. Please start again.".into(),
+        }
+    }
+
+    fn require_quick(session: &ProfileSession, attempt: u64) -> Result<()> {
+        if !session
+            .pending_quick
+            .as_ref()
+            .is_some_and(|q| q.attempt == attempt)
+        {
+            return Err(Self::expired_quick());
+        }
+        Ok(())
+    }
+
+    fn commit_sign_in(
+        &self,
+        profile: &ProfileContext,
+        conn: ServerConnection,
+        quick: Option<u64>,
+    ) -> Result<ServerConnection> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, profile)?;
+        if let Some(attempt) = quick {
+            Self::require_quick(&session, attempt)?;
+        }
+        self.storage.upsert_server(&conn)?;
+        if quick.is_some() {
+            session.pending_quick = None;
+        }
+        Ok(conn)
+    }
+
+    fn remember_plex_pin(&self, pin_id: i64, context: ProfileContext, attempt: u64) -> Result<()> {
         let mut session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, &context)?;
-        // A new sign-in replaces the previous pending attempt in this engine.
+        if session.plex_attempt != attempt {
+            return Err(CinlumError::Auth {
+                message: "This Plex sign-in was replaced.".into(),
+            });
+        }
         session.pending_plex_pin = Some((pin_id, context));
         Ok(())
     }

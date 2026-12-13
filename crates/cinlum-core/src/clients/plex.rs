@@ -256,7 +256,8 @@ impl PlexClient {
                 let identity = response.json::<Value>().await.ok()?;
                 plex_identity_matches(&identity, machine_id).then_some(url)
             })
-            .buffer_unordered(8);
+            // Run all candidates concurrently, yield them in discovery preference order.
+            .buffered(8);
         futures_util::pin_mut!(probes);
         while let Some(result) = probes.next().await {
             if result.is_some() {
@@ -2472,6 +2473,24 @@ pub fn urlencoding(s: &str) -> String {
 mod connection_validation_tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn concurrent_route_checks_prefer_local_and_keep_relay_fallback() {
+        use tokio::net::TcpListener;
+        let client = PlexClient::new("fixture".into());
+        for (local_machine, preferred) in [("expected", 0), ("different", 1)] {
+            let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let urls = [&local, &relay].map(|s| format!("http://{}", s.local_addr().unwrap()));
+            let fixture = async {
+                serve_test_identity(&relay, "expected").await;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                serve_test_identity(&local, local_machine).await;
+            };
+            let (selected, ()) = tokio::join!(client.probe_urls(&urls, "expected"), fixture);
+            assert_eq!(selected.as_ref(), Some(&urls[preferred]));
+        }
+    }
 
     #[test]
     fn identity_requires_the_expected_nonblank_machine() {
