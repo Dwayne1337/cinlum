@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{
-    connect_async, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
@@ -545,10 +545,10 @@ impl WatchTogetherService {
             completed: false,
         };
         loop {
-            let winner = race_fastest_relay(&relays).await?;
+            let (winner, socket) = race_fastest_relay(&relays).await?;
             relays.retain(|candidate| candidate.url != winner.url);
             match self
-                .attempt_handshake(winner, &handshake_msg, generation)
+                .attempt_handshake(winner, socket, &handshake_msg, generation)
                 .await?
             {
                 HandshakeReply::Joined => return pending.finish(Ok(())),
@@ -571,24 +571,10 @@ impl WatchTogetherService {
     async fn attempt_handshake(
         &self,
         relay: RelayEntry,
+        ws_stream: RelaySocket,
         handshake_msg: &Value,
         generation: u64,
     ) -> Result<HandshakeReply> {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(256 * 1024))
-            .max_frame_size(Some(256 * 1024));
-        let (ws_stream, _) = tokio::time::timeout(
-            Duration::from_secs(10),
-            connect_async_with_config(&relay.url, Some(config), false),
-        )
-        .await
-        .map_err(|_| CinlumError::Network {
-            message: format!("Timed out connecting to relay {}", relay.name),
-        })?
-        .map_err(|_| CinlumError::Network {
-            message: format!("Relay {} unreachable", relay.name),
-        })?;
-
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::channel::<String>(MAX_OUTBOUND_MESSAGES);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<String>();
@@ -1121,26 +1107,40 @@ fn push_event(events: &mut VecDeque<WatchTogetherEvent>, event: WatchTogetherEve
     events.push_back(event);
 }
 
-async fn race_fastest_relay(relays: &[RelayEntry]) -> Result<RelayEntry> {
-    if relays.len() == 1 {
-        return Ok(relays[0].clone());
+type RelaySocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_relay(relay: &RelayEntry, timeout: Duration) -> Result<(RelayEntry, RelaySocket)> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(256 * 1024))
+        .max_frame_size(Some(256 * 1024));
+    let (ws_stream, _) = tokio::time::timeout(
+        timeout,
+        connect_async_with_config(&relay.url, Some(config), false),
+    )
+    .await
+    .map_err(|_| CinlumError::Network {
+        message: format!("Timed out connecting to relay {}", relay.name),
+    })?
+    .map_err(|_| CinlumError::Network {
+        message: format!("Relay {} unreachable", relay.name),
+    })?;
+
+    Ok((relay.clone(), ws_stream))
+}
+
+// Race only the connections. The winner carries its open socket into the
+// handshake, so no second connection can fail between selection and create.
+async fn race_fastest_relay(relays: &[RelayEntry]) -> Result<(RelayEntry, RelaySocket)> {
+    if let [relay] = relays {
+        return connect_relay(relay, Duration::from_secs(10)).await;
     }
-    let mut set = tokio::task::JoinSet::new();
-    for relay in relays {
-        let r = relay.clone();
-        set.spawn(async move {
-            let ok = tokio::time::timeout(Duration::from_secs(4), connect_async(&r.url))
-                .await
-                .ok()
-                .and_then(|res| res.ok())
-                .is_some();
-            (r, ok)
-        });
-    }
-    while let Some(Ok((relay, ok))) = set.join_next().await {
-        if ok {
-            set.abort_all();
-            return Ok(relay);
+    let mut connections: futures_util::stream::FuturesUnordered<_> = relays
+        .iter()
+        .map(|relay| connect_relay(relay, Duration::from_secs(4)))
+        .collect();
+    while let Some(result) = connections.next().await {
+        if result.is_ok() {
+            return result;
         }
     }
     Err(CinlumError::Network {
@@ -1624,6 +1624,51 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn public_create_uses_the_winning_socket_without_reconnecting() {
+        let service = WatchTogetherService::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut candidates = default_public_relays();
+        let mut winner = candidates.pop().unwrap();
+        winner.url = format!("ws://{}", listener.local_addr().unwrap());
+        let mut unavailable = winner.clone();
+        let failed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        unavailable.url = format!("ws://{}", failed.local_addr().unwrap());
+        let fixture = async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(listener); // A reconnect cannot succeed.
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for expected in ["ping", "create"] {
+                let frame = socket.next().await.unwrap().unwrap();
+                let msg: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(msg["type"], expected);
+            }
+            socket
+                .send(Message::Text(
+                    json!({"type":"joined","code":"K7MQ2X","you":{"peerId":"self"},
+                "room":{"epoch":1,"rev":1,"participants":[]}})
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            let _ = socket.next().await;
+        };
+        let request = async {
+            let state = service
+                .connect_and_handshake(vec![unavailable, winner], json!({"type":"create"}), 0)
+                .await
+                .unwrap();
+            assert!(state.is_connected);
+            service.leave_room();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(fixture, request);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn create_moves_to_a_different_relay_only_on_full() {
         for error in ["relay_full", "other"] {
             let service = WatchTogetherService::new();
@@ -1642,7 +1687,7 @@ mod lifecycle_tests {
                 fixtures.spawn(async move {
                     loop {
                         let (stream, _) = listener.accept().await.unwrap();
-                        // The preliminary race opens a socket without sending create.
+                        // A losing candidate may close before the WebSocket upgrade.
                         let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
                             continue;
                         };
