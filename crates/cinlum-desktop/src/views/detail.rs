@@ -99,6 +99,7 @@ fn render_detail_view(
                 .iter()
                 .any(|child| child.media_type == MediaType::Track)
     });
+    let target = target.filter(|(item, _)| hero_can_play(item.media_type));
     let runtime = format_runtime_short(item.duration_ms);
     let sub = media_subtitle_line(item);
     // Measure wrapped text at its final width before the hero computes its height.
@@ -968,4 +969,15 @@ fn render_episode_row(
             )
         })
         .into_any_element()
+}
+
+fn hero_can_play(kind: MediaType) -> bool {
+    kind != MediaType::Artist
+}
+
+#[test]
+fn hero_plays_album_queues_but_does_not_reopen_artists() {
+    assert!(!hero_can_play(MediaType::Artist));
+    assert!(hero_can_play(MediaType::Album));
+    assert!(hero_can_play(MediaType::Track));
 }

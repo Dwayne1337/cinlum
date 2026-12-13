@@ -24,6 +24,33 @@ pub struct MiniPlayerGesture {
     pub pointer: Point<Pixels>,
     pub bounds: FloatingPanelBounds,
     pub corner: Option<ResizeCorner>,
+    resized: bool,
+}
+
+impl MiniPlayerGesture {
+    fn record_width(&mut self, width: f32) {
+        self.resized = self.corner.is_some() && self.bounds.width != width;
+    }
+}
+
+#[test]
+fn mini_player_saves_only_a_changed_corner_width() {
+    let mut gesture = MiniPlayerGesture {
+        pointer: gpui::point(px(0.), px(0.)),
+        bounds: FloatingPanelBounds::new(1200., 900., 400., MINI_LAYOUT),
+        corner: Some(ResizeCorner::TopLeft),
+        resized: false,
+    };
+    assert!(!gesture.resized);
+    gesture.record_width(400.);
+    assert!(!gesture.resized);
+    gesture.record_width(480.);
+    assert!(gesture.resized);
+    gesture.record_width(400.);
+    assert!(!gesture.resized);
+    gesture.corner = None;
+    gesture.record_width(480.);
+    assert!(!gesture.resized);
 }
 
 pub struct MiniPlayerState {
@@ -80,7 +107,7 @@ impl CinlumApp {
         let Some(mini) = &mut self.mini_player else {
             return false;
         };
-        let Some(gesture) = mini.gesture else {
+        let Some(gesture) = &mut mini.gesture else {
             return false;
         };
         if !event.dragging() {
@@ -103,6 +130,7 @@ impl CinlumApp {
                 .bounds
                 .moved(dx, dy, viewport.width.into(), viewport.height.into())
         };
+        gesture.record_width(mini.bounds.width);
         cx.notify();
         true
     }
@@ -168,6 +196,7 @@ pub fn render_mini_player(
                         pointer: event.position,
                         bounds,
                         corner: None,
+                        resized: false,
                     });
                 }
                 cx.notify();
@@ -202,7 +231,7 @@ pub fn render_mini_player(
                                     });
                                     let dragging = gesture.is_some();
                                     if let Some((gesture, width)) = gesture
-                                        && gesture.corner.is_some()
+                                        && gesture.resized
                                     {
                                         app.settings.playback_defaults.mini_player_width =
                                             width as f64;
@@ -471,6 +500,7 @@ pub fn render_mini_player(
                                     pointer: event.position,
                                     bounds,
                                     corner: Some(corner),
+                                    resized: false,
                                 });
                             }
                             cx.notify();

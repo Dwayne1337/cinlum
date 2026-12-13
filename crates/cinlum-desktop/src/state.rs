@@ -36,6 +36,14 @@ impl DetailReads {
         read
     }
 
+    // Overview and full detail share the same allocation for one visit.
+    // Keep the latest weak identity even after its callback completes.
+    pub fn is_current(&self, read: &std::rc::Rc<DetailRead>) -> bool {
+        self.0
+            .last()
+            .is_some_and(|latest| latest.ptr_eq(&std::rc::Rc::downgrade(read)))
+    }
+
     pub fn confirm(&self, item: &MediaItem, watched: Option<bool>, favorite: Option<bool>) {
         for read in self.0.iter().filter_map(std::rc::Weak::upgrade) {
             if read.key.0 == item.server_id && read.key.1 == item.id {
@@ -1658,6 +1666,21 @@ mod tests {
         assert_eq!(view.playback_target(&item).unwrap().0.id, "s2e2");
         view.episodes[1].is_watched = true;
         assert_eq!(view.playback_target(&item).unwrap().0.id, "s2e1");
+    }
+
+    #[test]
+    fn detail_revisit_and_retry_retire_earlier_responses_even_after_completion() {
+        let mut reads = DetailReads::default();
+        let key = ("s".into(), "a".into());
+        let first = reads.start(key.clone());
+        let b = reads.start(("s".into(), "b".into()));
+        let current = reads.start(key.clone());
+        assert!(!reads.is_current(&first) && !reads.is_current(&b));
+        assert!(reads.is_current(&current));
+        let retry = reads.start(key);
+        assert!(reads.is_current(&retry));
+        drop(retry);
+        assert!(!reads.is_current(&current) && !reads.is_current(&first));
     }
 
     #[test]

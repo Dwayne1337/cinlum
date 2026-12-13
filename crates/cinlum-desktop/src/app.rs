@@ -2126,7 +2126,7 @@ impl CinlumApp {
                 .await;
             let overview_ok = matches!(&overview, Ok(Ok(_)));
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != generation {
+                if app.profile_generation != generation || !app.detail_reads.is_current(&read) {
                     return;
                 }
                 if app.detail_view.server_id == server_id && app.detail_view.item_id == item_id {
@@ -2181,6 +2181,7 @@ impl CinlumApp {
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != generation
+                    || !app.detail_reads.is_current(&read)
                     || app.detail_view.server_id != key.0
                     || app.detail_view.item_id != key.1
                 {
