@@ -910,9 +910,17 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        self.get_detail_with_options(server, item_id, 2)
+        self.resolved_detail(server, item_id)
             .await
             .map(|(detail, _)| detail)
+    }
+
+    pub(crate) async fn resolved_detail(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(MediaDetail, ServerConnection)> {
+        self.get_detail_with_options(server, item_id, 2).await
     }
 
     /// First paint must not wait for Plex to build related hubs and extras.
@@ -3081,6 +3089,23 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn relative_lyrics_follow_the_route_that_served_track_metadata() {
+        let (mut original, task) = plex_responses(vec![(
+            "GET /library/metadata/track?", "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"track","type":"track",
+                "Media":[{"id":1,"Part":[{"id":7,"Stream":[{"streamType":4,"codec":"lrc","key":"/lyrics"}]}]}]}]}}"#
+        )]).await;
+        let route = std::mem::replace(&mut original.base_url, "http://127.0.0.1:1".into());
+        original.alternate_urls = vec![route.clone()];
+        let client = PlexClient::new("test".into());
+        let (detail, resolved) = client.resolved_detail(&original, "track").await.unwrap();
+        assert_eq!(resolved.base_url, route);
+        let (_, url) = PlexClient::lyric_stream(&detail.versions).unwrap();
+        assert!(url.starts_with(&format!("{}/lyrics?", resolved.base_url)));
+        task.await.unwrap();
     }
 
     #[tokio::test]

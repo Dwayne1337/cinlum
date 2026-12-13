@@ -1316,8 +1316,8 @@ impl CinlumEngine {
         let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => {
-                let detail = self.plex.get_detail(&server, &item_id).await?;
-                self.plex.get_lyrics(&server, &detail).await
+                let (detail, resolved) = self.plex.resolved_detail(&server, &item_id).await?;
+                self.plex.get_lyrics(&resolved, &detail).await
             }
             ServerType::Jellyfin | ServerType::Emby => {
                 self.jellyfin.get_lyrics(&server, &item_id).await

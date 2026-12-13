@@ -94,16 +94,18 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
 }
 
 fn is_lrc_tag(line: &str) -> bool {
-    let Some((tag, _)) = line
-        .strip_prefix('[')
-        .and_then(|s| s.split_once(']'))
-        .and_then(|(label, _)| label.split_once(':'))
-    else {
+    let Some((label, suffix)) = line.strip_prefix('[').and_then(|s| s.split_once(']')) else {
+        return false;
+    };
+    let Some((tag, _)) = label.split_once(':') else {
         return false;
     };
     // Malformed time codes should not appear as untimed lines either.
-    tag.parse::<u32>().is_ok()
-        || matches!(
+    if tag.parse::<u32>().is_ok() {
+        return true;
+    }
+    suffix.is_empty()
+        && matches!(
             tag.trim().to_ascii_lowercase().as_str(),
             "ar" | "al" | "ti" | "au" | "by" | "length" | "offset" | "re" | "tool" | "ve" | "la"
         )
@@ -118,6 +120,17 @@ fn bracketed_lyrics_survive_metadata_filtering() {
     assert_eq!(rows[0].timestamp_ms, None);
     assert_eq!(rows[1].timestamp_ms, Some(4500));
     assert_eq!(rows[2].text, "[Voice: harmony]");
+}
+
+#[test]
+fn lyric_text_after_a_metadata_prefix_survives_without_applying_an_offset() {
+    let rows = parse_lyrics(
+        "[offset:500] Sing along\n[ar:Artist] [Chorus]\n[00:bad] broken\n[00:03] line",
+    );
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].text, "[offset:500] Sing along");
+    assert_eq!(rows[1].text, "[ar:Artist] [Chorus]");
+    assert_eq!(rows[2].timestamp_ms, Some(3000));
 }
 
 #[test]
