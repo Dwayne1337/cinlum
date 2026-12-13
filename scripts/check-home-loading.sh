@@ -49,6 +49,9 @@ class Server(http.server.BaseHTTPRequestHandler):
             ]}}
         elif url.path == '/livetv/epg/channels':
             body = {'MediaContainer': {'Channel': [{'identifier': '001', 'callSign': 'TEST', 'title': 'News'}]}}
+        elif url.path == '/:/scrobble':
+            self.server.progress.append((parse_qs(url.query)['key'][0], 'watched', None))
+            body = {}
         elif url.path == '/:/timeline':
             query = parse_qs(url.query)
             self.server.progress.append(tuple(query[key][0] for key in ('ratingKey', 'state', 'time')))
@@ -115,7 +118,8 @@ with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         subprocess.run(['target/home-loading-check'], env=env, check=True, timeout=30)
-        expected = [('queued', 'paused', '200'), ('queued', 'stopped', '300'), ('queued', 'playing', '50'),
+        expected = [('queued', 'paused', '200'), ('queued', 'stopped', '300'), ('queued', 'watched', None),
+                    ('other', 'stopped', '400'), ('queued', 'playing', '50'),
                     ('1', 'playing', '12000'), ('1', 'stopped', '15000')]
         if primary.progress != expected or secondary.progress:
             raise RuntimeError(f'Unexpected profile progress: {primary.progress}, {secondary.progress}')

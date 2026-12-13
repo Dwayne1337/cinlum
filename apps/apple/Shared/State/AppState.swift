@@ -709,10 +709,14 @@ final class AppState: ObservableObject {
     }
 
     func toggleWatched(_ item: MediaItem, action: MediaAction) -> Task<Bool, Never> {
-        PlaybackReporter.enqueueWatchedChange { [self] in
+        let staged = PlaybackReporter.stage { [engine] in
+            try engine.stageWatchedReport(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+        }
+        return PlaybackReporter.enqueueWatchedChange { [self] in
+            let report = await staged.value
             guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
             do {
-                try await engine.setWatchedForOwner(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+                try await engine.deliverPlaybackReport(report: report.get())
                 PlaybackReporter.watchedChanged(provider: action.owner, item: item.id)
                 return action.revision == profileRevision
             } catch {

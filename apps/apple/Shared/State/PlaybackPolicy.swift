@@ -95,6 +95,18 @@ final class PlaybackReporter {
         self.init(owner: owner, destination: .engine(engine))
     }
 
+    // Both kinds of report capture their SQLite state in submission order.
+    // The local queue never waits for a provider response.
+    static func stage(_ prepare: @escaping @Sendable () throws -> PlaybackReport) -> Task<Result<PlaybackReport, Error>, Never> {
+        let prior = staging
+        let staged = Task.detached {
+            await prior?.value
+            return Result { try prepare() }
+        }
+        staging = Task { _ = await staged.value }
+        return staged
+    }
+
     // Reserve the button press in the same order as player callbacks. A
     // delayed Stop must finish before the manual change reaches the server.
     static func enqueueWatchedChange(_ change: @escaping @MainActor () async -> Bool) -> Task<Bool, Never> {
@@ -104,9 +116,6 @@ final class PlaybackReporter {
             return await change()
         }
         tail = Task { _ = await result.value }
-        // A manual change owns the preceding checkpoint. Do not let it
-        // capture and delete a later session's newly staged position.
-        staging = tail
         return result
     }
 
@@ -142,17 +151,13 @@ final class PlaybackReporter {
         }
         // Serialize local writes independently of provider latency. SQLite
         // runs off the main actor and each delivery owns its exact report.
-        let report: Task<PlaybackReport?, Never>?
+        let report: Task<Result<PlaybackReport, Error>, Never>?
         if case .engine(let engine) = destination {
-            let prior = Self.staging
             let item = owner.itemID
-            let staged = Task.detached {
-                await prior?.value
-                return try? engine.stagePlaybackReport(owner: provider, itemId: item,
+            report = Self.stage {
+                try engine.stagePlaybackReport(owner: provider, itemId: item,
                     positionMs: position, durationMs: duration, state: state)
             }
-            Self.staging = Task { _ = await staged.value }
-            report = staged
         } else {
             report = nil
         }
@@ -163,7 +168,7 @@ final class PlaybackReporter {
             case .writer(let write):
                 await write(owner, position, duration, state)
             case .engine(let engine):
-                if let staged = await report?.value {
+                if case .success(let staged) = await report?.value {
                     try? await engine.deliverPlaybackReport(report: staged)
                 }
             }

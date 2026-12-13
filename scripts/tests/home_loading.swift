@@ -13,7 +13,8 @@ struct HomeLoadingCheck {
     }
 
     @MainActor
-    private static func checkStagedReports(_ engine: CinlumEngine) async throws {
+    private static func checkStagedReports(_ state: AppState, movie: MediaItem) async throws {
+        let engine = state.engine
         let server = try engine.listServers().first { $0.id == "test-server" }!
         let provider = engine.mediaActionOwner(server: server)
         let owner = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId,
@@ -30,6 +31,17 @@ struct HomeLoadingCheck {
         try await waitFor("durable stop before delivery") {
             engine.downloadResumePosition(owner: provider, itemId: owner.itemID) == 300
         }
+        var marked = movie
+        marked.id = owner.itemID
+        marked.isWatched = false
+        let change = state.toggleWatched(marked, action: state.mediaAction(for: marked)!)
+        let otherOwner = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId,
+                                       itemID: "other", provider: provider)
+        let other = PlaybackReporter(owner: otherOwner, engine: engine)
+        other.report(400, 1000, "stopped")
+        try await waitFor("unrelated stop while a watched change awaits delivery") {
+            engine.downloadResumePosition(owner: provider, itemId: otherOwner.itemID) == 400
+        }
         let replay = PlaybackReporter(owner: owner, engine: engine)
         replay.report(50, 1000, "playing")
         try await waitFor("durable new session before delivery") {
@@ -37,6 +49,9 @@ struct HomeLoadingCheck {
         }
         release?.resume()
         await replay.finish()
+        let changed = await change.value
+        precondition(changed)
+        precondition(engine.downloadResumePosition(owner: provider, itemId: otherOwner.itemID) == 0)
         precondition(engine.downloadResumePosition(owner: provider, itemId: owner.itemID) == 0)
     }
 
@@ -161,7 +176,6 @@ struct HomeLoadingCheck {
             alternateUrls: [], accessToken: "fixture", userId: nil, machineId: "fixture",
             isOwned: true, isOnline: true, profileId: "default"
         ))
-        try await checkStagedReports(engine)
         let channels = try await engine.getLiveTvChannels()
         precondition(channels.count == 1 && channels[0].id == "001")
         precondition(channels[0].dvrKey == 28)
@@ -201,6 +215,7 @@ struct HomeLoadingCheck {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         precondition(state.checkedServerIds.contains("test-server"), "Release home loading never published its result")
+        try await checkStagedReports(state, movie: hd.item)
         precondition(state.libraries.count == 1, "Libraries missing from sidebar")
         precondition(state.discoverHubs.count == 3, "Server rows missing")
         precondition(state.serverStatus(state.servers[0]) == "Online")

@@ -76,13 +76,16 @@ pub struct PlaybackReport {
     pending: std::sync::Mutex<Option<PendingReport>>,
 }
 
-struct PendingReport {
-    staged: Option<StagedProgress>,
-    owner: ProgressOwner,
-    item_id: String,
-    position_ms: i64,
-    duration_ms: i64,
-    state: String,
+enum PendingReport {
+    Progress {
+        staged: Option<StagedProgress>,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    },
+    Watched(WatchedChange),
 }
 
 /// A manual change can supersede only the checkpoint present at the button press.
@@ -940,7 +943,7 @@ impl CinlumEngine {
             None
         };
         Ok(Arc::new(PlaybackReport {
-            pending: std::sync::Mutex::new(Some(PendingReport {
+            pending: std::sync::Mutex::new(Some(PendingReport::Progress {
                 staged,
                 owner,
                 item_id,
@@ -951,28 +954,55 @@ impl CinlumEngine {
         }))
     }
 
+    /// Capture the preceding checkpoint in the local staging queue. A later
+    /// Stop can then persist while this change waits for provider delivery.
+    pub fn stage_watched_report(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<Arc<PlaybackReport>> {
+        let change = self.prepare_watched_change(owner, item_id, watched)?;
+        Ok(Arc::new(PlaybackReport {
+            pending: std::sync::Mutex::new(Some(PendingReport::Watched(change))),
+        }))
+    }
+
     pub async fn deliver_playback_report(&self, report: Arc<PlaybackReport>) -> Result<()> {
-        let PendingReport {
-            staged,
-            owner,
-            item_id,
-            position_ms,
-            duration_ms,
-            state,
-        } = report
-            .pending
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "This playback report was already submitted.".into(),
-            })?;
-        if let Some(staged) = staged {
-            self.deliver_playback_progress(staged, owner, item_id, position_ms, duration_ms, state)
-                .await
-        } else {
-            self.report_playback_progress(owner, item_id, position_ms, duration_ms, state)
-                .await
+        let pending =
+            report
+                .pending
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| CinlumError::InvalidInput {
+                    message: "This playback report was already submitted.".into(),
+                })?;
+        match pending {
+            PendingReport::Watched(change) => self.deliver_watched_change(change).await,
+            PendingReport::Progress {
+                staged,
+                owner,
+                item_id,
+                position_ms,
+                duration_ms,
+                state,
+            } => {
+                if let Some(staged) = staged {
+                    self.deliver_playback_progress(
+                        staged,
+                        owner,
+                        item_id,
+                        position_ms,
+                        duration_ms,
+                        state,
+                    )
+                    .await
+                } else {
+                    self.report_playback_progress(owner, item_id, position_ms, duration_ms, state)
+                        .await
+                }
+            }
         }
     }
 
