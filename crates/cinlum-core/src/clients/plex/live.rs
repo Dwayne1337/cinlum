@@ -11,12 +11,6 @@ impl PlexClient {
         mut server: ServerConnection,
         channel: LiveTvChannel,
     ) -> Result<PreparedPlayback> {
-        server.base_url =
-            self.resolve_working_url(&server)
-                .await
-                .ok_or_else(|| CinlumError::Network {
-                    message: "The Plex DVR is offline.".into(),
-                })?;
         let dvrs = self.get_json(&server, "/livetv/dvrs").await?;
         // Channel discovery uses the first DVR's lineup.
         let dvr = &dvrs["MediaContainer"]["Dvr"][0];
@@ -43,6 +37,8 @@ impl PlexClient {
                 message: "Invalid DVR channel number.".into(),
             });
         }
+        // Use the same verified route for the tune request and its playlist.
+        server.base_url = self.verified_base(&server).await?;
         let url = format!(
             "{}/livetv/dvrs/{id}/channels/{}/tune",
             server.base_url.trim_end_matches('/'),
