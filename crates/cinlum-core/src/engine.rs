@@ -2,8 +2,11 @@ use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::Ple
 use crate::error::{CinlumError, Result};
 use crate::models::*;
 use crate::services::{
-    dedup, deep_links, discord::DiscordRpc, downloads::DownloadManager,
-    remote::CompanionRemoteService, watch_together::WatchTogetherService,
+    dedup, deep_links,
+    discord::DiscordRpc,
+    downloads::{DownloadManager, RetryMode},
+    remote::CompanionRemoteService,
+    watch_together::WatchTogetherService,
 };
 use crate::storage::Storage;
 use rand::seq::SliceRandom;
@@ -948,8 +951,7 @@ impl CinlumEngine {
                 message: "Your profile changed. Please try again.".into(),
             });
         }
-        self.enqueue_for_profile(context, item, version_id, None)
-            .await
+        self.enqueue_for_profile(context, item, version_id).await
     }
 
     pub async fn set_watched(
@@ -1313,63 +1315,17 @@ impl CinlumEngine {
         item: MediaItem,
         version_id: Option<String>,
     ) -> Result<DownloadItem> {
-        self.enqueue_for_profile(self.profile_context()?, item, version_id, None)
+        self.enqueue_for_profile(self.profile_context()?, item, version_id)
             .await
     }
 
     pub async fn resume_download(&self, download_id: String) -> Result<DownloadItem> {
-        let context = self.profile_context()?;
-        let missing = || CinlumError::NotFound {
-            message: "The paused download or its edition is no longer available.".into(),
-        };
-        let row = self
-            .downloads
-            .list_downloads(&context.id)?
-            .into_iter()
-            .find(|d| {
-                d.id == download_id
-                    && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
-            })
-            .ok_or_else(missing)?;
-        if let Some(owner) = &row.progress_owner
-            && ProgressOwner::from(
-                &self
-                    .storage
-                    .get_server_for_profile(&row.server_id, &context.id)?,
-            ) != *owner
-        {
-            return Err(CinlumError::InvalidInput {
-                message: "Reconnect the original account to resume this download.".into(),
-            });
-        }
-        let detail = self
-            .get_media_playback_detail(row.server_id.clone(), row.item_id.clone())
-            .await?;
-        let version = detail
-            .versions
-            .iter()
-            .map(|v| &v.id)
-            .chain(std::iter::once(&detail.item.id))
-            .find(|id| {
-                let edition = crate::storage::scoped_download_id(
-                    &context.id,
-                    &row.server_id,
-                    &row.item_id,
-                    id,
-                );
-                crate::storage::matches_download_edition(&row, &edition)
-            })
-            .cloned()
-            .ok_or_else(missing)?;
-        {
-            let session = self.profile_session.lock().unwrap();
-            self.require_profile_context(&session, &context)?;
-            if !self.storage.owns_download(&download_id, &context.id)? {
-                return Err(missing());
-            }
-        }
-        self.enqueue_for_profile(context, detail.item, Some(version), Some(&download_id))
-            .await
+        self.retry_download(download_id, RetryMode::Resume).await
+    }
+
+    /// Discard the partial transfer and fetch this edition again from byte zero.
+    pub async fn restart_download(&self, download_id: String) -> Result<DownloadItem> {
+        self.retry_download(download_id, RetryMode::Restart).await
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
@@ -2373,20 +2329,7 @@ impl CinlumEngine {
         let version_id = version_id.or_else(|| {
             crate::services::versions::preferred_version(&detail.versions).map(|v| v.id.clone())
         });
-        let mut session = match server.server_type {
-            ServerType::Plex => self.plex.build_playback_session(
-                &server,
-                &detail,
-                version_id.as_deref(),
-                quality,
-            )?,
-            ServerType::Jellyfin | ServerType::Emby => self.jellyfin.build_playback_session(
-                &server,
-                &detail,
-                version_id.as_deref(),
-                quality,
-            )?,
-        };
+        let mut session = self.video_session(&server, &detail, version_id.as_deref(), quality)?;
 
         // Resolve next episode if this is an episode
         if detail.item.media_type == MediaType::Episode
@@ -2502,12 +2445,107 @@ impl CinlumEngine {
         Ok(merged)
     }
 
+    fn video_session(
+        &self,
+        server: &ServerConnection,
+        detail: &MediaDetail,
+        version_id: Option<&str>,
+        quality: TranscodeQuality,
+    ) -> Result<PlaybackSessionInfo> {
+        match server.server_type {
+            ServerType::Plex => self
+                .plex
+                .build_playback_session(server, detail, version_id, quality),
+            ServerType::Jellyfin | ServerType::Emby => self
+                .jellyfin
+                .build_playback_session(server, detail, version_id, quality),
+        }
+    }
+
+    fn download_directory(&self, profile: &ProfileContext) -> Result<PathBuf> {
+        let settings = self.storage.get_settings(&profile.id)?;
+        Ok(if settings.download_directory.is_empty() {
+            self.data_dir.join("downloads").join(&profile.id)
+        } else {
+            PathBuf::from(&settings.download_directory)
+        })
+    }
+
+    async fn retry_download(&self, download_id: String, mode: RetryMode) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        let missing = || CinlumError::NotFound {
+            message: "The paused download or its edition is no longer available.".into(),
+        };
+        let row = self
+            .downloads
+            .list_downloads(&context.id)?
+            .into_iter()
+            .find(|d| {
+                d.id == download_id
+                    && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
+            })
+            .ok_or_else(missing)?;
+        let server = self.media_server(&row.server_id).await?;
+        let owner = ProgressOwner::from(&server);
+        if row
+            .progress_owner
+            .as_ref()
+            .is_some_and(|saved| *saved != owner)
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Reconnect the original account to retry this download.".into(),
+            });
+        }
+        let detail = self
+            .playback_detail_for_server(&server, &row.item_id)
+            .await?;
+        if detail.item.id != row.item_id {
+            return Err(missing());
+        }
+        let version = detail
+            .versions
+            .iter()
+            .map(|v| &v.id)
+            .chain(std::iter::once(&detail.item.id))
+            .find(|id| {
+                let edition = crate::storage::scoped_download_id(
+                    &context.id,
+                    &row.server_id,
+                    &row.item_id,
+                    id,
+                );
+                crate::storage::matches_download_edition(&row, &edition)
+            })
+            .cloned()
+            .ok_or_else(missing)?;
+        let session =
+            self.video_session(&server, &detail, Some(&version), TranscodeQuality::Original)?;
+        let profile_session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&profile_session, &context)?;
+        if session.version_id != version
+            || session.progress_owner.as_ref() != Some(&owner)
+            || ProgressOwner::from(
+                &self
+                    .storage
+                    .get_server_for_profile(&row.server_id, &context.id)?,
+            ) != owner
+        {
+            return Err(missing());
+        }
+        self.downloads.retry(
+            row,
+            session,
+            detail.item.duration_ms,
+            self.download_directory(&context)?,
+            mode,
+        )
+    }
+
     async fn enqueue_for_profile(
         &self,
         profile: ProfileContext,
         item: MediaItem,
         version_id: Option<String>,
-        resume_id: Option<&str>,
     ) -> Result<DownloadItem> {
         let (detail, session) = self
             .prepare_video_source(
@@ -2520,19 +2558,6 @@ impl CinlumEngine {
             .await?;
         let profile_session = self.profile_session.lock().unwrap();
         self.require_profile_context(&profile_session, &profile)?;
-        if let Some(id) = resume_id
-            && (!self.storage.list_downloads(&profile.id)?.iter().any(|row| {
-                row.id == id
-                    && (row.progress_owner.is_none()
-                        || row.progress_owner == session.progress_owner)
-            }) || detail
-                .as_ref()
-                .is_some_and(|resolved| resolved.item.id != item.id))
-        {
-            return Err(CinlumError::NotFound {
-                message: "The paused download changed.".into(),
-            });
-        }
         if session.is_offline {
             return self
                 .storage
@@ -2555,12 +2580,7 @@ impl CinlumEngine {
                 message: "This edition is no longer available.".into(),
             });
         }
-        let settings = self.storage.get_settings(&profile.id)?;
-        let dl_dir = if settings.download_directory.is_empty() {
-            self.data_dir.join("downloads").join(&profile.id)
-        } else {
-            PathBuf::from(&settings.download_directory)
-        };
+        let dl_dir = self.download_directory(&profile)?;
         let headers: Vec<(String, String)> = session
             .headers
             .into_iter()
@@ -3202,6 +3222,18 @@ mod home_tests {
         assert_eq!(resumed.progress_owner, dl.progress_owner);
         assert_eq!(resumed.local_path, dl.local_path);
         engine.delete_download(dl.id.clone()).unwrap();
+        let mut legacy = dl.clone();
+        legacy.progress_owner = None;
+        std::fs::write(&path, b"unverified").unwrap();
+        engine.storage.upsert_download(&legacy).unwrap();
+        assert!(matches!(engine.resume_download(legacy.id.clone()).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart")));
+        assert_eq!(engine.list_downloads().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"unverified");
+        let restarted = engine.restart_download(legacy.id.clone()).await.unwrap();
+        assert_eq!(restarted.id, legacy.id);
+        assert_eq!(restarted.progress_owner, dl.progress_owner);
+        engine.delete_download(legacy.id).unwrap();
         let mut offline = dl;
         offline.id = crate::storage::scoped_download_id(&offline.profile_id, "plex", "movie", "2");
         offline.version_id = Some("2".into());

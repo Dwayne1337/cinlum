@@ -260,6 +260,12 @@ async fn save_worker_status(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetryMode {
+    Resume,
+    Restart,
+}
+
 pub struct DownloadManager {
     http: Client,
     storage: Arc<Storage>,
@@ -380,11 +386,53 @@ impl DownloadManager {
         self.spawn_download(dl, stream_url, headers)
     }
 
+    pub(crate) fn retry(
+        &self,
+        mut row: DownloadItem,
+        session: crate::PlaybackSessionInfo,
+        duration_ms: i64,
+        directory: PathBuf,
+        mode: RetryMode,
+    ) -> Result<DownloadItem> {
+        let path = match &row.local_path {
+            Some(path) if !self.storage.shared_download_path(&row.id, path)? => PathBuf::from(path),
+            _ => directory.join(download_filename(&row.title, &row.id)),
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        row.local_path = Some(path.to_string_lossy().into_owned());
+        row.progress_owner = session.progress_owner;
+        row.version_id = Some(session.version_id);
+        row.duration_ms = duration_ms;
+        row.status = DownloadStatus::Queued;
+        row.error_message = None;
+        row.downloaded_bytes = 0;
+        row.total_bytes = 0;
+        row.progress = 0.0;
+        let headers = session
+            .headers
+            .into_iter()
+            .map(|kv| (kv.key, kv.value))
+            .collect();
+        self.register_download(row, session.stream_url, headers, Some(mode))
+    }
+
     fn spawn_download(
+        &self,
+        dl: DownloadItem,
+        stream_url: String,
+        headers: Vec<(String, String)>,
+    ) -> Result<DownloadItem> {
+        self.register_download(dl, stream_url, headers, None)
+    }
+
+    fn register_download(
         &self,
         mut dl: DownloadItem,
         stream_url: String,
         headers: Vec<(String, String)>,
+        retry: Option<RetryMode>,
     ) -> Result<DownloadItem> {
         let (tx, mut rx) = watch::channel(DownloadControl::Running);
         {
@@ -402,12 +450,25 @@ impl DownloadManager {
                 .into_iter()
                 .find(|row| row.id == dl.id)
             {
-                if existing.progress_owner != dl.progress_owner
-                    && (existing.progress_owner.is_some()
-                        || !self.same_source(&existing, &stream_url, &headers)?)
+                if retry.is_some() && existing.status == DownloadStatus::Completed {
+                    return Err(CinlumError::InvalidInput {
+                        message: "This download has already completed.".into(),
+                    });
+                }
+                if existing.progress_owner.is_some() && existing.progress_owner != dl.progress_owner
                 {
                     return Err(CinlumError::InvalidInput {
                         message: "The download account changed. Please retry.".into(),
+                    });
+                }
+                if existing.progress_owner.is_none()
+                    && dl.progress_owner.is_some()
+                    && retry != Some(RetryMode::Restart)
+                    && (existing.local_path != dl.local_path
+                        || !self.same_source(&existing, &stream_url, &headers)?)
+                {
+                    return Err(CinlumError::InvalidInput {
+                        message: "The original download source could not be verified. Choose Restart to download from the beginning.".into(),
                     });
                 }
                 if existing.status == DownloadStatus::Completed
@@ -418,11 +479,20 @@ impl DownloadManager {
                 {
                     return Ok(existing);
                 }
+            } else if retry.is_some() {
+                // cancel_and_delete holds this same registry lock through removal.
+                return Err(CinlumError::NotFound {
+                    message: "The download was deleted.".into(),
+                });
             }
             if active.len() >= MAX_QUEUED_DOWNLOADS {
                 return Err(CinlumError::InvalidInput {
                     message: "The download queue is full. Wait for a download to finish.".into(),
                 });
+            }
+            if retry == Some(RetryMode::Restart) {
+                self.storage
+                    .set_download_resume_state(&dl.id, &dl.profile_id, None)?;
             }
             self.storage.upsert_download(&dl)?;
             active.insert(dl.id.clone(), tx);
@@ -896,6 +966,62 @@ mod lifecycle_tests {
         manager.cancel_and_delete(&dl.id, &dl.profile_id).unwrap();
         save_worker_status(&storage, &finished, &rx).await;
         assert!(manager.list_downloads(&dl.profile_id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_registration_cannot_restore_a_deleted_selection() {
+        let (dir, storage, manager) = setup();
+        let mut row = item(dir.path(), &storage, "deleted");
+        row.status = DownloadStatus::Paused;
+        storage.upsert_download(&row).unwrap();
+        manager.cancel_and_delete(&row.id, &row.profile_id).unwrap();
+        for mode in [RetryMode::Resume, RetryMode::Restart] {
+            assert!(matches!(
+                manager.register_download(row.clone(), "http://fixture".into(), vec![], Some(mode)),
+                Err(CinlumError::NotFound { .. })
+            ));
+        }
+        assert!(manager.active_cancels.lock().unwrap().is_empty());
+        assert!(storage.list_downloads(&row.profile_id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn restart_clears_even_a_matching_validator_before_queueing() {
+        let (dir, storage, manager) = setup();
+        let mut dl = item(dir.path(), &storage, "restart");
+        dl.status = DownloadStatus::Failed;
+        std::fs::write(dl.local_path.as_ref().unwrap(), b"old").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
+                    etag: "\"a\"".into(),
+                    total_bytes: 6,
+                }),
+            )
+            .unwrap();
+        let queued = manager
+            .register_download(
+                dl.clone(),
+                server.url.clone(),
+                vec![],
+                Some(RetryMode::Restart),
+            )
+            .unwrap();
+        assert_eq!(queued.id, dl.id);
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_none()
+        );
+        wait_idle(&manager).await;
+        assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"new");
     }
 
     #[tokio::test]
