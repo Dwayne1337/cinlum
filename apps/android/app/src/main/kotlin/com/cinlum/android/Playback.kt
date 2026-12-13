@@ -112,7 +112,11 @@ internal class PlaybackProgress(
     private var started = false
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) started = true
+        if (!isPlaying || started || owner == null) return
+        started = true
+        // Duration may still be unknown at the first frame. Start is a
+        // notification only, so it needn't wait for a valid checkpoint.
+        send(ProgressUpdate(owner, itemId, position().coerceAtLeast(0), duration().coerceAtLeast(0), "started"))
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -182,7 +186,7 @@ private fun PlayerScreen(
                     .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
             }
             val progress = remember(player) {
-                PlaybackProgress(session.progressOwner, item.id,
+                PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
                     position = { player.currentPosition },
                     duration = { player.duration.takeIf { it > 0 } ?: item.durationMs },
                     send = model::progress)

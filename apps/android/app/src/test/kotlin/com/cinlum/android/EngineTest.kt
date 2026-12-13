@@ -2,6 +2,7 @@ package com.cinlum.android
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
@@ -43,11 +44,13 @@ class EngineTest {
     @Test fun reconnectReplaysFailedStopOnlyForItsProfileAndProviderAccount() = runBlocking {
         val account = AtomicReference("me")
         val server = fixture("Cinema", account::get)
-        val attempts = AtomicInteger()
-        val position = AtomicReference<String>()
-        server.createContext("/Sessions/Playing/Progress") { exchange ->
-            position.set(exchange.requestBody.bufferedReader().use { it.readText() })
-            exchange.sendResponseHeaders(if (attempts.incrementAndGet() == 1) 503 else 204, -1)
+        val requests = ConcurrentLinkedQueue<Pair<String, String>>()
+        val stop = "/Sessions/Playing/Stopped"
+        val progress = "/Sessions/Playing/Progress"
+        server.createContext("/Sessions/Playing") { exchange ->
+            val path = exchange.requestURI.path
+            requests.add(path to exchange.requestBody.bufferedReader().use { it.readText() })
+            exchange.sendResponseHeaders(if (path == stop) 503 else 204, -1)
             exchange.close()
         }
         try {
@@ -70,7 +73,8 @@ class EngineTest {
                     val cinema = connect()
                     val session = engine.startPlaybackSession(cinema.id, "1", null, TranscodeQuality.ORIGINAL)
                     engine.reportPlaybackProgress(requireNotNull(session.progressOwner), "1", 2_500L, 8_000L, "stopped")
-                    assertEquals(1, attempts.get())
+                    assertEquals(stop, requests.single().first)
+                    assertTrue(requests.single().second.contains("\"PositionTicks\":25000000"))
                     account.set("other")
                     assertEquals(cinema.id, connect().id)
                     assertEquals(0, reconnect())
@@ -79,13 +83,14 @@ class EngineTest {
                     engine.switchProfileAuthenticated(guest.id, null)
                     assertEquals(cinema.id, connect().id)
                     assertEquals(0, reconnect())
-                    assertEquals(1, attempts.get())
+                    assertEquals(stop, requests.single().first)
                     engine.switchProfileAuthenticated(original.id, null)
                     connect()
                     assertEquals(1, reconnect())
-                    assertTrue(position.get().contains("\"PositionTicks\":25000000"))
+                    assertEquals(listOf(stop, progress), requests.map { it.first })
+                    assertTrue(requests.last().second.contains("\"PositionTicks\":25000000"))
                     assertEquals(0, reconnect())
-                    assertEquals(2, attempts.get())
+                    assertEquals(2, requests.size)
                 } finally {
                     scope.cancel()
                 }

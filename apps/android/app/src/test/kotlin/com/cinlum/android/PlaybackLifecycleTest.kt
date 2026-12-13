@@ -82,7 +82,30 @@ class PlaybackLifecycleTest {
         unowned.tick()
         unowned.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         unowned.stop()
-        assertEquals(listOf(replacement to "playing", original to "stopped"), reports)
+        assertEquals(listOf(original to "started", replacement to "started",
+            replacement to "playing", original to "stopped"), reports)
+    }
+
+    @Test fun startWaitsForPlaybackButNotDurationAndDoesNotRepeatOnResumeOrBuffering() {
+        val owner = ProgressOwner("profile", "server", "viewer")
+        val reports = mutableListOf<ProgressUpdate>()
+        var duration = -1L
+        val player = PlaybackProgress(owner, "track", { 400L }, { duration }, reports::add)
+        player.onPlaybackStateChanged(Player.STATE_READY)
+        player.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        player.onIsPlayingChanged(false)
+        assertTrue(reports.isEmpty())
+        player.onIsPlayingChanged(true)
+        assertEquals(listOf(ProgressUpdate(owner, "track", 400L, 0L, "started")), reports)
+        duration = 10_000L
+        player.onIsPlayingChanged(false)
+        player.onIsPlayingChanged(true)
+        player.onIsPlayingChanged(false)
+        player.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        player.onIsPlayingChanged(true)
+        player.tick()
+        player.stop()
+        assertEquals(listOf("started", "paused", "playing", "stopped"), reports.map { it.status })
     }
 
     @Test fun pauseAndFinalStopWaitForEarlierProgress() = runBlocking {
@@ -97,7 +120,7 @@ class PlaybackLifecycleTest {
         val writes = mutableListOf<ProgressUpdate>()
         val writer = ProgressWriter(scope) { update ->
             assertNotSame(caller, Thread.currentThread())
-            if (update.status == "playing") {
+            if (update.status == "started") {
                 started.complete(Unit)
                 release.await()
             }
@@ -124,6 +147,7 @@ class PlaybackLifecycleTest {
                 release.complete(Unit)
                 finished.await()
                 assertEquals(listOf(
+                    ProgressUpdate(original, "movie", 1_000L, 8_000L, "started"),
                     ProgressUpdate(original, "movie", 1_000L, 8_000L, "playing"),
                     ProgressUpdate(original, "movie", 2_000L, 8_000L, "paused"),
                     ProgressUpdate(original, "movie", 8_000L, 8_000L, "stopped"),
@@ -229,6 +253,7 @@ class PlaybackLifecycleTest {
         position = 0L
         progress.stop()
         assertEquals(listOf(
+            ProgressUpdate(owner, "movie", 0L, 8_000L, "started"),
             ProgressUpdate(owner, "movie", 2_000L, 8_000L, "paused"),
             ProgressUpdate(owner, "movie", 0L, 8_000L, "stopped")
         ), reports)
@@ -243,15 +268,15 @@ class PlaybackLifecycleTest {
         progress.onIsPlayingChanged(true)
         progress.onIsPlayingChanged(false)
         progress.onPlaybackStateChanged(Player.STATE_ENDED)
-        assertEquals(listOf("stopped"), reports)
+        assertEquals(listOf("started", "stopped"), reports)
         progress.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         progress.stop() // disposed
-        assertEquals(listOf("stopped"), reports)
+        assertEquals(listOf("started", "stopped"), reports)
 
         progress.onIsPlayingChanged(true) // replay, then early exit
         progress.tick()
         progress.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         progress.stop()
-        assertEquals(listOf("stopped", "playing", "paused", "stopped"), reports)
+        assertEquals(listOf("started", "stopped", "started", "playing", "paused", "stopped"), reports)
     }
 }
