@@ -1,13 +1,15 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio_tungstenite::{accept_async_with_config, tungstenite::protocol::WebSocketConfig};
 
-const MAX_CLIENTS: usize = 8;
+const MAX_CONTROLLERS: usize = 8;
+const MAX_PAIRINGS: usize = 8;
 const MAX_PENDING_COMMANDS: usize = 128;
 
 pub struct CompanionRemoteService {
@@ -159,6 +161,55 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, co
     serve_with_accept(|| listener.accept(), commands, code).await;
 }
 
+// Only pending connections share this queue. When it fills,
+// prefer replacing an older attempt from the same address. A new address
+// can still start pairing without waiting for a handshake timeout.
+fn queue_pairing<T>(waiting: &mut VecDeque<(IpAddr, T)>, address: IpAddr, attempt: T) {
+    if waiting.len() == MAX_PAIRINGS {
+        let oldest = waiting
+            .iter()
+            .position(|(ip, _)| *ip == address)
+            .unwrap_or(0);
+        waiting.remove(oldest);
+    }
+    waiting.push_back((address, attempt));
+}
+
+type Controller = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn pair_controller(stream: tokio::net::TcpStream, code: &str) -> Option<Controller> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(16 * 1024))
+        .max_frame_size(Some(16 * 1024));
+    let mut ws = tokio::time::timeout(
+        Duration::from_secs(5),
+        accept_async_with_config(stream, Some(config)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let hello =
+        json!({ "type": "hello", "client": "Cinlum", "version": env!("CARGO_PKG_VERSION") });
+    let pair = tokio::time::timeout(Duration::from_secs(30), async {
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            hello.to_string().into(),
+        ))
+        .await
+        .ok()?;
+        ws.next().await?.ok()
+    })
+    .await
+    .ok()??;
+    if !pair.is_text()
+        || serde_json::from_slice::<Value>(&pair.into_data())
+            .ok()
+            .is_none_or(|v| v["pair"].as_str() != Some(code))
+    {
+        return None;
+    }
+    Some(ws)
+}
+
 async fn serve_with_accept<F>(
     mut accept: impl FnMut() -> F,
     commands: Arc<Mutex<VecDeque<String>>>,
@@ -167,36 +218,22 @@ async fn serve_with_accept<F>(
     F: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>>,
 {
     let mut clients = JoinSet::new();
+    let mut waiting = VecDeque::new();
     loop {
         tokio::select! {
-            accepted = accept() => {
-                let Ok((stream, _)) = accepted else {
-                    // Temporary resource exhaustion can affect accept. The outer
-                    // shutdown select cancels this delay as well as the accept.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                };
-                if clients.len() >= MAX_CLIENTS {
-                    // Closing an excess connection keeps work bounded even if
-                    // existing clients stop sending data or completing handshakes.
-                    continue;
-                }
+            biased;
+            _ = clients.join_next(), if !clients.is_empty() => {}
+            (paired, index) = async {
+                let (paired, index, _) = futures_util::future::select_all(
+                    waiting.iter_mut().map(|(_, attempt)| attempt)
+                ).await;
+                (paired, index)
+            }, if !waiting.is_empty() => {
+                waiting.remove(index);
+                let Some(mut ws): Option<Controller> = paired else { continue };
+                if clients.len() >= MAX_CONTROLLERS { continue; }
                 let queue = commands.clone();
-                let pairing = code.clone();
                 clients.spawn(async move {
-                    let config = WebSocketConfig::default()
-                        .max_message_size(Some(16 * 1024))
-                        .max_frame_size(Some(16 * 1024));
-                    let Ok(Ok(mut ws)) = tokio::time::timeout(
-                        Duration::from_secs(5), accept_async_with_config(stream, Some(config)),
-                    ).await else { return };
-                    let hello = json!({ "type": "hello", "client": "Cinlum", "version": env!("CARGO_PKG_VERSION") });
-                    if ws.send(tokio_tungstenite::tungstenite::Message::Text(hello.to_string().into())).await.is_err() {
-                        return;
-                    }
-                    let Ok(Some(Ok(pair))) = tokio::time::timeout(Duration::from_secs(30), ws.next()).await else { return };
-                    if !pair.is_text() || serde_json::from_slice::<Value>(&pair.into_data()).ok()
-                        .is_none_or(|v| v["pair"].as_str() != Some(pairing.as_str())) { return; }
                     while let Some(Ok(msg)) = ws.next().await {
                         if msg.is_text() && let Ok(text) = msg.to_text()
                             && let Ok(v) = serde_json::from_str::<Value>(text)
@@ -207,7 +244,16 @@ async fn serve_with_accept<F>(
                     }
                 });
             }
-            _ = clients.join_next(), if !clients.is_empty() => {}
+            accepted = accept() => {
+                let Ok((stream, address)) = accepted else {
+                    // The outer shutdown select cancels this delay as well as accept.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if clients.len() < MAX_CONTROLLERS {
+                    queue_pairing(&mut waiting, address.ip(), Box::pin(pair_controller(stream, &code)));
+                }
+            }
         }
     }
 }
@@ -416,6 +462,24 @@ mod tests {
                 || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
         );
         assert!(queue.upgrade().is_none());
+    }
+
+    #[test]
+    fn pending_pairings_rotate_by_address_without_using_controller_slots() {
+        let first = IpAddr::from([192, 0, 2, 1]);
+        let second = IpAddr::from([192, 0, 2, 2]);
+        let mut waiting = VecDeque::new();
+        for index in 0..MAX_PAIRINGS {
+            queue_pairing(&mut waiting, first, index);
+        }
+        queue_pairing(&mut waiting, second, MAX_PAIRINGS);
+        assert_eq!(waiting.len(), MAX_PAIRINGS);
+        assert_eq!(waiting.front(), Some(&(first, 1)));
+        for index in 0..MAX_PAIRINGS {
+            queue_pairing(&mut waiting, first, index);
+        }
+        assert_eq!(waiting.len(), MAX_PAIRINGS);
+        assert_eq!(waiting.front(), Some(&(second, MAX_PAIRINGS)));
     }
 
     #[test]
