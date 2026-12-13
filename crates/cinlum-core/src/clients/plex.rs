@@ -524,6 +524,16 @@ impl PlexClient {
     }
 
     async fn get_json(&self, server: &ServerConnection, path: &str) -> Result<Value> {
+        self.get_json_with_route(server, path)
+            .await
+            .map(|(json, _)| json)
+    }
+
+    async fn get_json_with_route(
+        &self,
+        server: &ServerConnection,
+        path: &str,
+    ) -> Result<(Value, String)> {
         let base = self.verified_base(server).await?;
         if !path.starts_with('/') {
             return Err(CinlumError::Protocol {
@@ -547,7 +557,7 @@ impl PlexClient {
                 ),
             });
         }
-        Ok(response.error_for_status()?.json().await?)
+        Ok((response.error_for_status()?.json().await?, base))
     }
 
     pub fn resource_url(server: &ServerConnection, path: Option<&str>) -> Option<String> {
@@ -848,7 +858,9 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        self.get_detail_with_options(server, item_id, 2).await
+        self.get_detail_with_options(server, item_id, 2)
+            .await
+            .map(|(detail, _)| detail)
     }
 
     /// First paint must not wait for Plex to build related hubs and extras.
@@ -857,7 +869,9 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        self.get_detail_with_options(server, item_id, 0).await
+        self.get_detail_with_options(server, item_id, 0)
+            .await
+            .map(|(detail, _)| detail)
     }
 
     pub async fn get_playback_detail(
@@ -865,6 +879,16 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
+        self.resolved_playback_detail(server, item_id)
+            .await
+            .map(|(detail, _)| detail)
+    }
+
+    pub(crate) async fn resolved_playback_detail(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(MediaDetail, ServerConnection)> {
         // Some servers time out or return invalid JSON while expanding
         // markers. The basic metadata still includes the playable parts.
         match self.get_detail_with_options(server, item_id, 1).await {
@@ -877,10 +901,10 @@ impl PlexClient {
 
     async fn get_detail_with_options(
         &self,
-        server: &ServerConnection,
+        source: &ServerConnection,
         item_id: &str,
         expanded: u8,
-    ) -> Result<MediaDetail> {
+    ) -> Result<(MediaDetail, ServerConnection)> {
         let flags = if expanded == 2 {
             "includeChapters=1&includeMarkers=1&includeExtras=1&includeRelated=1&includeGuids=1"
         } else if expanded == 1 {
@@ -889,7 +913,14 @@ impl PlexClient {
             "includeGuids=1"
         };
         let path = format!("/library/metadata/{item_id}?{flags}");
-        let json = self.get_json(server, &path).await?;
+        let (json, base_url) = self.get_json_with_route(source, &path).await?;
+        // Bind all relative resources and the eventual session to the same
+        // response, even if a later request selects a different route.
+        let resolved = ServerConnection {
+            base_url,
+            ..source.clone()
+        };
+        let server = &resolved;
         let meta = json["MediaContainer"]["Metadata"]
             .as_array()
             .and_then(|a| a.first())
@@ -1000,10 +1031,16 @@ impl PlexClient {
             _ => None,
         };
         let children = if let Some(path) = child_path {
-            let result = self
-                .get_json(server, &path)
-                .await
-                .and_then(|json| Ok(plex_library_page(server, &json)?.items));
+            let result =
+                self.get_json_with_route(source, &path)
+                    .await
+                    .and_then(|(json, base_url)| {
+                        let child_server = ServerConnection {
+                            base_url,
+                            ..source.clone()
+                        };
+                        plex_library_page(&child_server, &json).map(|page| page.items)
+                    });
             if expanded != 0 || item.media_type == MediaType::Season {
                 result?
             } else {
@@ -1014,18 +1051,21 @@ impl PlexClient {
             Vec::new()
         };
 
-        Ok(MediaDetail {
-            item,
-            versions,
-            chapters,
-            markers,
-            cast,
-            directors,
-            extras,
-            related,
-            children,
-            tracker_scores: Vec::new(),
-        })
+        Ok((
+            MediaDetail {
+                item,
+                versions,
+                chapters,
+                markers,
+                cast,
+                directors,
+                extras,
+                related,
+                children,
+                tracker_scores: Vec::new(),
+            },
+            resolved,
+        ))
     }
 
     pub async fn person_items(
@@ -2907,6 +2947,36 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn playback_resources_follow_the_route_that_served_episode_metadata() {
+        let (mut original, task) = plex_responses(vec![(
+            "GET /library/metadata/episode?", "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
+                "Chapter":[{"thumb":"/chapter"}],
+                "Media":[{"id":1,"Part":[{"id":7,"key":"/part","Stream":[{"streamType":3,"key":"/sub"}]}]}]}]}}"#
+        )]).await;
+        let route = std::mem::replace(&mut original.base_url, "http://127.0.0.1:1".into());
+        original.alternate_urls = vec![route.clone()];
+        let client = PlexClient::new("test".into());
+        let (detail, resolved) = client
+            .resolved_playback_detail(&original, "episode")
+            .await
+            .unwrap();
+        let session = client
+            .build_playback_session(&resolved, &detail, None, TranscodeQuality::Original)
+            .unwrap();
+        for url in [
+            &session.stream_url,
+            session.hls_stream_url.as_ref().unwrap(),
+            session.scrub_bif_url.as_ref().unwrap(),
+            session.chapters[0].thumb_url.as_ref().unwrap(),
+            session.subtitle_streams[0].external_url.as_ref().unwrap(),
+        ] {
+            assert!(url.starts_with(&format!("{route}/")));
+        }
+        task.await.unwrap();
     }
 
     #[tokio::test]

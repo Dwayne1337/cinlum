@@ -2639,7 +2639,7 @@ impl CinlumEngine {
 
         let server = self.media_server(&server_id).await?;
         let mut resume = self.begin_resume_read(&server, &item_id);
-        let mut detail = self.playback_detail_for_server(&server, &item_id).await?;
+        let (mut detail, mut resolved) = self.playback_detail_for_server(&server, &item_id).await?;
 
         // If the user hit Play on a Show or Season container, resolve its next unwatched (or first) Episode!
         if detail.item.media_type == MediaType::Show {
@@ -2657,7 +2657,7 @@ impl CinlumEngine {
                     .or_else(|| season_detail.children.first())
             {
                 resume = self.begin_resume_read(&server, &ep.id);
-                detail = self.playback_detail_for_server(&server, &ep.id).await?;
+                (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
             }
         } else if detail.item.media_type == MediaType::Season
             && let Some(ep) = detail
@@ -2667,7 +2667,7 @@ impl CinlumEngine {
                 .or_else(|| detail.children.first())
         {
             resume = self.begin_resume_read(&server, &ep.id);
-            detail = self.playback_detail_for_server(&server, &ep.id).await?;
+            (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
         }
 
         let version = match version_id.as_deref() {
@@ -2679,7 +2679,7 @@ impl CinlumEngine {
             None => crate::services::versions::preferred_version(&detail.versions),
         };
         let mut session =
-            self.video_session(&server, &detail, version.map(|v| v.id.as_str()), quality)?;
+            self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
         // Resolve next episode if this is an episode
         if detail.item.media_type == MediaType::Episode
@@ -2710,17 +2710,22 @@ impl CinlumEngine {
         item_id: String,
     ) -> Result<MediaDetail> {
         let server = self.media_server(&server_id).await?;
-        self.playback_detail_for_server(&server, &item_id).await
+        self.playback_detail_for_server(&server, &item_id)
+            .await
+            .map(|(detail, _)| detail)
     }
 
     async fn playback_detail_for_server(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<MediaDetail> {
+    ) -> Result<(MediaDetail, ServerConnection)> {
         match server.server_type {
-            ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
-            _ => self.jellyfin.get_detail(server, item_id).await,
+            ServerType::Plex => self.plex.resolved_playback_detail(server, item_id).await,
+            _ => Ok((
+                self.jellyfin.get_detail(server, item_id).await?,
+                server.clone(),
+            )),
         }
     }
 
@@ -2854,7 +2859,7 @@ impl CinlumEngine {
                 message: "Reconnect the original account to retry this download.".into(),
             });
         }
-        let detail = self
+        let (detail, resolved) = self
             .playback_detail_for_server(&server, &row.item_id)
             .await?;
         if detail.item.id != row.item_id {
@@ -2878,8 +2883,12 @@ impl CinlumEngine {
             .ok_or_else(|| CinlumError::NotFound {
                 message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
             })?;
-        let session =
-            self.video_session(&server, &detail, Some(&version), TranscodeQuality::Original)?;
+        let session = self.video_session(
+            &resolved,
+            &detail,
+            Some(&version),
+            TranscodeQuality::Original,
+        )?;
         let profile_session = self.profile_session.lock().unwrap();
         self.require_profile_context(&profile_session, &context)?;
         if session.version_id != version
