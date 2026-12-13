@@ -70,7 +70,15 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         private set
     private var refresh: Job? = null
 
-    init { reload() }
+    internal val progress get() = getApplication<CinlumApplication>().progress
+
+    init {
+        reload()
+        // Back can finish reloading Home before disposal's stop has reached core.
+        viewModelScope.launch {
+            progress.refreshAfterStop({ library?.profile?.id }) { reload() }
+        }
+    }
 
     // Keep a submitted change alive through rotation and block concurrent edits.
     var saving by mutableStateOf(false)
@@ -150,6 +158,4 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-    internal val progress get() = getApplication<CinlumApplication>().progress
 }

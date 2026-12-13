@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -155,6 +156,43 @@ class PlaybackLifecycleTest {
                     next
                 ), writes)
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun homeReloadFollowsSuccessfulStopOnlyWhileItsProfileIsVisible() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val release = CompletableDeferred<Unit>()
+        val owner = ProgressOwner("profile", "server", "account")
+        val stop = ProgressUpdate(owner, "movie", 600_000L, 900_000L, "stopped")
+        var visible = owner.profileId
+        var recorded = 10_000L
+        val reloads = mutableListOf<Long>()
+        val writer = ProgressWriter(scope) { update ->
+            if (update.status == "stopped") {
+                release.await()
+                if (update.itemId == "rejected") throw CinlumException.Network("fixture")
+                recorded = update.position
+            }
+        }
+        try {
+            val observer = scope.launch {
+                writer.refreshAfterStop({ visible }) { reloads.add(recorded) }
+            }
+            writer.submit(stop.copy(status = "paused"))
+            writer.submit(stop)
+            assertTrue(reloads.isEmpty())
+            visible = "guest"
+            release.complete(Unit)
+            assertTrue(reloads.isEmpty())
+            visible = owner.profileId
+            writer.submit(stop.copy(itemId = "rejected"))
+            writer.submit(stop.copy(position = 700_000L))
+            assertEquals(listOf(700_000L), reloads)
+            observer.cancel()
+            writer.submit(stop)
+            assertEquals(listOf(700_000L), reloads)
         } finally {
             scope.cancel()
         }

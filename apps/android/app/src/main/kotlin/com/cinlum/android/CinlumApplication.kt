@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import uniffi.cinlum_core.CinlumEngine
 import uniffi.cinlum_core.CinlumException
@@ -29,6 +30,7 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var inFlight: ProgressUpdate? = null
     private val loading = mutableSetOf<ResumePositions>()
+    private val completedStops = MutableSharedFlow<String>()
 
     init {
         scope.launch {
@@ -39,11 +41,18 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
                     } ?: break
                     try {
                         write(update)
+                        if (update.status == "stopped") completedStops.emit(update.owner.profileId)
                     } catch (_: CinlumException) {
                         // One rejected report must not prevent a later stop or a new session.
                     }
                 }
             }
+        }
+    }
+
+    suspend fun refreshAfterStop(visibleProfile: () -> String?, reload: () -> Unit) {
+        completedStops.collect { profileId ->
+            if (profileId == visibleProfile()) reload()
         }
     }
 
