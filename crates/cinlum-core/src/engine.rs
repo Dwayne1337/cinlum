@@ -6,7 +6,7 @@ use crate::services::{
     discord::DiscordRpc,
     downloads::{DownloadManager, RetryMode},
     remote::CompanionRemoteService,
-    watch_together::WatchTogetherService,
+    watch_together::{PublicationTarget, WatchTogetherService},
 };
 use crate::storage::Storage;
 use std::path::PathBuf;
@@ -1706,15 +1706,47 @@ impl CinlumEngine {
         else {
             return false;
         };
-        if let Ok(profile) = self.storage.active_profile() {
-            let _ = self.storage.upsert_recent_watch_room(
-                &profile.id,
-                &code,
-                Some(&item.title),
-                &relay,
-            );
-        }
+        self.record_shared_title(&code, &relay, &item);
         true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn wt_set_media_for_epoch(
+        &self,
+        room_code: String,
+        relay_url: String,
+        self_peer_id: String,
+        media_epoch: i64,
+        item: MediaItem,
+        version_id: Option<String>,
+        position_ms: i64,
+    ) -> Result<bool> {
+        let _session = self.profile_session.lock().unwrap();
+        let target = PublicationTarget {
+            code: &room_code,
+            relay: &relay_url,
+            peer: &self_peer_id,
+            epoch: media_epoch,
+        };
+        let Some((code, relay)) = self.watch_together.publish_media(
+            &item,
+            version_id.as_deref(),
+            position_ms,
+            Some(target),
+        )?
+        else {
+            return Ok(false);
+        };
+        self.record_shared_title(&code, &relay, &item);
+        Ok(true)
+    }
+
+    fn record_shared_title(&self, code: &str, relay: &str, item: &MediaItem) {
+        if let Ok(profile) = self.storage.active_profile() {
+            let _ =
+                self.storage
+                    .upsert_recent_watch_room(&profile.id, code, Some(&item.title), relay);
+        }
     }
 
     pub fn wt_clear_media(&self) {

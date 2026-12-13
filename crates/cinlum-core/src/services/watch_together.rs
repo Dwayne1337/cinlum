@@ -200,6 +200,13 @@ impl ClockTracker {
     }
 }
 
+pub(crate) struct PublicationTarget<'a> {
+    pub code: &'a str,
+    pub relay: &'a str,
+    pub peer: &'a str,
+    pub epoch: i64,
+}
+
 struct SessionInternals {
     generation: u64,
     state: Option<WatchTogetherRoomState>,
@@ -747,6 +754,20 @@ impl WatchTogetherService {
         version_id: Option<&str>,
         position_ms: i64,
     ) -> Option<(String, String)> {
+        self.publish_media(item, version_id, position_ms, None)
+            .unwrap_or_else(|error| {
+                self.notify("error", &error.to_string());
+                None
+            })
+    }
+
+    pub(crate) fn publish_media(
+        &self,
+        item: &MediaItem,
+        version_id: Option<&str>,
+        position_ms: i64,
+        expected: Option<PublicationTarget<'_>>,
+    ) -> Result<Option<(String, String)>> {
         let kind = match item.media_type {
             MediaType::Movie => "movie",
             MediaType::Episode => "episode",
@@ -787,9 +808,15 @@ impl WatchTogetherService {
                 media["year"] = json!(y);
             }
         } else {
-            if let Some(gp) = &item.grandparent_title {
-                media["series"] = json!({ "title": gp, "ids": {} });
-            }
+            let series = item
+                .grandparent_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .ok_or_else(|| CinlumError::InvalidInput {
+                    message: "Cannot share this episode without a series title.".into(),
+                })?;
+            media["series"] = json!({ "title": series, "ids": {} });
             if let Some(s) = item.parent_index_number {
                 media["season"] = json!(s);
             }
@@ -803,28 +830,49 @@ impl WatchTogetherService {
         let current = session
             .as_ref()
             .filter(|s| s.generation == state.generation);
-        let Some(room) = state.state.as_ref().filter(|s| s.is_connected) else {
-            self.notify(
-                "error",
-                "The room is disconnected. Rejoin to send commands.",
-            );
-            return None;
+        let disconnected = || CinlumError::Network {
+            message: "The room is disconnected. Rejoin to send commands.".into(),
         };
-        if !self.enqueue(
-            current,
-            json!({
-                "type": "setMedia",
-                "media": media,
-                "positionMs": position_ms.saturating_sub(state.local_offset_ms).max(0),
-            }),
-        ) {
-            return None;
+        let room = state
+            .state
+            .as_ref()
+            .filter(|room| room.is_connected)
+            .ok_or_else(disconnected)?;
+        if let Some(target) = &expected
+            && (!room.is_host
+                || room.room_code != target.code
+                || room.relay_url != target.relay
+                || room.self_peer_id != target.peer
+                || state.epoch != target.epoch)
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Room or title changed before sharing.".into(),
+            });
+        }
+        let command = json!({
+            "type": "setMedia",
+            "media": media,
+            "positionMs": position_ms.saturating_sub(state.local_offset_ms).max(0),
+        });
+        match current
+            .ok_or_else(disconnected)?
+            .outbound
+            .try_send(command.to_string())
+        {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if expected.is_none() {
+                    self.notify("error", "Room command queue is full. Please retry.");
+                }
+                return Ok(None);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(disconnected()),
         }
         let identity = (room.room_code.clone(), room.relay_url.clone());
         state.player_state = "ready".into();
         state.match_state = "matched";
         self.enqueue_status(current, &state);
-        Some(identity)
+        Ok(Some(identity))
     }
 
     pub fn clear_media(&self) {
@@ -1116,6 +1164,10 @@ fn apply_room_snapshot(
     let epoch = v["epoch"].as_i64().unwrap_or(lock.epoch);
     let new_epoch = epoch != lock.epoch;
     lock.rev = rev;
+    if new_epoch {
+        lock.player_state = "idle".into();
+        lock.match_state = "unavailable";
+    }
     lock.epoch = epoch;
     lock.at_ms = v["atMs"].as_i64().unwrap_or(0);
     lock.base_position_ms = v["positionMs"].as_i64().unwrap_or(0).max(0);
@@ -1556,6 +1608,54 @@ mod lifecycle_tests {
             &json!({"ratingKey":"1","title":"Test","type":"movie"}),
         );
         let room = service.current_state().unwrap();
+        let target = || PublicationTarget {
+            code: &room.room_code,
+            relay: &room.relay_url,
+            peer: &room.self_peer_id,
+            epoch: room.media_epoch,
+        };
+        let publish =
+            |item: &MediaItem, expected| service.publish_media(item, None, 50, Some(expected));
+        assert!(publish(&item, target()).is_err()); // non-host
+        service
+            .internals
+            .lock()
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .is_host = true;
+        for stale in [
+            PublicationTarget {
+                code: "OTHER",
+                ..target()
+            },
+            PublicationTarget {
+                peer: "old",
+                ..target()
+            },
+            PublicationTarget {
+                relay: "old",
+                ..target()
+            },
+            PublicationTarget {
+                epoch: 0,
+                ..target()
+            },
+        ] {
+            assert!(publish(&item, stale).is_err());
+        }
+        let mut episode = item.clone();
+        episode.media_type = MediaType::Episode;
+        episode.grandparent_title = Some("  ".into());
+        assert!(publish(&episode, target()).is_err());
+        assert!(rx.try_recv().is_err());
+        episode.grandparent_title = Some(" Series ".into());
+        assert!(publish(&episode, target()).unwrap().is_some());
+        assert!(publish(&episode, target()).unwrap().is_none()); // full, can retry
+        let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(frame["media"]["series"]["title"], "Series");
+        rx.try_recv().unwrap();
         for (offset, expected) in [(0, 50), (20, 30), (100, 0), (-10, 60)] {
             service.internals.lock().unwrap().local_offset_ms = offset;
             assert_eq!(
@@ -1567,6 +1667,18 @@ mod lifecycle_tests {
             assert_eq!(frame["positionMs"], expected);
             rx.try_recv().unwrap(); // accompanying status
         }
+        apply_room_snapshot(
+            &service.internals,
+            &service.events,
+            &json!({"epoch":2,"rev":2,"phase":"paused","participants":[{"peerId":"self","host":true}]}),
+            0,
+        );
+        assert!(publish(&item, target()).is_err());
+        service.set_offset(150);
+        let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(status["epoch"], 2);
+        assert_eq!(status["player"], "idle");
+        assert_eq!(status["match"]["state"], "unavailable");
         service.leave_room();
         server.await.unwrap();
     }
