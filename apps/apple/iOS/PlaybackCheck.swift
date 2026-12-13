@@ -145,8 +145,8 @@ struct PlaybackCheck: View {
         }
         let primary = try await state.engine.getMediaDetail(serverId: movie.serverId, itemId: movie.id)
         let copies = await PlaybackVersion.otherCopies(of: primary.item, preview: movie, engine: state.engine)
-        let choices = PlaybackVersion.choices(for: [primary] + copies)
-        log("sources=\(1 + copies.count) versions=\(choices.count)")
+        let choices = PlaybackVersion.choices(for: [primary] + copies.details)
+        log("sources=\(1 + copies.details.count) versions=\(choices.count)")
         var passed = 0
         for (index, choice) in choices.enumerated() {
             if Task.isCancelled { return }

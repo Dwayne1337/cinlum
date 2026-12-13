@@ -1,5 +1,11 @@
 import Foundation
 
+struct CopyLookup {
+    var details = [MediaDetail]()
+    var failed = Set<String>()
+    var authoritative = true
+}
+
 /// Each read gets an order, but only a successful response supersedes an
 /// earlier read for the same copy. Failed refreshes leave the fallback intact.
 struct DetailSources {
@@ -23,9 +29,17 @@ struct DetailSources {
         }
     }
 
-    mutating func replaceCopies(_ copies: [MediaDetail], primary: String, request: Int) {
-        values.removeAll { $0.item.scopedID != primary && published[$0.item.scopedID, default: 0] <= request }
-        for copy in copies { publish(copy, request: request) }
+    mutating func replaceCopies(_ copies: CopyLookup, primary: String, request: Int) {
+        if copies.authoritative {
+            let present = copies.failed.union(copies.details.map { $0.item.scopedID })
+            values.removeAll { detail in
+                let key = detail.item.scopedID
+                guard key != primary, !present.contains(key), published[key, default: 0] <= request else { return false }
+                published[key] = request
+                return true
+            }
+        }
+        for copy in copies.details { publish(copy, request: request) }
     }
 }
 
@@ -100,10 +114,10 @@ struct PlaybackVersion: Identifiable {
     }
 
     /// Home can include a subset of the copies found across libraries.
-    static func otherCopies(of item: MediaItem, preview: MediaItem?, engine: CinlumEngine) async -> [MediaDetail] {
-        guard item.mediaType == .movie else { return [] }
-        let matches = (try? await engine.findMediaCopies(item: item)) ?? []
-        let refs = copyReferences(item: item, preview: preview, matches: matches)
+    static func otherCopies(of item: MediaItem, preview: MediaItem?, engine: CinlumEngine) async -> CopyLookup {
+        guard item.mediaType == .movie else { return CopyLookup() }
+        let matches = try? await engine.findMediaCopies(item: item)
+        let refs = copyReferences(item: item, preview: preview, matches: matches ?? [])
         return await withTaskGroup(of: (Int, MediaDetail?).self) { group in
             for (index, ref) in refs.enumerated() {
                 guard !Task.isCancelled else { break }
@@ -117,7 +131,9 @@ struct PlaybackVersion: Identifiable {
             for await (index, detail) in group {
                 if let detail { results.append((index, detail)) }
             }
-            return results.sorted { $0.0 < $1.0 }.map(\.1)
+            let details = results.sorted { $0.0 < $1.0 }.map(\.1)
+            let failed = Set(refs.map(\.scopedID)).subtracting(details.map { $0.item.scopedID })
+            return CopyLookup(details: details, failed: failed, authoritative: matches != nil)
         }
     }
 }
