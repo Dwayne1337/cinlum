@@ -360,6 +360,10 @@ enum PlaybackFixtures {
         otherCopy.serverId = "Y"
         let copies = PlaybackVersion.copyReferences(item: movie, preview: preview, matches: [preview, otherCopy, otherCopy])
         precondition(copies.map(\.serverId) == ["Z", "Y"])
+        let copyEngine = FeedFixtureEngine(noHandle: .init())
+        let missingCopies = await PlaybackVersion.otherCopies(of: movie, preview: preview, engine: copyEngine)
+        precondition(missingCopies.authoritative && missingCopies.details.isEmpty &&
+                     missingCopies.failed == Set(preview.alternateCopies.map(\.scopedID)))
         let music = MusicPlayerEngine()
         var track = movie
         track.mediaType = .track
@@ -767,6 +771,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
         return result
     }
+    override func findMediaCopies(item: MediaItem) async throws -> [MediaItem] { [] }
     override func getMediaDetail(serverId: String, itemId: String) async throws -> MediaDetail {
         if itemId == "delay" { return await responses.album() }
         guard let detail = await responses.playback?.detail else { throw CinlumError.NotFound(message: "Missing fixture") }
@@ -845,6 +850,11 @@ extension PlaybackFixtures {
         let removal = sources.begin()
         sources.replaceCopies(CopyLookup(), primary: movie.scopedID, request: removal)
         sources.publish(detail, request: older)
+        precondition(sources.values.map(\.item) == [watched])
+        let inFlight = sources.begin()
+        let stillGone = sources.begin()
+        sources.replaceCopies(CopyLookup(), primary: movie.scopedID, request: stillGone)
+        sources.replaceCopies(CopyLookup(details: [detail]), primary: movie.scopedID, request: inFlight)
         precondition(sources.values.map(\.item) == [watched])
         let restored = sources.begin()
         sources.publish(detail, request: restored)

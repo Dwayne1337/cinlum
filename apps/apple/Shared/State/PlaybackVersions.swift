@@ -32,12 +32,13 @@ struct DetailSources {
     mutating func replaceCopies(_ copies: CopyLookup, primary: String, request: Int) {
         if copies.authoritative {
             let present = copies.failed.union(copies.details.map { $0.item.scopedID })
-            values.removeAll { detail in
-                let key = detail.item.scopedID
-                guard key != primary, !present.contains(key), published[key, default: 0] <= request else { return false }
-                published[key] = request
-                return true
-            }
+            // Advance previous removals too. An older replacement may still
+            // be reading a copy that two consecutive listings both omitted.
+            let removed = Set(published.compactMap { key, order in
+                key != primary && !present.contains(key) && order <= request ? key : nil
+            })
+            for key in removed { published[key] = request }
+            values.removeAll { removed.contains($0.item.scopedID) }
         }
         for copy in copies.details { publish(copy, request: request) }
     }
