@@ -88,34 +88,17 @@ fn render_detail_view(
         .as_deref()
         .and_then(|u| this.image_for_url(u, cx));
 
-    let play_target: MediaItem = if item.media_type == MediaType::Show {
-        dv.episodes
-            .iter()
-            .find(|e| !e.is_watched)
-            .or_else(|| dv.episodes.first())
-            .cloned()
-            .unwrap_or_else(|| item.clone())
-    } else {
-        item.clone()
-    };
-
     let local = !item.server_id.is_empty();
-    let (play_target, selected_version) = if let Some(choice) = &dv.selected_playback {
-        if item.media_type == MediaType::Show
-            && choice.copy.server_id == item.server_id
-            && choice.copy.item_id == item.id
-        {
-            (play_target, None)
-        } else {
-            (choice.item(item), choice.version_id.clone())
-        }
-    } else {
-        (play_target, None)
-    };
+    let target = dv.playback_target(item);
     let item_for_watched = item.clone();
     let item_for_fav = item.clone();
-    let item_for_dl = play_target.clone();
-    let download_version = selected_version.clone();
+    let download_target = target.clone().filter(|(item, _)| {
+        item.media_type != MediaType::Album
+            || detail
+                .children
+                .iter()
+                .any(|child| child.media_type == MediaType::Track)
+    });
     let runtime = format_runtime_short(item.duration_ms);
     let sub = media_subtitle_line(item);
     // Measure wrapped text at its final width before the hero computes its height.
@@ -137,20 +120,22 @@ fn render_detail_view(
         .gap_2();
     if local {
         actions = actions
-            .child(primary_icon_button(
-                "detail-play",
-                Some("icons/play.svg"),
-                if play_target.view_offset_ms > 5000 {
-                    "Resume"
-                } else {
-                    "Play"
-                },
-                p,
-                move |app, window, cx| {
-                    app.play_item(play_target.clone(), selected_version.clone(), window, cx)
-                },
-                cx,
-            ))
+            .when_some(target, |actions, (play_target, selected_version)| {
+                actions.child(primary_icon_button(
+                    "detail-play",
+                    Some("icons/play.svg"),
+                    if play_target.view_offset_ms > 5000 {
+                        "Resume"
+                    } else {
+                        "Play"
+                    },
+                    p,
+                    move |app, window, cx| {
+                        app.play_item(play_target.clone(), selected_version.clone(), window, cx)
+                    },
+                    cx,
+                ))
+            })
             .child(secondary_icon_button(
                 "detail-watched",
                 Some("icons/check.svg"),
@@ -175,13 +160,9 @@ fn render_detail_view(
                 move |app, _, cx| app.toggle_favorite(item_for_fav.clone(), cx),
                 cx,
             ))
-            .when(
-                item_for_dl.media_type != MediaType::Album
-                    || detail
-                        .children
-                        .iter()
-                        .any(|child| child.media_type == MediaType::Track),
-                |actions| {
+            .when_some(
+                download_target,
+                |actions, (item_for_dl, download_version)| {
                     actions.child(secondary_icon_button(
                         "detail-download",
                         Some("icons/download.svg"),
@@ -422,7 +403,16 @@ fn render_detail_view(
                 .text_color(p.warning)
                 .child(SharedString::from(format!(
                     "Couldn't refresh details: {error}"
-                ))),
+                )))
+                .when(local, |el| {
+                    el.child(super::secondary_button(
+                        "retry-full-details",
+                        "Retry details",
+                        p,
+                        |app, _, cx| app.retry_full_detail(cx),
+                        cx,
+                    ))
+                }),
         );
     }
 
@@ -464,6 +454,31 @@ fn render_detail_view(
 
             body = body.child(div().flex().flex_wrap().gap_2().children(season_pills));
 
+            if let (Some(error), Some(season)) = (&dv.season_refresh.error, &dv.selected_season_id)
+            {
+                let sid = dv.server_id.clone();
+                let season = season.clone();
+                body = body.child(
+                    div()
+                        .text_color(p.warning)
+                        .child(format!("Could not load episodes: {error}"))
+                        .child(super::secondary_button(
+                            "retry-episodes",
+                            "Retry episodes",
+                            p,
+                            move |app, _, cx| app.select_season(sid.clone(), season.clone(), cx),
+                            cx,
+                        )),
+                );
+            } else if dv.season_refresh.loading() {
+                body = body.child(div().text_color(p.text_muted).child("Loading episodes…"));
+            } else if dv.episodes.is_empty() {
+                body = body.child(
+                    div()
+                        .text_color(p.text_muted)
+                        .child("No episodes in this season."),
+                );
+            }
             let ep_rows: Vec<AnyElement> = dv
                 .episodes
                 .iter()
@@ -555,7 +570,7 @@ fn render_detail_view(
                     .text_color(p.text_muted)
                     .child("Loading library availability…"),
             );
-        } else {
+        } else if view.lookup_complete && view.detail.local_items.is_empty() {
             page = page.child(
                 div()
                     .flex_none()
@@ -716,6 +731,19 @@ fn render_version_picker(
                                         })
                                         .on_click(cx.listener(move |app, _, _, cx| {
                                             cx.stop_propagation();
+                                            if app.detail_view.detail.as_ref().is_some_and(|d| {
+                                                d.item.media_type == MediaType::Show
+                                            }) && (app.detail_view.server_id
+                                                != choice.copy.server_id
+                                                || app.detail_view.item_id != choice.copy.item_id)
+                                            {
+                                                app.open_detail(
+                                                    choice.copy.server_id.clone(),
+                                                    choice.copy.item_id.clone(),
+                                                    cx,
+                                                );
+                                                return;
+                                            }
                                             app.detail_view.selected_playback =
                                                 Some(choice.clone());
                                             app.detail_view.playback_chosen_by_user = true;

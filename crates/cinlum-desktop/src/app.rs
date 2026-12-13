@@ -1989,9 +1989,8 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let sid = server_id.clone();
             let iid = item_id.clone();
-            let first_engine = Arc::clone(&engine);
             let overview = tk
-                .spawn(async move { first_engine.get_media_overview(sid, iid).await })
+                .spawn(async move { engine.get_media_overview(sid, iid).await })
                 .await;
             let overview_ok = matches!(&overview, Ok(Ok(_)));
             let _ = weak.update(cx, |app, cx| {
@@ -2010,34 +2009,65 @@ impl CinlumApp {
                         Err(e) => app.detail_view.error = Some(e.to_string()),
                     }
                     app.detail_view.is_loading = false;
+                    if overview_ok {
+                        app.load_full_detail(read, cx);
+                    }
                     cx.notify();
                 }
             });
-            if !overview_ok {
-                return;
-            }
-            let sid = server_id.clone();
-            let iid = item_id.clone();
+        })
+        .detach();
+    }
+
+    pub fn retry_full_detail(&mut self, cx: &mut Context<Self>) {
+        let read = self.detail_reads.start((
+            self.detail_view.server_id.clone(),
+            self.detail_view.item_id.clone(),
+        ));
+        self.load_full_detail(read, cx);
+    }
+
+    fn load_full_detail(
+        &mut self,
+        read: std::rc::Rc<crate::state::DetailRead>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (
+            self.detail_view.server_id.clone(),
+            self.detail_view.item_id.clone(),
+        );
+        let engine = self.engine.clone();
+        let tk = self.tokio.clone();
+        let generation = self.profile_generation;
+        self.detail_view.error = None;
+        self.detail_view.is_loading = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let (sid, iid) = key.clone();
             let result = tk
                 .spawn(async move { engine.get_media_detail(sid, iid).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != generation {
+                if app.profile_generation != generation
+                    || app.detail_view.server_id != key.0
+                    || app.detail_view.item_id != key.1
+                {
                     return;
                 }
-                if let Ok(Ok(mut detail)) = result {
-                    read.apply(&mut detail.item);
-                    if app.detail_cache.len() >= 48 {
-                        app.detail_cache.clear();
-                    }
-                    app.detail_cache
-                        .insert((server_id.clone(), item_id.clone()), detail.clone());
-                    if app.detail_view.server_id == server_id && app.detail_view.item_id == item_id
-                    {
+                app.detail_view.is_loading = false;
+                match result {
+                    Ok(Ok(mut detail)) => {
+                        read.apply(&mut detail.item);
+                        if app.detail_cache.len() >= 48 {
+                            app.detail_cache.clear();
+                        }
+                        app.detail_cache.insert(key, detail.clone());
                         app.accept_detail(detail, cx);
-                        cx.notify();
                     }
+                    Ok(Err(e)) => app.detail_view.error = Some(e.to_string()),
+                    Err(e) => app.detail_view.error = Some(e.to_string()),
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2059,6 +2089,16 @@ impl CinlumApp {
             {
                 self.detail_view.set_copy_versions(copy, &[]);
             }
+        }
+        if detail.item.media_type == MediaType::Show && !self.detail_view.playback_chosen_by_user {
+            self.detail_view.selected_playback = self
+                .detail_view
+                .playback_choices
+                .iter()
+                .find(|c| {
+                    c.copy.server_id == detail.item.server_id && c.copy.item_id == detail.item.id
+                })
+                .cloned();
         }
         self.attach_detail_watchlist(&detail.item, cx);
         if !self.detail_view.copies_loading_started
@@ -2155,6 +2195,10 @@ impl CinlumApp {
                 if let Ok(copies) = response {
                     for (mut copy, detail) in copies {
                         if let Some(detail) = &detail {
+                            app.detail_view.copy_offsets.insert(
+                                (copy.server_id.clone(), copy.item_id.clone()),
+                                detail.item.view_offset_ms,
+                            );
                             app.detail_view.copy_badges.insert(
                                 (copy.server_id.clone(), copy.item_id.clone()),
                                 detail.item.badges.clone(),
@@ -2264,6 +2308,7 @@ impl CinlumApp {
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
         self.detail_view.selected_season_id = Some(season_id.clone());
         self.detail_view.episodes.clear();
+        let request = self.detail_view.season_refresh.start(1);
         cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -2280,11 +2325,14 @@ impl CinlumApp {
                 }
                 if app.detail_view.server_id != server_id
                     || app.detail_view.selected_season_id.as_deref() != Some(&season_id)
+                    || !app.detail_view.season_refresh.finish(request)
                 {
                     return;
                 }
-                if let Ok(Ok(season_detail)) = res {
-                    app.detail_view.episodes = season_detail.children;
+                match res {
+                    Ok(Ok(season_detail)) => app.detail_view.episodes = season_detail.children,
+                    Ok(Err(e)) => app.detail_view.season_refresh.error = Some(e.to_string()),
+                    Err(e) => app.detail_view.season_refresh.error = Some(e.to_string()),
                 }
                 cx.notify();
             });

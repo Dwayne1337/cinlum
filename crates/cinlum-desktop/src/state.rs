@@ -768,6 +768,8 @@ pub struct DetailViewState {
     pub is_loading: bool,
     pub error: Option<String>,
     pub selected_season_id: Option<String>,
+    pub season_refresh: Refresh,
+    pub copy_offsets: HashMap<(String, String), i64>,
     pub episodes: Vec<MediaItem>,
     pub available_copies: Vec<cinlum_core::ServerCopyRef>,
     pub playback_choices: Vec<DetailPlaybackChoice>,
@@ -837,6 +839,29 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    pub fn playback_target(&self, item: &MediaItem) -> Option<(MediaItem, Option<String>)> {
+        if item.media_type == cinlum_core::MediaType::Show {
+            let episode = self
+                .episodes
+                .iter()
+                .find(|e| !e.is_watched)
+                .or_else(|| self.episodes.first())?;
+            return Some((episode.clone(), None));
+        }
+        let Some(choice) = &self.selected_playback else {
+            return Some((item.clone(), None));
+        };
+        let mut target = choice.item(item);
+        if target.server_id != item.server_id || target.id != item.id {
+            target.view_offset_ms = self
+                .copy_offsets
+                .get(&(target.server_id.clone(), target.id.clone()))
+                .copied()
+                .unwrap_or(0);
+        }
+        Some((target, choice.version_id.clone()))
+    }
+
     pub fn set_copy_versions(
         &mut self,
         copy: cinlum_core::ServerCopyRef,
@@ -880,10 +905,20 @@ impl DetailViewState {
             )
         });
         if !self.playback_chosen_by_user {
+            // A show's season IDs belong to the displayed library.
+            let show = self
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.item.media_type == cinlum_core::MediaType::Show);
             self.selected_playback = self
                 .playback_choices
                 .iter()
                 .enumerate()
+                .filter(|(_, choice)| {
+                    !show
+                        || (choice.copy.server_id == self.server_id
+                            && choice.copy.item_id == self.item_id)
+                })
                 .max_by_key(|(index, choice)| {
                     (
                         cinlum_core::services::versions::resolution_rank(
@@ -1422,6 +1457,29 @@ mod tests {
             "external_ids":{},"alternate_copies":[]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn hero_tracks_selected_copy_and_requires_a_resolved_season_episode() {
+        let mut view = DetailViewState::default();
+        let mut item = search_item("a");
+        item.view_offset_ms = 9_000;
+        view.set_copy_versions(media_copy_ref(&search_item("b")), &[]);
+        assert_eq!(view.playback_target(&item).unwrap().0.view_offset_ms, 0);
+        view.copy_offsets.insert(("s".into(), "b".into()), 12_000);
+        assert_eq!(
+            view.playback_target(&item).unwrap().0.view_offset_ms,
+            12_000
+        );
+        item.media_type = cinlum_core::MediaType::Show;
+        view.selected_season_id = Some("s2".into());
+        assert!(view.playback_target(&item).is_none());
+        let mut first = search_item("s2e1");
+        first.is_watched = true;
+        view.episodes = vec![first, search_item("s2e2")];
+        assert_eq!(view.playback_target(&item).unwrap().0.id, "s2e2");
+        view.episodes[1].is_watched = true;
+        assert_eq!(view.playback_target(&item).unwrap().0.id, "s2e1");
     }
 
     #[test]
