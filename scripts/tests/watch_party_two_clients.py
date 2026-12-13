@@ -104,17 +104,31 @@ def wait_states(clients, predicate, label, timeout=25):
 
 
 def join_paused_host(host, guest, code):
-    def paused(state):
-        return (ready(state) and state['watch_together']['phase'] == 'paused'
-                and not state['playback']['is_playing'])
+    def paused_and_synced(state):
+        room = state.get('watch_together') or {}
+        if not ready(state) or state['playback']['is_playing'] or room.get('phase') != 'paused':
+            return False
+        # position_ms in playback can show a requested seek before mpv observes it.
+        observed = state['playback'].get('confirmed_position_ms')
+        relayed = room.get('position_ms')
+        return (observed is not None and relayed is not None
+                and abs(observed - relayed) < 1500)
 
     host.command('player_action', name='play_pause')
-    before = host.wait(paused, 'host paused')['playback']['position_ms']
+    before = host.wait(paused_and_synced, 'confirmed host pause and relay position')
+    observed_before = before['playback']['confirmed_position_ms']
+    relayed_before = before['watch_together']['position_ms']
+
+    def seek_confirmed(state):
+        return (paused_and_synced(state)
+                and state['playback']['confirmed_position_ms'] > observed_before + 7000
+                and state['watch_together']['position_ms'] > relayed_before + 7000)
+
     host.command('player_action', name='seek_forward')
-    host.wait(lambda s: paused(s) and s['playback']['position_ms'] > before + 7000,
-              'paused host completed forward seek')
+    host.wait(seek_confirmed, 'paused host and relay completed forward seek')
     host.command('player_action', name='speed_up')
-    host.wait(lambda s: s['watch_together']['playback_rate'] == 1.25, 'relay rate')
+    host.wait(lambda s: seek_confirmed(s) and s['watch_together']['playback_rate'] == 1.25,
+              'confirmed paused seek and relay rate')
     guest.command('wt_join', code=code)
 
 

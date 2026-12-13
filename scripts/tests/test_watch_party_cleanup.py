@@ -26,8 +26,10 @@ class WatchPartyTests(unittest.TestCase):
     @staticmethod
     def playback(position, playing=True, item="one"):
         return {"app": {"playback": {"item_id": item, "has_frame": True, "is_buffering": False,
-                                     "error": None, "position_ms": position, "is_playing": playing},
-                        "watch_together": {"phase": "playing" if playing else "paused"}}}
+                                     "error": None, "position_ms": position, "is_playing": playing,
+                                     "confirmed_position_ms": position},
+                        "watch_together": {"phase": "playing" if playing else "paused",
+                                           "position_ms": position}}}
 
     def test_wait_limits_each_request_and_rejects_late_match(self):
         guest = self.client("guest")
@@ -51,10 +53,29 @@ class WatchPartyTests(unittest.TestCase):
         guest.state()
         guest.command.assert_called_with("state", timeout=15)
 
+    def seek_state(self, observed, relayed, *, playing=False, rate=1.0, displayed=19400):
+        state = self.playback(displayed, playing)
+        state["app"]["playback"]["confirmed_position_ms"] = observed
+        state["app"]["watch_together"].update(position_ms=relayed, playback_rate=rate)
+        return state
+
     def test_late_join_waits_for_meaningful_seek_from_paused_position(self):
         host, guest = self.client("host"), self.client("guest")
-        positions = iter([(9400, False), (9400, False), (9600, False), (19400, True),
-                          (19400, False), (19400, False)])
+        states = iter([
+            self.seek_state(None, 9400, displayed=9400),
+            self.seek_state(9400, 9400, displayed=14000),  # The display is ahead even at pause.
+            self.seek_state(None, 19400),
+            self.seek_state(9400, 19400),
+            self.seek_state(19400, 9400),
+            self.seek_state(9600, 9600),
+            self.seek_state(19400, 19400, playing=True),
+            self.seek_state(19400, 17500),
+            self.seek_state(19400, 19300),
+            self.seek_state(19400, 19300),
+            self.seek_state(19400, 9400, rate=1.25),
+            self.seek_state(None, 19300, rate=1.25),
+            self.seek_state(19400, 19300, rate=1.25),
+        ])
         actions = []
         reads = 0
 
@@ -64,16 +85,27 @@ class WatchPartyTests(unittest.TestCase):
                 actions.append((reads, args["name"]))
                 return
             reads += 1
-            state = self.playback(*next(positions))
-            state["app"]["watch_together"]["playback_rate"] = 1.25
-            return state
+            return next(states)
 
         host.command.side_effect = command
         guest.command.side_effect = lambda action, **args: actions.append((reads, action))
         with mock.patch.object(party.time, "sleep"):
             party.join_paused_host(host, guest, "room")
-        self.assertEqual(actions, [(0, "play_pause"), (1, "seek_forward"), (5, "speed_up"), (6, "wt_join")])
+        self.assertEqual(actions, [(0, "play_pause"), (2, "seek_forward"), (9, "speed_up"), (13, "wt_join")])
         guest.command.assert_called_once_with("wt_join", code="room")
+
+    def test_optimistic_seek_never_joins_without_player_and_relay_confirmation(self):
+        for observed, relayed in ((None, 19400), (9400, 19400), (19400, None), (19400, 9400),
+                                  (19400, 17500), (16400, 16500), (16500, 16400)):
+            with self.subTest(observed=observed, relayed=relayed):
+                host, guest = self.client("host"), self.client("guest")
+                before = self.seek_state(9400, 9400, displayed=9400)
+                pending = self.seek_state(observed, relayed, rate=1.25)
+                host.command.side_effect = [None, before, None] + [pending] * 25
+                with mock.patch.object(party.time, "monotonic", side_effect=range(200)), \
+                        mock.patch.object(party.time, "sleep"), self.assertRaisesRegex(AssertionError, "forward seek"):
+                    party.join_paused_host(host, guest, "room")
+                guest.command.assert_not_called()
 
     def test_failed_seek_never_joins_guest(self):
         host, guest = self.client("host"), self.client("guest")
