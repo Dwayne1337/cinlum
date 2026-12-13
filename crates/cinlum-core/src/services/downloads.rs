@@ -465,9 +465,12 @@ impl DownloadManager {
                         message: "The download account changed. Please retry.".into(),
                     });
                 }
-                if existing.progress_owner.is_none()
-                    && dl.progress_owner.is_some()
-                    && retry != Some(RetryMode::Restart)
+                let adopting_legacy =
+                    existing.progress_owner.is_none() && dl.progress_owner.is_some();
+                let resuming_partial =
+                    retry == Some(RetryMode::Resume) && existing.downloaded_bytes > 0;
+                if retry != Some(RetryMode::Restart)
+                    && (adopting_legacy || resuming_partial)
                     && (existing.local_path != dl.local_path
                         || !self.same_source(&existing, &stream_url, &headers)?)
                 {
@@ -554,6 +557,7 @@ impl DownloadManager {
             };
             dl.status = DownloadStatus::Downloading;
             save_worker_status(&storage, &dl, &rx).await;
+            let mut last_persisted = tokio::time::Instant::now();
             loop {
                 let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
 
@@ -670,7 +674,6 @@ impl DownloadManager {
                 }
 
                 let mut stream = resp.bytes_stream();
-                let mut last_persisted = tokio::time::Instant::now();
 
                 loop {
                     let chunk = tokio::select! {
@@ -1003,6 +1006,29 @@ mod lifecycle_tests {
         }
         assert!(manager.active_cancels.lock().unwrap().is_empty());
         assert!(storage.list_downloads(&row.profile_id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_of_owned_partial_requires_a_verified_source() {
+        let (dir, storage, manager) = setup();
+        let mut row = item(dir.path(), &storage, "partial");
+        row.status = DownloadStatus::Paused;
+        row.downloaded_bytes = 4;
+        row.progress_owner = Some(ProgressOwner {
+            profile_id: row.profile_id.clone(),
+            server_id: row.server_id.clone(),
+            account: "fixture".into(),
+        });
+        std::fs::write(row.local_path.as_ref().unwrap(), b"part").unwrap();
+        storage.upsert_download(&row).unwrap();
+        assert!(matches!(manager.register_download(
+            row.clone(), "http://fixture/changed".into(), vec![], Some(RetryMode::Resume)
+        ), Err(CinlumError::InvalidInput{ message }) if message.contains("Restart")));
+        assert_eq!(
+            storage.list_downloads(&row.profile_id).unwrap()[0].status,
+            DownloadStatus::Paused
+        );
+        assert_eq!(std::fs::read(row.local_path.unwrap()).unwrap(), b"part");
     }
 
     #[tokio::test]
