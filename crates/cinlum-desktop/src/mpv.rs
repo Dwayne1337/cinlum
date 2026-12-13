@@ -386,6 +386,8 @@ pub struct MpvPlayer {
     stretch: AtomicBool,
     has_video_frame: AtomicBool,
     media_loading: AtomicBool,
+    awaiting_start: AtomicBool,
+    audio_output_failed: AtomicBool,
     pending_external_subtitle: Mutex<Option<String>>,
     #[cfg(target_os = "macos")]
     gpu: Option<Mutex<crate::mpv_gl::GlTarget>>,
@@ -496,6 +498,7 @@ impl MpvPlayer {
             set_opt("sid", "no");
         }
 
+        set_opt("audio-spdif", passthrough_codecs(settings));
         apply_headers_and_audio(
             set_opt,
             &session.headers,
@@ -594,6 +597,8 @@ impl MpvPlayer {
             stretch: AtomicBool::new(false),
             has_video_frame: AtomicBool::new(false),
             media_loading: AtomicBool::new(true),
+            awaiting_start: AtomicBool::new(true),
+            audio_output_failed: AtomicBool::new(false),
             pending_external_subtitle: Mutex::new(None),
             #[cfg(target_os = "macos")]
             gpu: gpu.map(Mutex::new),
@@ -611,11 +616,10 @@ impl MpvPlayer {
         *player.pending_external_subtitle.lock().unwrap() = external_sub_url
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        player.command(&["loadfile", &session.stream_url, "replace"]);
+        player.try_command(&["loadfile", &session.stream_url, "replace"])?;
         Ok(player)
     }
 
-    /// Replace media without destroying the decoder/render context or its GPU surface.
     pub fn select_subtitle_track(&self, ordinal: Option<usize>, external_url: Option<&str>) {
         let mut pending = self.pending_external_subtitle.lock().unwrap();
         *pending = external_url.filter(|s| !s.is_empty()).map(str::to_string);
@@ -636,6 +640,12 @@ impl MpvPlayer {
         }
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.media_loading.load(Ordering::Acquire)
+    }
+
+    /// One in-flight open per handle. A superseding request uses another
+    /// handle so the old FILE_LOADED cannot consume its subtitle selection.
     pub fn load_video(
         &self,
         session: &PlaybackSessionInfo,
@@ -644,8 +654,17 @@ impl MpvPlayer {
         subtitle: Option<usize>,
         external_subtitle: Option<&str>,
     ) -> anyhow::Result<()> {
-        // Drain the old file's EOF/error events before accepting the next file.
-        self.poll_stats();
+        let _events = self.event_lock.lock().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(!self.is_loading(), "Previous file is still loading");
+        self.try_set_string("audio-spdif", passthrough_codecs(settings))?;
+        self.passthrough_enabled
+            .store(settings.audio_passthrough, Ordering::Release);
+        self.audio_output_failed.store(false, Ordering::Release);
+        if settings.audio_passthrough {
+            unsafe {
+                (self.api.mpv_request_log_messages)(self.handle, c"error".as_ptr());
+            }
+        }
         *self.playback_error.lock().unwrap() = None;
         self.set_string("http-header-fields", "");
         self.set_string("start", "0");
@@ -667,6 +686,7 @@ impl MpvPlayer {
             settings,
             session.resume_position_ms,
         );
+        self.awaiting_start.store(true, Ordering::Release);
         self.media_loading.store(true, Ordering::Release);
         *self.pending_external_subtitle.lock().unwrap() = external_subtitle
             .filter(|s| !s.is_empty())
@@ -731,6 +751,7 @@ impl MpvPlayer {
         set_opt("ytdl", "no");
         set_opt("terminal", "no");
         set_opt("clipboard-backends", "");
+        set_opt("audio-spdif", passthrough_codecs(settings));
         apply_headers_and_audio(
             set_opt,
             &session.headers,
@@ -761,6 +782,8 @@ impl MpvPlayer {
             stretch: AtomicBool::new(false),
             has_video_frame: AtomicBool::new(false),
             media_loading: AtomicBool::new(true),
+            awaiting_start: AtomicBool::new(true),
+            audio_output_failed: AtomicBool::new(false),
             pending_external_subtitle: Mutex::new(None),
             #[cfg(target_os = "macos")]
             gpu: None,
@@ -771,7 +794,7 @@ impl MpvPlayer {
         });
         #[cfg(feature = "debug-bridge")]
         DEBUG_PLAYERS.lock().unwrap().push(Arc::downgrade(&player));
-        player.command(&["loadfile", &session.stream_url, "replace"]);
+        player.try_command(&["loadfile", &session.stream_url, "replace"])?;
         Ok(player)
     }
 
@@ -997,7 +1020,8 @@ impl MpvPlayer {
             .collect::<Result<Vec<_>, _>>()?;
         let mut pointers: Vec<_> = strings.iter().map(|s| s.as_ptr()).collect();
         pointers.push(std::ptr::null());
-        let error = unsafe { (self.api.mpv_command_async)(self.handle, 0, pointers.as_ptr()) };
+        let reply = u64::from(args.first() == Some(&"loadfile"));
+        let error = unsafe { (self.api.mpv_command_async)(self.handle, reply, pointers.as_ptr()) };
         anyhow::ensure!(error >= 0, "mpv rejected media command ({error})");
         Ok(())
     }
@@ -1098,7 +1122,7 @@ impl MpvPlayer {
             .event_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut audio_output_failed = false;
+
         // Drain client events so a failed load produces a recoverable player error
         // instead of an endless "Starting stream" screen.
         for _ in 0..64 {
@@ -1108,6 +1132,18 @@ impl MpvPlayer {
             };
             if event.id == 0 {
                 break;
+            }
+            if event.id == 5 && event.reply == 1 && event.error < 0 {
+                self.media_loading.store(false, Ordering::Release);
+                *self.playback_error.lock().unwrap() = Some("Could not start media".into());
+            }
+            // libmpv orders the outgoing END_FILE before the next START_FILE.
+            // Ignore its errors and logs, including those queued after loadfile.
+            if event.id == 6 {
+                self.awaiting_start.store(false, Ordering::Release);
+            }
+            if self.awaiting_start.load(Ordering::Acquire) {
+                continue;
             }
             if event.id == 8 {
                 self.media_loading.store(false, Ordering::Release);
@@ -1120,7 +1156,9 @@ impl MpvPlayer {
                 let message = unsafe { &*event.data.cast::<MpvLogMessage>() };
                 if !message.prefix.is_null() {
                     let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_string_lossy();
-                    audio_output_failed |= is_audio_output_error(&prefix);
+                    if is_audio_output_error(&prefix) {
+                        self.audio_output_failed.store(true, Ordering::Release);
+                    }
                 }
             }
             if event.id == 7 && !event.data.is_null() {
@@ -1147,7 +1185,7 @@ impl MpvPlayer {
         // Some outputs reject SPDIF and mpv switches decoders without starting
         // a PCM output, leaving video stuck on its first frame. Retry explicitly
         // with decoded audio. A working passthrough output keeps its format.
-        let audio_passthrough_fallback = audio_output_failed
+        let audio_passthrough_fallback = self.audio_output_failed.swap(false, Ordering::AcqRel)
             && self.passthrough_enabled.load(Ordering::Acquire)
             && self.get_string("audio-out-params/format").is_none()
             && self.passthrough_enabled.swap(false, Ordering::AcqRel);
@@ -1220,6 +1258,14 @@ impl Drop for MpvPlayer {
     }
 }
 
+fn passthrough_codecs(settings: &AppSettings) -> &'static str {
+    if settings.audio_passthrough {
+        "ac3,eac3,dts,dts-hd,truehd"
+    } else {
+        ""
+    }
+}
+
 fn apply_headers_and_audio(
     set_opt: impl Fn(&str, &str),
     headers: &[KeyValue],
@@ -1233,9 +1279,6 @@ fn apply_headers_and_audio(
             .collect::<Vec<_>>()
             .join(",");
         set_opt("http-header-fields", &joined);
-    }
-    if settings.audio_passthrough {
-        set_opt("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
     }
     match settings.audio_channel_limit {
         cinlum_core::AudioChannelLimit::Auto => {}
@@ -1385,6 +1428,12 @@ mod transition_tests {
             ..AppSettings::default()
         };
         let player = MpvPlayer::start_video(&first, &settings, None, None, None).unwrap();
+        assert!(
+            player
+                .load_video(&second, &settings, None, None, Some("other.srt"))
+                .is_err()
+        );
+        assert!(player.pending_external_subtitle.lock().unwrap().is_none());
         player.set_render_size(64, 64);
         let wait_for_color = |green: bool| {
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -1464,6 +1513,36 @@ mod transition_tests {
         assert!((stats.duration_ms - 2000).abs() < 100);
         assert!((player.get_double("volume").unwrap() - 31.0).abs() < 0.1);
         assert!((player.get_double("speed").unwrap() - 1.25).abs() < 0.01);
+        let passthrough = AppSettings {
+            audio_passthrough: true,
+            ..settings.clone()
+        };
+        player
+            .load_video(&first, &passthrough, None, None, None)
+            .unwrap();
+        wait_for_color(false);
+        assert!(player.passthrough_enabled.load(Ordering::Acquire));
+        player.passthrough_enabled.store(false, Ordering::Release);
+        player
+            .load_video(&second, &passthrough, None, None, None)
+            .unwrap();
+        wait_for_color(true);
+        assert!(player.passthrough_enabled.load(Ordering::Acquire));
+        let missing = session(directory.join("missing.mp4").to_string_lossy().into_owned());
+        player
+            .load_video(&missing, &settings, None, None, None)
+            .unwrap();
+        assert!(!player.passthrough_enabled.load(Ordering::Acquire));
+        assert_eq!(player.get_string("audio-spdif").as_deref(), Some(""));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while player.poll_stats().error.is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        player
+            .load_video(&second, &settings, None, None, None)
+            .unwrap();
+        wait_for_color(true);
         drop(player);
         std::fs::remove_dir_all(directory).unwrap();
     }

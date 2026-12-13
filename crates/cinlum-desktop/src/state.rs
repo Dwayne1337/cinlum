@@ -244,6 +244,7 @@ pub struct ActiveSkipPrompt {
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
+    pub quality: cinlum_core::TranscodeQuality,
     pub transitioning: bool,
     pub menu_trigger: Option<&'static str>,
     pub menu_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,

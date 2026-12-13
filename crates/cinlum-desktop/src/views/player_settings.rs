@@ -325,7 +325,7 @@ pub fn render_panel(
                     rows.push(section(p, "Versions"));
                     for version in &detail.versions {
                         let id = version.id.clone();
-                        let quality = this.settings.transcode_quality;
+                        let quality = v.quality;
                         rows.push(popover_row(
                             format!("player-version-{id}"),
                             version.title.clone(),
@@ -355,7 +355,7 @@ pub fn render_panel(
                         format!("quality-{quality:?}"),
                         label.into(),
                         None,
-                        this.settings.transcode_quality == quality,
+                        v.quality == quality,
                         p,
                         move |app, window, cx| app.video_change_quality(quality, None, window, cx),
                         cx,

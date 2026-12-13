@@ -27,6 +27,11 @@ use velorra::{
     toast_banner,
 };
 
+struct OpeningVideo {
+    video: ActiveVideoState,
+    restore: Option<crate::player_actions::PlaybackRestore>,
+}
+
 pub struct CinlumApp {
     pub engine: Arc<CinlumEngine>,
     pub images: Arc<ImageCache>,
@@ -80,6 +85,7 @@ pub struct CinlumApp {
     pub settings_menu: Option<&'static str>,
     pub secondary: SecondaryData,
 
+    opening_video: Option<OpeningVideo>,
     pub active_video: Option<ActiveVideoState>,
     pub playback_generation: u64,
     pub playback_restore: Option<crate::player_actions::PlaybackRestore>,
@@ -256,6 +262,7 @@ impl CinlumApp {
         });
 
         let quit_sub = cx.on_app_quit(|app, _| {
+            app.opening_video = None;
             app.search_task = None;
             app.playback_generation = app.playback_generation.wrapping_add(1);
             app.audio_generation = app.audio_generation.wrapping_add(1);
@@ -374,6 +381,7 @@ impl CinlumApp {
             detail_cache: HashMap::new(),
             settings_menu: None,
             secondary: SecondaryData::default(),
+            opening_video: None,
             active_video: None,
             playback_generation: 0,
             playback_restore: None,
@@ -479,6 +487,7 @@ impl CinlumApp {
         }
 
         self.images.release_evicted(cx);
+        self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
         if matches!(self.selection, Destination::Library { .. }) {
             let y = f32::from(self.library_scroll.offset().y);
@@ -614,8 +623,15 @@ impl CinlumApp {
             && let Some(player) = &v.player
         {
             let st = player.poll_stats();
+            if player.is_loading() {
+                return;
+            }
             if let Some(error) = &st.error {
                 v.error = Some(format!("Playback failed: {error}"));
+                v.is_playing = false;
+                v.is_buffering = false;
+                cx.notify();
+                return;
             }
             let changed = v.current_time_ms != st.current_time_ms
                 || v.duration_ms != st.duration_ms
@@ -2043,6 +2059,12 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_opening_video();
+        if let Some(v) = &self.active_video
+            && v.transitioning
+        {
+            self.resume_after_failed_transition(v.is_playing);
+        }
         self.playback_generation = self.playback_generation.wrapping_add(1);
         let generation = self.playback_generation;
         let engine = Arc::clone(&self.engine);
@@ -2075,6 +2097,7 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_opening_video();
         if item.media_type == MediaType::Track {
             self.play_audio_tracks(vec![item], 0, window, cx);
             return;
@@ -2118,7 +2141,7 @@ impl CinlumApp {
                 .map(|v| crate::player_actions::PlaybackRestore {
                     server_id: item.server_id.clone(),
                     item_id: item.id.clone(),
-                    position_ms: item.view_offset_ms,
+                    position_ms: None,
                     playing: true,
                     volume: v.volume,
                     muted: v.is_muted,
@@ -2159,8 +2182,8 @@ impl CinlumApp {
                         .prepare_video_playback(sid, iid, version_id, quality)
                         .await?;
                     let resolved_item = detail.as_ref().map(|d| d.item.clone()).unwrap_or(item);
-                    if let Some(r) = &restore {
-                        session.resume_position_ms = r.position_ms;
+                    if let Some(position) = restore.as_ref().and_then(|r| r.position_ms) {
+                        session.resume_position_ms = position;
                     }
                     Ok::<_, cinlum_core::CinlumError>((resolved_item, detail, session, restore))
                 })
@@ -2221,7 +2244,9 @@ impl CinlumApp {
 
                         let previous_player =
                             app.active_video.as_ref().and_then(|v| v.player.clone());
-                        let loaded = if let Some(player) = previous_player {
+                        let loaded = if let Some(player) =
+                            previous_player.filter(|p| !p.is_loading())
+                        {
                             player
                                 .load_video(&session, &settings, audio_ord, sub_ord, ext_sub)
                                 .map(|_| player)
@@ -2240,66 +2265,8 @@ impl CinlumApp {
                             Ok(player) => (Some(player), None),
                             Err(error) => (None, Some(error.to_string())),
                         };
-                        let previous_frame = app
-                            .active_video
-                            .as_mut()
-                            .and_then(|v| v.current_frame.take());
-                        if let Some(v) = &app.active_video {
-                            let engine = app.engine.clone();
-                            let profile = app
-                                .active_profile
-                                .as_ref()
-                                .map(|p| p.id.clone())
-                                .unwrap_or_default();
-                            let (server, id, pos, duration) = (
-                                v.item.server_id.clone(),
-                                v.item.id.clone(),
-                                v.current_time_ms,
-                                v.duration_ms,
-                            );
-                            app.tokio.spawn(async move {
-                                let _ = engine
-                                    .report_progress_for_profile(
-                                        profile,
-                                        server,
-                                        id,
-                                        pos,
-                                        duration,
-                                        "stopped".into(),
-                                    )
-                                    .await;
-                            });
-                        }
-
-                        if let Some(wt) = &app.secondary.wt_state
-                            && wt.is_connected
-                        {
-                            if wt.is_host {
-                                app.engine.wt_set_media(
-                                    resolved_item.clone(),
-                                    Some(session.version_id.clone()),
-                                    session.resume_position_ms,
-                                );
-                            } else {
-                                app.engine
-                                    .wt_report_status("ready".into(), Some("matched".into()));
-                            }
-                        }
-
-                        app.engine.update_discord_presence(
-                            resolved_item.title.clone(),
-                            resolved_item
-                                .grandparent_title
-                                .clone()
-                                .or_else(|| resolved_item.subtitle.clone()),
-                            true,
-                            Some(
-                                ((resolved_item.duration_ms - session.resume_position_ms).max(0))
-                                    / 1000,
-                            ),
-                        );
-
-                        app.active_video = Some(ActiveVideoState {
+                        let video = ActiveVideoState {
+                            quality,
                             transitioning: false,
                             menu_trigger: None,
                             menu_anchor: Default::default(),
@@ -2309,7 +2276,7 @@ impl CinlumApp {
                             detail,
                             session,
                             player,
-                            current_frame: previous_frame,
+                            current_frame: None,
                             is_playing: error.is_none(),
                             is_buffering: error.is_none(),
                             volume: 1.0,
@@ -2359,33 +2326,16 @@ impl CinlumApp {
                             ended_notified: false,
                             active_skip: None,
                             auto_skip_started_epoch_ms: None,
-                        });
-                        app.initialize_player_controls(restore, window, cx);
-                        if let Some(room) = app
-                            .secondary
-                            .wt_state
-                            .as_ref()
-                            .filter(|r| r.is_connected && !r.is_host)
-                            && let Some(video) = &mut app.active_video
-                        {
-                            video.speed = room.playback_rate;
-                            video.is_playing = room.is_playing;
-                            if let Some(player) = &video.player {
-                                player.command(&[
-                                    "seek",
-                                    &format!(
-                                        "{:.3}",
-                                        (room.position_ms + room.local_offset_ms).max(0) as f64
-                                            / 1000.0
-                                    ),
-                                    "absolute",
-                                ]);
-                                player.set_double("speed", room.playback_rate);
-                                player.set_flag("pause", !room.is_playing);
+                        };
+                        let opening = OpeningVideo { video, restore };
+                        if app.active_video.is_some() {
+                            if let Some(player) = &opening.video.player {
+                                player.set_flag("pause", true);
                             }
+                            app.opening_video = Some(opening);
+                        } else {
+                            app.activate_video(opening, window, cx);
                         }
-                        window.focus(&app.focus_handle, cx);
-                        cx.notify();
                     }
                     Ok(Err(e)) => {
                         app.resume_after_failed_transition(was_playing);
@@ -2403,6 +2353,176 @@ impl CinlumApp {
         .detach();
     }
 
+    fn poll_opening_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opening) = &self.opening_video else {
+            return;
+        };
+        let Some(player) = &opening.video.player else {
+            return;
+        };
+        let stats = player.poll_stats();
+        if player.is_loading() {
+            return;
+        }
+        if let Some(error) = stats.error {
+            self.error_banner = Some(format!("Playback failed: {error}"));
+            self.cancel_opening_video();
+            cx.notify();
+        } else if let Some(opening) = self.opening_video.take() {
+            self.activate_video(opening, window, cx);
+        }
+    }
+
+    fn cancel_opening_video(&mut self) {
+        let Some(opening) = self.opening_video.take() else {
+            return;
+        };
+        let Some(v) = &mut self.active_video else {
+            return;
+        };
+        let was_playing = v.is_playing;
+        if let (Some(old), Some(new)) = (&v.player, &opening.video.player)
+            && Arc::ptr_eq(old, new)
+        {
+            // The handle was reused. Reopen the previous session at its last
+            // confirmed position without changing the displayed item or quality.
+            let mut session = v.session.clone();
+            session.resume_position_ms = v.current_time_ms;
+            let audio = session
+                .audio_streams
+                .iter()
+                .position(|s| Some(&s.id) == v.selected_audio_id.as_ref());
+            let subtitle = session
+                .subtitle_streams
+                .iter()
+                .filter(|s| !s.is_external)
+                .position(|s| Some(&s.id) == v.selected_subtitle_id.as_ref());
+            let sidecar = session
+                .subtitle_streams
+                .iter()
+                .find(|s| s.is_external && Some(&s.id) == v.selected_subtitle_id.as_ref())
+                .and_then(|s| s.external_url.as_deref());
+            let recovered = if old.is_loading() {
+                old.stop_immediately();
+                MpvPlayer::start_video(&session, &self.settings, audio, subtitle, sidecar)
+            } else {
+                old.load_video(&session, &self.settings, audio, subtitle, sidecar)
+                    .map(|_| old.clone())
+            };
+            match recovered {
+                Ok(player) => {
+                    player.set_double("volume", v.volume * 100.0);
+                    player.set_flag("mute", v.is_muted);
+                    player.set_double("speed", v.speed);
+                    player.set_double("audio-delay", v.audio_delay_ms as f64 / 1000.0);
+                    player.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
+                    v.player = Some(player);
+                }
+                Err(error) => {
+                    v.player = None;
+                    v.error = Some(format!("Could not resume previous video: {error}"));
+                    v.transitioning = false;
+                    v.is_buffering = false;
+                    return;
+                }
+            }
+        }
+        self.resume_after_failed_transition(was_playing);
+    }
+
+    fn activate_video(
+        &mut self,
+        opening: OpeningVideo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let OpeningVideo { mut video, restore } = opening;
+        let previous_frame = self
+            .active_video
+            .as_mut()
+            .and_then(|v| v.current_frame.take());
+        if let Some(v) = &self.active_video {
+            let engine = self.engine.clone();
+            let profile = self
+                .active_profile
+                .as_ref()
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+            let (server, id, pos, duration) = (
+                v.item.server_id.clone(),
+                v.item.id.clone(),
+                v.current_time_ms,
+                v.duration_ms,
+            );
+            self.tokio.spawn(async move {
+                let _ = engine
+                    .report_progress_for_profile(
+                        profile,
+                        server,
+                        id,
+                        pos,
+                        duration,
+                        "stopped".into(),
+                    )
+                    .await;
+            });
+        }
+
+        if let Some(wt) = &self.secondary.wt_state
+            && wt.is_connected
+        {
+            if wt.is_host {
+                self.engine.wt_set_media(
+                    video.item.clone(),
+                    Some(video.session.version_id.clone()),
+                    video.session.resume_position_ms,
+                );
+            } else {
+                self.engine
+                    .wt_report_status("ready".into(), Some("matched".into()));
+            }
+        }
+
+        self.engine.update_discord_presence(
+            video.item.title.clone(),
+            video
+                .item
+                .grandparent_title
+                .clone()
+                .or_else(|| video.item.subtitle.clone()),
+            true,
+            Some(((video.item.duration_ms - video.session.resume_position_ms).max(0)) / 1000),
+        );
+
+        video.current_frame = previous_frame;
+        self.active_video = Some(video);
+        self.initialize_player_controls(restore, window, cx);
+        if let Some(room) = self
+            .secondary
+            .wt_state
+            .as_ref()
+            .filter(|r| r.is_connected && !r.is_host)
+            && let Some(video) = &mut self.active_video
+        {
+            video.speed = room.playback_rate;
+            video.is_playing = room.is_playing;
+            if let Some(player) = &video.player {
+                player.command(&[
+                    "seek",
+                    &format!(
+                        "{:.3}",
+                        (room.position_ms + room.local_offset_ms).max(0) as f64 / 1000.0
+                    ),
+                    "absolute",
+                ]);
+                player.set_double("speed", room.playback_rate);
+                player.set_flag("pause", !room.is_playing);
+            }
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     fn resume_after_failed_transition(&mut self, was_playing: bool) {
         if let Some(v) = &mut self.active_video {
             v.transitioning = false;
@@ -2415,6 +2535,7 @@ impl CinlumApp {
     }
 
     pub fn close_video_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening_video = None;
         if self.mini_player.take().is_some() {
             window.focus(&self.focus_handle, cx);
         }
@@ -4409,6 +4530,7 @@ impl CinlumApp {
     }
 
     fn stop_profile_playback(&mut self, cx: &mut Context<Self>) {
+        self.opening_video = None;
         self.profile_generation = self.profile_generation.wrapping_add(1);
         self.stop_audio(cx);
         self.playback_generation = self.playback_generation.wrapping_add(1);

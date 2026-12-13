@@ -12,7 +12,7 @@ use std::{
 pub struct PlaybackRestore {
     pub server_id: String,
     pub item_id: String,
-    pub position_ms: i64,
+    pub position_ms: Option<i64>,
     pub playing: bool,
     pub volume: f64,
     pub muted: bool,
@@ -112,6 +112,7 @@ impl CinlumApp {
             }
         }
         if let Some(r) = restore {
+            v.is_playing = r.playing;
             v.volume = r.volume;
             v.is_muted = r.muted;
             v.speed = r.speed;
@@ -462,7 +463,7 @@ impl CinlumApp {
         self.playback_restore = Some(PlaybackRestore {
             server_id: v.item.server_id.clone(),
             item_id: v.item.id.clone(),
-            position_ms: v.current_time_ms,
+            position_ms: Some(v.current_time_ms),
             playing: v.is_playing,
             volume: v.volume,
             muted: v.is_muted,
