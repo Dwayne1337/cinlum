@@ -195,7 +195,8 @@ impl Storage {
                 code TEXT NOT NULL,
                 last_title TEXT,
                 last_joined_epoch INTEGER NOT NULL,
-                PRIMARY KEY (profile_id, code)
+                relay_url TEXT NOT NULL,
+                PRIMARY KEY (profile_id, code, relay_url)
             );
             ",
         )?;
@@ -203,6 +204,25 @@ impl Storage {
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent_watch_rooms') WHERE name='relay_url')",[], |r|r.get::<_,bool>(0))? {
             conn.execute_batch("BEGIN IMMEDIATE;
                 ALTER TABLE recent_watch_rooms ADD COLUMN relay_url TEXT;
+                COMMIT;")?;
+        }
+
+        // Legacy rooms with no saved relay keep a distinct, removable entry.
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent_watch_rooms') WHERE name='relay_url' AND pk > 0)",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute_batch("BEGIN IMMEDIATE;
+                ALTER TABLE recent_watch_rooms RENAME TO recent_watch_rooms_legacy;
+                CREATE TABLE recent_watch_rooms (
+                    profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
+                    last_joined_epoch INTEGER NOT NULL, relay_url TEXT NOT NULL,
+                    PRIMARY KEY (profile_id, code, relay_url)
+                );
+                INSERT INTO recent_watch_rooms
+                    SELECT profile_id, code, last_title, last_joined_epoch, COALESCE(relay_url, '')
+                    FROM recent_watch_rooms_legacy;
+                DROP TABLE recent_watch_rooms_legacy;
                 COMMIT;")?;
         }
 
@@ -1521,10 +1541,8 @@ impl Storage {
         conn.execute(
             "INSERT INTO recent_watch_rooms (profile_id, code, last_title, last_joined_epoch,relay_url)
              VALUES (?1, ?2, ?3, ?4,?5)
-             ON CONFLICT(profile_id, code) DO UPDATE SET
-                last_title = CASE WHEN recent_watch_rooms.relay_url IS excluded.relay_url
-                    THEN COALESCE(excluded.last_title, recent_watch_rooms.last_title) ELSE excluded.last_title END,
-                relay_url = excluded.relay_url,
+             ON CONFLICT(profile_id, code, relay_url) DO UPDATE SET
+                last_title = COALESCE(excluded.last_title, recent_watch_rooms.last_title),
                 last_joined_epoch = excluded.last_joined_epoch",
             params![profile_id, code, last_title, now,relay_url],
         )?;
@@ -1534,7 +1552,7 @@ impl Storage {
     pub fn list_recent_watch_rooms(&self, profile_id: &str) -> Result<Vec<RecentWatchRoom>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT code, last_title, last_joined_epoch,relay_url
+            "SELECT code, last_title, last_joined_epoch, NULLIF(relay_url, '')
              FROM recent_watch_rooms WHERE profile_id = ?1
              ORDER BY last_joined_epoch DESC LIMIT 12",
         )?;
@@ -1553,11 +1571,16 @@ impl Storage {
         Ok(rows)
     }
 
-    pub fn remove_recent_watch_room(&self, profile_id: &str, code: &str) -> Result<()> {
+    pub fn remove_recent_watch_room(
+        &self,
+        profile_id: &str,
+        code: &str,
+        relay_url: Option<&str>,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "DELETE FROM recent_watch_rooms WHERE profile_id = ?1 AND code = ?2",
-            params![profile_id, code],
+            "DELETE FROM recent_watch_rooms WHERE profile_id = ?1 AND code = ?2 AND relay_url = ?3",
+            params![profile_id, code, relay_url.unwrap_or_default()],
         )?;
         Ok(())
     }

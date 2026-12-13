@@ -1400,12 +1400,19 @@ impl CinlumEngine {
         room_code: String,
         relay_url: String,
         display_name: String,
+        create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
         let (context, _, generation) =
             self.begin_profile_room(Some(&room_code), Some(&relay_url))?;
         let state = self
             .watch_together
-            .join_room_for_generation(relay_url, room_code, display_name, false, generation)
+            .join_room_for_generation(
+                relay_url,
+                room_code,
+                display_name,
+                create_if_missing,
+                generation,
+            )
             .await?;
         self.record_recent_room(
             &context,
@@ -1416,21 +1423,28 @@ impl CinlumEngine {
         Ok(state)
     }
 
-    pub fn wt_set_media(&self, item: MediaItem, version_id: Option<String>, position_ms: i64) {
+    pub fn wt_set_media(
+        &self,
+        item: MediaItem,
+        version_id: Option<String>,
+        position_ms: i64,
+    ) -> bool {
         let _session = self.profile_session.lock().unwrap();
-        self.watch_together
-            .set_media(&item, version_id.as_deref(), position_ms);
-        if let (Ok(profile), Some(st)) = (
-            self.storage.active_profile(),
-            self.watch_together.current_state(),
-        ) {
+        let Some((code, relay)) =
+            self.watch_together
+                .set_media(&item, version_id.as_deref(), position_ms)
+        else {
+            return false;
+        };
+        if let Ok(profile) = self.storage.active_profile() {
             let _ = self.storage.upsert_recent_watch_room(
                 &profile.id,
-                &st.room_code,
+                &code,
                 Some(&item.title),
-                &st.relay_url,
+                &relay,
             );
         }
+        true
     }
 
     pub fn wt_clear_media(&self) {
@@ -1513,9 +1527,10 @@ impl CinlumEngine {
         self.storage.list_recent_watch_rooms(&profile.id)
     }
 
-    pub fn wt_remove_recent_room(&self, code: String) -> Result<()> {
+    pub fn wt_remove_recent_room(&self, code: String, relay_url: Option<String>) -> Result<()> {
         let profile = self.storage.active_profile()?;
-        self.storage.remove_recent_watch_room(&profile.id, &code)
+        self.storage
+            .remove_recent_watch_room(&profile.id, &code, relay_url.as_deref())
     }
 
     // ---- Discord Rich Presence & Companion Remote ----
@@ -1790,6 +1805,16 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    /// Allocate a loopback-only listener for desktop integration fixtures.
+    pub fn start_ephemeral_companion_remote(&self) -> Result<(u16, String)> {
+        let _session = self.profile_session.lock().unwrap();
+        Ok(self.remote.start_ephemeral()?)
+    }
+
+    pub fn try_drain_remote_commands(&self) -> Result<Vec<String>> {
+        Ok(self.remote.try_drain_commands()?)
+    }
+
     pub async fn playlists_with_failures(&self) -> Result<(Vec<MediaItem>, Vec<String>)> {
         let mut items = Vec::new();
         let mut failed = Vec::new();

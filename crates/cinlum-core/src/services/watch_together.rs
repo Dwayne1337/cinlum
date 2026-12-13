@@ -709,7 +709,12 @@ impl WatchTogetherService {
         false
     }
 
-    pub fn set_media(&self, item: &MediaItem, version_id: Option<&str>, position_ms: i64) {
+    pub fn set_media(
+        &self,
+        item: &MediaItem,
+        version_id: Option<&str>,
+        position_ms: i64,
+    ) -> Option<(String, String)> {
         let kind = match item.media_type {
             MediaType::Movie => "movie",
             MediaType::Episode => "episode",
@@ -766,19 +771,28 @@ impl WatchTogetherService {
         let current = session
             .as_ref()
             .filter(|s| s.generation == state.generation);
+        let Some(room) = state.state.as_ref().filter(|s| s.is_connected) else {
+            self.notify(
+                "error",
+                "The room is disconnected. Rejoin to send commands.",
+            );
+            return None;
+        };
         if !self.enqueue(
             current,
             json!({
                 "type": "setMedia",
                 "media": media,
-                "positionMs": position_ms.max(0),
+                "positionMs": position_ms.saturating_sub(state.local_offset_ms).max(0),
             }),
         ) {
-            return;
+            return None;
         }
+        let identity = (room.room_code.clone(), room.relay_url.clone());
         state.player_state = "ready".into();
         state.match_state = Some("matched".into());
         self.enqueue_status(current, &state);
+        Some(identity)
     }
 
     pub fn clear_media(&self) {
@@ -1449,6 +1463,44 @@ mod lifecycle_tests {
             .await
             .unwrap();
         (service, server)
+    }
+
+    #[tokio::test]
+    async fn media_enqueue_returns_only_the_accepted_room_and_converts_position() {
+        let (service, server) = connected_fixture().await;
+        let (tx, mut rx) = mpsc::channel(2);
+        service.session.lock().unwrap().as_mut().unwrap().outbound = tx;
+        let provider = crate::models::ServerConnection {
+            id: "fixture".into(),
+            name: "fixture".into(),
+            server_type: crate::models::ServerType::Plex,
+            base_url: "http://localhost".into(),
+            alternate_urls: vec![],
+            access_token: String::new(),
+            user_id: None,
+            machine_id: String::new(),
+            is_owned: true,
+            is_online: true,
+            profile_id: "default".into(),
+        };
+        let item = crate::clients::plex::parse_plex_item(
+            &provider,
+            &json!({"ratingKey":"1","title":"Test","type":"movie"}),
+        );
+        let room = service.current_state().unwrap();
+        for (offset, expected) in [(0, 50), (20, 30), (100, 0), (-10, 60)] {
+            service.internals.lock().unwrap().local_offset_ms = offset;
+            assert_eq!(
+                service.set_media(&item, None, 50),
+                Some((room.room_code.clone(), room.relay_url.clone()))
+            );
+            assert!(service.set_media(&item, None, 100).is_none());
+            let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["positionMs"], expected);
+            rx.try_recv().unwrap(); // accompanying status
+        }
+        service.leave_room();
+        server.await.unwrap();
     }
 
     #[tokio::test]

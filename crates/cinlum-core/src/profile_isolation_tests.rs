@@ -799,3 +799,46 @@ async fn room_download_resolves_exact_edition_without_a_connected_server() {
     std::fs::create_dir(&path).unwrap();
     assert!(lookup("hd").is_none());
 }
+
+#[test]
+fn recent_rooms_migrate_and_remove_by_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = crate::storage::database_path(dir.path());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "
+        CREATE TABLE recent_watch_rooms(profile_id TEXT, code TEXT, last_title TEXT,
+          last_joined_epoch INTEGER, PRIMARY KEY(profile_id, code));
+        INSERT INTO recent_watch_rooms VALUES ('default', 'K7MQ2X', 'Legacy', 1);
+    ",
+        )
+        .unwrap();
+    let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();
+    let code = "K7MQ2X";
+    for (relay, title) in [
+        ("ws://a", Some("First")),
+        ("ws://b", Some("Second")),
+        ("ws://a", None),
+    ] {
+        engine
+            .storage
+            .upsert_recent_watch_room("default", code, title, relay)
+            .unwrap();
+    }
+    let rooms = engine.wt_list_recent_rooms().unwrap();
+    assert_eq!(rooms.len(), 3);
+    assert!(
+        rooms
+            .iter()
+            .any(|r| r.relay_url.as_deref() == Some("ws://a")
+                && r.last_title.as_deref() == Some("First"))
+    );
+    engine
+        .wt_remove_recent_room(code.into(), Some("ws://a".into()))
+        .unwrap();
+    engine.wt_remove_recent_room(code.into(), None).unwrap();
+    let remaining = engine.wt_list_recent_rooms().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].last_title.as_deref(), Some("Second"));
+}

@@ -17,6 +17,7 @@ pub struct CompanionRemoteService {
 struct RemoteSession {
     commands: Arc<Mutex<VecDeque<String>>>,
     port: u16,
+    loopback: bool,
     code: String,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -45,15 +46,24 @@ impl CompanionRemoteService {
     }
 
     pub fn start(&self, port: u16) -> std::io::Result<String> {
+        self.start_listener(port, false).map(|(_, code)| code)
+    }
+
+    pub(crate) fn start_ephemeral(&self) -> std::io::Result<(u16, String)> {
+        self.start_listener(0, true)
+    }
+
+    fn start_listener(&self, port: u16, loopback: bool) -> std::io::Result<(u16, String)> {
         let mut session = self.session.lock().unwrap();
         if let Some(active) = &*session
             && active.port == port
+            && active.loopback == loopback
             && active
                 .worker
                 .as_ref()
                 .is_some_and(|worker| !worker.is_finished())
         {
-            return Ok(active.code.clone());
+            return Ok((active.port, active.code.clone()));
         }
         session.take();
         let commands = Arc::new(Mutex::new(VecDeque::new()));
@@ -78,7 +88,12 @@ impl CompanionRemoteService {
                     }
                 };
                 runtime.block_on(async move {
-                    let listener = match TcpListener::bind(("0.0.0.0", port)).await {
+                    let address = if loopback {
+                        std::net::Ipv4Addr::LOCALHOST
+                    } else {
+                        std::net::Ipv4Addr::UNSPECIFIED
+                    };
+                    let listener = match TcpListener::bind((address, port)).await {
                         Ok(listener) => listener,
                         Err(error) => {
                             let _ = started.send(Err(error));
@@ -103,11 +118,12 @@ impl CompanionRemoteService {
         *session = Some(RemoteSession {
             commands,
             port,
+            loopback,
             code: code.clone(),
             stop: Some(stop),
             worker: Some(worker),
         });
-        Ok(code)
+        Ok((port, code))
     }
 
     pub fn stop(&self) {
@@ -115,6 +131,10 @@ impl CompanionRemoteService {
     }
 
     pub fn drain_commands(&self) -> Vec<String> {
+        self.try_drain_commands().unwrap_or_default()
+    }
+
+    pub(crate) fn try_drain_commands(&self) -> std::io::Result<Vec<String>> {
         self.session
             .lock()
             .unwrap()
@@ -125,7 +145,7 @@ impl CompanionRemoteService {
                     .is_some_and(|worker| !worker.is_finished())
             })
             .map(|s| s.commands.lock().unwrap().drain(..).collect())
-            .unwrap_or_default()
+            .ok_or_else(|| std::io::Error::other("Companion Remote listener is not running"))
     }
 }
 
@@ -140,7 +160,12 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, co
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { break };
+                let Ok((stream, _)) = accepted else {
+                    // Temporary resource exhaustion can affect accept. The outer
+                    // shutdown select cancels this delay as well as the accept.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 if clients.len() >= MAX_CLIENTS {
                     // Closing an excess connection keeps work bounded even if
                     // existing clients stop sending data or completing handshakes.
@@ -196,6 +221,17 @@ fn queue_command(queue: &mut VecDeque<String>, command: &str) {
 mod tests {
     use super::*;
     use tokio::net::TcpStream;
+
+    #[test]
+    fn ephemeral_session_reports_bound_port_and_retirement() {
+        let service = CompanionRemoteService::new();
+        let (port, code) = service.start_ephemeral().unwrap();
+        assert_ne!(port, 0);
+        assert_eq!(code.len(), 12);
+        assert!(service.try_drain_commands().unwrap().is_empty());
+        service.stop();
+        assert!(service.try_drain_commands().is_err());
+    }
 
     #[test]
     fn starts_without_ambient_runtime_and_reports_bind_failure() {
