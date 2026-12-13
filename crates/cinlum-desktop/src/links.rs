@@ -204,30 +204,28 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
                 .or(ids.plex_guid.as_ref())
                 .ok_or_else(|| anyhow::anyhow!("This link has no media identifier."))?;
             let verified = |item: &MediaItem| matches_ids(item, media_type, &ids);
-            let mut lookup = LibraryLookup::default();
-            match engine.search_all_servers(query.clone()).await {
-                Ok(rows) => {
-                    if let Some(item) = rows.movies.into_iter().chain(rows.shows).find(verified) {
-                        return Ok(Target::Media(Box::new(item)));
-                    }
-                    lookup.incomplete = !rows.failed_servers.is_empty();
-                }
-                Err(_) => lookup.incomplete = true,
+            // Search is a fast path. Only discovery and metadata coverage
+            // determine whether the fallback can rule out a match.
+            if let Ok(rows) = engine.search_all_servers(query.clone()).await
+                && let Some(item) = rows.movies.into_iter().chain(rows.shows).find(verified)
+            {
+                return Ok(Target::Media(Box::new(item)));
             }
-            // Some providers only search titles. Check relevant library metadata by ID.
             let kind = if show {
                 LibraryKind::Shows
             } else {
                 LibraryKind::Movies
             };
             let (sections, complete) = engine.get_libraries_with_completion().await?;
-            lookup.incomplete |= !complete;
+            let mut lookup = LibraryLookup {
+                incomplete: !complete,
+            };
             for section in sections {
-                if section.id.trim().is_empty() {
-                    lookup.incomplete = true;
+                if section.kind != kind && section.kind != LibraryKind::Mixed {
                     continue;
                 }
-                if section.kind != kind && section.kind != LibraryKind::Mixed {
+                if section.id.trim().is_empty() {
+                    lookup.incomplete = true;
                     continue;
                 }
                 let query = metadata_query(section.server_id, section.id);
@@ -328,12 +326,13 @@ mod tests {
         let movies = r#"{"Items":[{"Id":"movies","CollectionType":"movies"}]}"#;
         let first = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Other"}]}"#;
         let found = r#"{"Items":[{"Id":"2","Type":"Movie","Name":"Match","ProviderIds":{"Tmdb":"0042"}}],"TotalRecordCount":1}"#;
-        for (views_code, views_body, feeds_code, pages, expected) in [
-            (503, "{}", 200, vec![], "incomplete"),
-            (200, "{}", 200, vec![], "incomplete"),
+        for (views_code, views_body, feeds_code, search_code, pages, expected) in [
+            (503, "{}", 200, 200, vec![], "incomplete"),
+            (200, "{}", 200, 200, vec![], "incomplete"),
             (
                 200,
                 r#"{"Items":[],"TotalRecordCount":1}"#,
+                200,
                 200,
                 vec![],
                 "incomplete",
@@ -342,16 +341,41 @@ mod tests {
                 200,
                 r#"{"Items":[{"Id":"music","CollectionType":"music"}],"TotalRecordCount":2}"#,
                 200,
+                200,
                 vec![],
                 "incomplete",
             ),
-            (200, empty, 503, vec![], "No title"),
-            (200, movies, 200, vec!["{}"], "incomplete"),
-            (200, movies, 200, vec![r#"{"Items":null}"#], "incomplete"),
-            (200, movies, 200, vec![r#"{"Items":[null]}"#], "incomplete"),
-            (200, movies, 200, vec![first, "{}"], "incomplete"),
-            (200, movies, 200, vec![first, r#"{"Items":[]}"#], "No title"),
-            (200, movies, 200, vec![found], "Match"),
+            (200, empty, 503, 200, vec![], "No title"),
+            (200, movies, 200, 503, vec![empty], "No title"),
+            (200, movies, 200, 503, vec!["{}"], "incomplete"),
+            (200, movies, 200, 503, vec![found], "Match"),
+            (200, movies, 200, 200, vec!["{}"], "incomplete"),
+            (
+                200,
+                movies,
+                200,
+                200,
+                vec![r#"{"Items":null}"#],
+                "incomplete",
+            ),
+            (
+                200,
+                movies,
+                200,
+                200,
+                vec![r#"{"Items":[null]}"#],
+                "incomplete",
+            ),
+            (200, movies, 200, 200, vec![first, "{}"], "incomplete"),
+            (
+                200,
+                movies,
+                200,
+                200,
+                vec![first, r#"{"Items":[]}"#],
+                "No title",
+            ),
+            (200, movies, 200, 200, vec![found], "Match"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -390,7 +414,7 @@ mod tests {
                     saw_search |= search;
                     saw_views |= views;
                     let (code, body) = if search {
-                        (200, empty)
+                        (search_code, empty)
                     } else if views {
                         (views_code, views_body)
                     } else if request.contains("ParentId=movies&StartIndex=") {
