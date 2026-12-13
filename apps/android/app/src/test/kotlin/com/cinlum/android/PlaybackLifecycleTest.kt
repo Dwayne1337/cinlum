@@ -137,6 +137,52 @@ class PlaybackLifecycleTest {
         }
     }
 
+    @Test fun stalledWriteRetainsOnlyLatestTickPerItemAndAccountBetweenTransitions() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.IO)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val owner = ProgressOwner("profile", "server", "first")
+        val first = ProgressUpdate(owner, "movie", 10_000L, 900_000L, "playing")
+        val other = first.copy(owner = owner.copy(account = "second"))
+        val episode = first.copy(itemId = "episode")
+        val pause = first.copy(position = 610_000L, status = "paused")
+        val stop = first.copy(position = 640_000L, status = "stopped")
+        val next = other.copy(position = 20_000L, status = "paused")
+        val writes = mutableListOf<ProgressUpdate>()
+        val writer = ProgressWriter(scope) { update ->
+            started.complete(Unit)
+            release.await()
+            writes.add(update)
+            if (update == next) finished.complete(Unit)
+        }
+        try {
+            withTimeout(5_000) {
+                writer.submit(first)
+                started.await()
+                // Advance a simulated playback clock ten minutes without completing the first write.
+                writer.submit(first.copy(position = 20_000L))
+                writer.submit(other)
+                writer.submit(episode)
+                for (tick in 3..60) writer.submit(first.copy(position = tick * 10_000L))
+                writer.submit(pause)
+                writer.submit(first.copy(position = 620_000L))
+                writer.submit(first.copy(position = 630_000L))
+                writer.submit(stop)
+                writer.submit(first) // replay after stop
+                writer.submit(next)
+                release.complete(Unit)
+                finished.await()
+                assertEquals(listOf(
+                    first, other, episode, first.copy(position = 600_000L), pause,
+                    first.copy(position = 630_000L), stop, first, next
+                ), writes)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun shortClipEndsBeforeTimerAndDisposalDoesNotReportTwice() {
         val reports = mutableListOf<String>()
         val owner = ProgressOwner("profile", "server", "viewer")

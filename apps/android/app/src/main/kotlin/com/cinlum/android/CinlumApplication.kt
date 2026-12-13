@@ -20,22 +20,34 @@ internal data class ProgressUpdate(
 
 internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpdate) -> Unit) {
     // Enqueue synchronously on the player thread, before any dispatcher can reorder callbacks.
-    private val pending = Channel<ProgressUpdate>(Channel.UNLIMITED)
+    private val pending = ArrayDeque<ProgressUpdate>()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
     init {
         scope.launch {
-            for (update in pending) {
-                try {
-                    write(update)
-                } catch (_: CinlumException) {
-                    // One rejected report must not prevent a later stop or a new session.
+            for (signal in wake) {
+                while (true) {
+                    val update = synchronized(pending) { pending.removeFirstOrNull() } ?: break
+                    try {
+                        write(update)
+                    } catch (_: CinlumException) {
+                        // One rejected report must not prevent a later stop or a new session.
+                    }
                 }
             }
         }
     }
 
     fun submit(update: ProgressUpdate) {
-        pending.trySend(update).getOrThrow()
+        synchronized(pending) {
+            if (update.status == "playing") {
+                // Pause and stop are boundaries, even when the same item resumes.
+                val previous = pending.indexOfLast { it.owner == update.owner && it.itemId == update.itemId }
+                if (previous >= 0 && pending[previous].status == "playing") pending.removeAt(previous)
+            }
+            pending.addLast(update)
+        }
+        wake.trySend(Unit).getOrThrow()
     }
 }
 
