@@ -75,6 +75,16 @@ class TriageTests(unittest.TestCase):
         result = triage.plan(item(["bug", "takeover:ready"]), history)
         self.assertEqual(result, {"add": [], "remove": ["takeover:ready"], "assign": False})
 
+    def test_requeued_takeover_forgets_previous_status_until_a_new_status_arrives(self):
+        value = item(["takeover", "takeover:ready"])
+        history = [event(1, "labeled", "takeover:ready"), event(2, "unlabeled", "takeover"),
+                   event(3, "labeled", "takeover")]
+        self.assertEqual(triage.plan(value, history),
+                         {"add": [], "remove": ["takeover:ready"], "assign": False})
+        history.append(event(4, "labeled", "takeover:ready"))
+        self.assertEqual(triage.plan(value, reversed(history)),
+                         {"add": [], "remove": [], "assign": False})
+
     def test_newer_state_restarts_after_cancellation(self):
         history = [event(8, "unlabeled", "takeover"), event(9, "labeled", "takeover:in-progress")]
         result = triage.plan(item(["takeover:in-progress"]), history)

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -28,8 +29,12 @@ class Client:
         env = os.environ.copy()
         env.update(CINLUM_DATA_DIR=str(self.root / 'data'),
                    VELORRA_DEBUG_DIR=str(self.debug), GPUI_DEBUG_DIR=str(self.debug))
-        self.process = subprocess.Popen([str(binary), '--background'], env=env,
-                                        stdout=self.log, stderr=subprocess.STDOUT)
+        try:
+            self.process = subprocess.Popen([str(binary), '--background'], env=env,
+                                            stdout=self.log, stderr=subprocess.STDOUT)
+        except BaseException:
+            self.log.close()
+            raise
 
     def command(self, action, **args):
         ident = time.time_ns()
@@ -64,14 +69,48 @@ class Client:
         raise AssertionError(f'{self.root.name}: {label}: {json.dumps(state)}')
 
     def close(self):
-        if self.process.poll() is None:
+        try:
+            if self.process.poll() is not None:
+                return
             try:
                 self.command('quit')
                 self.process.wait(timeout=5)
-            except (AssertionError, RuntimeError, TimeoutError, subprocess.TimeoutExpired):
+            except (AssertionError, RuntimeError, OSError, subprocess.TimeoutExpired):
                 self.process.terminate()
-                self.process.wait(timeout=5)
-        self.log.close()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+        finally:
+            self.log.close()
+
+
+def cleanup(clients, server):
+    original = sys.exc_info()[1]
+    failures = []
+
+    def attempt(label, operation):
+        try:
+            operation()
+        except Exception as error:
+            failures.append(error)
+            print(f'Cleanup failed for {label}: {error}', file=sys.stderr)
+
+    if clients:
+        try:
+            clients[0].command('wt_end')
+        except (AssertionError, RuntimeError, TimeoutError):
+            pass  # The host may already have ended the room or exited.
+        except Exception as error:
+            failures.append(error)
+            print(f'Cleanup failed while ending room: {error}', file=sys.stderr)
+    for client in reversed(clients):
+        attempt(client.root.name, client.close)
+    attempt('media server shutdown', server.shutdown)
+    attempt('media server socket', server.server_close)
+    if failures and original is None:
+        raise RuntimeError(f'{len(failures)} fixture cleanup operation(s) failed') from failures[0]
 
 
 def start_media_server(root):
@@ -253,15 +292,7 @@ def main():
         guest.wait(lambda s: not (s.get('watch_together') or {}).get('is_connected'), 'room ended')
         passed('host ends room and guest disconnects', host, guest)
     finally:
-        if clients:
-            try:
-                clients[0].command('wt_end')
-            except (AssertionError, RuntimeError, TimeoutError):
-                pass
-        for client in reversed(clients):
-            client.close()
-        server.shutdown()
-        server.server_close()
+        cleanup(clients, server)
     print(f'Completed {len(results)} checks. Artifacts: {root}', flush=True)
 
 

@@ -119,7 +119,8 @@ def latest_state(labels, events):
     winner = max(active, key=lambda name: ranks.get(name, -1))
     # Removing the umbrella label explicitly cancels a takeover, unless a newer
     # state was subsequently added. Use live history, not delivery order.
-    if "takeover" not in labels and removed > ranks.get(winner, -1):
+    # Re-adding just the umbrella queues fresh work without reviving an old state.
+    if removed > ranks.get(winner, -1):
         return None
     return winner
 
