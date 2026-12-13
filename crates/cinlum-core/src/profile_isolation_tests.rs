@@ -243,6 +243,57 @@ fn disconnected_plex_edits_stay_disconnected_until_a_fresh_sign_in() {
 }
 
 #[test]
+fn legacy_watch_rows_survive_upgrade_and_restart_without_inheriting_the_current_account() {
+    let data = tempfile::tempdir().unwrap();
+    let path = crate::storage::database_path(data.path());
+    // Older versions could queue several positions for one item without
+    // recording which account was active at the time.
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE offline_watch_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL,
+                server_id TEXT NOT NULL, item_id TEXT NOT NULL, position_ms INTEGER NOT NULL,
+                is_watched INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            INSERT INTO offline_watch_queue VALUES
+                (1, 'default', 'fixture-server', 'item', 100, 0, 1),
+                (2, 'default', 'fixture-server', 'item', 200, 0, 2);",
+        )
+        .unwrap();
+    let open = || CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
+    let engine = open();
+    let mut connection = server("default", "current", ServerType::Emby);
+    engine.add_manual_server(connection.clone()).unwrap();
+    assert!(engine.offline_watch_replay("default").unwrap().is_empty());
+    let current = engine
+        .storage
+        .stage_watch_update(&connection, "item", 300, false)
+        .unwrap();
+    drop(engine);
+
+    let reopened = open();
+    connection.access_token = "refreshed".into();
+    reopened.add_manual_server(connection).unwrap();
+    let replay = reopened.offline_watch_replay("default").unwrap();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].0.0, current);
+    assert_eq!(replay[0].1.access_token, "refreshed");
+    reopened
+        .acknowledge_offline_watch_state(current, Ok(()))
+        .unwrap();
+    let retained = reopened
+        .storage
+        .take_offline_watch_queue("default")
+        .unwrap();
+    assert_eq!(
+        retained.iter().map(|row| row.3).collect::<Vec<_>>(),
+        [100, 200]
+    );
+    assert!(reopened.offline_watch_replay("default").unwrap().is_empty());
+}
+
+#[test]
 fn queued_progress_stays_with_provider_user_across_account_replacement() {
     let (_data, engine) = engine();
     let profile = engine.active_profile().unwrap().id;
