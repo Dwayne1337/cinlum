@@ -679,6 +679,31 @@ impl CinlumEngine {
         server_id: String,
         library_id: String,
     ) -> Result<Vec<MediaItem>> {
+        self.shuffle_library_scope(server_id, library_id, None)
+            .await
+    }
+
+    pub async fn shuffle_library_folder(
+        &self,
+        server_id: String,
+        library_id: String,
+        folder_id: String,
+    ) -> Result<Vec<MediaItem>> {
+        if folder_id.trim().is_empty() {
+            return Err(CinlumError::InvalidInput {
+                message: "Select a folder to shuffle.".into(),
+            });
+        }
+        self.shuffle_library_scope(server_id, library_id, Some(folder_id))
+            .await
+    }
+
+    async fn shuffle_library_scope(
+        &self,
+        server_id: String,
+        library_id: String,
+        folder_id: Option<String>,
+    ) -> Result<Vec<MediaItem>> {
         let server = self.media_server(&server_id).await?;
         let query = LibraryQuery {
             server_id,
@@ -690,8 +715,8 @@ impl CinlumEngine {
             genre: None,
             year: None,
             letter: None,
-            folder_mode: false,
-            folder_id: None,
+            folder_mode: folder_id.is_some(),
+            folder_id,
             offset: 0,
             limit: 200,
         };
@@ -2273,6 +2298,24 @@ impl CinlumEngine {
         payload: SeerrRequestPayload,
     ) -> Result<()> {
         let settings = self.storage.get_settings(&profile_id)?;
+        self.explore.seerr_request(&settings, &payload).await
+    }
+
+    pub async fn request_on_seerr_if_current(
+        &self,
+        profile_id: String,
+        payload: SeerrRequestPayload,
+        expected: &AppSettings,
+    ) -> Result<()> {
+        let settings = self.storage.get_settings(&profile_id)?;
+        if settings.seerr_url != expected.seerr_url
+            || settings.seerr_api_key != expected.seerr_api_key
+            || settings.seerr_http_allowed_url != expected.seerr_http_allowed_url
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Seerr settings changed. Refresh this title before requesting it.".into(),
+            });
+        }
         self.explore.seerr_request(&settings, &payload).await
     }
 

@@ -1844,3 +1844,84 @@ async fn mobile_stop_persists_while_recovery_is_blocked_on_another_server() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn folder_shuffle_keeps_parent_and_does_not_expand_to_library() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = server("default", "A", ServerType::Jellyfin);
+    provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(provider.clone()).unwrap();
+    let fixture = tokio::spawn(async move {
+        for (parent, recursive) in [("child", false), ("root", true)] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            let path = request.lines().next().unwrap();
+            assert!(path.contains(&format!("ParentId={parent}&")), "{path}");
+            assert_eq!(path.contains("Recursive=true"), recursive);
+            let body =
+                r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Title"}],"TotalRecordCount":1}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let folder = engine
+        .shuffle_library_folder(provider.id.clone(), "root".into(), "child".into())
+        .await
+        .unwrap();
+    assert_eq!(folder[0].id, "1");
+    assert_eq!(
+        engine
+            .shuffle_library(provider.id, "root".into())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    fixture.await.unwrap();
+}
+
+#[tokio::test]
+async fn changed_seerr_configuration_rejects_an_earlier_confirmation() {
+    let (_data, engine) = engine();
+    let expected = AppSettings {
+        seerr_url: Some("https://example.invalid".into()),
+        seerr_api_key: Some("fixture".into()),
+        ..Default::default()
+    };
+    for changed in [
+        AppSettings {
+            seerr_url: None,
+            ..expected.clone()
+        },
+        AppSettings {
+            seerr_api_key: None,
+            ..expected.clone()
+        },
+        AppSettings {
+            seerr_http_allowed_url: expected.seerr_url.clone(),
+            ..expected.clone()
+        },
+    ] {
+        engine.save_settings(changed).unwrap();
+        let err = engine
+            .request_on_seerr_if_current(
+                "default".into(),
+                SeerrRequestPayload {
+                    tmdb_id: 1,
+                    media_type: MediaType::Movie,
+                    is_4k: false,
+                    seasons: vec![],
+                    server_id: None,
+                    profile_id: None,
+                    root_folder: None,
+                },
+                &expected,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CinlumError::InvalidInput { message } if message.contains("settings changed"))
+        );
+    }
+}
