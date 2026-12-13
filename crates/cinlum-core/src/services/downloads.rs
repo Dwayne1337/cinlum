@@ -50,20 +50,24 @@ fn final_url_digest(url: &str) -> String {
     crate::encoding::hex_lower(&Sha256::digest(url.as_bytes()))
 }
 
+const RESTART_REQUIRED: &str = "The original download source could not be verified. Choose Restart to download from the beginning.";
+
+fn valid_etag(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 2
+        && bytes[0] == b'"'
+        && bytes[bytes.len() - 1] == b'"'
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|byte| *byte == 0x21 || (0x23..=0x7e).contains(byte))
+}
+
 fn strong_etag(headers: &header::HeaderMap) -> Option<String> {
     headers
         .get(header::ETAG)?
         .to_str()
         .ok()
-        .filter(|value| {
-            let bytes = value.as_bytes();
-            bytes.len() >= 2
-                && bytes[0] == b'"'
-                && bytes[bytes.len() - 1] == b'"'
-                && bytes[1..bytes.len() - 1]
-                    .iter()
-                    .all(|byte| *byte == 0x21 || (0x23..=0x7e).contains(byte))
-        })
+        .filter(|value| valid_etag(value))
         .map(str::to_owned)
 }
 
@@ -82,7 +86,8 @@ fn response_plan(
     previous: Option<&DownloadResumeState>,
 ) -> Result<ResponsePlan> {
     let invalid = || CinlumError::Protocol {
-        message: "Invalid media range response. Retry the download to restart it.".into(),
+        message: "Invalid media range response. Choose Restart to download from the beginning."
+            .into(),
     };
     if content_length.is_some_and(|length| length > i64::MAX as u64) {
         return Err(invalid());
@@ -156,6 +161,7 @@ fn response_plan(
 async fn open_download_destination(
     path: &Path,
     offset: u64,
+    resume: bool,
     control: watch::Receiver<DownloadControl>,
 ) -> Result<tokio::fs::File> {
     let path = path.to_owned();
@@ -168,13 +174,18 @@ async fn open_download_destination(
                 message: "Download deleted.".into(),
             });
         }
-        let file = if offset == 0 {
+        let file = if offset == 0 && !resume {
             std::fs::File::create(path)?
         } else {
-            let file = std::fs::OpenOptions::new().append(true).open(path)?;
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .create(offset == 0)
+                .open(path)?;
             if file.metadata()?.len() != offset {
                 return Err(CinlumError::Protocol {
-                    message: "The saved download changed. Retry the download to restart it.".into(),
+                    message:
+                        "The saved download changed. Choose Restart to download from the beginning."
+                            .into(),
                 });
             }
             file
@@ -411,9 +422,6 @@ impl DownloadManager {
         row.duration_ms = duration_ms;
         row.status = DownloadStatus::Queued;
         row.error_message = None;
-        row.downloaded_bytes = 0;
-        row.total_bytes = 0;
-        row.progress = 0.0;
         let headers = session
             .headers
             .into_iter()
@@ -467,15 +475,49 @@ impl DownloadManager {
                 }
                 let adopting_legacy =
                     existing.progress_owner.is_none() && dl.progress_owner.is_some();
-                let resuming_partial =
-                    retry == Some(RetryMode::Resume) && existing.downloaded_bytes > 0;
+                // A failed range request can leave bytes on disk even when the
+                // last persisted counter was zero. Resume never replaces them.
+                if retry.is_some() {
+                    let len = match dl.local_path.as_deref().map(std::fs::metadata).transpose() {
+                        Ok(metadata) => metadata.map_or(0, |m| m.len()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                        Err(e) => return Err(e.into()),
+                    };
+                    dl.total_bytes = existing.total_bytes;
+                    if retry == Some(RetryMode::Resume)
+                        && (len > 0 || existing.downloaded_bytes > 0)
+                    {
+                        let state = self
+                            .storage
+                            .download_resume_state(&dl.id, &dl.profile_id)?
+                            .filter(|state| {
+                                existing.local_path == dl.local_path
+                                    && len > 0
+                                    && len < state.total_bytes
+                                    && valid_etag(&state.etag)
+                                    && !state.final_url_digest.is_empty()
+                                    && state.source_fingerprint
+                                        == source_fingerprint(&dl, &stream_url, &headers)
+                            })
+                            .ok_or_else(|| CinlumError::InvalidInput {
+                                message: RESTART_REQUIRED.into(),
+                            })?;
+                        dl.total_bytes = state.total_bytes as i64;
+                    }
+                    dl.downloaded_bytes = len as i64;
+                    dl.progress = if dl.total_bytes > 0 {
+                        (len as f64 / dl.total_bytes as f64).min(1.0)
+                    } else {
+                        0.0
+                    };
+                }
                 if retry != Some(RetryMode::Restart)
-                    && (adopting_legacy || resuming_partial)
+                    && adopting_legacy
                     && (existing.local_path != dl.local_path
                         || !self.same_source(&existing, &stream_url, &headers)?)
                 {
                     return Err(CinlumError::InvalidInput {
-                        message: "The original download source could not be verified. Choose Restart to download from the beginning.".into(),
+                        message: RESTART_REQUIRED.into(),
                     });
                 }
                 if existing.status == DownloadStatus::Completed
@@ -544,6 +586,7 @@ impl DownloadManager {
             let mut previous = match storage.download_resume_state(&dl.id, &dl.profile_id) {
                 Ok(previous) => previous.filter(|state| {
                     state.source_fingerprint == fingerprint
+                        && valid_etag(&state.etag)
                         && !state.final_url_digest.is_empty()
                         && existing_len > 0
                         && existing_len < state.total_bytes
@@ -555,6 +598,16 @@ impl DownloadManager {
                     return;
                 }
             };
+            let resume = retry == Some(RetryMode::Resume);
+            if resume
+                && (existing_len != dl.downloaded_bytes as u64
+                    || (existing_len > 0 && previous.is_none()))
+            {
+                dl.status = DownloadStatus::Failed;
+                dl.error_message = Some(RESTART_REQUIRED.into());
+                save_worker_status(&storage, &dl, &rx).await;
+                return;
+            }
             dl.status = DownloadStatus::Downloading;
             save_worker_status(&storage, &dl, &rx).await;
             let mut last_persisted = tokio::time::Instant::now();
@@ -583,6 +636,23 @@ impl DownloadManager {
                     response = req.send() => response,
                 };
                 let resp = match response {
+                    Ok(r)
+                        if resume
+                            && requested_offset > 0
+                            && (matches!(
+                                r.status(),
+                                StatusCode::OK | StatusCode::RANGE_NOT_SATISFIABLE
+                            ) || (r.status() == StatusCode::PARTIAL_CONTENT
+                                && previous.as_ref().is_some_and(|old| {
+                                    old.final_url_digest != final_url_digest(r.url().as_str())
+                                }))) =>
+                    {
+                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(format!("HTTP {}. {RESTART_REQUIRED}", r.status()));
+                        save_worker_status(&storage, &dl, &rx).await;
+                        return;
+                    }
                     Ok(r)
                         if previous.as_ref().is_some_and(|old| {
                             old.final_url_digest != final_url_digest(r.url().as_str())
@@ -638,20 +708,24 @@ impl DownloadManager {
                         return;
                     }
                 };
+                let mut file =
+                    match open_download_destination(&path, plan.offset, resume, rx.clone()).await {
+                        Ok(f) => f,
+                        Err(e) => {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                            dl.status = DownloadStatus::Failed;
+                            dl.error_message = Some(e.to_string());
+                            save_worker_status(&storage, &dl, &rx).await;
+                            return;
+                        }
+                    };
+
                 dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
                 dl.downloaded_bytes = plan.offset as i64;
-                dl.progress = 0.0;
-
-                let mut file = match open_download_destination(&path, plan.offset, rx.clone()).await
-                {
-                    Ok(f) => f,
-                    Err(e) => {
-                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
-                        dl.status = DownloadStatus::Failed;
-                        dl.error_message = Some(e.to_string());
-                        save_worker_status(&storage, &dl, &rx).await;
-                        return;
-                    }
+                dl.progress = if dl.total_bytes > 0 {
+                    dl.downloaded_bytes as f64 / dl.total_bytes as f64
+                } else {
+                    0.0
                 };
 
                 let resume_state = plan
@@ -1294,7 +1368,7 @@ mod lifecycle_tests {
         assert!(!Path::new(finished.local_path.as_ref().unwrap()).exists());
         let path = Path::new(dl.local_path.as_ref().unwrap());
         assert!(
-            open_download_destination(path, 0, control.clone())
+            open_download_destination(path, 0, false, control.clone())
                 .await
                 .is_err()
         );
@@ -1645,7 +1719,12 @@ mod lifecycle_tests {
         );
         let manager = DownloadManager::new(storage.clone());
         manager
-            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .register_download(
+                dl.clone(),
+                server.url.clone(),
+                vec![],
+                Some(RetryMode::Resume),
+            )
             .unwrap();
         server.wait_ready().await;
         wait_idle(&manager).await;
@@ -1655,7 +1734,54 @@ mod lifecycle_tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"part");
+        let failed = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+        assert_eq!(failed.status, DownloadStatus::Failed);
+        assert_eq!(
+            (failed.downloaded_bytes, failed.total_bytes, failed.progress),
+            (4, 10, 0.4)
+        );
+        assert!(
+            matches!(manager.register_download(failed.clone(), server.url.clone(), vec![], Some(RetryMode::Resume)),
+            Err(CinlumError::InvalidInput {message}) if message.contains("Restart"))
+        );
+        assert_eq!(
+            std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
+            b"part"
+        );
+        let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+        manager
+            .register_download(failed, server.url.clone(), vec![], Some(RetryMode::Restart))
+            .unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn explicit_resume_never_replaces_a_prefix_on_a_full_or_invalid_response() {
+        for response in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew"[..],
+            &b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 4-6/7\r\nETag: \"changed\"\r\n\r\nnew"[..],
+        ] {
+            let (dir, storage, manager) = setup();
+            let server = Server::new(response).await;
+            let dl = item(dir.path(), &storage, "partial");
+            std::fs::write(dl.local_path.as_ref().unwrap(), b"part").unwrap();
+            storage.upsert_download(&dl).unwrap();
+            storage.set_download_resume_state(&dl.id, &dl.profile_id, Some(&DownloadResumeState {
+                source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                final_url_digest: final_url_digest(&server.url),
+                etag: "\"edition\"".into(),
+                total_bytes: 7,
+            })).unwrap();
+            manager.register_download(dl.clone(), server.url.clone(), vec![], Some(RetryMode::Resume)).unwrap();
+            wait_idle(&manager).await;
+            let failed = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+            assert_eq!(failed.status, DownloadStatus::Failed);
+            assert_eq!(failed.downloaded_bytes, 4);
+            assert!(failed.error_message.unwrap().contains("Restart"));
+            assert!(manager.register_download(dl.clone(), server.url.clone(), vec![], Some(RetryMode::Resume)).is_err());
+            assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"part");
+        }
     }
 
     #[tokio::test]
@@ -1712,7 +1838,12 @@ mod lifecycle_tests {
             )
             .unwrap();
         manager
-            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .register_download(
+                dl.clone(),
+                server.url.clone(),
+                vec![],
+                Some(RetryMode::Resume),
+            )
             .unwrap();
         server.wait_ready().await;
         wait_idle(&manager).await;
@@ -1866,7 +1997,7 @@ mod lifecycle_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("resume.mkv");
         assert!(
-            open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
+            open_download_destination(&path, 4, true, watch::channel(DownloadControl::Running).1)
                 .await
                 .is_err()
         );
@@ -1874,16 +2005,22 @@ mod lifecycle_tests {
         for contents in [b"pa".as_slice(), b"prefix".as_slice()] {
             std::fs::write(&path, contents).unwrap();
             assert!(
-                open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
-                    .await
-                    .is_err()
+                open_download_destination(
+                    &path,
+                    4,
+                    true,
+                    watch::channel(DownloadControl::Running).1
+                )
+                .await
+                .is_err()
             );
             assert_eq!(std::fs::read(&path).unwrap(), contents);
         }
         std::fs::write(&path, b"part").unwrap();
-        let file = open_download_destination(&path, 4, watch::channel(DownloadControl::Running).1)
-            .await
-            .unwrap();
+        let file =
+            open_download_destination(&path, 4, true, watch::channel(DownloadControl::Running).1)
+                .await
+                .unwrap();
         assert_eq!(file.metadata().await.unwrap().len(), 4);
         drop(file);
         assert_eq!(std::fs::read(&path).unwrap(), b"part");

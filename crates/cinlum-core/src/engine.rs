@@ -2685,7 +2685,9 @@ impl CinlumEngine {
                 crate::storage::matches_download_edition(&row, &edition)
             })
             .cloned()
-            .ok_or_else(missing)?;
+            .ok_or_else(|| CinlumError::NotFound {
+                message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
+            })?;
         let session =
             self.video_session(&server, &detail, Some(&version), TranscodeQuality::Original)?;
         let profile_session = self.profile_session.lock().unwrap();
@@ -3268,6 +3270,16 @@ mod home_tests {
                     assert!(read > 0, "fixture expects a complete bounded HTTP request");
                     used += read;
                 }
+                let request = String::from_utf8_lossy(&buf[..used]).to_ascii_lowercase();
+                if request.starts_with("get /parts/uhd/") {
+                    let response = if request.contains("\r\nrange: bytes=4-") {
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nETag: \"cut\"\r\nConnection: close\r\n\r\npartial"
+                    };
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    continue;
+                }
                 let body = serde_json::json!({"MediaContainer":{"librarySectionTitle":"Movies","Metadata":[{
                     "ratingKey":"movie", "type":"movie", "title":"Film", "duration":3000000,
                     "Media":[{"id":0},
@@ -3576,6 +3588,8 @@ mod home_tests {
         // A paused account-scoped transfer can only be resumed by its owner.
         let mut paused = new_copy;
         paused.status = DownloadStatus::Paused;
+        let partial = paused.local_path.as_ref().unwrap();
+        std::fs::write(partial, b"part").unwrap();
         engine.storage.upsert_download(&paused).unwrap();
         assert!(matches!(
             engine.resume_download(paused.id.clone()).await,
@@ -3584,12 +3598,36 @@ mod home_tests {
         let mut original_user = engine.storage.get_server("plex").unwrap();
         original_user.user_id = Some("new-library-user".into());
         engine.add_manual_server(original_user).unwrap();
-        let resumed = engine.resume_download(paused.id.clone()).await.unwrap();
+        let queued = engine.resume_download(paused.id.clone()).await.unwrap();
+        assert_eq!(queued.downloaded_bytes, 4);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let row = engine
+                    .list_downloads()
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.id == paused.id)
+                    .unwrap();
+                if row.status == DownloadStatus::Failed {
+                    assert!(row.error_message.unwrap().contains("416"));
+                    assert_eq!(row.downloaded_bytes, 4);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(engine.resume_download(paused.id.clone()).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart")));
+        assert_eq!(std::fs::read(partial).unwrap(), b"part");
+        let resumed = engine.restart_download(paused.id.clone()).await.unwrap();
         assert_eq!(resumed.id, paused.id);
         assert_eq!(resumed.progress_owner, paused.progress_owner);
         assert_eq!(resumed.local_path, paused.local_path);
         assert_eq!(resumed.status, DownloadStatus::Queued);
         wait_for_copy(&engine, &resumed.id).await;
+        assert_eq!(std::fs::read(partial).unwrap(), b"partial");
         assert_eq!(engine.list_downloads().unwrap().len(), 3);
         assert_eq!(std::fs::read(&path).unwrap(), b"movie");
         // Both the room's initial lookup and the second one during preparation
