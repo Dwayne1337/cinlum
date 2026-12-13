@@ -359,8 +359,12 @@ struct LibraryView: View {
             let folder = folderStack.last?.id
             Task {
                 do {
-                    guard let first = try await section.shuffledItem(in: folder, engine: appState.engine),
-                          appState.isCurrent(intent), folder == folderStack.last?.id else { return }
+                    let shuffled = try await section.shuffledItem(in: folder, engine: appState.engine)
+                    guard appState.isCurrent(intent), folder == folderStack.last?.id else { return }
+                    guard let first = shuffled else {
+                        if folder != nil { appState.errorBanner = "No playable items in this folder." }
+                        return
+                    }
                     await appState.playMedia(first, scene: scene)
                 } catch {
                     if appState.isCurrent(intent), folder == folderStack.last?.id { appState.errorBanner = error.userFacingMessage }

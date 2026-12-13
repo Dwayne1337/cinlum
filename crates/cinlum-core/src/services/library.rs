@@ -5,6 +5,47 @@ use crate::{
     error::{CinlumError, Result},
 };
 
+/// Folder counts include directories. Advance by the raw page length but
+/// give only playable rows a chance in the reservoir.
+pub(crate) async fn shuffle_folder<F, Fut>(
+    mut fetch: F,
+    mut draw: impl FnMut(usize) -> usize,
+) -> Result<Vec<crate::MediaItem>>
+where
+    F: FnMut(i32) -> Fut,
+    Fut: Future<Output = Result<LibraryPage>>,
+{
+    use crate::MediaType::*;
+    let mut offset = 0;
+    let mut expected = None;
+    let mut starts = HashSet::new();
+    let mut selected = None;
+    let mut playable = 0;
+    while Some(offset) != expected {
+        let page = fetch(i32::try_from(offset).map_err(|_| changed_library())?).await?;
+        validate_late_count(&mut expected, offset, &page)?;
+        let Some(first) = page.items.first() else {
+            break;
+        };
+        if !starts.insert(first.id.clone()) {
+            return Err(changed_library());
+        }
+        offset += page.items.len();
+        for item in page.items {
+            if matches!(
+                item.media_type,
+                Movie | Show | Season | Episode | Clip | Track | Album | Artist
+            ) {
+                playable += 1;
+                if draw(playable) == 0 {
+                    selected = Some(item);
+                }
+            }
+        }
+    }
+    Ok(selected.into_iter().collect())
+}
+
 /// Pick a page with probability proportional to its length. Shuffling that
 /// page then gives every title the same chance to be first, even on a short
 /// final page. Counted libraries need at most two bounded requests.
@@ -216,6 +257,38 @@ mod tests {
             items: (start..end).map(|id| parse_plex_item(&server, &serde_json::json!({
                 "ratingKey": id.to_string(), "title": format!("Title {id}"), "type": "show",
             }))).collect(), total_count,
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_shuffle_counts_directories_for_paging_but_never_selects_them() {
+        for playable in [true, false] {
+            let mut offsets = Vec::new();
+            let result = shuffle_folder(
+                |offset| {
+                    offsets.push(offset);
+                    async move {
+                        let mut page = page(offset as usize, offset as usize + 2, Some(4));
+                        for row in &mut page.items {
+                            if !playable || row.id != "3" {
+                                row.media_type = crate::MediaType::Folder;
+                            }
+                        }
+                        Ok(page)
+                    }
+                },
+                |count| {
+                    assert_eq!(count, 1);
+                    0
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(offsets, [0, 2]);
+            assert_eq!(
+                result.first().map(|m| m.id.as_str()),
+                playable.then_some("3")
+            );
         }
     }
 

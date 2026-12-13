@@ -720,19 +720,21 @@ impl CinlumEngine {
             offset: 0,
             limit: 200,
         };
-        crate::services::library::shuffle_page(
-            |offset| {
-                self.library_page_for_server(
-                    &server,
-                    LibraryQuery {
-                        offset,
-                        ..query.clone()
-                    },
-                )
-            },
-            |count| rand::random_range(0..count),
-        )
-        .await
+        let fetch = |offset| {
+            self.library_page_for_server(
+                &server,
+                LibraryQuery {
+                    offset,
+                    ..query.clone()
+                },
+            )
+        };
+        let draw = |count| rand::random_range(0..count);
+        if query.folder_mode {
+            crate::services::library::shuffle_folder(fetch, draw).await
+        } else {
+            crate::services::library::shuffle_page(fetch, draw).await
+        }
     }
 
     pub async fn get_collections(
