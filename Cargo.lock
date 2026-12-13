@@ -938,6 +938,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "libloading 0.9.1",
+ "png",
  "reqwest",
  "serde",
  "serde_json",

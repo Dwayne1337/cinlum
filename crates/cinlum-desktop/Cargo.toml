@@ -20,6 +20,7 @@ velorra = { git = "https://github.com/Dwayne1337/velorra", rev = "b4a292ec669583
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+png = "0.18.1"
 smallvec = "1.16.6"
 tokio = { workspace = true }
 reqwest = { workspace = true }

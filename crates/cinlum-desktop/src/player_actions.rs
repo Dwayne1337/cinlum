@@ -82,9 +82,53 @@ fn create_screenshot(
     unreachable!()
 }
 
+fn encode_screenshot(
+    file: impl std::io::Write,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> anyhow::Result<()> {
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()?;
+    Ok(())
+}
+
+#[test]
+fn screenshot_finalization_failure_removes_incomplete_file() {
+    use std::io::{self, Write};
+    struct RejectEnd<'a>(&'a mut std::fs::File, bool);
+    impl Write for RejectEnd<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data == b"IEND" {
+                assert!(self.1);
+                return Err(io::Error::other("IEND rejected"));
+            }
+            self.1 |= data == b"IDAT";
+            self.0.write(data)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.png");
+    let error = write_screenshot(&path, |file| {
+        encode_screenshot(RejectEnd(file, false), &[255; 4], 1, 1)
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("IEND rejected"));
+    assert!(!path.exists());
+    write_screenshot(&path, |file| encode_screenshot(file, &[255; 4], 1, 1)).unwrap();
+    assert_eq!(image::open(path).unwrap().to_rgba8().as_raw(), &[255; 4]);
+}
+
 fn write_screenshot(
     destination: &std::path::Path,
-    encode: impl FnOnce(&mut std::fs::File) -> image::ImageResult<()>,
+    encode: impl FnOnce(&mut std::fs::File) -> anyhow::Result<()>,
 ) -> anyhow::Result<std::path::PathBuf> {
     let (path, mut file) = create_screenshot(destination)?;
     if let Err(error) = encode(&mut file) {
@@ -92,7 +136,7 @@ fn write_screenshot(
         if let Err(cleanup) = std::fs::remove_file(&path) {
             tracing::warn!("Could not remove incomplete screenshot: {cleanup}");
         }
-        return Err(error.into());
+        return Err(error);
     }
     Ok(path)
 }
@@ -856,14 +900,7 @@ impl CinlumApp {
                         p.swap(0, 2);
                     }
                     write_screenshot(&path, |file| {
-                        image::write_buffer_with_format(
-                            file,
-                            &pixels,
-                            size.width.0 as u32,
-                            size.height.0 as u32,
-                            image::ColorType::Rgba8,
-                            image::ImageFormat::Png,
-                        )
+                        encode_screenshot(file, &pixels, size.width.0 as u32, size.height.0 as u32)
                     })
                 })
                 .await;
