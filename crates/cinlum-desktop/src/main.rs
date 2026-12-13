@@ -503,7 +503,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         let player = crate::mpv::MpvPlayer::start_audio(&session,&app.settings).map_err(|e|e.to_string())?;
                         app.active_audio = Some(crate::state::ActiveAudioState {progress_owner:None,
                             queue:vec![],current_index:0,player:Some(player),current_time_ms:0,duration_ms:0,is_playing:true,
-                            lyrics:vec![],show_lyrics:false,last_reported_ms:0,error:None,
+                            lyrics:vec![],show_lyrics:false,confirmed_ms:None,last_reported_ms:0,error:None,
                         });
                     }
                     "close_video" => app.close_video_player(window, cx),

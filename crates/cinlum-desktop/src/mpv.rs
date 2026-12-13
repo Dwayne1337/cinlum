@@ -360,6 +360,8 @@ unsafe extern "C" fn mpv_sw_update_cb(ctx: *mut c_void) {
 
 #[derive(Clone, Debug, Default)]
 pub struct MpvPlaybackStats {
+    pub timeline_ms: Option<i64>,
+    pub running: bool,
     pub current_time_ms: i64,
     pub duration_ms: i64,
     pub is_playing: bool,
@@ -1223,8 +1225,8 @@ impl MpvPlayer {
         }
         let pos_ms = self
             .get_double("time-pos")
-            .map(|s| (s * 1000.0).max(0.0) as i64)
-            .unwrap_or(0);
+            .filter(|s| s.is_finite())
+            .map(|s| (s * 1000.0).max(0.0) as i64);
         let dur_ms = self
             .get_double("duration")
             .map(|s| (s * 1000.0).max(0.0) as i64)
@@ -1235,7 +1237,9 @@ impl MpvPlayer {
         let eof = !self.media_loading.load(Ordering::Acquire)
             && self.get_flag("eof-reached").unwrap_or(false);
         MpvPlaybackStats {
-            current_time_ms: pos_ms,
+            current_time_ms: pos_ms.unwrap_or_default(),
+            timeline_ms: pos_ms,
+            running: !paused && !core_idle && !cache_pause && !eof,
             duration_ms: dur_ms,
             is_playing: !paused && !eof,
             is_buffering: cache_pause

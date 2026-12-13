@@ -63,34 +63,71 @@ struct Progress {
     state: &'static str,
 }
 
+// Preparation and optimistic seeks are not observations of the playback clock.
+fn observe_timeline(confirmed: &mut Option<i64>, stats: &crate::mpv::MpvPlaybackStats) -> bool {
+    let first = confirmed.is_none();
+    if stats.error.is_some() || (first && !stats.running && !stats.eof_reached) {
+        return false;
+    }
+    let Some(position) = stats
+        .timeline_ms
+        .or_else(|| stats.eof_reached.then_some(stats.duration_ms))
+    else {
+        return false;
+    };
+    *confirmed = Some(position);
+    first
+}
+
 impl Progress {
-    fn video(v: &ActiveVideoState, position: i64, state: &'static str) -> Option<Self> {
-        if v.item.media_type == MediaType::Channel || v.duration_ms <= 0 {
+    fn video(v: &ActiveVideoState, state: &'static str) -> Option<Self> {
+        if v.item.media_type == MediaType::Channel || (v.duration_ms <= 0 && state != "started") {
             return None;
         }
         Some(Self {
             owner: v.session.progress_owner.clone()?,
             item: v.item.id.clone(),
-            position,
+            position: v.confirmed_ms?,
             duration: v.duration_ms,
             state,
         })
     }
 
     fn audio(a: &ActiveAudioState, state: &'static str) -> Option<Self> {
-        if a.player.is_none() || a.duration_ms <= 0 {
+        if a.player.is_none() || (a.duration_ms <= 0 && state != "started") {
             return None;
         }
         Some(Self {
             owner: a.progress_owner.clone()?,
             item: a.current_track()?.id.clone(),
-            position: a.current_time_ms,
+            position: a.confirmed_ms?,
             duration: a.duration_ms,
             state,
         })
     }
 
-    async fn deliver(self, engine: Arc<CinlumEngine>, id: cinlum_core::engine::StagedProgress) {
+    async fn deliver(
+        self,
+        engine: Arc<CinlumEngine>,
+        id: Option<cinlum_core::engine::StagedProgress>,
+    ) {
+        let Some(id) = id else {
+            debug_assert_eq!(self.state, "started");
+            if engine
+                .report_playback_progress(
+                    self.owner,
+                    self.item,
+                    self.position,
+                    self.duration,
+                    self.state.into(),
+                )
+                .await
+                .is_err()
+            {
+                tracing::warn!("Playback start notification failed");
+            }
+            return;
+        };
         if engine
             .deliver_playback_progress(
                 id,
@@ -111,13 +148,16 @@ impl Progress {
 // Commit in callback order. Only network delivery is serialized on Tokio.
 // A stalled delivery must never delay the final local write during quit.
 struct ProgressQueue {
-    sender: tokio::sync::mpsc::UnboundedSender<(cinlum_core::engine::StagedProgress, Progress)>,
+    sender:
+        tokio::sync::mpsc::UnboundedSender<(Option<cinlum_core::engine::StagedProgress>, Progress)>,
 }
 
 impl ProgressQueue {
     fn new<F>(
         runtime: &tokio::runtime::Handle,
-        mut deliver: impl FnMut(cinlum_core::engine::StagedProgress, Progress) -> F + Send + 'static,
+        mut deliver: impl FnMut(Option<cinlum_core::engine::StagedProgress>, Progress) -> F
+        + Send
+        + 'static,
     ) -> Self
     where
         F: Future<Output = ()> + Send,
@@ -132,16 +172,20 @@ impl ProgressQueue {
     }
 
     fn enqueue(&self, engine: &CinlumEngine, report: Progress) {
-        let id = match engine.stage_playback_progress(
-            report.owner.clone(),
-            report.item.clone(),
-            report.position,
-            report.duration,
-        ) {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::warn!("Could not save playback progress: {error}");
-                return;
+        let id = if report.state == "started" {
+            None
+        } else {
+            match engine.stage_playback_progress(
+                report.owner.clone(),
+                report.item.clone(),
+                report.position,
+                report.duration,
+            ) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    tracing::warn!("Could not save playback progress: {error}");
+                    return;
+                }
             }
         };
         if self.sender.send((id, report)).is_err() {
@@ -463,7 +507,7 @@ impl CinlumApp {
                 if let Some(player) = &v.player {
                     player.stop_immediately();
                 }
-                Progress::video(&v, v.current_time_ms, "stopped")
+                Progress::video(&v, "stopped")
             });
             let audio = app.active_audio.take().and_then(|a| {
                 if let Some(player) = &a.player {
@@ -797,6 +841,7 @@ impl CinlumApp {
 
     fn poll_video_and_audio_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Video stats
+        let mut video_start = None;
         let mut report_payload = None;
         let mut play_next: Option<MediaItem> = None;
 
@@ -825,7 +870,9 @@ impl CinlumApp {
                 || v.duration_ms != st.duration_ms
                 || v.is_playing != st.is_playing
                 || v.is_buffering != st.is_buffering;
-            v.current_time_ms = st.current_time_ms;
+            if let Some(position) = st.timeline_ms {
+                v.current_time_ms = position;
+            }
             if st.duration_ms > 0 {
                 v.duration_ms = st.duration_ms;
             }
@@ -848,17 +895,18 @@ impl CinlumApp {
                 .saturating_add(st.cache_duration_ms)
                 .min(v.duration_ms);
 
+            if observe_timeline(&mut v.confirmed_ms, &st) {
+                video_start = Progress::video(v, "started");
+            }
             // Report immediately when duration becomes known, then every 10s
-            if v.duration_ms > 0
+            if v.confirmed_ms.is_some()
+                && v.duration_ms > 0
                 && (v.last_reported_ms < 0
                     || (v.current_time_ms - v.last_reported_ms).abs() >= 10_000)
             {
                 v.last_reported_ms = v.current_time_ms;
-                report_payload = Progress::video(
-                    v,
-                    v.current_time_ms,
-                    if v.is_playing { "playing" } else { "paused" },
-                );
+                report_payload =
+                    Progress::video(v, if v.is_playing { "playing" } else { "paused" });
             }
 
             // Skip Intro / Recap / Opening / Credits marker & chapter resolver
@@ -903,7 +951,7 @@ impl CinlumApp {
                             {
                                 self.engine.wt_seek(target);
                             }
-                            report_payload = Progress::video(v, target, "playing");
+                            // Wait for mpv to confirm the seek before reporting its position.
                             v.osd_toast = Some(format!("Auto-skipped {}", prompt.label));
                             v.toast_expires_at = Some(Instant::now() + Duration::from_millis(1600));
                             v.active_skip = None;
@@ -926,7 +974,10 @@ impl CinlumApp {
             // End of playback
             if st.eof_reached && st.error.is_none() && !v.ended_notified && v.duration_ms > 0 {
                 v.ended_notified = true;
-                report_payload = Progress::video(v, v.duration_ms, "stopped");
+                if v.confirmed_ms.is_some() {
+                    v.confirmed_ms = Some(v.duration_ms);
+                }
+                report_payload = Progress::video(v, "stopped");
                 if can_advance
                     && self.settings.auto_play_next
                     && !v.sleep_at_end
@@ -972,12 +1023,14 @@ impl CinlumApp {
             }
         }
 
+        self.submit_progress(video_start);
         self.submit_progress(report_payload);
         if let Some(next_item) = play_next {
             self.play_item(next_item, None, window, cx);
         }
 
         // Audio / Audiobook stats
+        let mut audio_start = None;
         let mut audio_report = None;
         let mut advance_audio = false;
         if let Some(a) = &mut self.active_audio
@@ -988,10 +1041,12 @@ impl CinlumApp {
                 return;
             }
             if let Some(error) = st.error {
+                let stopped = Progress::audio(a, "stopped");
                 a.error = Some(error.clone());
                 a.is_playing = false;
                 a.duration_ms = 0;
                 a.player = None;
+                self.submit_progress(stopped);
                 self.error_banner = Some(error);
                 cx.notify();
                 return;
@@ -999,12 +1054,18 @@ impl CinlumApp {
             let changed = a.current_time_ms != st.current_time_ms
                 || (st.duration_ms > 0 && a.duration_ms != st.duration_ms)
                 || a.is_playing != st.is_playing;
-            a.current_time_ms = st.current_time_ms;
+            if let Some(position) = st.timeline_ms {
+                a.current_time_ms = position;
+            }
             if st.duration_ms > 0 {
                 a.duration_ms = st.duration_ms;
             }
             a.is_playing = st.is_playing;
-            if a.duration_ms > 0
+            if observe_timeline(&mut a.confirmed_ms, &st) {
+                audio_start = Progress::audio(a, "started");
+            }
+            if a.confirmed_ms.is_some()
+                && a.duration_ms > 0
                 && (a.last_reported_ms < 0
                     || a.current_time_ms.abs_diff(a.last_reported_ms) >= 15_000)
             {
@@ -1018,6 +1079,7 @@ impl CinlumApp {
                 cx.notify();
             }
         }
+        self.submit_progress(audio_start);
         self.submit_progress(audio_report);
         if advance_audio {
             self.audio_next(cx);
@@ -2669,6 +2731,7 @@ impl CinlumApp {
                             scrub_bounds: Arc::new(Mutex::new(None)),
                             volume_bounds: Arc::new(Mutex::new(None)),
                             error,
+                            confirmed_ms: None,
                             last_reported_ms: -1,
                             ended_notified: false,
                             active_skip: None,
@@ -2825,7 +2888,7 @@ impl CinlumApp {
         self.submit_progress(
             self.active_video
                 .as_ref()
-                .and_then(|v| Progress::video(v, v.current_time_ms, "stopped")),
+                .and_then(|v| Progress::video(v, "stopped")),
         );
 
         self.secondary.wt_state = self.engine.wt_state();
@@ -2917,7 +2980,7 @@ impl CinlumApp {
             if let Some(old_frame) = v.current_frame.take() {
                 let _ = window.drop_image(old_frame);
             }
-            self.submit_progress(Progress::video(&v, v.current_time_ms, "stopped"));
+            self.submit_progress(Progress::video(&v, "stopped"));
             self.library_cache.expire_server(&v.item.server_id);
             if let Some(player) = &v.player {
                 player.stop_immediately();
@@ -2972,11 +3035,7 @@ impl CinlumApp {
             v.toast_expires_at = None;
             v.show_controls = true;
             v.last_interaction = Instant::now();
-            report = Progress::video(
-                v,
-                v.current_time_ms,
-                if v.is_playing { "playing" } else { "paused" },
-            );
+            report = Progress::video(v, if v.is_playing { "playing" } else { "paused" });
             if self
                 .secondary
                 .wt_state
@@ -3193,6 +3252,7 @@ impl CinlumApp {
             is_playing: false,
             lyrics: vec![],
             show_lyrics: false,
+            confirmed_ms: None,
             last_reported_ms: -1,
             error: None,
         });
@@ -3219,57 +3279,77 @@ impl CinlumApp {
         let settings = self.settings.clone();
         let sid = track.server_id.clone();
         let iid = track.id.clone();
+        let fetch_lyrics = offline.is_none();
 
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
                     if let Some(session) = offline {
-                        return Ok((session, vec![]));
+                        return Ok(session);
                     }
-                    let sess = engine
+                    engine
                         .start_playback_session(
-                            sid.clone(),
-                            iid.clone(),
+                            sid,
+                            iid,
                             None,
                             cinlum_core::TranscodeQuality::Original,
                         )
-                        .await?;
-                    let lyrics = engine.get_track_lyrics(sid, iid).await.unwrap_or_default();
-                    Ok::<_, cinlum_core::CinlumError>((sess, lyrics))
+                        .await
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.audio_generation != generation
-                    || app
-                        .active_audio
-                        .as_ref()
-                        .and_then(|a| a.current_track())
-                        .is_none_or(|current| {
-                            current.server_id != track.server_id || current.id != track.id
-                        })
-                {
+                if !app.active_audio.as_ref().is_some_and(|audio| {
+                    audio.matches_track(app.audio_generation, generation, &track)
+                }) {
                     return;
                 }
                 if let Some(a) = &mut app.active_audio {
                     match res {
-                        Ok(Ok((session, lyrics))) => {
-                            a.lyrics = lyrics;
-                            match MpvPlayer::start_audio(&session, &settings) {
-                                Ok(p) => {
-                                    a.progress_owner = session.progress_owner;
-                                    a.duration_ms = track.duration_ms;
-                                    a.current_time_ms = session.resume_position_ms;
-                                    a.last_reported_ms = -1;
-                                    a.player = Some(p);
-                                    a.is_playing = true;
-                                    a.error = None;
-                                }
-                                Err(e) => {
-                                    a.error = Some(e.to_string());
-                                    app.error_banner = Some(e.to_string());
+                        Ok(Ok(session)) => match MpvPlayer::start_audio(&session, &settings) {
+                            Ok(p) => {
+                                a.progress_owner = session.progress_owner;
+                                a.duration_ms = track.duration_ms;
+                                a.current_time_ms = session.resume_position_ms;
+                                a.last_reported_ms = -1;
+                                a.player = Some(p);
+                                a.is_playing = true;
+                                a.error = None;
+                                if fetch_lyrics {
+                                    let engine = app.engine.clone();
+                                    let tk = app.tokio.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let sid = track.server_id.clone();
+                                        let iid = track.id.clone();
+                                        let Ok(Ok(lyrics)) = tk
+                                            .spawn(async move {
+                                                engine.get_track_lyrics(sid, iid).await
+                                            })
+                                            .await
+                                        else {
+                                            return;
+                                        };
+                                        let _ = weak.update(cx, |app, cx| {
+                                            if let Some(audio) = &mut app.active_audio
+                                                && audio.player.is_some()
+                                                && audio.matches_track(
+                                                    app.audio_generation,
+                                                    generation,
+                                                    &track,
+                                                )
+                                            {
+                                                audio.lyrics = lyrics;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .detach();
                                 }
                             }
-                        }
+                            Err(e) => {
+                                a.error = Some(e.to_string());
+                                app.error_banner = Some(e.to_string());
+                            }
+                        },
                         Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                         Err(e) => app.error_banner = Some(e.to_string()),
                     }
@@ -3287,6 +3367,8 @@ impl CinlumApp {
             let next_pause = a.is_playing;
             p.set_flag("pause", next_pause);
             a.is_playing = !next_pause;
+            let report = Progress::audio(a, if next_pause { "paused" } else { "playing" });
+            self.submit_progress(report);
             cx.notify();
         }
     }
@@ -4233,7 +4315,7 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let reservation = match engine.wt_prepare_room(None, None) {
-            Ok(id) => id,
+            Ok(id) => Some(id),
             Err(error) => {
                 self.error_banner = Some(error.to_string());
                 cx.notify();
@@ -4309,7 +4391,7 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let reservation = match engine.wt_prepare_room(Some(code), relay) {
-            Ok(id) => id,
+            Ok(id) => Some(id),
             Err(error) => {
                 self.error_banner = Some(error.to_string());
                 cx.notify();
@@ -5326,7 +5408,7 @@ impl CinlumApp {
         self.video_return_from_pip(cx);
         self.mini_player = None;
         if let Some(video) = self.active_video.take() {
-            self.submit_progress(Progress::video(&video, video.current_time_ms, "stopped"));
+            self.submit_progress(Progress::video(&video, "stopped"));
             if let Some(frame) = video.current_frame {
                 let handle = self.main_window;
                 cx.defer(move |cx| {
@@ -6207,6 +6289,28 @@ mod progress_tests {
         assert!(replay.due(now));
     }
 
+    #[test]
+    fn only_a_running_clock_starts_history_and_errors_keep_the_last_sample() {
+        let mut confirmed = None;
+        let mut stats = crate::mpv::MpvPlaybackStats {
+            timeline_ms: Some(55_000),
+            ..Default::default()
+        };
+        assert!(!super::observe_timeline(&mut confirmed, &stats));
+        assert_eq!(confirmed, None);
+        stats.running = true;
+        assert!(super::observe_timeline(&mut confirmed, &stats));
+        stats.running = false;
+        assert!(!super::observe_timeline(&mut confirmed, &stats));
+        stats.running = true;
+        stats.timeline_ms = Some(56_000);
+        assert!(!super::observe_timeline(&mut confirmed, &stats));
+        stats.error = Some("failed".into());
+        stats.timeline_ms = Some(0);
+        assert!(!super::observe_timeline(&mut confirmed, &stats));
+        assert_eq!(confirmed, Some(56_000));
+    }
+
     async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {
         use cinlum_core::storage::{Storage, database_path};
         let dir = tempfile::tempdir().unwrap();
@@ -6262,8 +6366,13 @@ mod progress_tests {
                     Some(first) => first,
                     None => calls.recv().await.unwrap(),
                 };
-                assert!(id.id() > previous);
-                previous = id.id();
+                if let Some(id) = id {
+                    assert_ne!(expected.3, "started");
+                    assert!(id.id() > previous);
+                    previous = id.id();
+                } else {
+                    assert_eq!(expected.3, "started");
+                }
                 assert_eq!(
                     (
                         report.owner.account.as_str(),
@@ -6288,6 +6397,7 @@ mod progress_tests {
         assert_ordered(&[
             ("listener", "song", 60_000, "paused"),
             ("listener", "song", 60_000, "stopped"),
+            ("listener", "next", 0, "started"),
             ("listener", "next", 0, "playing"),
         ])
         .await;
@@ -6298,6 +6408,7 @@ mod progress_tests {
         assert_ordered(&[
             ("original", "episode", 10_000, "playing"),
             ("original", "episode", 13_000, "stopped"),
+            ("replacement", "episode", 2_000, "started"),
             ("replacement", "episode", 2_000, "playing"),
             ("replacement", "episode", 3_000, "stopped"),
         ])

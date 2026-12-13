@@ -473,12 +473,18 @@ mod tests {
             is_playing: true,
             lyrics: vec![],
             show_lyrics: true,
+            confirmed_ms: Some(1234),
             last_reported_ms: 500,
             error: None,
         };
         assert_eq!(audio.current_track().unwrap().id, "track");
+        let song = audio.current_track().unwrap().clone();
+        assert!(audio.matches_track(3, 3, &song));
+        assert!(!audio.matches_track(4, 3, &song));
         audio.select_track(1);
+        assert!(!audio.matches_track(3, 3, &song));
         assert!(audio.progress_owner.is_none());
+        assert!(audio.confirmed_ms.is_none());
         assert_eq!(audio.current_track().unwrap().id, "next");
         assert_eq!(
             (

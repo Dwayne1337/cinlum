@@ -609,6 +609,7 @@ pub struct ActiveVideoState {
     pub scrub_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub volume_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub error: Option<String>,
+    pub confirmed_ms: Option<i64>,
     pub last_reported_ms: i64,
     pub ended_notified: bool,
     pub active_skip: Option<ActiveSkipPrompt>,
@@ -632,6 +633,7 @@ pub struct ActiveAudioState {
     pub is_playing: bool,
     pub lyrics: Vec<LyricsLine>,
     pub show_lyrics: bool,
+    pub confirmed_ms: Option<i64>,
     pub last_reported_ms: i64,
     pub error: Option<String>,
 }
@@ -645,11 +647,19 @@ impl ActiveVideoState {
 }
 
 impl ActiveAudioState {
+    pub fn matches_track(&self, current: u64, requested: u64, track: &MediaItem) -> bool {
+        current == requested
+            && self
+                .current_track()
+                .is_some_and(|item| item.server_id == track.server_id && item.id == track.id)
+    }
+
     pub fn select_track(&mut self, index: usize) {
         self.progress_owner = None;
         self.current_index = index;
         self.current_time_ms = 0;
         self.duration_ms = 0;
+        self.confirmed_ms = None;
         self.last_reported_ms = -1;
         self.is_playing = false;
         self.lyrics.clear();
