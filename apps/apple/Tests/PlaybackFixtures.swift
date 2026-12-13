@@ -203,6 +203,7 @@ enum PlaybackFixtures {
         let music = MusicPlayerEngine()
         var track = movie
         track.mediaType = .track
+        try await checkFeeds(channel: channels[0], track: track, offline: offline!.1)
         var other = track
         other.id = "other"
         music.queue = [other, track, track, other]
@@ -358,5 +359,152 @@ enum PlaybackFixtures {
         let generic = [chapter("Chapter 1", 0, 60_000), chapter("Chapter 2", 60_000, 1_000_000)]
         precondition(SkipMarkers.resolve(chapters: generic, markers: [], durationMs: 0, isEpisode: true)
             .map(\.kind) == [.openingChapter])
+    }
+}
+
+/// No Rust handle or provider connection. Only the calls used by these state
+/// transitions are implemented, and the fixture controls completion order.
+private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
+    actor Responses {
+        var waitingLineup: CheckedContinuation<LiveTvLineup, Never>?
+        var waitingHome: CheckedContinuation<Void, Never>?
+        var tuned: LiveTvChannel?
+        var homeCalls = 0
+        var explore: ExploreResult?
+        var playback: PreparedPlayback?
+
+        func lineup() async -> LiveTvLineup {
+            if waitingLineup != nil { return LiveTvLineup(channels: [], failedServerIds: []) }
+            return await withCheckedContinuation { waitingLineup = $0 }
+        }
+
+        func finishLink(_ channel: LiveTvChannel) {
+            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: []))
+            waitingLineup = nil
+        }
+
+        func tune(_ channel: LiveTvChannel) { tuned = channel }
+
+        func home() async {
+            homeCalls += 1
+            if homeCalls == 1 { await withCheckedContinuation { waitingHome = $0 } }
+        }
+
+        func finishHome() {
+            waitingHome?.resume()
+            waitingHome = nil
+        }
+
+        func setExplore(_ result: ExploreResult?) { explore = result }
+        func setPlayback(_ result: PreparedPlayback) { playback = result }
+    }
+
+    let responses = Responses()
+
+    override func activeProfile() throws -> UserProfile {
+        UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
+    }
+    override func parseDeepLink(rawUrl: String) throws -> DeepLinkAction {
+        .tuneLiveChannel(channel: "1", serverId: "A", start: "", profile: nil)
+    }
+    override func getLiveTvLineup() async throws -> LiveTvLineup { await responses.lineup() }
+    override func getDvrSchedule() async throws -> DvrSchedule { DvrSchedule(recordings: [], failedServerIds: []) }
+    override func tunePlexChannel(channel: LiveTvChannel) async throws -> PreparedPlayback {
+        await responses.tune(channel)
+        throw CinlumError.NotFound(message: "Fixture stops at tuner dispatch")
+    }
+    override func getServerHome(serverId: String) async throws -> ServerHomeSnapshot {
+        await responses.home()
+        throw CinlumError.Network(message: "Offline fixture")
+    }
+    override func listDownloads() throws -> [DownloadItem] { [] }
+    override func mergeHomeHubs(hubs: [Hub]) -> [Hub] { hubs }
+    override func getExploreResult() async throws -> ExploreResult {
+        guard let result = await responses.explore else { throw CinlumError.Network(message: "Offline fixture") }
+        return result
+    }
+    override func preparePlayback(serverId: String, itemId: String, versionId: String?,
+                                  quality: TranscodeQuality) async throws -> PreparedPlayback {
+        guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
+        return result
+    }
+    override func wtState() -> WatchTogetherRoomState? { nil }
+    override func clearDiscordPresence() {}
+}
+
+extension PlaybackFixtures {
+    @MainActor
+    private static func checkFeeds(channel: LiveTvChannel, track: MediaItem, offline: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        state.servers = [ServerConnection(id: "A", name: "A", serverType: .plex, baseUrl: "",
+            alternateUrls: [], accessToken: "", userId: nil, machineId: "fixture", isOwned: true, isOnline: true, profileId: "A")]
+
+        func wait(_ condition: () async -> Bool) async throws {
+            for _ in 0..<200 {
+                if await condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            fatalError("Timed out waiting for fixture")
+        }
+
+        state.handleDeepLink(URL(string: "cinlum://live?channel=1&server=A")!)
+        try await wait { await engine.responses.waitingLineup != nil }
+        await state.refreshLiveTV() // the view publishes a newer, empty response
+        await engine.responses.finishLink(channel)
+        try await wait { await engine.responses.tuned == channel }
+        precondition(state.liveChannels.isEmpty)
+
+        let refresh = Task { await state.refreshAll() }
+        try await wait { await engine.responses.waitingHome != nil }
+        await state.refreshAll()
+        await state.refreshAll(afterWrite: true)
+        await state.refreshAll(afterWrite: true)
+        await engine.responses.finishHome()
+        await refresh.value
+        let calls = await engine.responses.homeCalls
+        precondition(calls == 2 && !state.isLoadingDiscover)
+
+        for configured in [false, true] {
+            await engine.responses.setExplore(ExploreResult(rows: [], configured: configured, failedRowIds: []))
+            await state.refreshExplore()
+            precondition(state.exploreResult?.configured == configured && !state.exploreFailed)
+        }
+        await engine.responses.setExplore(ExploreResult(rows: [], configured: true, failedRowIds: ["seerr"]))
+        await state.refreshExplore()
+        precondition(state.exploreFailed)
+        await engine.responses.setExplore(nil)
+        await state.refreshExplore()
+        precondition(state.exploreFailed && state.exploreResult == nil)
+
+        let target = SeerrTarget(profile: state.profileRevision, address: "fixture", type: .movie, tmdb: 42)
+        precondition(state.beginSeerrRequest(target))
+        precondition(!state.beginSeerrRequest(target))
+        state.finishSeerrRequest(target)
+        precondition(state.beginSeerrRequest(target))
+        state.finishSeerrRequest(target)
+
+        var schedule = RecordingSchedule()
+        let rows = ["A", "B"].map {
+            DvrRecording(id: "1", serverId: $0, title: "News", channelName: "Local", startEpoch: 0,
+                         endEpoch: 100, status: "scheduled", isSeriesRule: false)
+        }
+        schedule.apply(DvrSchedule(recordings: rows, failedServerIds: []))
+        schedule.apply(DvrSchedule(recordings: [], failedServerIds: ["B"]))
+        precondition(schedule.failed && schedule.recordings == [rows[1]] && schedule.staleServers == ["B"])
+        schedule.apply(nil)
+        precondition(schedule.failed && schedule.recordings == [rows[1]])
+        schedule.apply(DvrSchedule(recordings: [], failedServerIds: []))
+        precondition(schedule.loaded && !schedule.failed && schedule.recordings.isEmpty)
+
+        state.activeVideoSession = offline
+        await state.launchPlayback(serverId: "A", itemId: track.id)
+        precondition(state.activeVideoSession == offline && state.musicPlayer.currentTrack == nil)
+        let detail = MediaDetail(item: track, versions: [], chapters: [], markers: [], cast: [],
+                                 directors: [], extras: [], related: [], children: [], trackerScores: [])
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: offline))
+        await state.launchPlayback(serverId: "A", itemId: track.id)
+        precondition(state.activeVideoSession == nil && state.musicPlayer.currentTrack == track)
     }
 }

@@ -133,3 +133,29 @@ extension PlaybackDefaults {
         return presets.contains(speed) ? presets : (presets + [speed]).sorted()
     }
 }
+
+struct SeerrTarget: Hashable {
+    let profile: UUID
+    let address: String
+    let type: MediaType
+    let tmdb: Int64
+}
+
+struct RecordingSchedule {
+    private(set) var recordings: [DvrRecording] = []
+    private(set) var staleServers = Set<String>()
+    private(set) var failed = false
+    private(set) var loaded = false
+
+    mutating func apply(_ result: DvrSchedule?) {
+        loaded = true
+        guard let result else {
+            failed = true
+            staleServers = Set(recordings.map(\.serverId))
+            return
+        }
+        staleServers = Set(result.failedServerIds)
+        failed = !staleServers.isEmpty
+        recordings = result.recordings + recordings.filter { staleServers.contains($0.serverId) }
+    }
+}

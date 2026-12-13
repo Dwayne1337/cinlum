@@ -23,7 +23,7 @@ struct LiveTVView: View {
             #if os(iOS)
             Picker("Live TV & DVR", selection: $selectedTab) {
                 Text("Channels").tag(0)
-                Text("DVR (\(appState.dvrRecordings.count))").tag(1)
+                Text("DVR (\(appState.dvr.recordings.count))").tag(1)
             }
             .pickerStyle(.segmented).padding(.horizontal, 20).padding(.vertical, 12)
             #else
@@ -35,7 +35,7 @@ struct LiveTVView: View {
 
                 HStack(spacing: CinlumLayout.tv(6, 24)) {
                     tabPill("Channels", active: selectedTab == 0) { selectedTab = 0 }
-                    tabPill("DVR (\(appState.dvrRecordings.count))", active: selectedTab == 1) { selectedTab = 1 }
+                    tabPill("DVR (\(appState.dvr.recordings.count))", active: selectedTab == 1) { selectedTab = 1 }
                 }
 
                 if selectedTab == 0 {
@@ -125,7 +125,14 @@ struct LiveTVView: View {
                     }
                 }
             } else {
-                if appState.dvrRecordings.isEmpty {
+                if appState.dvr.failed {
+                    Text("Some recording schedules could not be refreshed.")
+                    Button("Retry") { Task { await appState.refreshLiveTV() } }
+                        .disabled(appState.refreshingLiveTV)
+                }
+                if !appState.dvr.loaded || (appState.refreshingLiveTV && appState.dvr.recordings.isEmpty) {
+                    ProgressView("Loading recordings…")
+                } else if appState.dvr.recordings.isEmpty && !appState.dvr.failed {
                     ContentUnavailableView(
                         "No Scheduled Recordings",
                         systemImage: "record.circle",
@@ -135,11 +142,15 @@ struct LiveTVView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 10) {
-                            ForEach(appState.dvrRecordings, id: \.scopedID) { rec in
+                            ForEach(appState.dvr.recordings, id: \.scopedID) { rec in
                                 HStack(spacing: 12) {
                                     Image(systemName: "record.circle.fill").foregroundStyle(.red)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(rec.title).fontWeight(.semibold)
+                                        if appState.dvr.staleServers.contains(rec.serverId) {
+                                            Label("May be out of date", systemImage: "clock.badge.exclamationmark")
+                                                .font(.caption)
+                                        }
                                         Text("\(rec.channelName) • \(rec.status.capitalized)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)

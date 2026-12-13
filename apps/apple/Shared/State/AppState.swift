@@ -69,11 +69,14 @@ final class AppState: ObservableObject {
     @Published var homeRevision = UUID()
     @Published var libraries: [LibrarySection] = []
     @Published var discoverHubs: [Hub] = []
-    @Published var exploreRows: [CatalogRow] = []
+    @Published private(set) var exploreResult: ExploreResult?
+    @Published private(set) var exploreFailed = false
+    @Published private(set) var pendingRequests = Set<SeerrTarget>()
     @Published var liveChannels: [LiveTvChannel] = []
     @Published private(set) var incompleteLineup = false
     private var lineupRequest = UUID()
-    @Published var dvrRecordings: [DvrRecording] = []
+    @Published private(set) var dvr = RecordingSchedule()
+    @Published private(set) var refreshingLiveTV = false
     @Published var downloads: [DownloadItem] = []
     @Published var syncRules: [SyncRule] = []
     @Published var settings: AppSettings
@@ -147,10 +150,15 @@ final class AppState: ObservableObject {
     @Published var watchTogetherState: WatchTogetherRoomState?
     private var wtPollTask: Task<Void, Never>?
 
-    init() {
+    init(engine: CinlumEngine, settings: AppSettings) {
+        self.engine = engine
+        self.settings = settings
+    }
+
+    convenience init() {
         do {
-            self.engine = try CinlumEngine(dataDir: CinlumStorage.directory.path)
-            self.settings = (try? engine.getSettings()) ?? Self.defaultSettings()
+            let engine = try CinlumEngine(dataDir: CinlumStorage.directory.path)
+            self.init(engine: engine, settings: (try? engine.getSettings()) ?? Self.defaultSettings())
         } catch {
             fatalError("Failed to initialize CinlumEngine: \(error)")
         }
@@ -305,7 +313,11 @@ final class AppState: ObservableObject {
             homeProfileId = activeProfile?.id
             exploreID = UUID()
             isLoadingExplore = false
-            exploreRows = []; liveChannels = []; dvrRecordings = []
+            exploreResult = nil
+            exploreFailed = false
+            liveChannels = []
+            dvr = RecordingSchedule()
+            refreshingLiveTV = false
             incompleteLineup = false
             restoreCachedHome()
         } else {
@@ -496,23 +508,41 @@ final class AppState: ObservableObject {
         isLoadingExplore = true
         defer { if request == exploreID { isLoadingExplore = false } }
         let revision = homeRevision
-        let rows = (try? await engine.getExploreRows()) ?? []
-        if request == exploreID, revision == homeRevision { exploreRows = rows }
+        let result = try? await engine.getExploreResult()
+        guard request == exploreID, revision == homeRevision, !Task.isCancelled else { return }
+        exploreFailed = result?.failedRowIds.isEmpty != true
+        exploreResult = result
     }
 
-    func refreshLiveTV() async {
+    func beginSeerrRequest(_ target: SeerrTarget) -> Bool {
+        pendingRequests.insert(target).inserted
+    }
+
+    func finishSeerrRequest(_ target: SeerrTarget) {
+        pendingRequests.remove(target)
+    }
+
+    @discardableResult
+    func refreshLiveTV() async -> [LiveTvChannel] {
         let revision = homeRevision
         let request = UUID()
         lineupRequest = request
+        refreshingLiveTV = true
+        defer { if request == lineupRequest { refreshingLiveTV = false } }
         async let chTask = try? engine.getLiveTvLineup()
-        async let dvrTask = try? engine.getDvrRecordings()
-        let (lineup, recordings) = await (chTask, dvrTask)
-        guard revision == homeRevision, request == lineupRequest, !Task.isCancelled else { return }
-        if let recordings { dvrRecordings = recordings }
-        guard let lineup else { incompleteLineup = true; return }
-        let failed = Set(lineup.failedServerIds)
-        incompleteLineup = !failed.isEmpty
-        liveChannels = lineup.channels + liveChannels.filter { failed.contains($0.serverId) }
+        async let dvrTask = try? engine.getDvrSchedule()
+        let (lineup, schedule) = await (chTask, dvrTask)
+        guard revision == homeRevision, !Task.isCancelled else { return [] }
+        // Only the latest refresh publishes, but each caller owns its response.
+        if request == lineupRequest {
+            dvr.apply(schedule)
+            incompleteLineup = lineup?.failedServerIds.isEmpty != true
+            if let lineup {
+                let failed = Set(lineup.failedServerIds)
+                liveChannels = lineup.channels + liveChannels.filter { failed.contains($0.serverId) }
+            }
+        }
+        return lineup?.channels ?? []
     }
 
     func setRemoteForeground(_ foreground: Bool) {
@@ -987,9 +1017,9 @@ final class AppState: ObservableObject {
             selection = .liveTV
             let request = UUID()
             launchID = request
-            await refreshLiveTV()
+            let lineup = await refreshLiveTV()
             guard launchID == request, !Task.isCancelled else { return }
-            if let match = LiveTvChannel.matching(channel, server: server, in: liveChannels) {
+            if let match = LiveTvChannel.matching(channel, server: server, in: lineup) {
                 await tune(match, scene: scene)
             } else {
                 errorBanner = "This live channel is unavailable on the requested server."

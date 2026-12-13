@@ -35,18 +35,29 @@ struct ExploreView: View {
                     catalogRowView(title: "Catalog Search Results", items: searchResults)
                 }
 
-                if appState.isLoadingExplore && appState.exploreRows.isEmpty {
-                    ProgressView("Loading Explore catalogs...")
+                if appState.exploreFailed {
+                    VStack(alignment: .leading) {
+                        Text("Some Explore catalogs could not be loaded.")
+                        Button("Retry") { Task { await appState.refreshExplore() } }
+                            .disabled(appState.isLoadingExplore)
+                    }.padding(.horizontal, CinlumLayout.inset)
+                }
+                if appState.isLoadingExplore && appState.exploreResult?.rows.isEmpty != false {
+                    ProgressView("Loading Explore catalogs…")
                         .frame(maxWidth: .infinity, minHeight: 300)
-                } else if appState.exploreRows.isEmpty {
-                    ContentUnavailableView(
-                        "Connect Services to Explore",
-                        systemImage: "safari",
-                        description: Text("Configure Plex, Trakt, AniList, or Seerr in Settings → Services to browse trending titles, watchlists, and submit requests.")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 360)
-                } else {
-                    ForEach(appState.exploreRows, id: \.id) { row in
+                } else if let result = appState.exploreResult {
+                    if result.rows.isEmpty && !appState.exploreFailed {
+                        if result.configured {
+                            ContentUnavailableView("No Catalog Titles", systemImage: "safari")
+                        } else {
+                            ContentUnavailableView(
+                                "Connect Services to Explore",
+                                systemImage: "safari",
+                                description: Text("Configure Plex, Trakt, AniList, or Seerr in Settings to browse catalogs.")
+                            )
+                        }
+                    }
+                    ForEach(result.rows, id: \.id) { row in
                         catalogRowView(title: row.title, items: row.items)
                     }
                 }
@@ -156,6 +167,13 @@ struct SeerrRequestSheet: View {
     @State private var submitting = false
     @State private var submitted = false
 
+    private var target: SeerrTarget? {
+        guard let tmdb = Int64(item.externalIds.tmdb ?? item.id), tmdb > 0 else { return nil }
+        return SeerrTarget(profile: appState.profileRevision,
+                           address: appState.settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                           type: item.mediaType, tmdb: tmdb)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Request on Seerr").font(.title3.bold())
@@ -173,7 +191,7 @@ struct SeerrRequestSheet: View {
                 Button("Cancel") { dismiss() }
                 Button("Submit Request") {
                     guard !submitting, !submitted else { return }
-                    guard let tmdbId = Int64(item.externalIds.tmdb ?? item.id), tmdbId > 0 else {
+                    guard let target else {
                         statusMessage = "This item has no valid TMDB ID."
                         return
                     }
@@ -181,13 +199,20 @@ struct SeerrRequestSheet: View {
                         statusMessage = "Enter every season as a number separated by commas."
                         return
                     }
+                    guard appState.beginSeerrRequest(target) else { return }
                     submitting = true
                     statusMessage = nil
+                    let quality = is4k
                     Task {
+                        defer {
+                            appState.finishSeerrRequest(target)
+                            submitting = false
+                        }
+                        guard self.target == target else { return }
                         let payload = SeerrRequestPayload(
-                            tmdbId: tmdbId,
+                            tmdbId: target.tmdb,
                             mediaType: item.mediaType,
-                            is4k: is4k,
+                            is4k: quality,
                             seasons: seasons,
                             serverId: nil,
                             profileId: nil,
@@ -200,13 +225,12 @@ struct SeerrRequestSheet: View {
                             try? await Task.sleep(nanoseconds: 800_000_000)
                             dismiss()
                         } catch {
-                            submitting = false
                             statusMessage = "Failed: \(error.userFacingMessage)"
                         }
                     }
                 }
                 .cinlumProminent()
-                .disabled(submitting || submitted)
+                .disabled(submitting || submitted || target.map(appState.pendingRequests.contains) == true)
             }
         }
         .padding(22)
