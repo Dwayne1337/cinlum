@@ -1355,6 +1355,11 @@ async fn same_item_replay_closes_the_first_session_without_consuming_the_next_ch
 
 #[tokio::test]
 async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once() {
+    check_reconnect_during_preparation(false).await;
+    check_reconnect_during_preparation(true).await;
+}
+
+async fn check_reconnect_during_preparation(episode: bool) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1366,14 +1371,21 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
         .stage_watch_timeline(&(&user).into(), "1", 2500, false, Some(8000))
         .unwrap();
     let serve = async {
-        for request in 0..6 {
+        let mut delivered = false;
+        // Each detail includes extras and similar items. An episode also
+        // loads its parent to find the next episode.
+        for _ in 0..if episode { 12 } else { 6 } {
             let (socket, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(socket);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let detail = line.starts_with("GET /Users/A/Items/1 ");
+            let parent = line.starts_with("GET /Users/A/Items/season ");
             assert!(
-                detail || line.contains("/SpecialFeatures ") || line.contains("/Similar?"),
+                detail
+                    || parent
+                    || line.contains("/SpecialFeatures ")
+                    || line.contains("/Similar?"),
                 "{line}"
             );
             loop {
@@ -1383,8 +1395,8 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
                     break;
                 }
             }
-            if request == 0 {
-                assert!(detail);
+            if !delivered && (if episode { parent } else { detail }) {
+                delivered = true;
                 let (synced, event) = tokio::join!(
                     engine.sync_offline_watch_states(),
                     watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
@@ -1392,7 +1404,9 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
                 assert_eq!(synced.unwrap(), 1);
                 assert_eq!(event["PositionTicks"], 25_000_000);
             }
-            let body = if detail {
+            let body = if detail && episode {
+                r#"{"Id":"1","Type":"Episode","Name":"Pilot","SeasonId":"season","IndexNumber":1,"UserData":{"PlaybackPositionTicks":10000000}}"#
+            } else if detail {
                 r#"{"Id":"1","Type":"Movie","Name":"Film","UserData":{"PlaybackPositionTicks":10000000}}"#
             } else {
                 "[]"

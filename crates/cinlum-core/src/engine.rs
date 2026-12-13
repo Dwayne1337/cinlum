@@ -2450,11 +2450,21 @@ impl CinlumEngine {
             ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
             _ => self.jellyfin.get_detail(server, item_id).await,
         }?;
-        if let Some(position) = pending
-            && detail.item.id == item_id
-            && matches!(self.storage.item_watch_update_id(server, item_id), Ok(None))
-        {
-            detail.item.view_offset_ms = position;
+        if detail.item.id == item_id {
+            // Carry the current checkpoint through the optional season
+            // request too. A pending manual watch action takes precedence.
+            let position = match self.storage.item_watch_update_id(server, item_id) {
+                Ok(None) => pending,
+                Ok(Some(_)) => self
+                    .storage
+                    .pending_resume_position(&server.into(), item_id)
+                    .ok()
+                    .flatten(),
+                Err(_) => None,
+            };
+            if let Some(position) = position {
+                detail.item.view_offset_ms = position;
+            }
         }
         Ok(detail)
     }
