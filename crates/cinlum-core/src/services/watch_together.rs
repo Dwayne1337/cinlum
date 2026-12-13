@@ -145,6 +145,25 @@ struct ClockTracker {
     offset_ms: Option<i64>,
 }
 
+// OWP numbers must round-trip through relay clients that use JSON numbers.
+const MAX_SAFE_MS: i64 = (1_i64 << 53) - 1;
+
+fn valid_timeline(room: &Value) -> bool {
+    ["atMs", "positionMs"].iter().all(|field| {
+        room.get(field).is_none_or(|value| {
+            value.is_null()
+                || value
+                    .as_i64()
+                    .is_some_and(|ms| (0..=MAX_SAFE_MS).contains(&ms))
+        })
+    }) && room.get("rate").is_none_or(|value| {
+        value.is_null()
+            || value
+                .as_f64()
+                .is_some_and(|rate| (0.5..=2.0).contains(&rate))
+    })
+}
+
 impl ClockTracker {
     fn now_local_ms(&mut self) -> i64 {
         let orig = *self.origin.get_or_insert_with(Instant::now);
@@ -163,7 +182,9 @@ impl ClockTracker {
 
     fn record_pong(&mut self, id: u64, server_time_ms: i64) {
         let now = self.now_local_ms();
-        if let Some(t0) = self.sent.remove(&id) {
+        if let Some(t0) = self.sent.remove(&id)
+            && (0..=MAX_SAFE_MS).contains(&server_time_ms)
+        {
             let rtt = (now - t0).max(0);
             let est_offset = server_time_ms.saturating_sub(t0.saturating_add(rtt / 2));
             if self.best_rtt_ms.map(|b| rtt <= b + 20).unwrap_or(true) {
@@ -388,7 +409,8 @@ impl WatchTogetherService {
         {
             self.notify("error", "Could not enable shared control. Please retry.");
         }
-        Ok(internals.state.clone().unwrap_or(state))
+        drop(internals);
+        Ok(self.current_state().unwrap_or(state))
     }
 
     pub async fn join_room(
@@ -850,32 +872,33 @@ impl WatchTogetherService {
 
     pub fn current_state(&self) -> Option<WatchTogetherRoomState> {
         let mut lock = self.internals.lock().unwrap();
-        let relay_now = lock.clock.relay_now_ms();
-        let at_ms = lock.at_ms;
-        let base_pos = lock.base_position_ms;
-        let state = lock.state.as_mut()?;
-        // A released barrier schedules playback in relay time; do not start
-        // during the countdown while the position is still anchored.
-        state.is_playing = state.is_connected
-            && state.phase == "playing"
-            && relay_now.is_some_and(|now| now >= at_ms);
-        if state.phase == "playing"
-            && let Some(now) = relay_now
-        {
-            let elapsed = now.saturating_sub(at_ms).max(0) as f64;
-            let live_pos = base_pos.saturating_add((elapsed * state.playback_rate) as i64);
-            state.position_ms = if state.current_duration_ms > 0 {
-                live_pos.min(state.current_duration_ms)
-            } else {
-                live_pos
-            };
-        }
-        Some(state.clone())
+        projected_state(&mut lock)
     }
 
     pub fn drain_events(&self) -> Vec<WatchTogetherEvent> {
         self.events.lock().unwrap().drain(..).collect()
     }
+}
+
+fn projected_state(lock: &mut SessionInternals) -> Option<WatchTogetherRoomState> {
+    let now = lock.clock.relay_now_ms();
+    let mut state = lock.state.clone()?;
+    state.is_playing =
+        state.is_connected && state.phase == "playing" && now.is_some_and(|n| n >= lock.at_ms);
+    if state.is_playing
+        && let Some(now) = now
+    {
+        let elapsed = now.saturating_sub(lock.at_ms);
+        let pos = lock
+            .base_position_ms
+            .saturating_add((elapsed as f64 * state.playback_rate) as i64);
+        state.position_ms = if state.current_duration_ms > 0 {
+            pos.min(state.current_duration_ms)
+        } else {
+            pos
+        };
+    }
+    Some(state)
 }
 
 fn notice(kind: &str, message: &str) -> WatchTogetherEvent {
@@ -951,7 +974,13 @@ fn apply_joined_snapshot(
     let code = v["code"].as_str().unwrap_or("").to_string();
     let peer_id = v["you"]["peerId"].as_str().unwrap_or("").to_string();
     let room = &v["room"];
-    let media = &v["media"];
+    if !valid_timeline(room) {
+        return None;
+    }
+    let media = v
+        .get("media")
+        .filter(|m| m.is_object())
+        .unwrap_or(&room["media"]);
 
     let mut st = build_state_from_room(
         room,
@@ -969,13 +998,8 @@ fn apply_joined_snapshot(
     lock.rev = room["rev"].as_i64().unwrap_or(1);
     lock.at_ms = room["atMs"].as_i64().unwrap_or(0);
     lock.base_position_ms = room["positionMs"].as_i64().unwrap_or(0).max(0);
-    st.is_playing = st.phase == "playing"
-        && lock
-            .clock
-            .relay_now_ms()
-            .is_some_and(|now| now >= lock.at_ms);
-    lock.state = Some(st.clone());
-    Some(st)
+    lock.state = Some(st);
+    projected_state(&mut lock)
 }
 
 fn apply_room_snapshot(
@@ -989,7 +1013,7 @@ fn apply_room_snapshot(
         return;
     }
     let rev = v["rev"].as_i64().unwrap_or(0);
-    if rev <= lock.rev {
+    if rev <= lock.rev || !valid_timeline(v) {
         return;
     }
     let epoch = v["epoch"].as_i64().unwrap_or(lock.epoch);
@@ -1020,7 +1044,7 @@ fn apply_room_snapshot(
         None
     };
 
-    let mut next_state = build_state_from_room(
+    let next_state = build_state_from_room(
         v,
         media_opt,
         &code,
@@ -1032,11 +1056,10 @@ fn apply_room_snapshot(
         if new_epoch { None } else { prev.as_ref() },
     );
 
-    next_state.is_playing = next_state.phase == "playing"
-        && lock
-            .clock
-            .relay_now_ms()
-            .is_some_and(|now| now >= lock.at_ms);
+    lock.state = Some(next_state);
+    let Some(next_state) = projected_state(&mut lock) else {
+        return;
+    };
     let mut events = events_ref.lock().unwrap();
     if new_epoch {
         push_event(
@@ -1080,8 +1103,6 @@ fn apply_room_snapshot(
             );
         }
     }
-
-    lock.state = Some(next_state);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1288,9 +1309,23 @@ mod lifecycle_tests {
         service.kick_participant("peer");
         assert_eq!(service.drain_events()[0].kind, "error");
         let relay = default_public_relays().remove(0);
-        apply_joined_snapshot(&service.internals,&relay,&json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"phase":"playing","atMs":i64::MIN,"positionMs":i64::MAX,"rate":3.0}}),0).unwrap();
-        service.internals.lock().unwrap().clock.offset_ms = Some(i64::MAX);
-        assert_eq!(service.current_state().unwrap().position_ms, i64::MAX);
+        let joined = json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"rev":1,"phase":"paused","positionMs":150}});
+        apply_joined_snapshot(&service.internals, &relay, &joined, 0).unwrap();
+        let invalid =
+            json!({"rev":2,"phase":"playing","atMs":i64::MIN,"positionMs":i64::MAX,"rate":3.0});
+        apply_room_snapshot(&service.internals, &service.events, &invalid, 0);
+        assert_eq!(service.current_state().unwrap().position_ms, 150);
+        {
+            let mut internals = service.internals.lock().unwrap();
+            internals.clock.offset_ms = Some(1000);
+            internals.clock.record_ping(7);
+            internals.clock.record_pong(7, i64::MAX);
+            assert_eq!(internals.clock.offset_ms, Some(1000));
+        }
+        let release = json!({"rev":2,"phase":"playing","atMs":500,"positionMs":150,"rate":1.0});
+        apply_room_snapshot(&service.internals, &service.events, &release, 0);
+        let state = service.current_state().unwrap();
+        assert!(state.is_playing && state.position_ms >= 650);
     }
 
     #[test]
