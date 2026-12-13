@@ -230,7 +230,7 @@ enum PlaybackFixtures {
         precondition(RoomPlayerPhase(opened: true, buffering: true, failed: false).status.player == "idle")
         precondition(RoomPlayerPhase(opened: true, buffering: false, failed: false).status.player == "ready")
         let failed = RoomPlayerPhase(opened: true, buffering: false, failed: true).status
-        precondition(failed.player == "idle" && failed.match == "unmatched")
+        precondition(failed.player == "idle" && failed.match == "unavailable")
         precondition(VideoAuthority(nil).permitsAutomaticSkip(matched: nil))
         room.relayUrl = "ws://different.invalid"
         precondition(!epoch.isCurrent(room))
@@ -240,6 +240,18 @@ enum PlaybackFixtures {
         precondition(!VideoAuthority(room).permitsAdvance)
         precondition(!VideoAuthority(room).permitsAutomaticSkip(matched: epoch))
         room.isHost = true
+        let video = UUID()
+        var publication = RoomPublication(epoch: epoch, video: video)
+        precondition(!publication.beginAttempt(room: room, currentVideo: UUID(), polling: false))
+        precondition(publication.beginAttempt(room: room, currentVideo: video, polling: false))
+        precondition(!publication.beginAttempt(room: room, currentVideo: video, polling: false))
+        var changed = room
+        changed.mediaEpoch += 1
+        precondition(!publication.beginAttempt(room: changed, currentVideo: video, polling: true))
+        for _ in 0..<3 {
+            precondition(publication.beginAttempt(room: room, currentVideo: video, polling: true))
+        }
+        precondition(publication.exhausted && !publication.beginAttempt(room: room, currentVideo: video, polling: true))
         precondition(VideoAuthority(room).permitsAdvance)
         precondition(VideoAuthority(room).permitsAutomaticSkip(matched: epoch))
         precondition(!VideoAuthority(room).permitsAutomaticSkip(matched: nil))

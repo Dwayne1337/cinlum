@@ -122,7 +122,7 @@ struct WatchTogetherView: View {
                         .foregroundStyle(.secondary)
 
                     VStack(spacing: 8) {
-                        ForEach(recentRooms, id: \.code) { recent in
+                        ForEach(recentRooms, id: \.self) { recent in
                             HStack(spacing: 14) {
                                 Text(recent.formattedCode)
                                     .font(.system(size: CinlumLayout.tv(15, 30), weight: .bold, design: .monospaced))
@@ -142,8 +142,11 @@ struct WatchTogetherView: View {
                                 .disabled(isBusy)
 
                                 Button(role: .destructive) {
-                                    try? appState.engine.wtRemoveRecentRoom(code: recent.code)
-                                    loadRecentRooms()
+                                    do {
+                                        try appState.engine.wtRemoveRecentRoom(code: recent.code, relayUrl: recent.relayUrl)
+                                        errorMessage = nil
+                                        loadRecentRooms()
+                                    } catch { errorMessage = error.userFacingMessage }
                                 } label: {
                                     Image(systemName: "xmark")
                                         .foregroundStyle(.secondary)
@@ -299,9 +302,9 @@ struct WatchTogetherView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("-500") { appState.engine.wtSetOffset(offsetMs: room.localOffsetMs - 500) }.buttonStyle(.bordered)
-                    Button("0") { appState.engine.wtSetOffset(offsetMs: 0) }.buttonStyle(.bordered)
-                    Button("+500") { appState.engine.wtSetOffset(offsetMs: room.localOffsetMs + 500) }.buttonStyle(.bordered)
+                    Button("-500") { adjustOffset(-500, in: room) }.buttonStyle(.bordered)
+                    Button("0") { adjustOffset(nil, in: room) }.buttonStyle(.bordered)
+                    Button("+500") { adjustOffset(500, in: room) }.buttonStyle(.bordered)
                 }
                 .padding(14)
                 .background(surfaceColor, in: RoundedRectangle(cornerRadius: 12))
@@ -369,6 +372,12 @@ struct WatchTogetherView: View {
         }
     }
 
+    private func adjustOffset(_ delta: Int64?, in displayedRoom: WatchTogetherRoomState) {
+        guard let current = appState.engine.wtState(), RoomEpoch(displayedRoom).isCurrent(current) else { return }
+        appState.engine.wtSetOffset(offsetMs: delta.map { current.localOffsetMs + $0 } ?? 0)
+        appState.watchTogetherState = appState.engine.wtState()
+    }
+
     private func loadRecentRooms() {
         recentRooms = (try? appState.engine.wtListRecentRooms()) ?? []
     }
@@ -405,7 +414,8 @@ struct WatchTogetherView: View {
                 let name = displayName.isEmpty ? "Guest" : displayName
                 let state: WatchTogetherRoomState
                 if let relay {
-                    state = try await appState.engine.wtRejoinRoom(roomCode: code, relayUrl: relay, displayName: name)
+                    state = try await appState.engine.wtRejoinRoom(roomCode: code, relayUrl: relay, displayName: name,
+                                                                   createIfMissing: createIfMissing)
                 } else {
                     state = try await appState.engine.wtJoinRoom(roomCode: code, displayName: name, createIfMissing: createIfMissing)
                 }

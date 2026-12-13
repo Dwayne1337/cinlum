@@ -236,6 +236,21 @@ struct RoomEpoch: Equatable {
     }
 }
 
+struct RoomPublication {
+    let epoch: RoomEpoch
+    let video: UUID
+    private(set) var attempts = 0
+
+    var exhausted: Bool { attempts >= 4 }
+
+    mutating func beginAttempt(room: WatchTogetherRoomState, currentVideo: UUID, polling: Bool) -> Bool {
+        guard room.isHost, epoch.isCurrent(room), video == currentVideo, !exhausted,
+              attempts == 0 || polling else { return false }
+        attempts += 1
+        return true
+    }
+}
+
 enum RoomPlayerPhase: Equatable {
     case opening, ready, failed
 
@@ -247,7 +262,7 @@ enum RoomPlayerPhase: Equatable {
         switch self {
         case .opening: return ("idle", "matched")
         case .ready: return ("ready", "matched")
-        case .failed: return ("idle", "unmatched")
+        case .failed: return ("idle", "unavailable")
         }
     }
 }

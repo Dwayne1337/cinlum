@@ -120,7 +120,7 @@ final class AppState: ObservableObject {
     private var launchID = UUID()
     private var matchedEpoch: RoomEpoch?
     private var roomLaunchID: UUID?
-    private var pendingPublication: RoomEpoch?
+    private var pendingPublication: RoomPublication?
     private var roomPlayerPhase: RoomPlayerPhase = .opening
     private var pendingPosition: Int64 = 0
     let roomUpdates = PassthroughSubject<WatchTogetherRoomState, Never>()
@@ -735,13 +735,13 @@ final class AppState: ObservableObject {
             pendingPosition = session.resumePositionMs
             if let wt = room, wt.isConnected {
                 if wt.isHost && roomEpoch == nil {
-                    pendingPublication = RoomEpoch(wt)
+                    pendingPublication = RoomPublication(epoch: RoomEpoch(wt), video: videoID)
                     reconcileRoomPlayer()
                 } else if roomEpoch != nil || wt.matches(resolvedItem, version: session.versionId) {
                     matchedEpoch = RoomEpoch(wt)
                     reconcileRoomPlayer()
                 } else {
-                    engine.wtReportStatus(playerState: "idle", matchState: "unmatched")
+                    engine.wtReportStatus(playerState: "idle", matchState: "mismatched")
                 }
             }
 
@@ -820,20 +820,27 @@ final class AppState: ObservableObject {
                                           playerState: status.player, matchState: status.match)
     }
 
-    private func reconcileRoomPlayer() {
+    private func reconcileRoomPlayer(polling: Bool = false) {
         let phase: RoomPlayerPhase = remoteForeground ? roomPlayerPhase : .opening
-        if let pending = pendingPublication {
-            guard let room = engine.wtState(), room.isHost, pending.isCurrent(room),
+        if var pending = pendingPublication {
+            guard let room = engine.wtState(), room.isHost, pending.epoch.isCurrent(room), pending.video == videoID,
                   let item = activeVideoItem, let session = activeVideoSession else {
                 pendingPublication = nil
                 return
             }
             guard phase == .ready, !session.isOffline || item.durationMs > 0 else {
-                reportRoomPhase(phase == .failed ? .failed : .opening, epoch: pending)
+                if !polling { reportRoomPhase(phase == .failed ? .failed : .opening, epoch: pending.epoch) }
                 return
             }
-            pendingPublication = nil
-            engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: pendingPosition)
+            guard pending.beginAttempt(room: room, currentVideo: videoID, polling: polling) else { return }
+            if engine.wtSetMedia(item: item, versionId: session.shareableVersion, positionMs: pendingPosition) {
+                pendingPublication = nil
+            } else {
+                pendingPublication = pending
+                if pending.exhausted {
+                    playerMessages.send("Could not share this video. Reopen it to try again.")
+                }
+            }
         } else if let matchedEpoch {
             reportRoomPhase(phase, epoch: matchedEpoch)
         }
@@ -863,7 +870,7 @@ final class AppState: ObservableObject {
     }
 
     private func reportMismatch() {
-        engine.wtReportStatus(playerState: "idle", matchState: "unmatched")
+        engine.wtReportStatus(playerState: "idle", matchState: "unavailable")
         let message = "No matching copy for this room. Open Watch Together to choose your copy."
         if activeVideoSession == nil { errorBanner = message } else { playerMessages.send(message) }
     }
@@ -1009,7 +1016,10 @@ final class AppState: ObservableObject {
                 defer { previous = epoch }
                 guard self.activeVideoSession != nil else { continue }
                 if let pending = self.pendingPublication {
-                    if pending == epoch { continue }
+                    if pending.epoch == epoch {
+                        if pending.attempts > 0 { self.reconcileRoomPlayer(polling: true) }
+                        continue
+                    }
                     self.pendingPublication = nil
                 }
                 if self.isCurrentMedia(room) {

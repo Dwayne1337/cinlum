@@ -8,6 +8,7 @@ struct VideoPlayerOverlayView: View {
     let reporter: PlaybackReporter
     let videoID: UUID
 
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appState: AppState
     @StateObject private var player = VideoPlayerEngine()
 
@@ -304,15 +305,20 @@ struct VideoPlayerOverlayView: View {
             if appState.videoID == videoID { player.showToast(message) }
         }
         .onReceive(appState.roomUpdates) { room in
-            guard appState.videoID == videoID, player.roomPhase == .ready else { return }
+            guard scenePhase != .background, appState.videoID == videoID, player.roomPhase == .ready else { return }
             let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: player.durationMs)
             if abs(target - max(0, player.currentTimeMs)) > 1500 { player.seek(toMs: target) }
             if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
             if room.isPlaying != player.isPlaying { player.togglePlayPause() }
         }
         #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            if player.isPlaying { player.togglePlayPause() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background, appState.videoID == videoID, player.isPlaying else { return }
+            if appState.engine.wtState()?.isHost == true {
+                togglePlayback()
+            } else {
+                player.togglePlayPause()
+            }
         }
         #endif
         .onDisappear {
