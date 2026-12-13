@@ -155,7 +155,8 @@ struct HomeLoadingCheck {
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
         for preview in [search.movies[0], hd.item] {
             let alternates = await PlaybackVersion.otherCopies(of: hd.item, preview: preview, engine: engine)
-            let choices = PlaybackVersion.choices(for: [hd] + alternates)
+            precondition(alternates.failed.isEmpty)
+            let choices = PlaybackVersion.choices(for: [hd] + alternates.details)
             precondition(choices.count == 2 && Set(choices.map(\.id)).count == 2, "Version IDs can repeat across libraries")
             let uhd = choices[0]
             precondition(uhd.badges.resolution == "4K" && uhd.detail.item.libraryTitle == "Movies UHD")
