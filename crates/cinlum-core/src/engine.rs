@@ -2288,16 +2288,21 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
-        let current = self.storage.item_watch_update_id(&server, &item_id)?;
+        // Inspect the row and its live handle together. A coalesced tick
+        // can replace both between two separate reads.
+        let (current, newer_live) = {
+            let live = self.live_watch_rows.lock().unwrap();
+            let current = self.storage.item_watch_update_id(&server, &item_id)?;
+            (
+                current,
+                current.is_some_and(|next| next > id && live.contains(&next)),
+            )
+        };
         if current != Some(id) {
             // A newer live checkpoint supersedes the stored position. Keep
             // pause/stop boundaries in the live provider session FIFO
             // without acknowledging or replaying the replacement here.
-            if matches!(state.as_str(), "paused" | "stopped")
-                && current.is_some_and(|next| {
-                    next > id && self.live_watch_rows.lock().unwrap().contains(&next)
-                })
-            {
+            if matches!(state.as_str(), "paused" | "stopped") && newer_live {
                 self.send_progress(&server, &item_id, position_ms, duration_ms, &state)
                     .await?;
             }

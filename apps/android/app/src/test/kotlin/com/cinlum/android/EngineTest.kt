@@ -51,6 +51,7 @@ class EngineTest {
         val playing = fixture("Family")
         val blocked = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
+        val allowReplacement = CountDownLatch(1)
         val requests = ConcurrentLinkedQueue<String>()
         recovering.createContext("/Sessions/Playing/Progress") { exchange ->
             blocked.complete(Unit)
@@ -82,12 +83,19 @@ class EngineTest {
                     val caller = Thread.currentThread()
                     val delivering = CompletableDeferred<Unit>()
                     val staged = CompletableDeferred<Unit>()
+                    val firstTick = CompletableDeferred<Unit>()
+                    val replacing = CompletableDeferred<Unit>()
                     val delivered = Channel<Unit>(2)
                     val writer = ProgressWriter(scope, stage = { update ->
                         assertNotSame(caller, Thread.currentThread())
+                        if (update.position == 500L) {
+                            replacing.complete(Unit)
+                            check(allowReplacement.await(10, TimeUnit.SECONDS))
+                        }
                         engine.stagePlaybackReport(update.owner, update.itemId, update.position,
                             update.duration, update.status).also {
                             if (update.status == "stopped") staged.complete(Unit)
+                            if (update.position == 400L) firstTick.complete(Unit)
                         }
                     }) { report ->
                         delivering.complete(Unit)
@@ -103,6 +111,11 @@ class EngineTest {
                         staged.await()
                         // Bypass the writer's in-memory resume overlay and read from core.
                         assertEquals(3_000L, session(other).resumePositionMs)
+                        writer.submit(ProgressUpdate(owner, "1", 400L, 8_000L, "playing"))
+                        firstTick.await()
+                        writer.submit(ProgressUpdate(owner, "1", 500L, 8_000L, "playing"))
+                        replacing.await()
+                        assertEquals(400L, session(other).resumePositionMs)
                         assertFalse(recovered.isCompleted)
                         assertTrue(requests.isEmpty())
                         release.countDown()
@@ -110,9 +123,14 @@ class EngineTest {
                         repeat(2) { delivered.receive() }
                         assertEquals(listOf("/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"),
                             requests.toList())
+                        allowReplacement.countDown()
+                        delivered.receive()
+                        assertEquals(listOf("/Sessions/Playing/Progress", "/Sessions/Playing/Stopped",
+                            "/Sessions/Playing/Progress"), requests.toList())
                     }
                 } finally {
                     release.countDown()
+                    allowReplacement.countDown()
                     scope.coroutineContext.job.cancelAndJoin()
                 }
             }

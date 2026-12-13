@@ -32,11 +32,14 @@ internal class ProgressWriter<Report : AutoCloseable>(
     stage: (ProgressUpdate) -> Report,
     deliver: suspend (Report) -> Unit
 ) {
-    private class Entry<Report>(val update: ProgressUpdate, var report: Report? = null)
+    private class Entry<Report>(var update: ProgressUpdate) {
+        var needsStage = true
+        var stored: ProgressUpdate? = null
+        var report: Report? = null
+    }
 
     // Enqueue synchronously on the player thread, before any dispatcher can reorder callbacks.
     private val pending = ArrayDeque<Entry<Report>>()
-    private val discarded = ArrayDeque<Report>()
     private val submissions = Channel<Unit>(Channel.CONFLATED)
     private val staged = Channel<Unit>(Channel.CONFLATED)
     private var inFlight: ProgressUpdate? = null
@@ -53,7 +56,7 @@ internal class ProgressWriter<Report : AutoCloseable>(
                 }
             } finally {
                 val remaining = synchronized(pending) {
-                    pending.mapNotNull { it.report } + discarded
+                    pending.mapNotNull { it.report }
                 }
                 remaining.forEach { it.close() }
             }
@@ -63,22 +66,28 @@ internal class ProgressWriter<Report : AutoCloseable>(
     private suspend fun stageSubmissions(stage: (ProgressUpdate) -> Report) {
         for (signal in submissions) {
             while (currentCoroutineContext().isActive) {
-                val retired = synchronized(pending) { discarded.removeFirstOrNull() }
-                if (retired != null) {
-                    retired.close()
-                    continue
+                val (entry, update) = synchronized(pending) {
+                    pending.firstOrNull { it.needsStage }?.let { it to it.update }
+                } ?: break
+                val report = try { stage(update) } catch (_: CinlumException) { null }
+                // Keep the previous checkpoint live until its replacement is
+                // durable. An earlier Pause or Stop may be delivered meanwhile.
+                val retired = synchronized(pending) {
+                    entry.needsStage = entry.update !== update
+                    if (report != null) {
+                        val old = entry.report
+                        entry.report = report
+                        entry.stored = update
+                        old
+                    } else {
+                        if (!entry.needsStage) {
+                            val stored = entry.stored
+                            if (stored == null) pending.remove(entry) else entry.update = stored
+                        }
+                        null
+                    }
                 }
-                val entry = synchronized(pending) { pending.firstOrNull { it.report == null } } ?: break
-                val report = try {
-                    stage(entry.update)
-                } catch (_: CinlumException) {
-                    synchronized(pending) { pending.remove(entry) }
-                    continue
-                }
-                // A newer tick may have replaced this one during the native call.
-                synchronized(pending) {
-                    if (entry in pending) entry.report = report else discarded.addLast(report)
-                }
+                retired?.close()
                 staged.trySend(Unit)
             }
         }
@@ -88,7 +97,7 @@ internal class ProgressWriter<Report : AutoCloseable>(
         for (signal in staged) {
             while (currentCoroutineContext().isActive) {
                 val entry = synchronized(pending) {
-                    pending.firstOrNull()?.takeIf { it.report != null }?.also {
+                    pending.firstOrNull()?.takeUnless { it.needsStage }?.also {
                         pending.removeFirst()
                         inFlight = it.update
                     }
@@ -123,10 +132,16 @@ internal class ProgressWriter<Report : AutoCloseable>(
                     it.update.owner == update.owner && it.update.itemId == update.itemId
                 }
                 if (previous >= 0 && pending[previous].update.status == "playing") {
-                    pending.removeAt(previous).report?.let(discarded::addLast)
+                    val entry = pending.removeAt(previous)
+                    entry.update = update
+                    entry.needsStage = true
+                    pending.addLast(entry)
+                } else {
+                    pending.addLast(Entry(update))
                 }
+            } else {
+                pending.addLast(Entry(update))
             }
-            pending.addLast(Entry(update))
             loading.forEach { it.record(update) }
         }
         submissions.trySend(Unit).getOrThrow()
