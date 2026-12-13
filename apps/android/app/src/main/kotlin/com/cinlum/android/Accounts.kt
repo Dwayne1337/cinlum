@@ -156,14 +156,14 @@ private fun Plex(model: LibraryModel, account: LinkedPlexAccount?) {
         error = null
         try {
             if (account != null) {
-                link = model.engine.editPlexLink(account.id)
+                link = nativeCall { model.engine.editPlexLink(account.id) }
                 return@LaunchedEffect
             }
-            val pin = model.engine.plexStartPinAuth()
+            val pin = nativeCall { model.engine.plexStartPinAuth() }
             auth = pin
             repeat(180) {
                 delay(1000)
-                val result = model.engine.pollPlexLink(pin.pinId)
+                val result = nativeCall { model.engine.pollPlexLink(pin.pinId) }
                 if (result != null) {
                     link = result
                     return@LaunchedEffect
@@ -213,7 +213,7 @@ fun Controls(engine: CinlumEngine, server: ServerConnection) {
                 Entry(library.title, "Scan library") {
                     scope.launch {
                         try {
-                            engine.adminScanLibrary(server.id, library.id, false)
+                            nativeCall { engine.adminScanLibrary(server.id, library.id, false) }
                             status = "Scan requested for " + library.title
                         } catch (e: CinlumException) { status = e.userMessage() }
                     }

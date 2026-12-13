@@ -70,13 +70,24 @@ class EngineTest {
                 assertFalse(second.hasControls)
                 assertFalse(first.copy(serverType = ServerType.PLEX, isOwned = false).hasControls)
                 assertTrue(first.copy(serverType = ServerType.PLEX, isOwned = true).hasControls)
-                val homes = engine.listServers().map { engine.getServerHome(it.id) }
+                val caller = Thread.currentThread()
+                val homes = engine.listServers().map { server ->
+                    nativeCall {
+                        assertNotSame(caller, Thread.currentThread())
+                        engine.getServerHome(server.id)
+                    }
+                }
+                assertSame(caller, Thread.currentThread())
                 assertEquals(setOf("Cinema", "Family"), homes.flatMap { it.libraries }.map { it.serverName }.toSet())
                 val merged = engine.mergeHomeHubs(homes.flatMap { it.hubs })
                 val titles = merged.flatMap { it.items }.map { it.title }.toSet()
                 assertEquals(setOf("Film Cinema", "Film Family"), titles)
-                val page = engine.getLibraryPage(LibraryQuery(first.id, "lib", "title", false, false,
-                    false, null, null, null, false, null, 0, 60))
+                val page = nativeCall {
+                    assertNotSame(caller, Thread.currentThread())
+                    engine.getLibraryPage(LibraryQuery(first.id, "lib", "title", false, false,
+                        false, null, null, null, false, null, 0, 60))
+                }
+                assertSame(caller, Thread.currentThread())
                 assertEquals("Film Cinema", page.items.single().title)
                 assertFalse(page.hasMore(0))
                 assertTrue(page.copy(totalCount = 2).hasMore(0))

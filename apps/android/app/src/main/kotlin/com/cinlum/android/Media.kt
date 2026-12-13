@@ -34,7 +34,7 @@ fun <T : Any> Load(fetch: suspend () -> T, content: @Composable (T) -> Unit) {
     LaunchedEffect(attempt) {
         failure = null
         try {
-            value = fetch()
+            value = nativeCall(fetch)
         } catch (e: Exception) {
             ensureActive()
             failure = e.userMessage()
@@ -133,7 +133,7 @@ fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
         val query = LibraryQuery(section.serverId, section.id, "title", false, false, false,
             null, null, null, false, null, media.size, PAGE_SIZE)
         try {
-            val response = engine.getLibraryPage(query)
+            val response = nativeCall { engine.getLibraryPage(query) }
             ensureActive()
             page.more = response.hasMore(media.size)
             page.media = media + response.items

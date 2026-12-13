@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import uniffi.cinlum_core.*
 
+// UniFFI polls native futures on the calling thread, including synchronous SQLite work.
+internal suspend fun <T> nativeCall(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
+
 data class LibraryState(
     val profile: UserProfile,
     val profiles: List<UserProfile>,
@@ -127,7 +130,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 state.servers.map { server ->
                     flow {
                         val home = try {
-                            engine.getServerHome(server.id)
+                            nativeCall { engine.getServerHome(server.id) }
                         } catch (e: CinlumException) {
                             null
                         }
@@ -149,7 +152,9 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun progress(profile: String, item: MediaItem, position: Long, duration: Long, status: String) {
         viewModelScope.launch {
             try {
-                engine.reportProgressForProfile(profile, item.serverId, item.id, position, duration, status)
+                nativeCall {
+                    engine.reportProgressForProfile(profile, item.serverId, item.id, position, duration, status)
+                }
             } catch (e: CinlumException) {
                 // A failed progress update must not interrupt playback.
             }
