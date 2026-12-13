@@ -69,6 +69,8 @@ struct HomeLoadingCheck {
             let playback = try await engine.preparePlayback(serverId: uhd.id.server, itemId: uhd.id.item,
                                                             versionId: uhd.id.version, quality: .original)
             precondition(playback.session.isDirectPlay && playback.session.streamUrl.contains("/parts/2/"))
+            let hls = URLComponents(string: playback.session.hlsStreamUrl ?? "")
+            precondition(hls?.queryItems?.first(where: { $0.name == "mediaIndex" })?.value == "1")
         }
         let state = AppState()
         for _ in 0..<100 {

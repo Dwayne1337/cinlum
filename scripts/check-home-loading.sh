@@ -65,6 +65,9 @@ class Server(http.server.BaseHTTPRequestHandler):
             if '/hubs/search' in self.path:
                 body = {'MediaContainer': {'Hub': [{'type': 'movie', 'Metadata': [hd, uhd]}]}}
             else:
+                # The first provider entry has no playable Part. HLS must
+                # retain the second entry's provider index after filtering.
+                uhd['Media'].insert(0, {'id': 41, 'Part': []})
                 body = {'MediaContainer': {'Metadata': [uhd if '/metadata/2?' in self.path else hd]}}
         elif '/recentlyAdded' in self.path:
             body = {'MediaContainer': {'Metadata': [{'ratingKey': '1', 'title': 'Example', 'type': 'movie', 'year': 2026}]}}
