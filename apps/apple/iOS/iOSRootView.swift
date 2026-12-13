@@ -16,7 +16,12 @@ struct iOSRootView: View {
     @StateObject private var window = PlaybackWindow()
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var libraryPath: [SidebarDestination] = []
+    private var libraryPath: Binding<[SidebarDestination]> {
+        Binding(get: { appState.selection?.libraryPath ?? [] }, set: { path in
+            guard selectedTab.wrappedValue == .playlists else { return }
+            appState.selection = path.last ?? .playlists
+        })
+    }
 
     private var selectedTab: Binding<SidebarDestination> {
         Binding(get: {
@@ -100,7 +105,7 @@ struct iOSRootView: View {
                 .tabItem { Label("Home", systemImage: "house.fill") }
                 .tag(SidebarDestination.home)
 
-                NavigationStack(path: $libraryPath) {
+                NavigationStack(path: libraryPath) {
                     iOSLibrariesIndexView()
                         .navigationDestination(for: SidebarDestination.self) { destination in
                             switch destination {
@@ -139,16 +144,6 @@ struct iOSRootView: View {
                 .tag(SidebarDestination.settings)
             }
 
-            .onChange(of: appState.selection, initial: true) { _, destination in
-                switch destination {
-                case .liveTV, .downloads, .watchTogether, .explore, .library:
-                    libraryPath = destination.map { [$0] } ?? []
-                default: libraryPath = []
-                }
-            }
-            .onChange(of: libraryPath) { _, path in
-                if path.isEmpty && selectedTab.wrappedValue == .playlists { appState.selection = .playlists }
-            }
             MusicMiniPlayerView(music: appState.musicPlayer)
                 .padding(.bottom, 72)
         }
@@ -216,6 +211,16 @@ struct iOSRootView: View {
 
 private struct iOSLibrariesIndexView: View {
     @EnvironmentObject private var appState: AppState
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    @ViewBuilder
+    private func destination<Label: View>(_ value: SidebarDestination, @ViewBuilder label: () -> Label) -> some View {
+        if sizeClass == .regular {
+            Button { appState.selection = value } label: { label() }
+        } else {
+            NavigationLink(value: value, label: label)
+        }
+    }
 
     var body: some View {
         List {
@@ -225,9 +230,7 @@ private struct iOSLibrariesIndexView: View {
                 ContentUnavailableView("No Libraries", systemImage: "server.rack", description: Text("Connect a Plex, Jellyfin, or Emby server to browse your libraries."))
             } else {
                 ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
-                    NavigationLink {
-                        LibraryView(section: lib).id(lib.scopedID)
-                    } label: {
+                    destination(.library(lib.scopedID)) {
                         LibraryLabel(library: lib)
                     }
                 }
@@ -235,22 +238,22 @@ private struct iOSLibrariesIndexView: View {
             if ["explore", "liveTV", "downloads", "watchTogether"].contains(where: appState.sidebarVisible) {
                 Section("Media & Social") {
                     if appState.sidebarVisible("explore") {
-                        NavigationLink { ExploreView() } label: {
+                        destination(.explore) {
                             Label("Explore & Requests", systemImage: "safari")
                         }
                     }
                     if appState.sidebarVisible("liveTV") {
-                        NavigationLink { LiveTVView() } label: {
+                        destination(.liveTV) {
                             Label("Live TV & DVR", systemImage: "tv.and.mediabox")
                         }
                     }
                     if appState.sidebarVisible("downloads") {
-                        NavigationLink { DownloadsView() } label: {
+                        destination(.downloads) {
                             Label("Downloads & Offline", systemImage: "arrow.down.circle")
                         }
                     }
                     if appState.sidebarVisible("watchTogether") {
-                        NavigationLink { WatchTogetherView() } label: {
+                        destination(.watchTogether) {
                             Label("Watch Together", systemImage: "person.2.wave.2")
                         }
                     }

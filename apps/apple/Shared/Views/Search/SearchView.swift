@@ -6,6 +6,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var results: SearchResults?
     @State private var isSearching = false
+    @State private var noServers = false
     @State private var searchTask: Task<Void, Never>?
     @State private var searchError: String?
     @State private var submittedQuery = ""
@@ -30,6 +31,12 @@ struct SearchView: View {
             if isSearching {
                 ProgressView("Searching all connected servers...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if noServers {
+                ContentUnavailableView {
+                    Label("No Servers Connected", systemImage: "server.rack")
+                } actions: {
+                    Button("Add Server") { appState.showAddServerSheet = true }
+                }
             } else if let searchError {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(searchError))
                 Button("Retry") { performSearch(submittedQuery) }
@@ -75,6 +82,7 @@ struct SearchView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
+        .onDisappear { cancelPendingSearch() }
         .onChange(of: query) { _, value in if value.isEmpty { clearSearch() } }
         .navigationDestination(item: $selectedItem) { item in
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
@@ -101,11 +109,17 @@ struct SearchView: View {
         }
     }
 
-    private func clearSearch() {
+    private func cancelPendingSearch() {
         searchTask?.cancel()
+        searchTask = nil
+        isSearching = false
+    }
+
+    private func clearSearch() {
+        cancelPendingSearch()
+        noServers = false
         results = nil
         searchError = nil
-        isSearching = false
     }
 
     private func performSearch(_ text: String) {
@@ -113,6 +127,7 @@ struct SearchView: View {
         guard !trimmed.isEmpty else { return }
         clearSearch()
         submittedQuery = trimmed
+        guard !appState.servers.isEmpty else { noServers = true; return }
         isSearching = true
         searchTask = Task {
             do {

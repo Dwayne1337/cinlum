@@ -197,7 +197,8 @@ struct SeerrRequestSheet: View {
 
     private var target: SeerrTarget? {
         guard revision == appState.seerrRevision, !appState.seerrNeedsSave, let tmdb = item.requestTMDBID else { return nil }
-        return SeerrTarget(profile: appState.profileRevision,
+        guard let profile = appState.activeProfile?.id else { return nil }
+        return SeerrTarget(profile: profile,
                            address: appState.settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines),
                            type: item.mediaType, tmdb: tmdb)
     }

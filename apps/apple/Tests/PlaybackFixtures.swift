@@ -75,6 +75,10 @@ enum PlaybackFixtures {
 
     @MainActor
     static func run() async throws {
+        for destination: SidebarDestination in [.library("A::1"), .explore, .liveTV, .downloads, .watchTogether] {
+            precondition(destination.libraryPath == [destination])
+        }
+        precondition(SidebarDestination.playlists.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
         precondition(PlaybackOutput.videoOptions(hdr: true)["target-peak"] == nil)
@@ -916,9 +920,13 @@ extension PlaybackFixtures {
         precondition(changedConsent != state.seerrRevision)
         state.saveSettings()
         precondition(!state.seerrNeedsSave && search != state.seerrRevision)
-        let target = SeerrTarget(profile: state.profileRevision, address: "fixture", type: .movie, tmdb: 42)
+        let target = SeerrTarget(profile: state.activeProfile!.id, address: "fixture", type: .movie, tmdb: 42)
         precondition(state.beginSeerrRequest(target))
-        precondition(!state.beginSeerrRequest(target))
+        let secondProfile = SeerrTarget(profile: "B", address: "fixture", type: .movie, tmdb: 42)
+        precondition(state.beginSeerrRequest(secondProfile))
+        state.finishSeerrRequest(secondProfile)
+        let returned = SeerrTarget(profile: "A", address: "fixture", type: .movie, tmdb: 42)
+        precondition(!state.beginSeerrRequest(returned))
         state.finishSeerrRequest(target)
         precondition(state.beginSeerrRequest(target))
         state.finishSeerrRequest(target)

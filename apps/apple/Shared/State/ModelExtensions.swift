@@ -186,7 +186,7 @@ extension PlaybackDefaults {
 }
 
 struct SeerrTarget: Hashable {
-    let profile: UUID
+    let profile: String
     let address: String
     let type: MediaType
     let tmdb: Int64

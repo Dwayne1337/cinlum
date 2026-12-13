@@ -406,9 +406,11 @@ struct AddServerSheet: View {
         isConnecting = true
         let revision = appState.profileRevision
         authTask = Task {
+            defer { if !Task.isCancelled { isConnecting = false } }
             do {
                 let qc = try await appState.engine.jellyfinStartQuickConnect(baseUrl: address)
                 try Task.checkCancellation()
+                guard revision == appState.profileRevision else { return }
                 isConnecting = false
                 quickConnect = qc
                 for _ in 0..<60 {

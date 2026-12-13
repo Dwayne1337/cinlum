@@ -52,6 +52,13 @@ enum SidebarDestination: Hashable {
     case downloads
     case watchTogether
     case settings
+
+    var libraryPath: [SidebarDestination] {
+        switch self {
+        case .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
+        default: return []
+        }
+    }
 }
 
 @MainActor
