@@ -922,6 +922,90 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn profile_cleanup_rolls_back_all_rows_together_and_retries() {
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let mut first = item(dir.path(), &storage, "first");
+        first.profile_id = profile.id.clone();
+        let mut second = item(dir.path(), &storage, "second");
+        second.profile_id = profile.id.clone();
+        for row in [&first, &second] {
+            storage.upsert_download(row).unwrap();
+            std::fs::write(row.local_path.as_ref().unwrap(), b"fixture").unwrap();
+        }
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        for sql in [
+            "INSERT INTO home_cache(profile_id,server_id,json) VALUES(?1,'server','{}')",
+            "INSERT INTO library_cache(profile_id,server_id,cache_key,json,bytes,saved_at,accessed_at) VALUES(?1,'server','key','{}',2,1,1)",
+            "INSERT INTO sync_rules(id,server_id,item_id,title,profile_id) VALUES('rule','server','item','Title',?1)",
+            "INSERT INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at) VALUES(?1,'server','item',100,0,1)",
+            "INSERT INTO scoped_track_prefs(profile_id,item_key) VALUES(?1,'key')",
+            "INSERT INTO recent_watch_rooms(profile_id,code,last_joined_epoch) VALUES(?1,'ABCDEF',1)",
+        ] {
+            db.execute(sql, [&profile.id]).unwrap();
+        }
+        db.execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON profiles BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(manager.delete_profile(&profile.id).is_err());
+        let check = |present: bool| {
+            assert_eq!(
+                storage.list_downloads(&profile.id).unwrap().len(),
+                if present { 2 } else { 0 }
+            );
+            for row in [&first, &second] {
+                assert_eq!(
+                    Path::new(row.local_path.as_ref().unwrap()).exists(),
+                    present
+                );
+            }
+            for table in [
+                "home_cache",
+                "library_cache",
+                "sync_rules",
+                "offline_watch_queue",
+                "scoped_track_prefs",
+                "recent_watch_rooms",
+            ] {
+                assert_eq!(
+                    db.query_row(
+                        &format!("SELECT count(*) FROM {table} WHERE profile_id=?1"),
+                        [&profile.id],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    i64::from(present),
+                    "{table}"
+                );
+            }
+        };
+        check(true);
+        db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+        let scope = crate::services::library_cache::LibraryCacheScope {
+            profile_id: profile.id.clone(),
+            server_id: "server".into(),
+            key: "key".into(),
+        };
+        let revision = storage.library_cache_revision(&scope);
+        manager.delete_profile(&profile.id).unwrap();
+        assert_eq!(
+            storage
+                .save_library_if_current(
+                    &scope,
+                    &crate::LibraryPage {
+                        items: vec![],
+                        total_count: Some(0)
+                    },
+                    42,
+                    revision
+                )
+                .unwrap(),
+            None
+        );
+        check(false);
+    }
+
+    #[test]
     fn removal_failure_keeps_retryable_profile_and_download() {
         let (dir, storage, manager) = setup();
         let mut dl = item(dir.path(), &storage, "retry");

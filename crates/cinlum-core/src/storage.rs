@@ -506,12 +506,22 @@ impl Storage {
 
     pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
-        for download in self.list_downloads(profile_id)? {
-            self.remove_download(&download.id, profile_id)?;
-        }
         let mut db = self.conn.lock().unwrap();
         let conn = db.transaction()?;
+        let paths = {
+            let mut query = conn.prepare(
+                "SELECT DISTINCT local_path FROM downloads
+                WHERE profile_id=?1 AND local_path IS NOT NULL",
+            )?;
+            query
+                .query_map([profile_id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         for table in [
+            "downloads",
+            "servers",
+            "library_cache",
+            "settings",
             "offline_watch_queue",
             "sync_rules",
             "recent_watch_rooms",
@@ -525,18 +535,6 @@ impl Storage {
             )?;
         }
         conn.execute("DELETE FROM profiles WHERE id = ?1", params![profile_id])?;
-        conn.execute(
-            "DELETE FROM servers WHERE profile_id = ?1",
-            params![profile_id],
-        )?;
-        conn.execute(
-            "DELETE FROM library_cache WHERE profile_id = ?1",
-            params![profile_id],
-        )?;
-        conn.execute(
-            "DELETE FROM settings WHERE profile_id = ?1",
-            params![profile_id],
-        )?;
         let active_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM profiles WHERE is_active = 1",
             [],
@@ -544,6 +542,11 @@ impl Storage {
         )?;
         if active_count == 0 {
             conn.execute("UPDATE profiles SET is_active = 1 WHERE is_default=1", [])?;
+        }
+        // Finish SQL before unlinking files. On failure every ownership row
+        // rolls back, so retry can finish even if earlier paths are already gone.
+        for path in paths {
+            Self::remove_unreferenced_file(&conn, &path)?;
         }
         conn.commit()?;
         Ok(())
@@ -623,23 +626,6 @@ impl Storage {
         saved_at: i64,
         revision: u64,
     ) -> Result<Option<usize>> {
-        let revisions = self.library_revisions.lock().unwrap();
-        let current = revisions
-            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
-            .copied()
-            .unwrap_or_default();
-        if current != revision {
-            return Ok(None);
-        }
-        self.save_library(scope, page, saved_at).map(Some)
-    }
-
-    pub fn save_library(
-        &self,
-        scope: &crate::services::library_cache::LibraryCacheScope,
-        page: &crate::LibraryPage,
-        saved_at: i64,
-    ) -> Result<usize> {
         // Serialization and parsing run outside the DB lock, on the caller's worker.
         if page.total_count != Some(page.items.len() as i32) {
             return Err(CinlumError::InvalidInput {
@@ -648,15 +634,27 @@ impl Storage {
         }
         let json = serde_json::to_string(page)?;
         let bytes = json.len();
+        let revisions = self.library_revisions.lock().unwrap();
+        let current = revisions
+            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
+            .copied()
+            .unwrap_or_default();
+        if current != revision {
+            return Ok(None);
+        }
         if bytes > crate::services::library_cache::MAX_DISK_BYTES {
-            return Ok(bytes);
+            return Ok(Some(bytes));
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute("INSERT INTO library_cache(profile_id,server_id,cache_key,json,bytes,saved_at,accessed_at)
-            VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(profile_id,server_id,cache_key)
+        let written=tx.execute("INSERT INTO library_cache(profile_id,server_id,cache_key,json,bytes,saved_at,accessed_at)
+            SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
+            ON CONFLICT(profile_id,server_id,cache_key)
             DO UPDATE SET json=excluded.json,bytes=excluded.bytes,saved_at=excluded.saved_at,accessed_at=excluded.accessed_at",
             params![scope.profile_id,scope.server_id,scope.key,json,bytes as i64,saved_at])?;
+        if written == 0 {
+            return Ok(None);
+        }
         loop {
             let (count, weight): (i64, i64) = tx.query_row(
                 "SELECT count(*),coalesce(sum(bytes),0) FROM library_cache",
@@ -669,7 +667,19 @@ impl Storage {
             tx.execute("DELETE FROM library_cache WHERE rowid=(SELECT rowid FROM library_cache ORDER BY accessed_at,rowid LIMIT 1)", [])?;
         }
         tx.commit()?;
-        Ok(bytes)
+        Ok(Some(bytes))
+    }
+
+    pub fn save_library(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &crate::LibraryPage,
+        saved_at: i64,
+    ) -> Result<usize> {
+        self.save_library_if_current(scope, page, saved_at, self.library_cache_revision(scope))?
+            .ok_or_else(|| CinlumError::NotFound {
+                message: "The library cache was invalidated.".into(),
+            })
     }
 
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
@@ -1237,22 +1247,25 @@ impl Storage {
             "DELETE FROM downloads WHERE id = ?1 AND profile_id = ?2",
             params![download_id, profile_id],
         )?;
-        let shared = if let Some(path) = &local_path {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM downloads WHERE local_path=?1)",
-                [path],
-                |row| row.get::<_, bool>(0),
-            )?
-        } else {
-            false
-        };
-        if let Some(p) = local_path.filter(|_| !shared)
-            && let Err(error) = std::fs::remove_file(p)
+        if let Some(path) = local_path {
+            Self::remove_unreferenced_file(&tx, &path)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn remove_unreferenced_file(tx: &rusqlite::Transaction<'_>, path: &str) -> Result<()> {
+        let shared = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE local_path=?1)",
+            [path],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !shared
+            && let Err(error) = std::fs::remove_file(path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(error.into());
         }
-        tx.commit()?;
         Ok(())
     }
 
