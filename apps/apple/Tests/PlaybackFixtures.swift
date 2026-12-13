@@ -105,9 +105,16 @@ enum PlaybackFixtures {
                           "anime4k/Anime4K_Restore_CNN_\(size).glsl",
                           "anime4k/Anime4K_Upscale_CNN_x2_\(size).glsl",
                           "anime4k/Anime4K_Clamp_Highlights.glsl"]
-            for compute in [true, false] {
-                precondition(AppleShaders.resources(for: preset, compute: compute) == passes)
-            }
+            let root = URL(fileURLWithPath: "assets/shaders", isDirectory: true)
+            let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CINLUM_DATA_DIR"]!, isDirectory: true)
+            let path = AppleShaders.paths(for: preset, compute: true, root: root, output: output)
+            let shader = output.appendingPathComponent("\(preset).glsl")
+            precondition(path == shader.path)
+            let actual = try String(contentsOf: shader, encoding: .utf8)
+            let expected = try passes.map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) + "\n" }.joined()
+            precondition(actual == expected && actual.contains("//!SAVE STATSMAX") && actual.contains("//!BIND STATSMAX"))
+            precondition(AppleShaders.paths(for: preset, compute: false, root: root) ==
+                passes.map { root.appendingPathComponent($0).path }.joined(separator: ":"))
         }
         precondition(AppleShaders.resources(for: "artcnn", compute: false) == ["artcnn/ArtCNN_C4F16.glsl"])
         precondition(AppleShaders.resources(for: "nvscaler", compute: false) == nil)

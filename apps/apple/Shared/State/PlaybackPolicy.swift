@@ -582,9 +582,28 @@ enum AppleShaders {
         }
     }
 
-    static func paths(for preset: String, compute: Bool) -> String? {
+    static func paths(for preset: String, compute: Bool,
+                      root: URL? = Bundle.main.resourceURL?.appendingPathComponent("shaders"),
+                      output: URL = .temporaryDirectory) -> String? {
         guard let files = resources(for: preset, compute: compute) else { return nil }
-        let paths = files.compactMap { Bundle.main.url(forResource: $0, withExtension: nil, subdirectory: "shaders")?.path }
-        return paths.count == files.count ? paths.joined(separator: ":") : nil
+        guard !files.isEmpty else { return "" }
+        guard let root else { return nil }
+        let urls = files.map { root.appendingPathComponent($0) }
+        guard urls.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else { return nil }
+        // gpu-next scopes saved textures to one shader. Keep the original
+        // statistics and their final clamp together across the CNN passes.
+        if compute && files.count > 1 {
+            let shader = output.appendingPathComponent("\(preset).glsl")
+            do {
+                var source = Data()
+                for url in urls {
+                    source.append(try Data(contentsOf: url))
+                    source.append(0x0A)
+                }
+                try source.write(to: shader, options: .atomic)
+                return shader.path
+            } catch { return nil }
+        }
+        return urls.map(\.path).joined(separator: ":")
     }
 }
