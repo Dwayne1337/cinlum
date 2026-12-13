@@ -1,5 +1,6 @@
 """Check the mpv shader pass contracts without a GPU or a media source."""
 
+import operator
 from pathlib import Path
 import re
 import unittest
@@ -58,6 +59,64 @@ class ArtCNNTests(unittest.TestCase):
                 self.assertCountEqual(taps, [(str(x), str(y)) for x in range(-1, 2) for y in range(-1, 2)])
             self.assertEqual(len(bound), 1 if layer == 0 else 8 if layer == 6 else 4)
             available.add(f"ART_{layer}_{plane}")
+
+    def test_packed_convolutions_guard_logical_pixels_before_fetching_all_planes(self):
+        for suffix in ("", "_DN"):
+            path = SHADERS / f"artcnn/ArtCNN_C4F32{suffix}.glsl"
+            stages = path.read_text(encoding="utf-8").split("//!DESC ")[1:]
+            self.assertEqual(len(stages), 8)
+            self.assertIn("//!SAVE conv2d_6", stages[-2])
+            self.assertIn("//!COMPONENTS 1", stages[-1])
+            self.assertIn("conv2d_6_tex", stages[-1])
+            for layer, stage in enumerate(stages[:-1]):
+                with self.subTest(shader=path.name, layer=layer):
+                    self.assertIn("//!COMPONENTS 4", stage)
+                    self.assertIn("lessThan(pixel, ivec2(0))", stage)
+                    self.assertIn("greaterThanEqual(pixel, logical_size)", stage)
+                    self.assertLess(stage.index("continue;"), stage.index("texelFetch("))
+                    if layer == 0:
+                        self.assertIn("logical_size = textureSize(LUMA_raw, 0);", stage)
+                        self.assertIn("inp[0][y][x] = F(0.0);", stage)
+                        continue
+                    self.assertIn("/ ivec2(4, 2);", stage)
+                    self.assertIn("input_base = pixel * ivec2(4, 2);", stage)
+                    self.assertIn("plane < 8", stage)
+                    self.assertIn("inp[plane][y][x] = V4(0.0);", stage)
+                    for name in re.findall(r"//!BIND (\w+)", stage):
+                        self.assertIn(f"textureSize({name}_raw, 0)", stage)
+                        offsets = re.findall(rf"texelFetch\({name}_raw, input_base \+ ivec2\((\d), (\d)\)", stage)
+                        self.assertEqual(offsets, [(str(x), str(y)) for y in range(2) for x in range(4)])
+
+
+class NVScalerTests(unittest.TestCase):
+    source = (SHADERS / "nvscaler/NVScaler.glsl").read_text(encoding="utf-8")
+
+    def test_activation_rejects_any_shrinking_axis(self):
+        # Evaluate the actual mpv reverse-Polish condition for every axis pair.
+        expression = re.search(r"//!WHEN (.*)", self.source)[1].split()
+        binary = {">": operator.gt, "<": operator.lt, "*": operator.mul, "+": operator.add}
+        for width in (160, 320, 960):
+            for height in (90, 180, 540):
+                sizes = {"OUTPUT.w": width, "OUTPUT.h": height, "LUMA.w": 320, "LUMA.h": 180}
+                stack = []
+                for token in expression:
+                    if token == "!":
+                        stack.append(not stack.pop())
+                    elif token in binary:
+                        right, left = stack.pop(), stack.pop()
+                        stack.append(binary[token](left, right))
+                    else:
+                        stack.append(sizes[token])
+                self.assertEqual(len(stack), 1)
+                expected = width >= 320 and height >= 180 and (width > 320 or height > 180)
+                self.assertEqual(bool(stack[0]), expected, sizes)
+
+    def test_signed_halo_is_shared_by_gather_and_scalar_paths(self):
+        for axis in ("x", "y"):
+            coordinate = f"t{axis} = (srcBlockStart{axis.upper()} + int(p{axis}) + kShift)"
+            self.assertLess(self.source.index(coordinate), self.source.index("#ifdef HOOKED_gather"))
+        self.assertIn("HOOKED_gather(vec2(tx, ty), 0)", self.source)
+        self.assertIn("HOOKED_tex(vec2(tx + k * kSrcNormX, ty + j * kSrcNormY))", self.source)
 
 
 if __name__ == "__main__":

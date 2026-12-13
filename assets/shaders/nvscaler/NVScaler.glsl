@@ -33,7 +33,7 @@
 //!BIND coef_usm
 //!DESC NVIDIA Image Scaling and Sharpening v1.0.2
 //!COMPUTE 32 24 256 1
-//!WHEN OUTPUT.w OUTPUT.h * LUMA.w LUMA.h * / 1.0 >
+//!WHEN OUTPUT.w LUMA.w < ! OUTPUT.h LUMA.h < ! * OUTPUT.w LUMA.w > OUTPUT.h LUMA.h > + *
 //!WIDTH OUTPUT.w
 //!HEIGHT OUTPUT.h
 
@@ -391,8 +391,8 @@ void hook()
 			// - (kSupportSize - 1) / 2 to shift by the kernel support size
 			float kShift = 0.5f - (kSupportSize - 1) / 2;
 
-			const float tx = (srcBlockStartX + px + kShift) * kSrcNormX;
-			const float ty = (srcBlockStartY + py + kShift) * kSrcNormY;
+			const float tx = (srcBlockStartX + int(px) + kShift) * kSrcNormX;
+			const float ty = (srcBlockStartY + int(py) + kShift) * kSrcNormY;
 
 			float p[2][2];
 #ifdef HOOKED_gather
