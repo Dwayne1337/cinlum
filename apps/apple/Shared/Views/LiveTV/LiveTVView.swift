@@ -68,6 +68,9 @@ struct LiveTVView: View {
                 if favoritesOnly && filteredChannels.isEmpty && !appState.liveChannels.isEmpty {
                     ContentUnavailableView("No Favorite Channels", systemImage: "star")
                     Button("Show All Channels") { favoritesOnly = false }
+                } else if appState.waitingForLineup {
+                    ProgressView("Loading channels…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if filteredChannels.isEmpty && !appState.incompleteLineup {
                     ContentUnavailableView(
                         "No Live TV Channels",

@@ -130,7 +130,7 @@ struct AdminDashboardView: View {
             }
         }
         .sheet(item: $editingUser) { user in
-            if let snap = snapshot, snap.sharedServersLoaded, snap.shareableSectionsLoaded {
+            if let snap = snapshot, snap.canEditLibraryAccess {
                 EditUserAccessSheet(serverId: snap.serverId, user: user, sections: snap.shareableSections) { msg in
                     statusBanner = msg
                     Task { await refresh() }
@@ -472,7 +472,7 @@ struct AdminDashboardView: View {
                 .tint(accentColor)
             }
 
-            if !snap.sharedServersLoaded || !snap.shareableSectionsLoaded {
+            if !snap.canEditLibraryAccess {
                 Text("Library access could not be loaded. Retry before editing access.")
                 Button("Retry") { Task { await refresh() } }.disabled(isLoading)
             }
@@ -497,7 +497,7 @@ struct AdminDashboardView: View {
                             HStack(spacing: 8) {
                                 if user.isAdmin {
                                     Text("Full Owner Access • All Libraries")
-                                } else if !snap.sharedServersLoaded || !snap.shareableSectionsLoaded {
+                                } else if !snap.canEditLibraryAccess {
                                     Text("Library access unavailable")
                                 } else if totalCount > 0 {
                                     Text("\(sharedCount) / \(totalCount) Libraries Shared")
@@ -531,7 +531,7 @@ struct AdminDashboardView: View {
                                         .background(.white.opacity(0.08), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(!snap.sharedServersLoaded || !snap.shareableSectionsLoaded)
+                                .disabled(!snap.canEditLibraryAccess)
                             }
 
                             if user.isManaged {

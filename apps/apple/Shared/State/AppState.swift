@@ -77,6 +77,8 @@ final class AppState: ObservableObject {
     private var lineupRequest = UUID()
     @Published private(set) var dvr = RecordingSchedule()
     @Published private(set) var refreshingLiveTV = false
+    // The lineup and schedule settle together, including partial responses.
+    var waitingForLineup: Bool { liveChannels.isEmpty && (refreshingLiveTV || !dvr.loaded) }
     @Published var downloads: [DownloadItem] = []
     @Published private(set) var pendingDownloads = Set<String>()
     @Published var syncRules: [SyncRule] = []

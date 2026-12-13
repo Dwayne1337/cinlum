@@ -37,6 +37,10 @@ extension CatalogItem {
     }
 }
 
+extension AdminDashboardSnapshot {
+    var canEditLibraryAccess: Bool { shareableSectionsLoaded && sharedServersLoaded }
+}
+
 extension UserProfile: Identifiable {}
 extension ServerConnection: Identifiable {}
 extension LibrarySection: Identifiable {}

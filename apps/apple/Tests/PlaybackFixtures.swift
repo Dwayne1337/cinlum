@@ -76,6 +76,16 @@ enum PlaybackFixtures {
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
+        var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
+            activities: [], recentHistory: [], libraries: [], shareableSections: [], shareableSectionsLoaded: true,
+            sharedServersLoaded: true, users: [], totalHistoryCount: 0)
+        precondition(dashboard.canEditLibraryAccess && dashboard.shareableSections.isEmpty)
+        dashboard.sharedServersLoaded = false
+        precondition(!dashboard.canEditLibraryAccess && dashboard.shareableSectionsLoaded)
+        dashboard.sharedServersLoaded = true
+        dashboard.shareableSectionsLoaded = false
+        precondition(!dashboard.canEditLibraryAccess)
+
         var scenes = PlaybackScenes()
         let left = UUID(), right = UUID()
         scenes.connect(left)
@@ -683,9 +693,12 @@ extension PlaybackFixtures {
             fatalError("Timed out waiting for fixture")
         }
 
+        precondition(state.waitingForLineup)
         state.handleDeepLink(URL(string: "cinlum://live?channel=1&server=A")!)
         try await wait { await engine.responses.waitingLineup != nil }
+        precondition(state.waitingForLineup && state.refreshingLiveTV)
         await state.refreshLiveTV() // the view publishes a newer, empty response
+        precondition(!state.waitingForLineup && !state.incompleteLineup)
         await engine.responses.finishLink(channel)
         try await wait { await engine.responses.tuned == channel }
         precondition(state.liveChannels.isEmpty)
