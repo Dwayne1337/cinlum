@@ -71,6 +71,15 @@ class VideoGestures(context: Context) : FrameLayout(context) {
         }
     })
 
+    init {
+        // PlayerView receives only streams its child controls didn't consume.
+        // Always return false so PlayerView still handles performClick and accessibility.
+        video.setOnTouchListener { _, event ->
+            taps.onTouchEvent(event)
+            false
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
         if (!pinching && event.pointerCount > 1) {
@@ -80,7 +89,6 @@ class VideoGestures(context: Context) : FrameLayout(context) {
             val cancel = MotionEvent.obtain(event)
             cancel.action = MotionEvent.ACTION_CANCEL
             super.dispatchTouchEvent(cancel)
-            taps.onTouchEvent(cancel)
             cancel.recycle()
         }
         if (pinching) {
@@ -89,7 +97,6 @@ class VideoGestures(context: Context) : FrameLayout(context) {
             }
             return true
         }
-        taps.onTouchEvent(event)
         return super.dispatchTouchEvent(event)
     }
 }
