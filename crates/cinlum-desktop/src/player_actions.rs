@@ -1034,7 +1034,6 @@ impl CinlumApp {
         let version = v.session.version_id.clone();
         let key = subtitle.download_key;
         let refresh_only = v.subtitle_downloads.needs_refresh(&key);
-        let revision = v.subtitle_revision;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let session = v.subtitle_downloads.session();
@@ -1051,7 +1050,7 @@ impl CinlumApp {
                     if !v.subtitle_downloads.is_current(session) {return false;}
                     match result {
                         Ok(Ok(_)) => {
-                            v.subtitle_downloads.accepted(key.clone(),revision);
+                            v.subtitle_downloads.accepted(key);
                             return true;
                         }
                         Ok(Err(e)) => v.subtitle_search_error = Some(e.to_string()),
@@ -1077,30 +1076,15 @@ impl CinlumApp {
                     return;
                 }
                 let outcome = match result {
-                    Ok(Ok(streams)) => {
-                        let outcome = v.subtitle_downloads.refreshed(
-                            &key, v.subtitle_revision, &v.session.subtitle_streams, &streams,
-                        );
-                        if outcome != SubtitleRefresh::Unchanged {
-                            v.session.subtitle_streams = streams;
-                        }
-                        outcome
-                    }
+                    Ok(Ok(streams)) => SubtitleRefresh::install(&mut v.session.subtitle_streams, streams),
                     _ => SubtitleRefresh::Unchanged,
                 };
                 match outcome {
-                    SubtitleRefresh::Select(index) => {
-                        let chosen = v.session.subtitle_streams[index].clone();
-                        app.video_select_subtitle(Some(chosen),cx);
-                    }
-                    SubtitleRefresh::Manual => {
-                        app.toast = Some("Subtitle downloaded. Select it from Subtitles.".into());
-                    }
-                    SubtitleRefresh::Ambiguous => {
+                    SubtitleRefresh::NewTracks => {
                         v.subtitle_search_error = Some("New tracks are available. Choose one in Subtitles or retry the refresh if yours is missing.".into());
                     }
                     SubtitleRefresh::Unchanged => {
-                        v.subtitle_search_error = Some("The requested subtitle is not listed yet. Choose Retry refresh to check again.".into());
+                        v.subtitle_search_error = Some("Could not identify the requested subtitle. Check Subtitles or choose Retry refresh.".into());
                     }
                 }
                 cx.notify();

@@ -769,16 +769,13 @@ pub struct ActiveAudioState {
 #[derive(Default)]
 pub struct SubtitleDownloads {
     session: u64,
-    pending: HashMap<String, u64>,
-    ambiguous: bool,
+    pending: HashSet<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SubtitleRefresh {
     Unchanged,
-    Ambiguous,
-    Manual,
-    Select(usize),
+    NewTracks,
 }
 
 impl SubtitleDownloads {
@@ -799,42 +796,30 @@ impl SubtitleDownloads {
         self.session == session
     }
 
-    pub fn accepted(&mut self, key: String, revision: u64) {
-        self.pending.insert(key, revision);
+    pub fn accepted(&mut self, key: String) {
+        self.pending.insert(key);
     }
+
     pub fn needs_refresh(&self, key: &str) -> bool {
-        self.pending.contains_key(key)
+        self.pending.contains(key)
     }
-    pub fn refreshed(
-        &mut self,
-        key: &str,
-        revision: u64,
-        old: &[cinlum_core::MediaStream],
-        streams: &[cinlum_core::MediaStream],
-    ) -> SubtitleRefresh {
-        let mut added = streams
+}
+
+impl SubtitleRefresh {
+    pub fn install(
+        current: &mut Vec<cinlum_core::MediaStream>,
+        streams: Vec<cinlum_core::MediaStream>,
+    ) -> Self {
+        // Plex does not identify the download key on a stream. Even one new
+        // track could be from another client, so keep retries read-only.
+        let added = streams
             .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.id.trim().is_empty() && !old.iter().any(|prior| prior.id == s.id));
-        let Some((index, _)) = added.next() else {
-            return SubtitleRefresh::Unchanged;
-        };
-        // Plex does not return the download key on a stream. If multiple
-        // downloads are outstanding, an earlier one may have appeared late.
-        // Show the tracks but keep every key eligible for read-only retries.
-        // Updating the visible list cannot disambiguate a prior refresh.
-        if self.ambiguous
-            || self.pending.len() != 1
-            || !self.needs_refresh(key)
-            || added.next().is_some()
-        {
-            self.ambiguous = true;
-            return SubtitleRefresh::Ambiguous;
-        }
-        if self.pending.remove(key) == Some(revision) {
-            SubtitleRefresh::Select(index)
+            .any(|s| !s.id.trim().is_empty() && !current.iter().any(|prior| prior.id == s.id));
+        *current = streams;
+        if added {
+            Self::NewTracks
         } else {
-            SubtitleRefresh::Manual
+            Self::Unchanged
         }
     }
 }
@@ -855,81 +840,57 @@ fn failed_player_replacement_keeps_the_accepted_subtitle_request() {
     let replacement = SubtitleDownloads::new(2);
     assert!(!replacement.is_current(request));
     assert!(surviving.is_current(request));
-    surviving.accepted("first".into(), 0);
+    surviving.accepted("first".into());
     assert!(surviving.needs_refresh("first"));
     assert!(!replacement.needs_refresh("first"));
 }
 
 #[test]
-fn delayed_subtitle_cannot_complete_another_pending_download() {
-    let tracks = ["old", "A", "B"].map(subtitle_stream);
-    let mut downloads = SubtitleDownloads::default();
-    downloads.accepted("first".into(), 1);
+fn subtitle_refresh_installs_removals_and_updates_without_new_ids() {
+    let mut tracks = vec![subtitle_stream("A"), subtitle_stream("B")];
+    let mut updated = subtitle_stream("A");
+    updated.display_title = "Updated".into();
     assert_eq!(
-        downloads.refreshed("first", 1, &tracks[..1], &tracks[..1]),
+        SubtitleRefresh::install(&mut tracks, vec![updated]),
         SubtitleRefresh::Unchanged
     );
-    downloads.accepted("second".into(), 1);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].display_title, "Updated");
     assert_eq!(
-        downloads.refreshed("second", 1, &tracks[..1], &tracks[..2]),
-        SubtitleRefresh::Ambiguous
-    );
-    assert!(downloads.needs_refresh("first") && downloads.needs_refresh("second"));
-    assert_eq!(
-        downloads.refreshed("second", 1, &tracks[..2], &tracks),
-        SubtitleRefresh::Ambiguous
-    );
-    assert!(downloads.needs_refresh("first") && downloads.needs_refresh("second"));
-
-    let mut single = SubtitleDownloads::default();
-    single.accepted("one".into(), 1);
-    let malformed = ["old", ""].map(subtitle_stream);
-    assert_eq!(
-        single.refreshed("one", 1, &tracks[..1], &malformed),
+        SubtitleRefresh::install(&mut tracks, vec![]),
         SubtitleRefresh::Unchanged
     );
-    assert!(single.needs_refresh("one"));
-    assert_eq!(
-        single.refreshed("one", 1, &tracks[..1], &tracks),
-        SubtitleRefresh::Ambiguous
-    );
-    let later = ["old", "A", "B", "C"].map(subtitle_stream);
-    assert_eq!(
-        single.refreshed("one", 1, &tracks, &later),
-        SubtitleRefresh::Ambiguous
-    );
-    assert!(single.needs_refresh("one"));
+    assert!(tracks.is_empty());
 }
 
 #[test]
-fn retrying_an_accepted_subtitle_refresh_preserves_newer_choices() {
+fn unverified_subtitle_tracks_never_complete_accepted_downloads() {
     let mut downloads = SubtitleDownloads::default();
-    downloads.accepted("first".into(), 1);
-    assert!(downloads.needs_refresh("first"));
-    assert!(!downloads.needs_refresh("second"));
-    let old = [subtitle_stream("old")];
-    let updated = [subtitle_stream("old"), subtitle_stream("new")];
+    downloads.accepted("first".into());
+    let mut tracks = vec![subtitle_stream("old")];
+    let list = |ids: &[&str]| ids.iter().map(|id| subtitle_stream(id)).collect();
     assert_eq!(
-        downloads.refreshed("first", 2, &old, &old),
+        SubtitleRefresh::install(&mut tracks, list(&["old", ""])),
         SubtitleRefresh::Unchanged
     );
+    assert_eq!(
+        SubtitleRefresh::install(&mut tracks, list(&["old", "unrelated"])),
+        SubtitleRefresh::NewTracks
+    );
+    assert_eq!(tracks[1].id, "unrelated");
     assert!(downloads.needs_refresh("first"));
-    assert_eq!(
-        downloads.refreshed("first", 2, &old, &updated),
-        SubtitleRefresh::Manual
-    );
-    assert!(!downloads.needs_refresh("first"));
-    downloads.accepted("second".into(), 2);
-    assert_eq!(
-        downloads.refreshed("second", 2, &old, &old),
-        SubtitleRefresh::Unchanged
-    );
-    assert!(downloads.needs_refresh("second"));
-    assert_eq!(
-        downloads.refreshed("second", 2, &old, &updated),
-        SubtitleRefresh::Select(1)
-    );
     assert!(!downloads.needs_refresh("second"));
+    downloads.accepted("second".into());
+    for ids in [
+        &["old", "unrelated", "A"][..],
+        &["old", "unrelated", "A", "B", "C"],
+    ] {
+        assert_eq!(
+            SubtitleRefresh::install(&mut tracks, list(ids)),
+            SubtitleRefresh::NewTracks
+        );
+        assert!(downloads.needs_refresh("first") && downloads.needs_refresh("second"));
+    }
 }
 
 pub fn order_episode_queue(
