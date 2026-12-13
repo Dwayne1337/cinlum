@@ -25,6 +25,7 @@ sha2.workspace = true
 rand.workspace = true
 regex.workspace = true
 roxmltree = "0.21"
+same-file = "1.0.6"
 
 [dev-dependencies]
 tempfile = "3"

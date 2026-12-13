@@ -281,21 +281,63 @@ async fn save_worker_status(
 // of the expected length on its own is never evidence of a finished transfer.
 struct VerifiedCompletion {
     item: DownloadItem,
+    stamp: FileStamp,
+}
+
+struct FileStamp {
+    file: same_file::Handle,
     modified: std::time::SystemTime,
 }
 
 impl VerifiedCompletion {
-    fn matches(&self, row: &DownloadItem, metadata: &std::fs::Metadata) -> bool {
-        self.item.profile_id == row.profile_id
+    fn matches(&self, row: &DownloadItem) -> bool {
+        self.item.id == row.id
+            && self.item.profile_id == row.profile_id
             && self.item.server_id == row.server_id
             && self.item.item_id == row.item_id
             && self.item.version_id == row.version_id
             && self.item.progress_owner == row.progress_owner
             && self.item.local_path == row.local_path
-            && metadata.is_file()
-            && metadata.len() == self.item.downloaded_bytes as u64
-            && metadata.modified().ok() == Some(self.modified)
     }
+
+    fn file_is_current(&self) -> bool {
+        self.item.local_path.as_ref().is_some_and(|path| {
+            same_file::Handle::from_path(path).is_ok_and(|current| {
+                current == self.stamp.file
+                    && current.as_file().metadata().is_ok_and(|metadata| {
+                        metadata.is_file()
+                            && metadata.len() == self.item.downloaded_bytes as u64
+                            && metadata.modified().ok() == Some(self.stamp.modified)
+                    })
+            })
+        })
+    }
+}
+
+// Bridge the writer's close with a read-only handle. File IDs can be reused
+// after the last handle closes. Sample the write time after closing the writer
+// because Windows can defer that update while the file is open for writing.
+fn close_download(writer: std::fs::File, path: &Path) -> std::io::Result<(u64, Option<FileStamp>)> {
+    let changed = || std::io::Error::other("Download changed while closing the file.");
+    let written = writer.metadata()?.len();
+    let writer = same_file::Handle::from_file(writer)?;
+    let reader = same_file::Handle::from_path(path)?;
+    if writer != reader {
+        return Err(changed());
+    }
+    drop(writer);
+    let current = same_file::Handle::from_path(path)?;
+    let metadata = current.as_file().metadata()?;
+    if current != reader || !metadata.is_file() || metadata.len() != written {
+        return Err(changed());
+    }
+    Ok((
+        written,
+        metadata.modified().ok().map(|modified| FileStamp {
+            file: current,
+            modified,
+        }),
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -464,6 +506,26 @@ impl DownloadManager {
         self.register_download(dl, stream_url, headers, None)
     }
 
+    // Callers hold the registration lock and re-read the stored row so a
+    // deletion, restart or ownership change cannot be undone by a late retry.
+    fn promote_verified(
+        &self,
+        stored: &DownloadItem,
+        selected: &DownloadItem,
+    ) -> Result<Option<DownloadItem>> {
+        let mut pending = self.pending_completions.lock().unwrap();
+        let Some(verified) = pending.get(&stored.id) else {
+            return Ok(None);
+        };
+        if !verified.matches(stored) || !verified.matches(selected) || !verified.file_is_current() {
+            return Ok(None);
+        }
+        self.storage.upsert_download(&verified.item)?;
+        let completed = verified.item.clone();
+        pending.remove(&stored.id);
+        Ok(Some(completed))
+    }
+
     fn register_download(
         &self,
         mut dl: DownloadItem,
@@ -522,18 +584,9 @@ impl DownloadManager {
                         Err(e) => return Err(e.into()),
                     };
                     if retry == Some(RetryMode::Resume)
-                        && let Some(file) = &metadata
+                        && let Some(completed) = self.promote_verified(&existing, &dl)?
                     {
-                        let mut pending = self.pending_completions.lock().unwrap();
-                        if let Some(verified) = pending.get(&dl.id)
-                            && verified.matches(&existing, file)
-                            && verified.matches(&dl, file)
-                        {
-                            self.storage.upsert_download(&verified.item)?;
-                            let completed = verified.item.clone();
-                            pending.remove(&dl.id);
-                            return Ok(completed);
-                        }
+                        return Ok(completed);
                     }
                     let len = metadata.map_or(0, |m| m.len());
                     dl.total_bytes = existing.total_bytes;
@@ -865,36 +918,30 @@ impl DownloadManager {
 
                 let final_length = async {
                     file.flush().await?;
-                    let written = file.metadata().await?.len();
-                    // Windows can defer the final modification time until the
-                    // writer closes. Capture the retry stamp only afterwards.
-                    drop(file.into_std().await);
-                    let metadata = tokio::fs::metadata(&path).await?;
-                    if !metadata.is_file() || metadata.len() != written {
-                        return Err(std::io::Error::other(
-                            "Download changed while closing the file.",
-                        ));
-                    }
-                    Ok((written, metadata.modified().ok()))
+                    let writer = file.into_std().await;
+                    let destination = path.clone();
+                    tokio::task::spawn_blocking(move || close_download(writer, &destination))
+                        .await
+                        .map_err(std::io::Error::other)?
                 }
                 .await;
                 match final_length {
-                    Ok((file_length, modified))
+                    Ok((file_length, stamp))
                         if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
                     {
                         dl.status = DownloadStatus::Completed;
                         dl.progress = 1.0;
                         if !save_worker_status(&storage, &dl, &rx).await
-                            && let Some(modified) = modified
+                            && let Some(stamp) = stamp
                         {
                             // Deletion retires this worker under the same watch
                             // guard before clearing pending results.
                             let state = rx.borrow();
                             if *state != DownloadControl::Deleted {
-                                pending_completions.lock().unwrap().insert(
-                                    dl.id.clone(),
-                                    VerifiedCompletion { item: dl, modified },
-                                );
+                                pending_completions
+                                    .lock()
+                                    .unwrap()
+                                    .insert(dl.id.clone(), VerifiedCompletion { item: dl, stamp });
                             }
                         }
                         return;
@@ -1107,6 +1154,36 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn completion_tracks_the_written_file_through_close_and_retry() {
+        let (dir, storage, _) = setup();
+        let mut dl = item(dir.path(), &storage, "final");
+        dl.downloaded_bytes = 3;
+        let path = PathBuf::from(dl.local_path.as_ref().unwrap());
+        let other = dir.path().join("other.mkv");
+        std::fs::write(&other, b"bad").unwrap();
+        let open_writer = || {
+            use std::io::Write;
+            let mut writer = std::fs::File::create(&path).unwrap();
+            writer.write_all(b"new").unwrap();
+            writer
+        };
+        // A path resolving to a different file of the same length at close.
+        assert!(close_download(open_writer(), &other).is_err());
+        let (_, stamp) = close_download(open_writer(), &path).unwrap();
+        let mut completed = VerifiedCompletion {
+            item: dl,
+            stamp: stamp.unwrap(),
+        };
+        assert!(completed.file_is_current());
+        // Also reject a different file even if its length and timestamp agree.
+        let replacement = std::fs::File::options().write(true).open(&other).unwrap();
+        replacement.set_modified(completed.stamp.modified).unwrap();
+        drop(replacement);
+        completed.item.local_path = Some(other.to_string_lossy().into_owned());
+        assert!(!completed.file_is_current());
     }
 
     #[tokio::test]
