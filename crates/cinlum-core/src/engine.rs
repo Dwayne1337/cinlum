@@ -9,7 +9,6 @@ use crate::services::{
     watch_together::WatchTogetherService,
 };
 use crate::storage::Storage;
-use rand::seq::SliceRandom;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -620,10 +619,18 @@ impl CinlumEngine {
                 ),
             });
         }
+        self.library_page_for_server(&server, query).await
+    }
+
+    async fn library_page_for_server(
+        &self,
+        server: &ServerConnection,
+        query: LibraryQuery,
+    ) -> Result<LibraryPage> {
         match server.server_type {
-            ServerType::Plex => self.plex.get_library_page(&server, &query).await,
+            ServerType::Plex => self.plex.get_library_page(server, &query).await,
             ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin.get_library_page(&server, &query).await
+                self.jellyfin.get_library_page(server, &query).await
             }
         }
     }
@@ -638,26 +645,35 @@ impl CinlumEngine {
         server_id: String,
         library_id: String,
     ) -> Result<Vec<MediaItem>> {
-        let mut items = self
-            .get_library_items(LibraryQuery {
-                server_id,
-                library_id,
-                sort_by: "title".into(),
-                sort_descending: false,
-                unwatched_only: false,
-                favorites_only: false,
-                genre: None,
-                year: None,
-                letter: None,
-                folder_mode: false,
-                folder_id: None,
-                offset: 0,
-                limit: 200,
-            })
-            .await?;
-        let mut rng = rand::rng();
-        items.shuffle(&mut rng);
-        Ok(items)
+        let server = self.media_server(&server_id).await?;
+        let query = LibraryQuery {
+            server_id,
+            library_id,
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: false,
+            folder_id: None,
+            offset: 0,
+            limit: 200,
+        };
+        crate::services::library::shuffle_page(
+            |offset| {
+                self.library_page_for_server(
+                    &server,
+                    LibraryQuery {
+                        offset,
+                        ..query.clone()
+                    },
+                )
+            },
+            |count| rand::random_range(0..count),
+        )
+        .await
     }
 
     pub async fn get_collections(
@@ -2239,15 +2255,7 @@ impl CinlumEngine {
                 let mut query = query.clone();
                 query.offset = offset;
                 query.limit = limit;
-                let server = &server;
-                async move {
-                    match server.server_type {
-                        ServerType::Plex => self.plex.get_library_page(server, &query).await,
-                        ServerType::Jellyfin | ServerType::Emby => {
-                            self.jellyfin.get_library_page(server, &query).await
-                        }
-                    }
-                }
+                self.library_page_for_server(&server, query)
             },
             preview,
         )

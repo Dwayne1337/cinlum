@@ -5,6 +5,64 @@ use crate::{
     error::{CinlumError, Result},
 };
 
+/// Pick a page with probability proportional to its length. Shuffling that
+/// page then gives every title the same chance to be first, even on a short
+/// final page. Counted libraries need at most two bounded requests.
+pub(crate) async fn shuffle_page<F, Fut>(
+    mut fetch: F,
+    mut draw: impl FnMut(usize) -> usize,
+) -> Result<Vec<crate::MediaItem>>
+where
+    F: FnMut(i32) -> Fut,
+    Fut: Future<Output = Result<LibraryPage>>,
+{
+    use rand::seq::SliceRandom;
+    let first = fetch(0).await?;
+    let mut selected = first.items;
+    let stride = selected.len();
+    if let Some(total) = first.total_count {
+        let total = usize::try_from(total).map_err(|_| changed_library())?;
+        if total < stride {
+            return Err(changed_library());
+        }
+        if total > stride {
+            if stride == 0 {
+                return Err(incomplete_library());
+            }
+            let start = draw(total) / stride * stride;
+            if start != 0 {
+                let page = fetch(start as i32).await?;
+                if page.total_count.is_some_and(|n| n != total as i32)
+                    || page.items.len() != stride.min(total - start)
+                {
+                    return Err(changed_library());
+                }
+                selected = page.items;
+            }
+        }
+    } else if stride > 0 {
+        // With no count, use weighted reservoir sampling. Only keep one
+        // selected page and a page-start ID per request to detect loops.
+        let mut seen = HashSet::from([selected[0].id.clone()]);
+        let mut count = stride;
+        loop {
+            let page = fetch(i32::try_from(count).map_err(|_| changed_library())?).await?;
+            let Some(first) = page.items.first() else {
+                break;
+            };
+            if !seen.insert(first.id.clone()) {
+                return Err(changed_library());
+            }
+            count += page.items.len();
+            if draw(count) < page.items.len() {
+                selected = page.items;
+            }
+        }
+    }
+    selected.shuffle(&mut rand::rng());
+    Ok(selected)
+}
+
 /// Fetch a complete title snapshot. Learn the server's actual page size, then
 /// read up to six known ranges concurrently while retaining server sort order.
 #[cfg(test)]
@@ -147,6 +205,68 @@ mod tests {
                 "ratingKey": id.to_string(), "title": format!("Title {id}"), "type": "show",
             }))).collect(), total_count,
         }
+    }
+
+    #[tokio::test]
+    async fn shuffle_can_pick_title_201_with_or_without_a_count() {
+        for total in [Some(201), None] {
+            let mut offsets = vec![];
+            let selected = shuffle_page(
+                |offset| {
+                    offsets.push(offset);
+                    async move {
+                        Ok(page(
+                            offset as usize,
+                            (offset as usize + 200).min(201),
+                            total,
+                        ))
+                    }
+                },
+                |count| {
+                    assert_eq!(count, 201);
+                    if total.is_some() { 200 } else { 0 }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(selected[0].id, "200");
+            assert_eq!(
+                offsets,
+                if total.is_some() {
+                    vec![0, 200]
+                } else {
+                    vec![0, 200, 201]
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shuffle_respects_caps_empty_libraries_and_repeated_pages() {
+        let selected = shuffle_page(
+            |offset| async move {
+                Ok(page(
+                    offset as usize,
+                    (offset as usize + 10).min(51),
+                    Some(51),
+                ))
+            },
+            |_| 50,
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected[0].id, "50");
+        assert!(
+            shuffle_page(|_| async { Ok(page(0, 0, Some(0))) }, |_| unreachable!())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            shuffle_page(|_| async { Ok(page(0, 2, None)) }, |_| 0)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
