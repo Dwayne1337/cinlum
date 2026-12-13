@@ -115,6 +115,17 @@ class ArtCNNTests(unittest.TestCase):
 class NVScalerTests(unittest.TestCase):
     source = (SHADERS / "nvscaler/NVScaler.glsl").read_text(encoding="utf-8")
 
+    def test_rotated_output_uses_positive_extents_on_both_axes(self):
+        for axis, source, target in (("x", 1280, 1920), ("y", 720, 1080)):
+            define = re.search(rf"^#define kScale{axis.upper()} (.+)$", self.source, re.MULTILINE)
+            self.assertEqual(define[1], f"(HOOKED_size.{axis} / abs(target_size.{axis}))")
+            for signed in (target, -target):
+                scale = source / abs(signed)
+                first, last = (0.5 * scale - 0.5, (target - 0.5) * scale - 0.5)
+                self.assertGreater(last, first)
+                self.assertGreaterEqual(first, -0.5)
+                self.assertLess(last, source)
+
     def test_activation_rejects_any_shrinking_axis(self):
         # Evaluate the actual mpv reverse-Polish condition for every axis pair.
         expression = re.search(r"//!WHEN (.*)", self.source)[1].split()

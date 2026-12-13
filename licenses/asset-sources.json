@@ -103,7 +103,7 @@
     },
     {
       "path": "assets/shaders/nvscaler/NVScaler.glsl",
-      "sha256": "2c5e82dc28c5e7710bc167934a91357aeae9cc07a144c1bf29c99c2ad4ff0114"
+      "sha256": "47dc5f2d8e872bfbc2b50580d7750ec715c3264001f94599836e4421400cb065"
     },
     {
       "path": "licenses/assets/NVScaler-NOTICE.txt",
