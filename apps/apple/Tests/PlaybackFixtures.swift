@@ -455,6 +455,7 @@ enum PlaybackFixtures {
         }
         checkWatchedResults(movie)
         try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
+        try await checkDeferredRoomOffset(room: room, movie: movie, session: offline!.1)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
         try await checkPublication(room: room, movie: movie, session: offline!.1)
         var legacyRoom = room
@@ -1115,6 +1116,63 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
         await state.playMedia(episode.item)
         precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
+    }
+
+    @MainActor
+    private static func checkDeferredRoomOffset(room: WatchTogetherRoomState, movie: MediaItem,
+                                                session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        engine.room = room
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        await engine.responses.setPlayback(PreparedPlayback(detail: nil, session: session))
+        await state.playMedia(movie)
+        let video = state.videoID
+        var updates = [RoomUpdate]()
+        let observer = state.roomUpdates.sink { updates.append($0) }
+        defer {
+            observer.cancel()
+            state.stopWatchTogetherPolling()
+        }
+        func nextPoll() async throws -> RoomUpdate {
+            let count = updates.count
+            for _ in 0..<200 {
+                try await Task.sleep(for: .milliseconds(10))
+                if updates.count > count { return updates[count] }
+            }
+            fatalError("Missing room poll")
+        }
+
+        // The player is opening. Neither a skipped event nor an old window
+        // acknowledging it should consume the correction.
+        state.adjustRoomOffset(500, in: room)
+        precondition(updates.count == 1 && updates[0].offsetChanged)
+        state.didApplyRoomOffset(updates[0], video: UUID())
+        engine.room?.positionMs = 30_000
+        state.startWatchTogetherPolling()
+        let buffering = try await nextPoll()
+        precondition(buffering.offsetChanged)
+        state.setRemoteForeground(false)
+        state.updateRoomPlayer(.ready, duration: 100_000, position: 30_000, video: video)
+        engine.room?.positionMs = 31_000
+        state.setRemoteForeground(true)
+        let ready = try await nextPoll()
+        precondition(ready.seekTarget(position: 31_000, duration: 100_000) == 31_500)
+        state.didApplyRoomOffset(ready, video: video)
+        let normal = try await nextPoll()
+        precondition(normal.seekTarget(position: 31_000, duration: 100_000) == nil)
+        precondition(normal.seekTarget(position: 20_000, duration: 100_000) == 31_500)
+
+        state.adjustRoomOffset(nil, in: room)
+        precondition(updates.last?.offsetChanged == true)
+        engine.room?.mediaEpoch += 1
+        let changedRoom = try await nextPoll()
+        precondition(!changedRoom.offsetChanged)
+        state.adjustRoomOffset(500, in: changedRoom.room)
+        precondition(updates.last?.offsetChanged == true)
+        await state.playMedia(movie)
+        let replacement = try await nextPoll()
+        precondition(state.videoID != video && !replacement.offsetChanged)
     }
 
     @MainActor

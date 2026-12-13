@@ -152,6 +152,7 @@ final class AppState: ObservableObject {
     private var linkTask: Task<Void, Never>?
     private var launchID = UUID()
     private var matchedEpoch: RoomEpoch?
+    private var pendingOffset: RoomEpoch?
     private var roomLaunchID: UUID?
     private var pendingPublication: RoomPublication?
     private var roomPlayerPhase: RoomPlayerPhase = .opening
@@ -903,6 +904,7 @@ final class AppState: ObservableObject {
                 resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
             }
             playbackScenes.present(in: scene)
+            pendingOffset = nil
             videoID = request
             let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id,
                 provider: live == nil && resolvedItem.mediaType != .channel ? session.progressOwner : nil)
@@ -975,6 +977,7 @@ final class AppState: ObservableObject {
         playbackScenes.present(in: nil)
         musicPlayer.releaseVideoTransport()
         launchID = UUID()
+        pendingOffset = nil
         videoID = UUID()
         videoReporter = nil
         pendingPublication = nil
@@ -1008,7 +1011,20 @@ final class AppState: ObservableObject {
         engine.wtSetOffset(offsetMs: delta.map { current.localOffsetMs + $0 } ?? 0)
         watchTogetherState = engine.wtState()
         guard let room = watchTogetherState, epoch.isCurrent(room), isCurrentMedia(room) else { return }
-        roomUpdates.send(RoomUpdate(room: room, offsetChanged: true))
+        pendingOffset = epoch
+        sendRoomUpdate(room)
+    }
+
+    private func sendRoomUpdate(_ room: WatchTogetherRoomState) {
+        // A buffering or background player may skip the immediate update.
+        // Retry with the latest room position until the player seeks.
+        if pendingOffset?.isCurrent(room) == false { pendingOffset = nil }
+        roomUpdates.send(RoomUpdate(room: room, offsetChanged: pendingOffset != nil))
+    }
+
+    func didApplyRoomOffset(_ update: RoomUpdate, video: UUID) {
+        guard videoID == video, update.offsetChanged, pendingOffset?.isCurrent(update.room) == true else { return }
+        pendingOffset = nil
     }
 
     func updateRoomPlayer(_ phase: RoomPlayerPhase, duration: Int64, position: Int64, video: UUID) {
@@ -1268,7 +1284,7 @@ final class AppState: ObservableObject {
                         self.matchedEpoch = epoch
                         self.reconcileRoomPlayer()
                     }
-                    self.roomUpdates.send(RoomUpdate(room: room))
+                    self.sendRoomUpdate(room)
                 } else if previous != epoch && !room.isHost && room.currentTitle != nil {
                     self.reportMismatch(epoch)
                 }
@@ -1280,6 +1296,7 @@ final class AppState: ObservableObject {
         if roomLaunchID == launchID { launchID = UUID() }
         roomLaunchID = nil
         pendingPublication = nil
+        pendingOffset = nil
         matchedEpoch = nil
         wtPollTask?.cancel()
         wtPollTask = nil

@@ -325,6 +325,7 @@ struct VideoPlayerOverlayView: View {
                   appState.transport(in: room).followsUpdates(sleepExpired: player.sleepExpired) else { return }
             if let target = update.seekTarget(position: player.currentTimeMs, duration: player.durationMs) {
                 player.seek(toMs: target)
+                appState.didApplyRoomOffset(update, video: videoID)
             }
             if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
             if room.isPlaying != player.isPlaying { player.togglePlayPause() }
