@@ -955,7 +955,7 @@ struct VideoPlayerOverlayView: View {
             ProgressView("Updating subtitles…")
         } else {
             if let message = subtitleDownloads.message { Text(message).font(.subheadline) }
-            if let key = subtitleDownloads.pendingKey {
+            if let key = subtitleDownloads.pendingKeys.first {
                 Button("Retry Refresh") { downloadSubtitle(key) }
             }
         }
@@ -967,7 +967,7 @@ struct VideoPlayerOverlayView: View {
                 existing: player.subtitleStreams, engine: appState.engine) { appState.videoID == videoID && !Task.isCancelled }
             guard appState.videoID == videoID, let streams else { return }
             player.refreshSubtitles(streams)
-            player.showToast("Subtitle downloaded. Choose it in Audio and Subtitles.")
+            player.showToast(subtitleDownloads.message ?? "Subtitle downloaded. Choose it in Audio and Subtitles.")
             showSubtitleSearchSheet = false
         }
     }
@@ -1012,10 +1012,14 @@ struct VideoPlayerOverlayView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(subtitleDownloads.pendingKey == sub.downloadKey ? "Retry Refresh" : "Download") {
-                        downloadSubtitle(sub.downloadKey)
+                    if subtitleDownloads.completedKeys.contains(sub.downloadKey) {
+                        Text("Downloaded").foregroundStyle(.secondary)
+                    } else {
+                        Button(subtitleDownloads.pendingKeys.contains(sub.downloadKey) ? "Retry Refresh" : "Download") {
+                            downloadSubtitle(sub.downloadKey)
+                        }
+                        .disabled(subtitleDownloads.busy)
                     }
-                    .disabled(subtitleDownloads.busy)
                 }
             }
             HStack {
