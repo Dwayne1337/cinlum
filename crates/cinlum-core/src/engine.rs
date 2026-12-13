@@ -1223,7 +1223,7 @@ impl CinlumEngine {
             message: "The paused download or its edition is no longer available.".into(),
         };
         let row = self
-            .storage
+            .downloads
             .list_downloads(&context.id)?
             .into_iter()
             .find(|d| {
@@ -1275,7 +1275,7 @@ impl CinlumEngine {
     pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
         let profile = self.storage.active_profile()?;
         let servers = self.storage.list_servers(&profile.id)?;
-        let mut rows = self.storage.list_downloads(&profile.id)?;
+        let mut rows = self.downloads.list_downloads(&profile.id)?;
         for row in &mut rows {
             // Explicit file playback remains available after an account switch,
             // but a new session must not write either account's history.

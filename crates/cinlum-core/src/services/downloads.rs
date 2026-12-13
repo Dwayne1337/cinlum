@@ -226,12 +226,37 @@ fn persist_download(
     storage: &Storage,
     dl: &DownloadItem,
     control: &watch::Receiver<DownloadControl>,
-) {
+) -> Result<()> {
     // Keep the watch read guard until the write finishes. Deletion obtains the
     // corresponding write guard first, so a late worker cannot recreate its row.
     let state = control.borrow();
     if *state != DownloadControl::Deleted {
-        let _ = storage.upsert_download(dl);
+        storage.upsert_download(dl)?;
+    }
+    Ok(())
+}
+
+async fn save_worker_status(
+    storage: &Storage,
+    dl: &DownloadItem,
+    control: &watch::Receiver<DownloadControl>,
+) {
+    // Each attempt reacquires the deletion guard. Never hold it during backoff.
+    let terminal = matches!(
+        dl.status,
+        DownloadStatus::Completed | DownloadStatus::Paused | DownloadStatus::Failed
+    );
+    for attempt in 0..3 {
+        match persist_download(storage, dl, control) {
+            Ok(()) => return,
+            Err(_) if terminal && attempt < 2 => {
+                tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not persist download status");
+                return;
+            }
+        }
     }
 }
 
@@ -261,6 +286,39 @@ impl DownloadManager {
         }
     }
 
+    pub(crate) fn list_downloads(&self, profile_id: &str) -> Result<Vec<DownloadItem>> {
+        // If even the final retries fail, callers must still be able to resume
+        // the orphaned row. Check registration and storage under the same lock
+        // used by spawn_download to publish the queued row and worker.
+        let active = self.active_cancels.lock().unwrap();
+        let mut rows = self.storage.list_downloads(profile_id)?;
+        for row in &mut rows {
+            if matches!(
+                row.status,
+                DownloadStatus::Downloading | DownloadStatus::Queued
+            ) && !active.contains_key(&row.id)
+            {
+                row.status = DownloadStatus::Failed;
+                row.error_message = Some(
+                    "Download stopped before its status could be saved. Retry the download.".into(),
+                );
+            }
+        }
+        Ok(rows)
+    }
+
+    fn same_source(
+        &self,
+        row: &DownloadItem,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<bool> {
+        Ok(self
+            .storage
+            .download_resume_state(&row.id, &row.profile_id)?
+            .is_some_and(|state| state.source_fingerprint == source_fingerprint(row, url, headers)))
+    }
+
     pub fn enqueue(
         &self,
         item: &MediaItem,
@@ -273,24 +331,26 @@ impl DownloadManager {
         let profile_id = owner.profile_id.clone();
         let edition = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
         let scoped = crate::storage::account_download_id(&edition, &owner);
-        let previous = self
-            .storage
-            .list_downloads(&profile_id)?
-            .into_iter()
-            .find(|row| {
-                row.id == scoped
-                    || (row.id == edition
-                        && row
-                            .progress_owner
-                            .as_ref()
-                            .map_or(row.status != DownloadStatus::Completed, |saved| {
-                                *saved == owner
-                            }))
-            });
+        let rows = self.storage.list_downloads(&profile_id)?;
+        let mut previous = rows.iter().find(|row| row.id == scoped);
+        if previous.is_none()
+            && let Some(legacy) = rows.iter().find(|row| row.id == edition)
+        {
+            let compatible = match &legacy.progress_owner {
+                Some(saved) => *saved == owner,
+                None => {
+                    legacy.status != DownloadStatus::Completed
+                        && self.same_source(legacy, &stream_url, &headers)?
+                }
+            };
+            if compatible {
+                previous = Some(legacy);
+            }
+        }
         // Keep compatible v2 rows and their partial files in place. New downloads
         // get distinct files even for two users sharing the same server and profile.
         let id = previous.as_ref().map_or(scoped, |row| row.id.clone());
-        let file_path = match previous.and_then(|row| row.local_path) {
+        let file_path = match previous.and_then(|row| row.local_path.clone()) {
             Some(path) if !self.storage.shared_download_path(&id, &path)? => PathBuf::from(path),
             _ => download_dir.join(download_filename(&item.title, &id)),
         };
@@ -342,7 +402,9 @@ impl DownloadManager {
                 .into_iter()
                 .find(|row| row.id == dl.id)
             {
-                if existing.progress_owner.is_some() && existing.progress_owner != dl.progress_owner
+                if existing.progress_owner != dl.progress_owner
+                    && (existing.progress_owner.is_some()
+                        || !self.same_source(&existing, &stream_url, &headers)?)
                 {
                     return Err(CinlumError::InvalidInput {
                         message: "The download account changed. Please retry.".into(),
@@ -381,7 +443,7 @@ impl DownloadManager {
                 biased;
                 _ = rx.changed() => {
                     dl.status = DownloadStatus::Paused;
-                    persist_download(&storage, &dl, &rx);
+                    save_worker_status(&storage, &dl, &rx).await;
                     return;
                 }
                 permit = slots.acquire() => permit.expect("download semaphore is not closed"),
@@ -391,7 +453,7 @@ impl DownloadManager {
                 None => {
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some("Download has no destination path.".into());
-                    persist_download(&storage, &dl, &rx);
+                    save_worker_status(&storage, &dl, &rx).await;
                     return;
                 }
             };
@@ -412,12 +474,12 @@ impl DownloadManager {
                 Err(error) => {
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(error.to_string());
-                    persist_download(&storage, &dl, &rx);
+                    save_worker_status(&storage, &dl, &rx).await;
                     return;
                 }
             };
             dl.status = DownloadStatus::Downloading;
-            persist_download(&storage, &dl, &rx);
+            save_worker_status(&storage, &dl, &rx).await;
             let (resp, requested_offset) = loop {
                 let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
 
@@ -437,7 +499,7 @@ impl DownloadManager {
                     biased;
                     _ = rx.changed() => {
                         dl.status = DownloadStatus::Paused;
-                        persist_download(&storage, &dl, &rx);
+                        save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
                     response = req.send() => response,
@@ -459,7 +521,7 @@ impl DownloadManager {
                         {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(error.to_string());
-                            persist_download(&storage, &dl, &rx);
+                            save_worker_status(&storage, &dl, &rx).await;
                             return;
                         }
                         continue;
@@ -471,13 +533,13 @@ impl DownloadManager {
                         }
                         dl.status = DownloadStatus::Failed;
                         dl.error_message = Some(format!("HTTP {}", r.status()));
-                        persist_download(&storage, &dl, &rx);
+                        save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
                     Err(e) => {
                         dl.status = DownloadStatus::Failed;
                         dl.error_message = Some(e.without_url().to_string());
-                        persist_download(&storage, &dl, &rx);
+                        save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
                 };
@@ -496,7 +558,7 @@ impl DownloadManager {
                     let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(error.to_string());
-                    persist_download(&storage, &dl, &rx);
+                    save_worker_status(&storage, &dl, &rx).await;
                     return;
                 }
             };
@@ -510,7 +572,7 @@ impl DownloadManager {
                     let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(e.to_string());
-                    persist_download(&storage, &dl, &rx);
+                    save_worker_status(&storage, &dl, &rx).await;
                     return;
                 }
             };
@@ -530,7 +592,7 @@ impl DownloadManager {
             {
                 dl.status = DownloadStatus::Failed;
                 dl.error_message = Some(error.to_string());
-                persist_download(&storage, &dl, &rx);
+                save_worker_status(&storage, &dl, &rx).await;
                 return;
             }
 
@@ -546,7 +608,7 @@ impl DownloadManager {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(error.to_string());
                         }
-                        persist_download(&storage, &dl, &rx);
+                        save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
                     chunk = stream.next() => chunk,
@@ -566,13 +628,13 @@ impl DownloadManager {
                             let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
-                            persist_download(&storage, &dl, &rx);
+                            save_worker_status(&storage, &dl, &rx).await;
                             return;
                         }
                         if let Err(e) = file.write_all(&chunk).await {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(e.to_string());
-                            persist_download(&storage, &dl, &rx);
+                            save_worker_status(&storage, &dl, &rx).await;
                             return;
                         }
                         dl.downloaded_bytes =
@@ -582,14 +644,14 @@ impl DownloadManager {
                                 (dl.downloaded_bytes as f64 / dl.total_bytes as f64).min(1.0);
                         }
                         if last_persisted.elapsed().as_millis() > 500 {
-                            persist_download(&storage, &dl, &rx);
+                            save_worker_status(&storage, &dl, &rx).await;
                             last_persisted = tokio::time::Instant::now();
                         }
                     }
                     Err(e) => {
                         dl.status = DownloadStatus::Failed;
                         dl.error_message = Some(e.without_url().to_string());
-                        persist_download(&storage, &dl, &rx);
+                        save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
                 }
@@ -619,7 +681,7 @@ impl DownloadManager {
                     dl.error_message = Some(error.to_string());
                 }
             }
-            persist_download(&storage, &dl, &rx);
+            save_worker_status(&storage, &dl, &rx).await;
         });
         Ok(queued)
     }
@@ -795,6 +857,116 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn rejected_final_status_is_retryable_and_deleted_rows_stay_deleted() {
+        let (dir, storage, manager) = setup();
+        let dl = item(dir.path(), &storage, "final");
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_final BEFORE UPDATE OF status ON downloads
+            WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+        manager
+            .spawn_download(dl.clone(), server.url.clone(), vec![])
+            .unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(
+            storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+            DownloadStatus::Downloading
+        );
+        let row = manager.list_downloads(&dl.profile_id).unwrap().remove(0);
+        assert_eq!(row.status, DownloadStatus::Failed);
+        assert!(row.error_message.is_some());
+        let mut finished = dl.clone();
+        finished.status = DownloadStatus::Completed;
+        let (tx, rx) = watch::channel(DownloadControl::Running);
+        assert!(persist_download(&storage, &finished, &rx).is_err());
+        let retry = save_worker_status(&storage, &finished, &rx);
+        let recover = async {
+            tokio::task::yield_now().await;
+            db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        };
+        tokio::join!(biased; retry, recover);
+        assert_eq!(
+            manager.list_downloads(&dl.profile_id).unwrap()[0].status,
+            DownloadStatus::Completed
+        );
+        manager.retire_worker(&tx, &dl.id, &dl.profile_id).unwrap();
+        manager.cancel_and_delete(&dl.id, &dl.profile_id).unwrap();
+        save_worker_status(&storage, &finished, &rx).await;
+        assert!(manager.list_downloads(&dl.profile_id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ownerless_partial_requires_matching_source_before_reuse() {
+        for same_source in [false, true] {
+            let (dir, storage, manager) = setup();
+            let mut legacy = item(dir.path(), &storage, "movie");
+            legacy.id =
+                scoped_download_id(&legacy.profile_id, &legacy.server_id, &legacy.item_id, "A");
+            legacy.status = DownloadStatus::Paused;
+            let path = legacy.local_path.as_ref().unwrap();
+            std::fs::write(path, b"old").unwrap();
+            storage.upsert_download(&legacy).unwrap();
+            let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+            storage
+                .set_download_resume_state(
+                    &legacy.id,
+                    &legacy.profile_id,
+                    Some(&DownloadResumeState {
+                        source_fingerprint: source_fingerprint(
+                            &legacy,
+                            if same_source {
+                                &server.url
+                            } else {
+                                "http://fixture/old"
+                            },
+                            &[],
+                        ),
+                        final_url_digest: final_url_digest(&server.url),
+                        etag: "\"a\"".into(),
+                        total_bytes: 6,
+                    }),
+                )
+                .unwrap();
+            let provider: crate::ServerConnection = serde_json::from_value(serde_json::json!({
+                "id":"server","name":"Server","server_type":"Plex","base_url":"http://localhost",
+                "alternate_urls":[],"access_token":"fixture","machine_id":"id","is_owned":true,"is_online":true,"profile_id":"default"
+            })).unwrap();
+            let media = crate::clients::plex::parse_plex_item(
+                &provider,
+                &serde_json::json!({"ratingKey":"movie","title":"Media","type":"movie"}),
+            );
+            let queued = manager
+                .enqueue(
+                    &media,
+                    server.url.clone(),
+                    vec![],
+                    dir.path().into(),
+                    (&provider).into(),
+                    "A",
+                )
+                .unwrap();
+            wait_idle(&manager).await;
+            assert_eq!(queued.id == legacy.id, same_source);
+            assert_eq!(queued.local_path == legacy.local_path, same_source);
+            assert_eq!(std::fs::read(queued.local_path.unwrap()).unwrap(), b"new");
+            if !same_source {
+                assert_eq!(std::fs::read(path).unwrap(), b"old");
+                let old = storage
+                    .list_downloads(&legacy.profile_id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.id == legacy.id)
+                    .unwrap();
+                assert!(old.progress_owner.is_none());
+                assert_eq!(old.status, DownloadStatus::Paused);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn pause_cancels_a_request_stalled_before_headers() {
         let (dir, storage, manager) = setup();
         let mut server = Server::new(b"").await;
@@ -954,7 +1126,7 @@ mod lifecycle_tests {
                 .await
                 .is_err()
         );
-        persist_download(&storage, &dl, &control);
+        persist_download(&storage, &dl, &control).unwrap();
         assert!(storage.list_downloads(&profile.id).unwrap().is_empty());
         assert!(!path.exists());
         assert_eq!(
@@ -1032,7 +1204,7 @@ mod lifecycle_tests {
                 .spawn_download(row.clone(), fresh.url.clone(), vec![])
                 .unwrap();
             wait_idle(&manager).await;
-            persist_download(&storage, &running, &stale);
+            persist_download(&storage, &running, &stale).unwrap();
             assert_eq!(status(&row.id), DownloadStatus::Completed);
             assert_eq!(
                 std::fs::read(row.local_path.as_ref().unwrap()).unwrap(),
