@@ -117,6 +117,25 @@ where
     collect_all_pages_with_preview(page_size, fetch, |_| {}).await
 }
 
+/// Children and collections normally arrive in a single response, which
+/// may omit the total. If a server advertises more, finish its capped list
+/// before publishing a queue or replacing a cached collection.
+pub(crate) async fn collect_declared_items<F, Fut>(mut fetch: F) -> Result<Vec<crate::MediaItem>>
+where
+    F: FnMut(i32, i32) -> Fut,
+    Fut: Future<Output = Result<LibraryPage>>,
+{
+    let first = fetch(0, 0).await?;
+    if first
+        .total_count
+        .is_none_or(|n| n as usize == first.items.len())
+    {
+        return Ok(first.items);
+    }
+    let stride = i32::try_from(first.items.len()).map_err(|_| changed_library())?;
+    Ok(collect_remaining_pages(first, stride, fetch).await?.items)
+}
+
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
 /// metadata as one complete snapshot, preserving the final scrollbar extent.
 pub(crate) async fn collect_all_pages_with_preview<F, Fut>(
@@ -128,9 +147,21 @@ where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<LibraryPage>>,
 {
-    use futures_util::{StreamExt, stream};
     let first = fetch(0, page_size).await?;
     preview(&first.items);
+    collect_remaining_pages(first, page_size, fetch).await
+}
+
+async fn collect_remaining_pages<F, Fut>(
+    first: LibraryPage,
+    page_size: i32,
+    mut fetch: F,
+) -> Result<LibraryPage>
+where
+    F: FnMut(i32, i32) -> Fut,
+    Fut: Future<Output = Result<LibraryPage>>,
+{
+    use futures_util::{StreamExt, stream};
     let expected = first.total_count.map(|total| total.max(0) as usize);
     let stride = first.items.len();
     let mut items = Vec::new();

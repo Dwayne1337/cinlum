@@ -101,7 +101,12 @@ async fn fixture(plex: bool) -> (String, tokio::task::JoinHandle<Vec<String>>) {
             let body = if plex {
                 serde_json::json!({"MediaContainer":{"size":120,"totalSize":345,"Metadata":items}})
             } else {
-                serde_json::json!({"TotalRecordCount":345,"Items":items})
+                let count = if paths.last().unwrap().contains("IncludeItemTypes=BoxSet") {
+                    items.len()
+                } else {
+                    345
+                };
+                serde_json::json!({"TotalRecordCount":count,"Items":items})
             }
             .to_string();
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();

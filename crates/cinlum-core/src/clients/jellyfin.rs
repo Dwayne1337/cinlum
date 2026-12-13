@@ -516,14 +516,29 @@ impl JellyfinClient {
             urlencoding(uid),
             urlencoding(library_id)
         );
-        let result = self.get_json(server, &path).await?;
-        Ok(result["Items"]
-            .as_array()
+        Ok(self
+            .required_items(server, &path)
+            .await?
             .into_iter()
-            .flatten()
-            .filter(|item| item["Type"] == "BoxSet")
-            .map(|item| parse_jf_item(server, item))
+            .filter(|item| item.media_type == MediaType::Collection)
             .collect())
+    }
+
+    async fn required_items(
+        &self,
+        server: &ServerConnection,
+        path: &str,
+    ) -> Result<Vec<MediaItem>> {
+        crate::services::library::collect_declared_items(|offset, limit| async move {
+            let path = if offset == 0 {
+                path.to_owned()
+            } else {
+                format!("{path}&StartIndex={offset}&Limit={limit}")
+            };
+            let json = self.get_json(server, &path).await?;
+            jf_library_page(server, &json)
+        })
+        .await
     }
 
     pub async fn get_library_page(
@@ -575,33 +590,7 @@ impl JellyfinClient {
 
         let path = format!("/Users/{}/Items?{}", uid, params.join("&"));
         let json = self.get_json(server, &path).await?;
-        // A missing list on any page must not terminate an uncounted
-        // traversal or replace a previously complete cached library.
-        let invalid = || CinlumError::Protocol {
-            message: "Invalid library page. Please try again.".into(),
-        };
-        let rows = json["Items"].as_array().ok_or_else(invalid)?;
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            if ["Id", "Type"].iter().any(|key| {
-                row[*key]
-                    .as_str()
-                    .is_none_or(|value| value.trim().is_empty())
-            }) {
-                return Err(invalid());
-            }
-            items.push(parse_jf_item(server, row));
-        }
-        let total_count = json
-            .get("TotalRecordCount")
-            .map(|value| {
-                value
-                    .as_u64()
-                    .and_then(|n| i32::try_from(n).ok())
-                    .ok_or_else(invalid)
-            })
-            .transpose()?;
-        Ok(LibraryPage { items, total_count })
+        jf_library_page(server, &json)
     }
 
     pub async fn get_detail(
@@ -685,12 +674,7 @@ impl JellyfinClient {
                     "/Users/{}/Items?ParentId={}&Fields=Overview,MediaSources,ProviderIds",
                     uid, item_id
                 );
-                let children = self.get_json(server, &path).await.and_then(|j| {
-                    let rows = j["Items"].as_array().ok_or_else(|| CinlumError::Protocol {
-                        message: "Expected a list of child items.".into(),
-                    })?;
-                    Ok(rows.iter().map(|v| parse_jf_item(server, v)).collect())
-                });
+                let children = self.required_items(server, &path).await;
                 if full || item.media_type == MediaType::Season {
                     children?
                 } else {
@@ -1356,6 +1340,36 @@ fn authentication_credentials(response: &Value) -> Result<(String, String)> {
     }
 }
 
+fn jf_library_page(server: &ServerConnection, json: &Value) -> Result<LibraryPage> {
+    // A missing list on any page must not terminate an uncounted
+    // traversal or replace a previously complete cached library.
+    let invalid = || CinlumError::Protocol {
+        message: "Invalid library page. Please try again.".into(),
+    };
+    let rows = json["Items"].as_array().ok_or_else(invalid)?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        if ["Id", "Type"].iter().any(|key| {
+            row[*key]
+                .as_str()
+                .is_none_or(|value| value.trim().is_empty())
+        }) {
+            return Err(invalid());
+        }
+        items.push(parse_jf_item(server, row));
+    }
+    let total_count = json
+        .get("TotalRecordCount")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(invalid)
+        })
+        .transpose()?;
+    Ok(LibraryPage { items, total_count })
+}
+
 fn parse_jf_item(server: &ServerConnection, v: &Value) -> MediaItem {
     let id = v["Id"].as_str().unwrap_or("").to_string();
     let media_type = match v["Type"].as_str().unwrap_or("") {
@@ -1872,6 +1886,41 @@ mod authentication_tests {
     }
 
     #[tokio::test]
+    async fn collections_require_valid_rows_and_finish_advertised_pages() {
+        let path = "GET /Users/user/Items?ParentId=1&";
+        let (server, task) = responses(vec![
+            (path, 200, "{}"),
+            (path, 200, r#"{"Items":null}"#),
+            (path, 200, r#"{"Items":[],"TotalRecordCount":1}"#),
+            (path, 200, r#"{"Items":[]}"#),
+            (
+                path,
+                200,
+                r#"{"Items":[{"Id":"1","Type":"BoxSet"}],"TotalRecordCount":2}"#,
+            ),
+            (
+                path,
+                200,
+                r#"{"Items":[{"Id":"2","Type":"BoxSet"}],"TotalRecordCount":2}"#,
+            ),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        for _ in 0..3 {
+            assert!(client.get_collections(&server, "1").await.is_err());
+        }
+        assert!(
+            client
+                .get_collections(&server, "1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(client.get_collections(&server, "1").await.unwrap().len(), 2);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn required_children_distinguish_failure_empty_and_recovery() {
         let client = JellyfinClient::new("test".into());
         for body in [
@@ -1890,6 +1939,8 @@ mod authentication_tests {
                 metadata,
                 (children, 200, "{}"),
                 metadata,
+                (children, 200, r#"{"Items":[],"TotalRecordCount":1}"#),
+                metadata,
                 (children, 200, r#"{"Items":[]}"#),
                 extras,
                 related,
@@ -1907,6 +1958,7 @@ mod authentication_tests {
                 client.get_detail(&server, "1").await,
                 Err(CinlumError::Protocol { .. })
             ));
+            assert!(client.get_detail(&server, "1").await.is_err());
             assert!(
                 client
                     .get_detail(&server, "1")
