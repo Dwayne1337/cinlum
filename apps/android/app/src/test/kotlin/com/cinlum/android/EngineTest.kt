@@ -3,7 +3,13 @@ package com.cinlum.android
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -14,11 +20,13 @@ class EngineTest {
     @get:Rule val folder = TemporaryFolder()
 
     // Two providers with the same library id, different movies and independent accounts.
-    private fun fixture(name: String) = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+    private fun fixture(
+        name: String, user: () -> String = { "me" }
+    ) = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { exchange ->
             val movie = """{"Id":"1","Name":"Film $name","Type":"Movie","ProductionYear":2026}"""
             val body = when (exchange.requestURI.path) {
-                "/Users/AuthenticateByName" -> """{"User":{"Id":"me"},"ServerId":"$name","AccessToken":"test"}"""
+                "/Users/AuthenticateByName" -> """{"User":{"Id":"${user()}"},"ServerId":"$name","AccessToken":"test"}"""
                 "/System/Info/Public" -> """{"ServerName":"$name"}"""
                 "/Users/me/Views" -> """{"Items":[{"Id":"lib","Name":"Movies","CollectionType":"movies"}]}"""
                 "/Users/me/Items/Resume", "/Users/me/Items" -> """{"Items":[$movie],"TotalRecordCount":1}"""
@@ -30,6 +38,61 @@ class EngineTest {
             exchange.responseBody.use { it.write(body) }
         }
         start()
+    }
+
+    @Test fun reconnectReplaysFailedStopOnlyForItsProfileAndProviderAccount() = runBlocking {
+        val account = AtomicReference("me")
+        val server = fixture("Cinema", account::get)
+        val attempts = AtomicInteger()
+        val position = AtomicReference<String>()
+        server.createContext("/Sessions/Playing/Progress") { exchange ->
+            position.set(exchange.requestBody.bufferedReader().use { it.readText() })
+            exchange.sendResponseHeaders(if (attempts.incrementAndGet() == 1) 503 else 204, -1)
+            exchange.close()
+        }
+        try {
+            CinlumEngine(folder.root.absolutePath).use { engine ->
+                val scope = CoroutineScope(Dispatchers.IO)
+                val caller = Thread.currentThread()
+                val synced = Channel<Int>(1)
+                val recovery = WatchHistoryRecovery(scope) {
+                    assertNotSame(caller, Thread.currentThread())
+                    synced.send(engine.syncOfflineWatchStates())
+                }
+                suspend fun reconnect(): Int {
+                    recovery.networkAvailable()
+                    return withTimeout(5_000) { synced.receive() }
+                }
+                suspend fun connect() = engine.connectJellyfinOrEmby(
+                    "http://127.0.0.1:" + server.address.port, "user", "", ServerType.JELLYFIN)
+                try {
+                    val original = engine.activeProfile()
+                    val cinema = connect()
+                    val session = engine.startPlaybackSession(cinema.id, "1", null, TranscodeQuality.ORIGINAL)
+                    engine.reportPlaybackProgress(requireNotNull(session.progressOwner), "1", 2_500L, 8_000L, "stopped")
+                    assertEquals(1, attempts.get())
+                    account.set("other")
+                    assertEquals(cinema.id, connect().id)
+                    assertEquals(0, reconnect())
+                    account.set("me")
+                    val guest = engine.createProfile("Guest", null, null, null)
+                    engine.switchProfileAuthenticated(guest.id, null)
+                    assertEquals(cinema.id, connect().id)
+                    assertEquals(0, reconnect())
+                    assertEquals(1, attempts.get())
+                    engine.switchProfileAuthenticated(original.id, null)
+                    connect()
+                    assertEquals(1, reconnect())
+                    assertTrue(position.get().contains("\"PositionTicks\":25000000"))
+                    assertEquals(0, reconnect())
+                    assertEquals(2, attempts.get())
+                } finally {
+                    scope.cancel()
+                }
+            }
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun rejectedCredentialsAreNotAnOfflineServer() = runBlocking {

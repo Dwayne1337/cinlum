@@ -181,6 +181,35 @@ class PlaybackLifecycleTest {
         }
     }
 
+    @Test fun recoveryCoalescesSignalsAndRetriesWhenTheSameNetworkComesBackOnline() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val release = CompletableDeferred<Unit>()
+        var attempts = 0
+        val recovery = WatchHistoryRecovery(scope) {
+            if (++attempts == 1) {
+                release.await()
+                throw CinlumException.Network("fixture")
+            }
+        }
+        try {
+            recovery.networkAvailable()
+            recovery.validationChanged(true)
+            repeat(10) { recovery.request() }
+            assertEquals(1, attempts)
+            release.complete(Unit)
+            assertEquals(2, attempts)
+            recovery.validationChanged(true)
+            recovery.validationChanged(false)
+            assertEquals(2, attempts)
+            recovery.validationChanged(true)
+            assertEquals(3, attempts)
+            recovery.networkAvailable() // LAN, no public internet validation
+            assertEquals(4, attempts)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun exitAfterPausedSeekToZeroReplacesTheEarlierCheckpoint() {
         val owner = ProgressOwner("profile", "server", "viewer")
         val reports = mutableListOf<ProgressUpdate>()

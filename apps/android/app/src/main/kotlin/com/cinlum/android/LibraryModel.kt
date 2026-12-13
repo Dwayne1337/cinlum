@@ -109,6 +109,8 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                     LibraryState(engine.activeProfile(), engine.listProfiles(),
                         engine.listServers(), engine.linkedPlexAccounts())
                 }
+                // Also recover on startup, account changes and manual refresh after a provider outage.
+                if (state.servers.isNotEmpty()) getApplication<CinlumApplication>().recovery.request()
                 val homes = withContext(Dispatchers.IO) {
                     engine.getCachedHome().associateBy { it.server.id }.toMutableMap()
                 }
