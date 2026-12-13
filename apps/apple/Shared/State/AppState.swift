@@ -835,8 +835,7 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
-                resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
-                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
+                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil, resume: resume)
                 return
             }
             if activeVideoSession != nil { retiringVideo.send(videoID) }

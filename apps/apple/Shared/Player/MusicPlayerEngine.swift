@@ -84,13 +84,14 @@ final class MusicPlayerEngine: ObservableObject {
         #endif
     }
 
-    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil) async {
+    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil,
+                    resume: PlaybackReporter.ResumeRead? = nil) async {
         guard !tracks.isEmpty else { return }
         willPlay?()
         offlineSession = offline
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
-        await loadCurrentTrack()
+        await loadCurrentTrack(offlineResume: resume)
     }
 
     func selectQueueEntry(_ index: Int) {
@@ -186,7 +187,7 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
-    private func loadCurrentTrack() async {
+    private func loadCurrentTrack(offlineResume: PlaybackReporter.ResumeRead? = nil) async {
         retireTrack()
         guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
         let requestID = loadID
@@ -198,6 +199,12 @@ final class MusicPlayerEngine: ObservableObject {
             var session: PlaybackSessionInfo
             if let offlineSession {
                 session = offlineSession
+                // Retiring the previous track above may have queued its final
+                // position. Only a fresh Downloads launch carries this read.
+                if let offlineResume {
+                    offlineResume.apply(to: &session, profile: owner, server: track.serverId, item: track.id)
+                    self.offlineSession = session
+                }
             } else {
                 let resume = PlaybackReporter.beginResumeRead()
                 session = try await engine.startPlaybackSession(

@@ -1,4 +1,5 @@
 import AudioToolbox
+import Combine
 import Foundation
 
 enum PlaybackFixtures {
@@ -20,10 +21,35 @@ enum PlaybackFixtures {
         replay.resumePositionMs = 0
         await music.playTracks([track], offline: resumed)
         precondition(music.offlineSession == resumed && music.currentTimeMs >= 5_000)
+        // Inject the retiring track's Stop synchronously at the player transition,
+        // without relying on the audio hardware clock for the exact position.
+        let profile = music.profileID!
+        let provider = ProgressOwner(profileId: profile, serverId: track.serverId, account: "offline-fixture")
+        let owner = PlaybackOwner(profileID: profile, serverID: track.serverId, itemID: track.id, provider: provider)
+        var release: CheckedContinuation<Void, Never>?
+        let writer = PlaybackReporter(owner: owner) { _, _, _, state in
+            if state == "playing" { await withCheckedContinuation { release = $0 } }
+        }
+        writer.report(5_000, 30_000, "playing")
+        while release == nil { await Task.yield() }
+        var replacement = resumed
+        replacement.progressOwner = provider
+        let read = PlaybackReporter.beginResumeRead()
+        let retirement = music.$isPlaying.filter { !$0 }.prefix(1).sink { _ in
+            writer.report(9_000, 30_000, "stopped")
+        }
+        await music.playTracks([track], offline: replacement, resume: read)
+        retirement.cancel()
+        replacement.resumePositionMs = 9_000
+        precondition(music.offlineSession == replacement && music.currentTimeMs >= 9_000)
+        release?.resume()
+        await writer.finish()
+        replay.progressOwner = provider
         music.repeatMode = .all
         music.nextTrack()
         precondition(music.offlineSession == replay)
         await music.playTracks([track], offline: resumed)
+        replay.progressOwner = edition.progressOwner
         music.selectQueueEntry(0)
         precondition(music.offlineSession == replay)
         music.addToQueue(track)
