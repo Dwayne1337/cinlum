@@ -55,6 +55,14 @@ class EngineTest {
         }
     }
 
+    @Test fun partialSearchDoesNotClaimThereWereNoMatches() {
+        assertNull(searchMessage(true, emptyList()))
+        assertEquals("No results found.", searchMessage(false, emptyList()))
+        for (hasResults in listOf(true, false)) {
+            assertEquals("Couldn't search Cinema, Family", searchMessage(hasResults, listOf("Cinema", "Family")))
+        }
+    }
+
     @Test fun mergedHomeAndProfileIsolation() = runBlocking {
         val jellyfin = fixture("Cinema")
         val emby = fixture("Family")

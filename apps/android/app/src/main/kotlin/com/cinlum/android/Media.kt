@@ -157,6 +157,12 @@ fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
     }
 }
 
+internal fun searchMessage(hasResults: Boolean, failedServers: List<String>): String? = when {
+    failedServers.isNotEmpty() -> "Couldn't search " + failedServers.joinToString()
+    !hasResults -> "No results found."
+    else -> null
+}
+
 @Composable
 fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -173,7 +179,9 @@ fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
                 val sections = listOf("Movies" to result.movies, "Shows" to result.shows,
                     "Episodes" to result.episodes, "Music" to result.music).filter { it.second.isNotEmpty() }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    if (sections.isEmpty()) item { Caption("No results found.") }
+                    searchMessage(sections.isNotEmpty(), result.failedServers)?.let { message ->
+                        item { Caption(message) }
+                    }
                     items(sections) { (title, items) -> Shelf(title, items, open) }
                 }
             }
