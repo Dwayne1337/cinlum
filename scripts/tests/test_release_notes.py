@@ -81,6 +81,15 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("/commit/" + SHA, body)
         self.assertNotIn("Details", body)
 
+    def test_empty_commit_subject_preserves_author_and_link(self):
+        for message in ("", "  ", "\n\nDetails"):
+            commit = {"sha": SHA, "commit": {"message": message, "author": {"name": "Alice"}},
+                      "author": {"login": "alice"}}
+            with self.subTest(message=message):
+                body = notes.first_release_body(REPO, SHA, api=mock.Mock(side_effect=[[], [commit]]), run_git=history)
+                self.assertIn(f"* Untitled commit by @alice in https://github.com/{REPO}/commit/{SHA}", body)
+                self.assertIn("Thank you to @alice.", notes.render(STABLE, REPO, body))
+
     def test_skip_changelog_does_not_reappear_as_direct_commits(self):
         api = mock.Mock(return_value=[pull(1, labels=["skip-changelog"])])
         body = notes.first_release_body(REPO, SHA, api=api, run_git=history)

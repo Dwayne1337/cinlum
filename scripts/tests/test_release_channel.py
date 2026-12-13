@@ -90,6 +90,8 @@ class CandidateTests(unittest.TestCase):
         arguments = dict(channel="stable", event="workflow_dispatch", ref="refs/heads/main",
                          sha=D, build=999, now=NOW)
         arguments.update(overrides)
+        if arguments["channel"] == "stable":
+            arguments.setdefault("nightly_tag", "highest")
         return CHANNEL.resolve(repository, **arguments)
 
     def test_promotes_the_tested_commit_without_later_main_changes(self):
@@ -168,12 +170,29 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.select(repo, nightly_tag=earlier["tag_name"])["commit"], B)
         self.assertEqual(self.select(repo)["commit"], C)
 
-    def test_default_candidate_uses_semantic_version_not_date_or_api_order(self):
+    def test_stable_requires_a_deliberate_choice_before_reading_history(self):
+        for options in ({}, {"nightly_tag": ""}, {"nightly_tag": "   "}, {"nightly_tag": "latest"}):
+            repo = mock.Mock()
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "exact tested nightly tag"):
+                CHANNEL.resolve(repo, channel="stable", event="workflow_dispatch", ref="refs/heads/main",
+                                sha=D, build=999, now=NOW, **options)
+            repo.releases.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "only valid for stable"):
+            self.select(Repository(), channel="nightly", nightly_tag="highest")
+
+    def test_explicit_highest_uses_semantic_version_and_pins_before_building(self):
         older = nightly(base="3.0.9", sha=B, published="2026-12-12T19:00:00Z")
         newer = nightly(base="3.0.10", sha=C, published="2026-12-12T10:00:00Z")
-        actual = self.select(Repository([older, newer]))
+        repo = Repository([older, newer])
+        actual = self.select(repo, nightly_tag="highest")
         self.assertEqual(actual["commit"], C)
         self.assertEqual(actual["version"], "3.0.10")
+        self.assertEqual(actual["source_nightly"], newer["tag_name"])
+        later = nightly(base="3.0.11", sha=D, build=301)
+        repo.data.append(later)
+        repo.tags[later["tag_name"]] = D
+        CHANNEL.validate_publication(repo, actual)
+        self.assertEqual(actual["source_nightly_identity"], CHANNEL.nightly_identity(newer))
 
     def test_first_stable_does_not_compare_against_a_nightly(self):
         repo = Repository([nightly(sha=A, build=101), nightly(sha=B, build=201)])
@@ -464,7 +483,7 @@ class RepositoryAccessTests(unittest.TestCase):
             self.assertFalse(repository.tag_exists("v3.0.0"))
 
     def test_output_is_explicit_and_preserves_selected_snapshot(self):
-        candidate = CHANNEL.resolve(Repository([nightly()]), channel="stable", event="workflow_dispatch",
+        candidate = CHANNEL.resolve(Repository([nightly()]), channel="stable", event="workflow_dispatch", nightly_tag="highest",
                                     ref="refs/heads/main", sha=D, build=999, now=NOW)
         with tempfile.TemporaryDirectory() as folder:
             output, github_output, summary = (Path(folder) / name for name in ("candidate.json", "output", "summary"))
@@ -479,6 +498,7 @@ class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.repository = Repository([nightly(sha=B)])
         self.candidate = CHANNEL.resolve(self.repository, channel="stable", event="workflow_dispatch",
+                                         nightly_tag=self.repository.data[0]["tag_name"],
                                          ref="refs/heads/main", sha=D, build=999, now=NOW)
 
     def test_unchanged_tested_candidate_passes_publication(self):

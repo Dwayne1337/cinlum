@@ -300,8 +300,8 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         raise ValueError("A full source SHA and positive Android-compatible build number are required")
     if channel == "nightly" and nightly_tag:
         raise ValueError("A source nightly tag is only valid for stable promotion")
-    if nightly_tag and parsed_tag(nightly_tag, "nightly") is None:
-        raise ValueError("Stable source must be a complete Cinlum nightly tag")
+    if channel == "stable" and nightly_tag != "highest" and parsed_tag(nightly_tag, "nightly") is None:
+        raise ValueError("Stable requires the exact tested nightly tag or an explicit 'highest' selection")
     selected_platforms = validate_platforms(list(ALL_OS) if platforms is None else platforms)
     if (channel == "stable" or event == "schedule") and selected_platforms != list(ALL_OS):
         raise ValueError("Stable releases and scheduled nightlies must include all platforms")
@@ -324,7 +324,11 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
     nightlies = published(releases, "nightly")
     stable = published(releases, "stable")
     if channel == "stable":
-        chosen = next((release for release in nightlies if release["tag_name"] == nightly_tag), None) if nightly_tag else (nightlies[0] if nightlies else None)
+        # Resolve the explicit shortcut once. Every subsequent job uses only
+        # the concrete tag, source commit and frozen asset identity.
+        if nightly_tag == "highest" and nightlies:
+            nightly_tag = nightlies[0]["tag_name"]
+        chosen = next((release for release in nightlies if release["tag_name"] == nightly_tag), None)
         if chosen is None:
             raise ValueError("Stable requires an existing published nightly; draft or missing candidates cannot be promoted")
         selected = verify_nightly(chosen, repository, sha)

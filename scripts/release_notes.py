@@ -139,7 +139,8 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
             commit_sha = commit.get("sha", "")
             if commit_sha not in ancestry:
                 raise ValueError("GitHub returned a commit outside the selected source history")
-            title = plain(commit["commit"]["message"].splitlines()[0])
+            lines_of_message = commit["commit"]["message"].splitlines()
+            title = plain(lines_of_message[0] if lines_of_message else "") or "Untitled commit"
             login = (commit.get("author") or {}).get("login", "")
             author = f"@{login}" if re.fullmatch(LOGIN, login) else plain(commit["commit"]["author"]["name"])
             lines.append(f"* {title} by {author} in https://github.com/{repository}/commit/{commit_sha}")
