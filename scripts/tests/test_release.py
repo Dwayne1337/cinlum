@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import shutil
 import tarfile
@@ -151,6 +152,50 @@ class VersionGateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 version.describe(**data)
         self.check()
+
+    def run_cli(self, *args):
+        with mock.patch.object(sys, "argv", ["version.py", "--root", str(self.root), *args]):
+            version.main()
+
+    def test_set_rejects_non_ascii_digits(self):
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            self.run_cli("set", "3.0.1٢")
+        self.check()
+
+    def test_non_object_stamps_are_invalid(self):
+        for value in ("null", "false", "[]", '""'):
+            (self.root / "release-version.json").write_text(value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "JSON object"):
+                self.check()
+
+    def test_empty_object_is_not_an_unstamped_checkout(self):
+        (self.root / "release-version.json").write_text("{}")
+        with self.assertRaises(KeyError):
+            self.check()
+
+    def test_stamp_checks_output_before_modifying_sources(self):
+        for output in ("", str(self.root)):
+            with self.subTest(output=output), mock.patch.dict(os.environ, GITHUB_OUTPUT=output):
+                with self.assertRaises((ValueError, OSError)):
+                    self.run_cli("stamp", "--channel", "stable", "--sha", "a" * 40,
+                                 "--build", "101", "--base-version", "3.0.1", "--github-output")
+                self.assertFalse((self.root / "release-version.json").exists())
+                self.assertEqual(version.base_version(self.root), "3.0.0")
+                self.check()
+
+    def test_bad_late_marker_preserves_all_mirrors_and_stamp(self):
+        gradle = self.root / "apps/android/app/build.gradle.kts"
+        original = gradle.read_text(encoding="utf-8")
+        (self.root / "release-version.json").write_text("existing stamp")
+        for text in (original.replace("versionName", "missing"), original + '        versionName = "3.0.0"'):
+            gradle.write_text(text, encoding="utf-8")
+            for command in (["set", "3.0.1"], ["stamp", "--channel", "stable", "--sha", "a" * 40,
+                                             "--build", "101", "--base-version", "3.0.1"]):
+                with self.subTest(command=command), mock.patch.object(Path, "write_text") as write:
+                    with self.assertRaisesRegex(ValueError, "version markers"):
+                        self.run_cli(*command)
+                    write.assert_not_called()
+                    self.assertEqual((self.root / "release-version.json").read_text(), "existing stamp")
 
     def test_numeric_version_constraints(self):
         for invalid in ("03.0.0", "3.0", "3.0.0-nightly", "3.0.70000", "../main", "3.0.0\ninjected"):

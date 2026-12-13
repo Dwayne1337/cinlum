@@ -7,6 +7,7 @@ A release stamp changes the build workspace only; it is never committed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -19,7 +20,7 @@ from release_platforms import (ALL_OS, output_value, release_platforms,
                                source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
-SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 WORKSPACE_PACKAGES = {"cinlum-core", "cinlum-desktop", "uniffi-bindgen"}
 
@@ -36,16 +37,19 @@ def validate_base(version: str) -> str:
     return version
 
 
-def replace_exact(path: Path, pattern: str, replacement: str, count: int | None = None) -> None:
-    text = path.read_text(encoding="utf-8")
-    result, matches = re.subn(pattern, lambda _: replacement, text, flags=re.MULTILINE)
-    if matches == 0 or (count is not None and matches != count):
-        raise ValueError(f"{path}: expected {count or 'at least one'} version markers, found {matches}")
-    path.write_text(result, encoding="utf-8")
-
-
 def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROOT) -> None:
     base = base or version
+    # Stage all edits in memory so a missing or ambiguous marker leaves the
+    # checkout intact, including files with multiple independent markers.
+    edits = {}
+
+    def replace_exact(path: Path, pattern: str, replacement: str, count: int) -> None:
+        text = edits[path] if path in edits else path.read_text(encoding="utf-8")
+        result, matches = re.subn(pattern, lambda _: replacement, text, flags=re.MULTILINE)
+        if matches != count:
+            raise ValueError(f"{path}: expected {count} version markers, found {matches}")
+        edits[path] = result
+
     replace_exact(
         root / "Cargo.toml",
         r'(?<=\[workspace\.package\]\n)version = "[^"]+"',
@@ -58,7 +62,7 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
         lock, matches = re.subn(pattern, lambda m: m[1] + version + m[2], lock)
         if matches != 1:
             raise ValueError(f"Cargo.lock must contain exactly one {package} package")
-    lock_path.write_text(lock, encoding="utf-8")
+    edits[lock_path] = lock
     replace_exact(
         root / "apps/apple/project.yml",
         r'        MARKETING_VERSION: "[^"]+"',
@@ -71,7 +75,7 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
     )
     replace_exact(
         root / "apps/android/app/build.gradle.kts",
-        r"        versionCode = \d+", f"        versionCode = {build}", 1,
+        r"        versionCode = [0-9]+", f"        versionCode = {build}", 1,
     )
     replace_exact(
         root / "apps/android/app/build.gradle.kts",
@@ -87,18 +91,24 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
         r"    <key>CFBundleVersion</key>\n    <string>[^<]+</string>",
         f"    <key>CFBundleVersion</key>\n    <string>{build}</string>", 1,
     )
+    edits[root / "VERSION"] = base + "\n"
+    for path, content in edits.items():
+        path.write_text(content, encoding="utf-8")
 
 
 def check(root: Path = ROOT) -> None:
     base = base_version(root)
     stamp_path = root / "release-version.json"
-    stamp = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.exists() else None
-    if stamp is not None:
+    stamp = None
+    if stamp_path.exists():
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+        if not isinstance(stamp, dict):
+            raise ValueError("Release stamp must be a JSON object")
         release_platforms(stamp)
         source_nightly_platforms(stamp)
-    version = stamp["version"] if stamp else base
-    build = stamp["build"] if stamp else 1
-    if stamp and stamp["base_version"] != base:
+    version = stamp["version"] if stamp is not None else base
+    build = stamp["build"] if stamp is not None else 1
+    if stamp is not None and stamp["base_version"] != base:
         raise ValueError("Release stamp base differs from VERSION")
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     if cargo["workspace"]["package"]["version"] != version:
@@ -116,7 +126,7 @@ def check(root: Path = ROOT) -> None:
     gradle = (root / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
     if re.findall(r'versionName = "([^"]+)"', gradle) != [version]:
         raise ValueError("Android version differs from VERSION/stamp")
-    if re.findall(r'versionCode = (\d+)', gradle) != [str(build)]:
+    if re.findall(r'versionCode = ([0-9]+)', gradle) != [str(build)]:
         raise ValueError("Android versionCode differs from expected build")
     desktop = (root / "scripts/build-desktop.sh").read_text(encoding="utf-8")
     for key, expected in (("CFBundleShortVersionString", base), ("CFBundleVersion", str(build))):
@@ -140,7 +150,7 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     if not SHA.fullmatch(workflow_sha):
         raise ValueError("workflow sha must be a full lowercase Git commit SHA")
     date = date or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d")
-    if not re.fullmatch(r"20\d{6}", date):
+    if not re.fullmatch(r"20[0-9]{6}", date):
         raise ValueError("date must be YYYYMMDD")
     dt.datetime.strptime(date, "%Y%m%d")
     source_version = base_version(root)
@@ -148,10 +158,10 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     if tuple(map(int, base.split("."))) < tuple(map(int, source_version.split("."))):
         raise ValueError("Release base cannot be older than the source VERSION")
     if source_nightly and (channel != "stable" or not re.fullmatch(
-        rf"v{re.escape(base)}-nightly\.20\d{{6}}\.[1-9]\d*", source_nightly
+        rf"v{re.escape(base)}-nightly\.20[0-9]{{6}}\.[1-9][0-9]*", source_nightly
     )):
         raise ValueError("Stable source nightly must preview the selected base version")
-    if previous_tag and not re.fullmatch(r"v\d+\.\d+\.\d+(?:-nightly\.20\d{6}\.[1-9]\d*)?", previous_tag):
+    if previous_tag and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly\.20[0-9]{6}\.[1-9][0-9]*)?", previous_tag):
         raise ValueError("Previous release must be a Cinlum version tag")
     version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
     scope = {"channel": channel, "source_nightly": source_nightly,
@@ -174,7 +184,6 @@ def stamp(metadata: dict, root: Path = ROOT) -> None:
     release_platforms(metadata)
     source_nightly_platforms(metadata)
     # Release versions are stamped only in the build checkout, never pushed to main.
-    (root / "VERSION").write_text(metadata["base_version"] + "\n", encoding="utf-8")
     sync(metadata["version"], metadata["build"], metadata["base_version"], root)
     (root / "release-version.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     check(root)
@@ -205,12 +214,8 @@ def main() -> None:
     if args.command == "check":
         check(args.root)
     elif args.command == "set":
-        match = SEMVER.fullmatch(args.version)
-        if not match or any(int(part) > 65535 for part in match.groups()):
-            raise ValueError("Version must be numeric X.Y.Z, without leading zeros")
-        (args.root / "VERSION").write_text(args.version + "\n", encoding="utf-8")
+        sync(validate_base(args.version), root=args.root)
         (args.root / "release-version.json").unlink(missing_ok=True)
-        sync(args.version, root=args.root)
         check(args.root)
     else:
         metadata = describe(args.channel, args.build, args.sha, args.date, args.root,
@@ -219,22 +224,23 @@ def main() -> None:
                             platforms=validate_platforms(json.loads(args.platforms)),
                             nightly_platforms=json.loads(args.source_nightly_platforms)
                             if args.source_nightly_platforms is not None else None)
-        if args.command == "stamp":
-            stamp(metadata, args.root)
-        if args.github_output:
-            output = os.environ.get("GITHUB_OUTPUT")
-            if not output:
-                raise ValueError("GITHUB_OUTPUT is required")
-            with open(output, "a", encoding="utf-8") as handle:
+        output = os.environ.get("GITHUB_OUTPUT")
+        if args.github_output and not output:
+            raise ValueError("GITHUB_OUTPUT is required")
+        destination = open(output, "a", encoding="utf-8") if args.github_output else contextlib.nullcontext()
+        with destination as handle:
+            if args.command == "stamp":
+                stamp(metadata, args.root)
+            if handle is not None:
                 for key, value in metadata.items():
                     handle.write(f"{key}={output_value(value)}\n")
-        else:
-            print(json.dumps(metadata, indent=2))
+            else:
+                print(json.dumps(metadata, indent=2))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, OSError) as error:
         sys.exit(f"Version error: {error}")
 

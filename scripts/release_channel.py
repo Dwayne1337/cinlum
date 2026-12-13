@@ -19,9 +19,9 @@ from release_platforms import (ALL_KINDS, ALL_OS, expected_kinds, output_value, 
                                release_platforms, source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 STABLE_TAG = re.compile(r"v" + VERSION)
-NIGHTLY_TAG = re.compile(r"v" + VERSION + r"-nightly\.(20\d{6})\.([1-9]\d*)")
+NIGHTLY_TAG = re.compile(r"v" + VERSION + r"-nightly\.(20[0-9]{6})\.([1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 KINDS = ALL_KINDS
@@ -316,7 +316,7 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
     if (channel not in {"stable", "nightly"} or candidate.get("name") != "Cinlum"
             or not SHA.fullmatch(commit) or not SHA.fullmatch(workflow_commit)
             or type(build) is not int or not 1 <= build <= 2_100_000_000
-            or not re.fullmatch(r"20\d{6}", date)):
+            or not re.fullmatch(r"20[0-9]{6}", date)):
         raise ValueError("Invalid candidate release identity")
     release_platforms(candidate)
     selected_nightly_platforms = source_nightly_platforms(candidate)
