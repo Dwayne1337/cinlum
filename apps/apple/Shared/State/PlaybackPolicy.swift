@@ -37,6 +37,24 @@ final class PlaybackReporter {
     }
 }
 
+extension DeepLinkAction {
+    var requestedProfile: String? {
+        switch self {
+        case .open(let profile), .playItem(_, _, let profile),
+             .playByExternalId(_, _, _, _, _, _, let profile),
+             .tuneLiveChannel(_, _, _, let profile): return profile
+        }
+    }
+}
+
+extension UserProfile {
+    static func linkTarget(_ identifier: String, profiles: [Self]) -> Self? {
+        let local = profiles.filter { $0.plexHomeUuid == nil }
+        return local.first { $0.id == identifier } ??
+            local.first { $0.name.caseInsensitiveCompare(identifier) == .orderedSame }
+    }
+}
+
 extension PlaybackDefaults {
     static func zoomPercent(_ zoom: Double) -> Int {
         let bounded = zoom.isFinite ? min(3, max(0.5, zoom)) : 1

@@ -34,6 +34,22 @@ final class MusicPlayerEngine: ObservableObject {
     private var engine: CinlumEngine?
     var profileID: String?
     private var loadID = UUID()
+    private var preparingTrack = false
+    private var resumeRequiresLoad = false
+    private var videoOwnsTransport = false
+
+    func yieldToVideo() {
+        videoOwnsTransport = true
+        mixID = UUID()
+        if preparingTrack {
+            retireTrack()
+            resumeRequiresLoad = currentTrack != nil
+        } else if isPlaying {
+            togglePlayPause()
+        }
+    }
+
+    func releaseVideoTransport() { videoOwnsTransport = false }
     private var mixID = UUID()
     private var offlineSession: PlaybackSessionInfo?
     #if os(iOS)
@@ -144,6 +160,7 @@ final class MusicPlayerEngine: ObservableObject {
     private func scheduleLoad(keepOffline: Bool = false) {
         if !keepOffline { offlineSession = nil }
         retireTrack()
+        preparingTrack = true
         let request = loadID
         Task {
             guard request == loadID else { return }
@@ -155,6 +172,8 @@ final class MusicPlayerEngine: ObservableObject {
         retireTrack()
         guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
         let requestID = loadID
+        preparingTrack = true
+        defer { if requestID == loadID { preparingTrack = false } }
         let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId, itemID: track.id), engine: engine)
         lyrics = []
         playbackError = nil
@@ -176,7 +195,7 @@ final class MusicPlayerEngine: ObservableObject {
             settings.playbackDefaults.volume = volume
             audio.load(session: session, settings: settings, audioOnly: true, durationMs: track.durationMs,
                 onProgress: reporter.report, onEnded: { [weak self] in
-                    guard let self, self.loadID == requestID else { return }
+                    guard let self, self.loadID == requestID, !self.videoOwnsTransport else { return }
                     self.nextTrack()
                 })
             updateNowPlayingInfo()
@@ -242,7 +261,7 @@ final class MusicPlayerEngine: ObservableObject {
 
     func togglePlayPause() {
         guard currentTrack != nil else { return }
-        if playbackError != nil { retry(); return }
+        if resumeRequiresLoad || playbackError != nil { retry(); return }
         #if !os(iOS)
         guard installed != nil else { return }
         #endif
@@ -318,6 +337,8 @@ final class MusicPlayerEngine: ObservableObject {
 
     private func retireTrack() {
         loadID = UUID()
+        preparingTrack = false
+        resumeRequiresLoad = false
         mixID = UUID()
         #if os(iOS)
         audio.stop()
@@ -372,7 +393,7 @@ final class MusicPlayerEngine: ObservableObject {
             queue: .main
         ) { [weak self] notif in
             Task { @MainActor in
-                guard let self, let finished = notif.object as? AVPlayerItem, finished == self.player.currentItem else { return }
+                guard let self, !self.videoOwnsTransport, let finished = notif.object as? AVPlayerItem, finished == self.player.currentItem else { return }
                 self.nextTrack()
             }
         }
@@ -383,23 +404,23 @@ final class MusicPlayerEngine: ObservableObject {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == false { self?.togglePlayPause() } }
+            Task { @MainActor in if self?.videoOwnsTransport == false, self?.isPlaying == false { self?.togglePlayPause() } }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == true { self?.togglePlayPause() } }
+            Task { @MainActor in if self?.videoOwnsTransport == false, self?.isPlaying == true { self?.togglePlayPause() } }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in if self?.videoOwnsTransport == false { self?.togglePlayPause() } }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.nextTrack() }
+            Task { @MainActor in if self?.videoOwnsTransport == false { self?.nextTrack() } }
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previousTrack() }
+            Task { @MainActor in if self?.videoOwnsTransport == false { self?.previousTrack() } }
             return .success
         }
     }

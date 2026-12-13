@@ -562,7 +562,12 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
-        guard avPlayer.currentItem?.status == .readyToPlay else { return }
+        // During Plex preflight and the initial seek there is no playing item
+        // to pause. Keep intent until the ready callback can apply it.
+        guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {
+            if avSession != nil && playbackError == nil { isPlaying.toggle() }
+            return
+        }
         if isPlaying {
             avPlayer.pause()
             isPlaying = false
@@ -603,7 +608,9 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
-        if isPlaying { avPlayer.rate = Float(playbackSpeed) }
+        if isPlaying, avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending {
+            avPlayer.rate = Float(playbackSpeed)
+        }
         showToast(String(format: "Speed %gx", playbackSpeed))
     }
 

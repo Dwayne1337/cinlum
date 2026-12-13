@@ -472,6 +472,8 @@ struct ProfileSwitcherSheet: View {
                         .help("Show Profile Link")
                     if !profile.isActive {
                         Button("Switch") {
+                            if profile.id != appState.pendingLinkProfile?.id { appState.cancelPendingLink() }
+                            enteredPin = ""
                             if profile.isPinProtected {
                                 pinPromptProfile = profile
                             } else {
@@ -504,6 +506,7 @@ struct ProfileSwitcherSheet: View {
                     SecureField("PIN for \(target.name)", text: $enteredPin)
                         .cinlumFieldStyle()
                     Button("Cancel") {
+                        appState.cancelPendingLink()
                         pinPromptProfile = nil
                         enteredPin = ""
                         errorMsg = nil
@@ -518,6 +521,7 @@ struct ProfileSwitcherSheet: View {
             }
         }
         .disabled(isSwitching)
+        .onAppear { pinPromptProfile = appState.pendingLinkProfile }
         .padding(22)
         .cinlumSheetSize(width: CinlumLayout.tv(460, 1100))
         .sheet(item: $qrProfile) { p in
@@ -550,7 +554,6 @@ struct ProfileSwitcherSheet: View {
                 pinPromptProfile = nil
                 enteredPin = ""
                 errorMsg = nil
-                appState.selection = .home
                 dismiss()
                 await appState.refreshAll()
             } catch {

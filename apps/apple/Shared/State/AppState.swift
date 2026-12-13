@@ -66,7 +66,13 @@ final class AppState: ObservableObject {
     @Published var errorBanner: String?
 
     @Published var showAddServerSheet = false
-    @Published var showProfileSwitcher = false
+    @Published var showProfileSwitcher = false {
+        didSet { if !showProfileSwitcher { cancelPendingLink() } }
+    }
+    private var pendingLink: (profileID: String, action: DeepLinkAction)?
+    var pendingLinkProfile: UserProfile? { profiles.first { $0.id == pendingLink?.profileID } }
+
+    func cancelPendingLink() { pendingLink = nil }
 
     // Active Video Player Overlay
     private var linkTask: Task<Void, Never>?
@@ -191,8 +197,20 @@ final class AppState: ObservableObject {
         guard !switchingProfile else { throw CinlumError.InvalidInput(message: "Profile change already in progress.") }
         switchingProfile = true
         defer { switchingProfile = false }
-        _ = try await engine.switchProfileAuthenticated(identifier: identifier, pin: pin)
+        if let pendingLink, identifier != pendingLink.profileID,
+           pendingLinkProfile?.name.caseInsensitiveCompare(identifier) != .orderedSame {
+            cancelPendingLink()
+        }
+        let unlocked = try await engine.switchProfileAuthenticated(identifier: identifier, pin: pin)
         refreshLocalState()
+        guard let link = pendingLink else { return }
+        cancelPendingLink()
+        guard unlocked.id == link.profileID, unlocked.id == activeProfile?.id, !Task.isCancelled else { return }
+        showProfileSwitcher = false
+        linkTask = Task {
+            guard !Task.isCancelled, activeProfile?.id == link.profileID else { return }
+            await performLink(link.action)
+        }
     }
 
     func refreshLocalState() {
@@ -574,7 +592,7 @@ final class AppState: ObservableObject {
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }
-            if musicPlayer.isPlaying { musicPlayer.togglePlayPause() }
+            musicPlayer.yieldToVideo()
             videoID = request
             let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id)
             videoReporter = live == nil && resolvedItem.mediaType != .channel
@@ -628,6 +646,7 @@ final class AppState: ObservableObject {
     }
 
     private func retireVideo() {
+        musicPlayer.releaseVideoTransport()
         launchID = UUID()
         videoID = UUID()
         videoReporter = nil
@@ -714,6 +733,7 @@ final class AppState: ObservableObject {
     }
 
     func handleDeepLink(_ url: URL) {
+        cancelPendingLink()
         if url.scheme?.lowercased() == "cinlum" {
             switch url.host?.lowercased() {
             case "admin":
@@ -732,47 +752,48 @@ final class AppState: ObservableObject {
         linkTask?.cancel()
         linkTask = Task {
             guard !Task.isCancelled else { return }
-            switch action {
-            case .open(let profile):
-                if let p = profile {
-                    do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
+            if let identifier = action.requestedProfile {
+                do {
+                    try await switchProfile(identifier: identifier, pin: nil)
+                } catch {
                     guard !Task.isCancelled else { return }
-                    await refreshAll()
+                    profiles = (try? engine.listProfiles()) ?? profiles
+                    if case CinlumError.Auth = error,
+                       let target = UserProfile.linkTarget(identifier, profiles: profiles), target.isPinProtected {
+                        pendingLink = (target.id, action)
+                    } else {
+                        errorBanner = error.userFacingMessage
+                    }
+                    showProfileSwitcher = true
+                    return
                 }
-            case .playItem(let serverId, let itemId, let profile):
-                if let p = profile {
-                    do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
-                    guard !Task.isCancelled else { return }
-                }
-                await launchPlayback(serverId: serverId, itemId: itemId)
-            case .playByExternalId(let type, let tmdb, let tvdb, let imdb, let plex, _, let profile):
-                if let p = profile {
-                    do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
-                    guard !Task.isCancelled else { return }
-                }
-                let guid = plex.map { key in
-                    key.isEmpty || key.hasPrefix("plex://") ? key : "plex://\(type == .movie ? "movie" : "show")/\(key)"
-                }
-                await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid))
-            case .tuneLiveChannel(let channel, let server, _, let profile):
-                if let p = profile {
-                    do { try await switchProfile(identifier: p, pin: nil) }
-                    catch { if !Task.isCancelled { errorBanner = error.userFacingMessage; showProfileSwitcher = true }; return }
-                    guard !Task.isCancelled else { return }
-                }
-                selection = .liveTV
-                let request = UUID()
-                launchID = request
-                await refreshLiveTV()
-                guard launchID == request else { return }
-                if let match = LiveTvChannel.matching(channel, server: server, in: liveChannels) {
-                    await tune(match)
-                } else {
-                    errorBanner = "This live channel is unavailable on the requested server."
-                }
+            }
+            guard !Task.isCancelled else { return }
+            await performLink(action)
+        }
+    }
+
+    private func performLink(_ action: DeepLinkAction) async {
+        switch action {
+        case .open:
+            await refreshAll()
+        case .playItem(let serverId, let itemId, _):
+            await launchPlayback(serverId: serverId, itemId: itemId)
+        case .playByExternalId(let type, let tmdb, let tvdb, let imdb, let plex, _, _):
+            let guid = plex.map { key in
+                key.isEmpty || key.hasPrefix("plex://") ? key : "plex://\(type == .movie ? "movie" : "show")/\(key)"
+            }
+            await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid))
+        case .tuneLiveChannel(let channel, let server, _, _):
+            selection = .liveTV
+            let request = UUID()
+            launchID = request
+            await refreshLiveTV()
+            guard launchID == request, !Task.isCancelled else { return }
+            if let match = LiveTvChannel.matching(channel, server: server, in: liveChannels) {
+                await tune(match)
+            } else {
+                errorBanner = "This live channel is unavailable on the requested server."
             }
         }
     }

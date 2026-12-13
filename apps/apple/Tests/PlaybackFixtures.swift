@@ -32,6 +32,15 @@ enum PlaybackFixtures {
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
+        let protected = UserProfile(id: "target", name: "Guest", avatarUrl: nil, plexHomeUuid: nil,
+            isPinProtected: true, isActive: false)
+        var collision = protected
+        collision.id = "guest"
+        collision.name = "Other"
+        let link = DeepLinkAction.playItem(serverId: "A", itemId: "1", profile: "GUEST")
+        precondition(UserProfile.linkTarget(link.requestedProfile!, profiles: [protected, collision]) == protected)
+        precondition(UserProfile.linkTarget("guest", profiles: [protected, collision]) == collision)
+        precondition(UserProfile.linkTarget("absent", profiles: [protected]) == nil)
         let channels = ["A", "B"].map {
             LiveTvChannel(id: "same", serverId: $0, serverName: $0, number: "1", callSign: "ABC",
                           name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: nil)
@@ -101,6 +110,11 @@ enum PlaybackFixtures {
         music.removeFromQueue(at: IndexSet(integer: 0))
         precondition(music.currentTrack == nil && !music.isPlaying)
 
+        music.addToQueue(track)
+        music.yieldToVideo()
+        await Task.yield()
+        precondition(music.currentTrack == track && !music.isPlaying)
+        music.releaseVideoTransport()
         var room = WatchTogetherRoomState(roomCode: "Room", formattedCode: "Room", relayName: "Relay", relayUrl: "",
             selfPeerId: "guest", isConnected: true, isHost: false, canControl: false, sharedControl: false,
             isLocked: false, phase: "paused", playbackRate: 1, localOffsetMs: 0, rttMs: nil, participants: [],
