@@ -18,6 +18,18 @@ type StoredProfileRow = (
 /// Queue ID, server ID, item ID, playback position and watched state.
 pub type OfflineWatchEntry = (i64, String, String, i64, bool);
 
+pub(crate) fn watch_account(server: &ServerConnection) -> String {
+    // A verified provider user survives token refresh. A connection without a
+    // user ID is scoped to the current credential generation.
+    let identity = match server.user_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        Some(id) => ("user", id),
+        None => ("connection", server.access_token.as_str()),
+    };
+    let bytes = serde_json::to_vec(&(server.server_type, &server.machine_id, identity))
+        .expect("serializable watch identity");
+    crate::encoding::hex_lower(&Sha256::digest(bytes))
+}
+
 pub struct PlexLinkUpdate<'a> {
     pub local: &'a str,
     pub owner: &'a UserProfile,
@@ -172,6 +184,13 @@ impl Storage {
                 ALTER TABLE recent_watch_rooms ADD COLUMN relay_url TEXT;
                 COMMIT;")?;
         }
+
+        // Old rows cannot safely be attributed to whichever account happens
+        // to be connected at upgrade time. Retain them without replaying them.
+        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('offline_watch_queue') WHERE name='account')",[], |r|r.get::<_,bool>(0))? {
+            conn.execute("ALTER TABLE offline_watch_queue ADD COLUMN account TEXT",[])?;
+        }
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS watch_latest ON offline_watch_queue(profile_id,server_id,item_id,account)",[])?;
 
         // A server and its Home cache belong to an authenticated profile.
         let server_pk_columns: i64 = conn.query_row(
@@ -1219,20 +1238,43 @@ impl Storage {
         position_ms: i64,
         is_watched: bool,
     ) -> Result<()> {
+        let server = self.get_server_for_profile(server_id, profile_id)?;
+        self.stage_watch_update(&server, item_id, position_ms, is_watched)
+            .map(|_| ())
+    }
+
+    pub(crate) fn stage_watch_update(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        position_ms: i64,
+        is_watched: bool,
+    ) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
-        let now = crate::services::library_cache::now_seconds();
-        conn.execute(
-            "INSERT INTO offline_watch_queue (profile_id, server_id, item_id, position_ms, is_watched, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                profile_id,
-                server_id,
-                item_id,
-                position_ms,
-                if is_watched { 1 } else { 0 },
-                now
-            ],
-        )?;
+        // Queue before sending. A newer position replaces only the matching
+        // account and item and gets a new ID, even if a send is cancelled.
+        let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account)
+            SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS (SELECT 1 FROM profiles WHERE id=?1)",
+            params![server.profile_id,server.id,item_id,position_ms,is_watched,crate::services::library_cache::now_seconds(),watch_account(server)])
+            ?;
+        if written == 0 {
+            return Err(CinlumError::NotFound {
+                message: "The playback profile was deleted.".into(),
+            });
+        }
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE id=?1 AND account=?2 AND profile_id=?3 AND server_id=?4)",params![id,watch_account(server),server.profile_id,server.id],|r|r.get(0))?)
+    }
+
+    pub(crate) fn clear_item_watch_updates(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute("DELETE FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4",params![server.profile_id,server.id,item_id,watch_account(server)])?;
         Ok(())
     }
 

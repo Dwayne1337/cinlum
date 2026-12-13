@@ -802,7 +802,7 @@ impl JellyfinClient {
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .json(&json!({
                 "ItemId": item_id,
-                "PositionTicks": position_ms * 10_000,
+                "PositionTicks": position_ms.saturating_mul(10_000),
                 "IsPaused": is_paused,
             }))
             .send()

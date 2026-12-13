@@ -37,6 +37,7 @@ pub struct CinlumEngine {
     discord: DiscordRpc,
     remote: CompanionRemoteService,
     data_dir: PathBuf,
+    watch_writes: tokio::sync::Mutex<()>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -61,6 +62,7 @@ impl CinlumEngine {
             discord: DiscordRpc::new(),
             remote: CompanionRemoteService::new(),
             data_dir: dir,
+            watch_writes: tokio::sync::Mutex::new(()),
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -727,27 +729,24 @@ impl CinlumEngine {
         let server = self
             .storage
             .get_server_for_profile(&server_id, &profile_id)?;
-        let res = self
+        let _write = self.watch_writes.lock().await;
+        let watched =
+            duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
+        let id = self
+            .storage
+            .stage_watch_update(&server, &item_id, position_ms, watched)?;
+        let result = self
             .send_progress(&server, &item_id, position_ms, duration_ms, &state)
             .await;
-        if res.is_err() {
-            // Queue for offline sync-back on reconnect
-            let is_watched = duration_ms > 0 && position_ms * 100 / duration_ms >= 90;
-            self.storage.enqueue_offline_watch_state(
-                &profile_id,
-                &server_id,
-                &item_id,
-                position_ms,
-                is_watched,
-            )?;
-        }
+        self.acknowledge_offline_watch_state(id, result)?;
         Ok(())
     }
 
     pub async fn sync_offline_watch_states(&self) -> Result<i32> {
         let profile = self.storage.active_profile()?;
-        // Resolve every connection before yielding. Later profile or account
-        // changes must not replace the identity that owns an existing update.
+        // Serialize the snapshot, sends and acknowledgements with live
+        // writes. No concurrent replay can restore a superseded position.
+        let _write = self.watch_writes.lock().await;
         let entries = self.offline_watch_replay(&profile.id)?;
         let mut synced = 0;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
@@ -771,7 +770,9 @@ impl CinlumEngine {
         watched: bool,
     ) -> Result<()> {
         let server = self.storage.get_server(&server_id)?;
-        self.send_watched(&server, &item_id, watched).await
+        let _write = self.watch_writes.lock().await;
+        self.send_watched(&server, &item_id, watched).await?;
+        self.storage.clear_item_watch_updates(&server, &item_id)
     }
 
     pub async fn set_favorite(
@@ -2019,7 +2020,10 @@ impl CinlumEngine {
         let mut replay = Vec::new();
         for entry in self.storage.take_offline_watch_queue(profile_id)? {
             match self.storage.get_server_for_profile(&entry.1, profile_id) {
-                Ok(server) => replay.push((entry, server)),
+                Ok(server) if self.storage.watch_entry_matches(entry.0, &server)? => {
+                    replay.push((entry, server))
+                }
+                Ok(_) => {}
                 Err(CinlumError::NotFound { .. }) => {}
                 Err(error) => return Err(error),
             }

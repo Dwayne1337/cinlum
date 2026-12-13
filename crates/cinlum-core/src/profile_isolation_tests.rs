@@ -131,6 +131,9 @@ fn failed_replay_keeps_the_original_entry_until_acceptance() {
     let (_data, engine) = engine();
     let profile = engine.active_profile().unwrap().id;
     engine
+        .add_manual_server(server(&profile, "account", ServerType::Jellyfin))
+        .unwrap();
+    engine
         .storage
         .enqueue_offline_watch_state(&profile, "fixture-server", "item", 123, false)
         .unwrap();
@@ -237,4 +240,102 @@ fn disconnected_plex_edits_stay_disconnected_until_a_fresh_sign_in() {
     update(None).unwrap();
     assert!(update(Some(&revision)).is_err());
     assert_eq!(engine.linked_plex_accounts().unwrap().len(), 1);
+}
+
+#[test]
+fn queued_progress_stays_with_provider_user_across_account_replacement() {
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap().id;
+    let mut original = server(&profile, "account-a", ServerType::Jellyfin);
+    engine.add_manual_server(original.clone()).unwrap();
+    let old = engine
+        .storage
+        .stage_watch_update(&original, "item", 5, false)
+        .unwrap();
+    let replacement = server(&profile, "account-b", ServerType::Jellyfin);
+    engine.add_manual_server(replacement.clone()).unwrap();
+    assert!(engine.offline_watch_replay(&profile).unwrap().is_empty());
+    engine
+        .storage
+        .stage_watch_update(&replacement, "item", 9, false)
+        .unwrap();
+    let replay = engine.offline_watch_replay(&profile).unwrap();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].0.3, 9);
+    original.access_token = "refreshed".into();
+    engine.add_manual_server(original.clone()).unwrap();
+    let newer = engine
+        .storage
+        .stage_watch_update(&original, "item", 8, false)
+        .unwrap();
+    engine.acknowledge_offline_watch_state(old, Ok(())).unwrap();
+    assert_eq!(engine.offline_watch_replay(&profile).unwrap()[0].0.0, newer);
+    assert_eq!(
+        engine
+            .storage
+            .take_offline_watch_queue(&profile)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn live_success_and_concurrent_replays_cannot_restore_an_old_position() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap().id;
+    let mut connection = server(&profile, "account", ServerType::Jellyfin);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(connection.clone()).unwrap();
+    engine
+        .storage
+        .stage_watch_update(&connection, "item", 1, false)
+        .unwrap();
+    let endpoint = tokio::spawn(async move {
+        for expected in [10000, 50000] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut buf = [0; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0 && request.len() < 8192);
+                request.extend_from_slice(&buf[..n]);
+                if request.ends_with(b"}") {
+                    break;
+                }
+            }
+            assert!(
+                String::from_utf8_lossy(&request)
+                    .contains(&format!("\"PositionTicks\":{expected}"))
+            );
+            let status = if expected == 10000 {
+                "503 Busy"
+            } else {
+                "204 No Content"
+            };
+            socket
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let (a, b, c) = tokio::join!(biased;engine.sync_offline_watch_states(),
+        engine.report_progress_for_profile(profile.clone(),connection.id,"item".into(),5,100,"playing".into()),
+        engine.sync_offline_watch_states());
+    assert_eq!(a.unwrap(), 0);
+    b.unwrap();
+    assert_eq!(c.unwrap(), 0);
+    endpoint.await.unwrap();
+    assert!(
+        engine
+            .storage
+            .take_offline_watch_queue(&profile)
+            .unwrap()
+            .is_empty()
+    );
 }
