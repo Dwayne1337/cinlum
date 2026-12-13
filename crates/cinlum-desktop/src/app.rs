@@ -4476,7 +4476,7 @@ impl CinlumApp {
                 .spawn(async move {
                     if update.shared_server_id.is_empty() {
                         engine
-                            .admin_create_user_share(server_id, user_id, update.library_section_ids)
+                            .admin_create_user_share_with_access(server_id, user_id, update)
                             .await
                     } else {
                         engine.admin_update_user_access(server_id, update).await

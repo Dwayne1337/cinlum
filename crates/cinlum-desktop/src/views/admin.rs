@@ -741,7 +741,9 @@ fn render_profiles(
                                         });
                                         app.modal = Some(ActiveModal::EditUserAccess {
                                             server_id: srv_edit.clone(),
-                                            allow_sync: user_edit.allow_sync,
+                                            // Preserve the initial Plex share default until edited.
+                                            allow_sync: user_edit.shared_server_id.is_none()
+                                                || user_edit.allow_sync,
                                             allow_channels: user_edit.allow_channels,
                                             allow_tuners: user_edit.allow_tuners,
                                             allow_camera_upload: user_edit.allow_camera_upload,

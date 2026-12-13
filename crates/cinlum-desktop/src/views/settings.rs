@@ -2177,7 +2177,6 @@ fn render_edit_user_access_modal(
         .collect();
 
     let srv_save = server_id.to_string();
-    let new_share = user.shared_server_id.is_none();
     let user_id = user.user_id.clone();
     let ss_id = user.shared_server_id.clone().unwrap_or_default();
     let uname = user.name.clone();
@@ -2204,9 +2203,7 @@ fn render_edit_user_access_modal(
                     .flex_col()
                     .gap(px(8.0))
                     .children(sec_rows)
-                    .when(new_share, |el| el.child(div().text_size(px(12.0)).text_color(p.text_muted)
-                        .child("Choose libraries for this profile. Additional permissions are available after sharing.")))
-                    .when(!new_share, |el| el.child(div().h(px(1.0)).bg(p.border))
+                    .child(div().h(px(1.0)).bg(p.border))
                     .child(perm_toggle(
                         "Allow Downloads / Sync",
                         allow_sync,
@@ -2272,9 +2269,11 @@ fn render_edit_user_access_modal(
                     ))
                     .child(this.admin_filter_movies_input.clone())
                     .child(this.admin_filter_tv_input.clone())
-                    .child(this.admin_filter_music_input.clone())),
+                    .child(this.admin_filter_music_input.clone()),
             )
-            .when_some(this.profile_error.clone(), |el, error| el.child(div().text_color(p.danger).child(SharedString::from(error))))
+            .when_some(this.profile_error.clone(), |el, error| {
+                el.child(div().text_color(p.danger).child(SharedString::from(error)))
+            })
             .child(
                 div()
                     .flex()
@@ -2290,7 +2289,11 @@ fn render_edit_user_access_modal(
                     .child(primary_icon_button(
                         "edit-acc-save",
                         Some("icons/check.svg"),
-                        if this.dialog_request.loading() { "Saving…" } else { "Save Changes" },
+                        if this.dialog_request.loading() {
+                            "Saving…"
+                        } else {
+                            "Save Changes"
+                        },
                         p,
                         move |app, _, cx| {
                             let fm = app.admin_filter_movies_input.read(cx).text().to_string();
