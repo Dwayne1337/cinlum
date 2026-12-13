@@ -4211,15 +4211,30 @@ impl CinlumApp {
         let allow_all = self.wt_allow_everyone;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let reservation = match engine.wt_prepare_room(None, None) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error_banner = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
-                .spawn(async move { engine.wt_create_room(display, allow_all).await })
+                .spawn(async move {
+                    engine
+                        .wt_connect_room(reservation, display, allow_all, false)
+                        .await
+                })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation || app.room_generation != request {
+                if app.profile_generation != profile_generation
+                    || app.room_generation != request
+                    || !app.engine.wt_request_current(reservation)
+                {
                     return;
                 }
                 match res {
@@ -4271,21 +4286,30 @@ impl CinlumApp {
         };
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let reservation = match engine.wt_prepare_room(Some(code), relay) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error_banner = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
         let profile_generation = self.profile_generation;
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    if let Some(relay) = relay {
-                        engine.wt_rejoin_room(code, relay, display, false).await
-                    } else {
-                        engine.wt_join_room(code, display, false).await
-                    }
+                    engine
+                        .wt_connect_room(reservation, display, false, false)
+                        .await
                 })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
-                if app.profile_generation != profile_generation || app.room_generation != request {
+                if app.profile_generation != profile_generation
+                    || app.room_generation != request
+                    || !app.engine.wt_request_current(reservation)
+                {
                     return;
                 }
                 match res {

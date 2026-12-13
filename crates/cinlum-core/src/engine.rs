@@ -33,8 +33,22 @@ struct QuickAttempt {
     secret: String,
 }
 
+fn cancelled_room_request() -> CinlumError {
+    CinlumError::Auth {
+        message: "The room request was cancelled.".into(),
+    }
+}
+
+struct RoomRequest {
+    generation: u64,
+    profile: ProfileContext,
+    relay: String,
+    code: Option<String>,
+}
+
 #[derive(Default)]
 struct ProfileSession {
+    pending_room: Option<RoomRequest>,
     revision: u64,
     plex_attempt: u64,
     pending_plex_pin: Option<(i64, ProfileContext)>,
@@ -1330,23 +1344,97 @@ impl CinlumEngine {
 
     // ---- Watch Together (Open Watch Party 1.1.0) ----
 
+    /// Reserve in UI order, before a client hands work to an async executor.
+    pub fn wt_prepare_room(
+        &self,
+        room_code: Option<String>,
+        relay_url: Option<String>,
+    ) -> Result<u64> {
+        let mut session = self.profile_session.lock().unwrap();
+        let profile = ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        };
+        let relay = match relay_url {
+            Some(url) => url,
+            None => {
+                self.storage
+                    .get_settings(&profile.id)?
+                    .watch_together_relay_url
+            }
+        };
+        crate::services::watch_together::validate_room_request(&relay, room_code.as_deref())?;
+        let generation = self.watch_together.begin_room();
+        session.pending_room = Some(RoomRequest {
+            generation,
+            profile,
+            relay,
+            code: room_code,
+        });
+        Ok(generation)
+    }
+
+    pub fn wt_request_current(&self, request: u64) -> bool {
+        self.watch_together.is_current_generation(request)
+    }
+
+    pub async fn wt_connect_room(
+        &self,
+        request: u64,
+        display_name: String,
+        shared_control: bool,
+        create_if_missing: bool,
+    ) -> Result<WatchTogetherRoomState> {
+        let pending = {
+            let mut session = self.profile_session.lock().unwrap();
+            let pending = session
+                .pending_room
+                .take_if(|r| r.generation == request)
+                .ok_or_else(cancelled_room_request)?;
+            self.require_profile_context(&session, &pending.profile)?;
+            pending
+        };
+        let state = match pending.code {
+            Some(code) => {
+                self.watch_together
+                    .join_room_for_generation(
+                        pending.relay,
+                        code,
+                        display_name,
+                        create_if_missing,
+                        request,
+                    )
+                    .await?
+            }
+            None => {
+                self.watch_together
+                    .create_room_for_generation(
+                        pending.relay,
+                        display_name,
+                        shared_control,
+                        request,
+                    )
+                    .await?
+            }
+        };
+        self.record_recent_room(
+            &pending.profile,
+            request,
+            &state.room_code,
+            state.current_title.as_deref(),
+            &state.relay_url,
+        )?;
+        Ok(state)
+    }
+
     pub async fn wt_create_room(
         &self,
         display_name: String,
         shared_control: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let (context, settings, generation) = self.begin_profile_room(None, None)?;
-        let state = self
-            .watch_together
-            .create_room_for_generation(
-                settings.watch_together_relay_url,
-                display_name,
-                shared_control,
-                generation,
-            )
-            .await?;
-        self.record_recent_room(&context, &state.room_code, None, &state.relay_url)?;
-        Ok(state)
+        let request = self.wt_prepare_room(None, None)?;
+        self.wt_connect_room(request, display_name, shared_control, false)
+            .await
     }
 
     pub async fn wt_join_room(
@@ -1355,24 +1443,9 @@ impl CinlumEngine {
         display_name: String,
         create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let (context, settings, generation) = self.begin_profile_room(Some(&room_code), None)?;
-        let state = self
-            .watch_together
-            .join_room_for_generation(
-                settings.watch_together_relay_url,
-                room_code,
-                display_name,
-                create_if_missing,
-                generation,
-            )
-            .await?;
-        self.record_recent_room(
-            &context,
-            &state.room_code,
-            state.current_title.as_deref(),
-            &state.relay_url,
-        )?;
-        Ok(state)
+        let request = self.wt_prepare_room(Some(room_code), None)?;
+        self.wt_connect_room(request, display_name, false, create_if_missing)
+            .await
     }
 
     pub async fn wt_rejoin_room(
@@ -1382,25 +1455,9 @@ impl CinlumEngine {
         display_name: String,
         create_if_missing: bool,
     ) -> Result<WatchTogetherRoomState> {
-        let (context, _, generation) =
-            self.begin_profile_room(Some(&room_code), Some(&relay_url))?;
-        let state = self
-            .watch_together
-            .join_room_for_generation(
-                relay_url,
-                room_code,
-                display_name,
-                create_if_missing,
-                generation,
-            )
-            .await?;
-        self.record_recent_room(
-            &context,
-            &state.room_code,
-            state.current_title.as_deref(),
-            &state.relay_url,
-        )?;
-        Ok(state)
+        let request = self.wt_prepare_room(Some(room_code), Some(relay_url))?;
+        self.wt_connect_room(request, display_name, false, create_if_missing)
+            .await
     }
 
     pub fn wt_set_media(
@@ -1487,10 +1544,14 @@ impl CinlumEngine {
     }
 
     pub fn wt_end_room(&self) {
+        let mut session = self.profile_session.lock().unwrap();
+        session.pending_room = None;
         self.watch_together.end_room();
     }
 
     pub fn wt_leave_room(&self) {
+        let mut session = self.profile_session.lock().unwrap();
+        session.pending_room = None;
         self.watch_together.leave_room();
     }
 
@@ -2444,6 +2505,7 @@ impl CinlumEngine {
 
     fn retire_profile_session(&self, session: &mut ProfileSession) {
         session.revision = session.revision.wrapping_add(1);
+        session.pending_room = None;
         session.pending_quick = None;
         session.pending_plex_pin = None;
         self.remote.stop();
@@ -2612,34 +2674,19 @@ impl CinlumEngine {
         Ok(true)
     }
 
-    fn begin_profile_room(
-        &self,
-        code: Option<&str>,
-        relay: Option<&str>,
-    ) -> Result<(ProfileContext, AppSettings, u64)> {
-        let session = self.profile_session.lock().unwrap();
-        let context = ProfileContext {
-            id: self.storage.active_profile()?.id,
-            revision: session.revision,
-        };
-        let settings = self.storage.get_settings(&context.id)?;
-        crate::services::watch_together::validate_room_request(
-            relay.unwrap_or(&settings.watch_together_relay_url),
-            code,
-        )?;
-        let generation = self.watch_together.begin_room();
-        Ok((context, settings, generation))
-    }
-
     fn record_recent_room(
         &self,
         context: &ProfileContext,
+        generation: u64,
         code: &str,
         title: Option<&str>,
         relay: &str,
     ) -> Result<()> {
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, context)?;
+        if !self.wt_request_current(generation) {
+            return Err(cancelled_room_request());
+        }
         if self
             .storage
             .upsert_recent_watch_room(&context.id, code, title, relay)

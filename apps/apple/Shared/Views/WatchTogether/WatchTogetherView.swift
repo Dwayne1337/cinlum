@@ -383,48 +383,37 @@ struct WatchTogetherView: View {
     }
 
     private func createRoom() {
-        isBusy = true
-        errorMessage = nil
-        let revision = appState.profileRevision
-        Task {
-            defer { if revision == appState.profileRevision { isBusy = false } }
-            do {
-                let state = try await appState.engine.wtCreateRoom(
-                    displayName: displayName.isEmpty ? "Host" : displayName,
-                    sharedControl: sharedControl
-                )
-                guard revision == appState.profileRevision else { return }
-                appState.watchTogetherState = state
-                appState.startWatchTogetherPolling()
-                loadRecentRooms()
-            } catch {
-                guard revision == appState.profileRevision else { return }
-                errorMessage = error.userFacingMessage
-            }
-        }
+        connect(code: nil, relay: nil, createIfMissing: false)
     }
 
     private func joinRoom(code: String, createIfMissing: Bool, relay: String? = nil) {
+        connect(code: code, relay: relay, createIfMissing: createIfMissing)
+    }
+
+    private func connect(code: String?, relay: String?, createIfMissing: Bool) {
+        let request: UInt64
+        do {
+            request = try appState.engine.wtPrepareRoom(roomCode: code, relayUrl: relay)
+        } catch {
+            errorMessage = error.userFacingMessage
+            return
+        }
         isBusy = true
         errorMessage = nil
         let revision = appState.profileRevision
+        let name = displayName.isEmpty ? (code == nil ? "Host" : "Guest") : displayName
+        let shared = code == nil && sharedControl
         Task {
             defer { if revision == appState.profileRevision { isBusy = false } }
             do {
-                let name = displayName.isEmpty ? "Guest" : displayName
-                let state: WatchTogetherRoomState
-                if let relay {
-                    state = try await appState.engine.wtRejoinRoom(roomCode: code, relayUrl: relay, displayName: name,
-                                                                   createIfMissing: createIfMissing)
-                } else {
-                    state = try await appState.engine.wtJoinRoom(roomCode: code, displayName: name, createIfMissing: createIfMissing)
-                }
-                guard revision == appState.profileRevision else { return }
+                let state = try await appState.engine.wtConnectRoom(
+                    request: request, displayName: name, sharedControl: shared, createIfMissing: createIfMissing)
+                guard revision == appState.profileRevision, appState.engine.wtRequestCurrent(request: request) else { return }
                 appState.watchTogetherState = state
                 appState.startWatchTogetherPolling()
                 loadRecentRooms()
             } catch {
-                guard revision == appState.profileRevision else { return }
+                guard revision == appState.profileRevision, appState.engine.wtRequestCurrent(request: request) else { return }
                 errorMessage = error.userFacingMessage
             }
         }

@@ -30,7 +30,8 @@ fn profile_transition_retires_authorization_and_room_history_context() {
     let other = engine
         .create_profile("Other".into(), None, None, None)
         .unwrap();
-    let (context, _, _) = engine.begin_profile_room(None, None).unwrap();
+    let context = engine.profile_context().unwrap();
+    let generation = engine.wt_prepare_room(None, None).unwrap();
     let (_, attempt) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
     engine
         .remember_plex_pin(7, context.clone(), attempt)
@@ -40,7 +41,7 @@ fn profile_transition_retires_authorization_and_room_history_context() {
     assert!(engine.pending_plex_context(7).is_err());
     assert!(
         engine
-            .record_recent_room(&context, "ABCDEF", None, "ws://fixture/v1/ws")
+            .record_recent_room(&context, generation, "ABCDEF", None, "ws://fixture/v1/ws")
             .is_err()
     );
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
@@ -49,12 +50,18 @@ fn profile_transition_retires_authorization_and_room_history_context() {
     assert!(engine.pending_plex_context(7).is_err());
     assert!(
         engine
-            .record_recent_room(&context, "ABCDEF", None, "ws://fixture/v1/ws")
+            .record_recent_room(&context, generation, "ABCDEF", None, "ws://fixture/v1/ws")
             .is_err()
     );
     let current = engine.profile_context().unwrap();
     engine
-        .record_recent_room(&current, "ABCDEF", Some("Fixture"), "ws://fixture/v1/ws")
+        .record_recent_room(
+            &current,
+            engine.wt_prepare_room(None, None).unwrap(),
+            "ABCDEF",
+            Some("Fixture"),
+            "ws://fixture/v1/ws",
+        )
         .unwrap();
     assert_eq!(
         engine.wt_list_recent_rooms().unwrap()[0]
@@ -996,10 +1003,39 @@ async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
         &json!({"ratingKey":"1","title":"Accepted","type":"movie"}),
     );
     for create in [false, true] {
+        let older = engine.wt_prepare_room(None, Some(relay.clone())).unwrap();
+        let latest = engine
+            .wt_prepare_room(Some("K7MQ2X".into()), Some(relay.clone()))
+            .unwrap();
         engine
-            .wt_rejoin_room("K7MQ2X".into(), relay.clone(), "Fixture".into(), create)
+            .wt_connect_room(latest, "Fixture".into(), false, create)
             .await
             .unwrap();
+        assert!(
+            engine
+                .wt_connect_room(older, "Late".into(), true, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .wt_connect_room(latest, "Repeat".into(), false, create)
+                .await
+                .is_err()
+        );
+        assert!(engine.wt_request_current(latest));
+        assert!(engine.wt_state().is_some_and(|room| room.is_connected));
+        assert!(
+            engine
+                .record_recent_room(
+                    &engine.profile_context().unwrap(),
+                    older,
+                    "ABCDEF",
+                    None,
+                    &relay
+                )
+                .is_err()
+        );
         assert!(engine.wt_set_media(movie.clone(), None, 0));
         engine.wt_leave_room();
     }
@@ -1013,4 +1049,36 @@ async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
+    let (_data, engine) = engine();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    let reserve = || {
+        engine
+            .wt_prepare_room(Some("K7MQ2X".into()), Some("ws://127.0.0.1:1".into()))
+            .unwrap()
+    };
+    let old = reserve();
+    engine.switch_profile(other.id, None).unwrap();
+    let current = reserve();
+    assert!(matches!(
+        engine
+            .wt_connect_room(old, "Delayed".into(), false, false)
+            .await,
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(engine.wt_request_current(current));
+    engine.wt_leave_room();
+    assert!(matches!(
+        engine
+            .wt_connect_room(current, "Left".into(), false, false)
+            .await,
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(!engine.wt_request_current(current));
+    assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
 }

@@ -376,6 +376,10 @@ impl WatchTogetherService {
             .await
     }
 
+    pub(crate) fn is_current_generation(&self, generation: u64) -> bool {
+        self.internals.lock().unwrap().generation == generation
+    }
+
     pub(crate) fn begin_room(&self) -> u64 {
         self.close_room("leave")
     }
