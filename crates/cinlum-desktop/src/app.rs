@@ -1932,6 +1932,7 @@ impl CinlumApp {
         cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let sid = server_id.clone();
             let season = season_id.clone();
@@ -1939,6 +1940,9 @@ impl CinlumApp {
                 .spawn(async move { engine.get_media_overview(sid, season).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 if app.detail_view.server_id != server_id
                     || app.detail_view.selected_season_id.as_deref() != Some(&season_id)
                 {
@@ -1959,12 +1963,25 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let sid = item.server_id.clone();
         let iid = item.id.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
-            let _ = tk
+            let result = tk
                 .spawn(async move { engine.set_watched(sid, iid, next).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
+                if !matches!(result, Ok(Ok(()))) {
+                    app.error_banner =
+                        Some("Could not update watched status. Please try again.".into());
+                    cx.notify();
+                    return;
+                }
+                app.detail_cache
+                    .remove(&(item.server_id.clone(), item.id.clone()));
                 if let Some(d) = &mut app.detail_view.detail
+                    && d.item.server_id == item.server_id
                     && d.item.id == item.id
                 {
                     d.item.is_watched = next;
@@ -1982,12 +1999,25 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let sid = item.server_id.clone();
         let iid = item.id.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
-            let _ = tk
+            let result = tk
                 .spawn(async move { engine.set_favorite(sid, iid, next).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
+                if !matches!(result, Ok(Ok(()))) {
+                    app.error_banner =
+                        Some("Could not update favorite status. Please try again.".into());
+                    cx.notify();
+                    return;
+                }
+                app.detail_cache
+                    .remove(&(item.server_id.clone(), item.id.clone()));
                 if let Some(d) = &mut app.detail_view.detail
+                    && d.item.server_id == item.server_id
                     && d.item.id == item.id
                 {
                     d.item.is_favorite = next;
@@ -3210,9 +3240,13 @@ impl CinlumApp {
     pub fn load_playlists(&mut self, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk.spawn(async move { engine.get_playlists().await }).await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 if let Ok(Ok(pl)) = res {
                     app.secondary.playlists = pl;
                 }
@@ -3311,11 +3345,15 @@ impl CinlumApp {
         let media_type = payload.media_type;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move { engine.request_on_seerr(payload).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 app.secondary.catalog_request_busy = false;
                 if matches!(&res, Ok(Ok(()))) {
                     for view in app.catalog_views.values_mut() {
@@ -3340,6 +3378,7 @@ impl CinlumApp {
     pub fn load_live_tv(&mut self, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
@@ -3349,6 +3388,9 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 if let Ok((ch, dvr)) = res {
                     app.secondary.live_channels = ch;
                     app.secondary.dvr_recordings = dvr;
@@ -3374,11 +3416,15 @@ impl CinlumApp {
         let title = item.title.clone();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
+        let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move { engine.enqueue_download_version(item, version_id).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != profile_generation {
+                    return;
+                }
                 match res {
                     Ok(Ok(_)) => {
                         app.toast = Some(format!("Queued download: {title}"));
@@ -4321,10 +4367,6 @@ impl CinlumApp {
         };
         self.profile_loading = true;
         self.profile_error = None;
-        let linking = pending.is_some();
-        if !linking {
-            self.stop_profile_playback(cx);
-        }
         let engine = Arc::clone(&self.engine);
         let runtime = self.tokio.clone();
         cx.spawn(async move |weak, cx| {
@@ -4346,9 +4388,8 @@ impl CinlumApp {
                     .update(cx, |input, cx| input.set_value("", cx));
                 match result {
                     Ok(Ok(())) => {
-                        if linking {
-                            app.stop_profile_playback(cx);
-                        }
+                        // The UI still holds the outgoing profile for final progress.
+                        app.stop_profile_playback(cx);
                         app.close_modal(cx);
                         app.reset_profile_state(cx);
                         app.refresh_profile_avatars(cx);
@@ -4470,12 +4511,17 @@ impl CinlumApp {
         }
     }
 
-    pub fn persist_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn persist_settings(&mut self, cx: &mut Context<Self>) -> bool {
         self.settings.companion_remote_enabled = false;
         self.engine
             .set_companion_remote_enabled(false, self.settings.companion_remote_port);
-        let _ = self.engine.save_settings(self.settings.clone());
+        let result = self.engine.save_settings(self.settings.clone());
         cx.notify();
+        if let Err(error) = result {
+            self.error_banner = Some(format!("Could not save settings: {error}"));
+            return false;
+        }
+        true
     }
 
     pub fn save_service_settings(&mut self, cx: &mut Context<Self>) {
@@ -4503,9 +4549,9 @@ impl CinlumApp {
             Some(seerr_key)
         };
         self.settings.watch_together_relay_url = relay;
-        self.persist_settings(cx);
-        self.toast = Some("Saved service settings".into());
-        cx.notify();
+        self.toast = self
+            .persist_settings(cx)
+            .then(|| "Saved service settings".into());
     }
 
     pub fn toggle_sidebar_hidden(&mut self, key: &str, cx: &mut Context<Self>) {
