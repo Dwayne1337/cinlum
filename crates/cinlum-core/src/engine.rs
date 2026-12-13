@@ -548,7 +548,8 @@ impl CinlumEngine {
             }
         };
         let libraries_loaded = libraries.is_ok();
-        let complete = matches!(&libraries, Ok((_, true)));
+        let mut complete = false;
+        let mut retained_sections = Vec::new();
         let cached_library_hubs: Vec<_> = home
             .hubs
             .iter()
@@ -566,8 +567,25 @@ impl CinlumEngine {
             .or_else(|| hubs.as_ref().err())
             .or(feed_error.as_ref())
             .map(ToString::to_string);
-        if let Ok((libraries, _)) = libraries {
-            home.libraries = libraries;
+        if let Ok((mut sections, all_returned)) = libraries {
+            let mut ids = std::collections::HashSet::new();
+            let received = sections.len();
+            sections
+                .retain(|section| !section.id.trim().is_empty() && ids.insert(section.id.clone()));
+            complete = all_returned && sections.len() == received;
+            if !complete {
+                // A partial response can add or refresh sections, but cannot
+                // confirm removal of other sections for this same account.
+                retained_sections = home
+                    .libraries
+                    .into_iter()
+                    .filter(|section| ids.insert(section.id.clone()))
+                    .collect();
+                home.error.get_or_insert_with(|| {
+                    "Some libraries could not be refreshed. Please try again.".into()
+                });
+            }
+            home.libraries = sections;
         }
         if let Ok(hubs) = hubs {
             home.hubs = hubs;
@@ -627,6 +645,13 @@ impl CinlumEngine {
                         }
                     }
                 }
+            }
+            for section in retained_sections {
+                let id = format!("recent_library:{}:{}", server.id, section.id);
+                if let Some(hub) = cached_library_hubs.iter().find(|h| h.id == id) {
+                    home.hubs.push(hub.clone());
+                }
+                home.libraries.push(section);
             }
         } else {
             for hub in cached_library_hubs {
@@ -3418,6 +3443,68 @@ mod home_tests {
                 .is_err()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn partial_library_discovery_keeps_cached_sections_until_confirmed_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server).unwrap();
+        for (section, total, complete) in [
+            ("movies", 1, true),
+            ("music", 2, false),
+            ("music", 2, false),
+            ("music", 1, true),
+        ] {
+            let provider = async {
+                for _ in 0..4 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if request.contains("/Views ") {
+                        serde_json::json!({"Items":[{"Id":section,"CollectionType":section}],"TotalRecordCount":total})
+                    } else if request.contains("ParentId=") {
+                        assert!(request.contains(&format!("ParentId={section}&")));
+                        serde_json::json!({"Items":[{"Id":section,"Type":"Movie","Name":"Title"}]})
+                    } else {
+                        serde_json::json!({"Items":[]})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(engine.get_libraries_with_completion(), provider)
+            })
+            .await
+            .unwrap();
+            let (sections, loaded) = result.unwrap();
+            assert_eq!(loaded, complete);
+            let expected = if complete {
+                vec![section]
+            } else {
+                vec!["music", "movies"]
+            };
+            assert_eq!(
+                sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            let cached = engine.get_cached_home().unwrap().remove(0);
+            assert_eq!(cached.error.is_none(), complete);
+            assert_eq!(
+                cached
+                    .hubs
+                    .iter()
+                    .map(|hub| hub.items[0].id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

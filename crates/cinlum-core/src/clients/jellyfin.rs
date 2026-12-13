@@ -575,16 +575,33 @@ impl JellyfinClient {
 
         let path = format!("/Users/{}/Items?{}", uid, params.join("&"));
         let json = self.get_json(server, &path).await?;
-        let items = json["Items"]
-            .as_array()
-            .map(|arr| arr.iter().map(|v| parse_jf_item(server, v)).collect())
-            .unwrap_or_default();
-        Ok(LibraryPage {
-            items,
-            total_count: json["TotalRecordCount"]
-                .as_i64()
-                .map(|n| n.max(0).min(i32::MAX as i64) as i32),
-        })
+        // A missing list on any page must not terminate an uncounted
+        // traversal or replace a previously complete cached library.
+        let invalid = || CinlumError::Protocol {
+            message: "Invalid library page. Please try again.".into(),
+        };
+        let rows = json["Items"].as_array().ok_or_else(invalid)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            if ["Id", "Type"].iter().any(|key| {
+                row[*key]
+                    .as_str()
+                    .is_none_or(|value| value.trim().is_empty())
+            }) {
+                return Err(invalid());
+            }
+            items.push(parse_jf_item(server, row));
+        }
+        let total_count = json
+            .get("TotalRecordCount")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(invalid)
+            })
+            .transpose()?;
+        Ok(LibraryPage { items, total_count })
     }
 
     pub async fn get_detail(
