@@ -480,6 +480,10 @@ enum PlaybackFixtures {
         first.report(30, 100, "playing")
         while release == nil { await Task.yield() }
         first.report(35, 100, "stopped")
+        let watched = PlaybackReporter.enqueueWatchedChange {
+            written.append(0)
+            return true
+        }
         let reopened = PlaybackReporter(owner: owner) { _, position, _, _ in written.append(position) }
         reopened.report(60, 100, "playing")
         first.report(36, 100, "stopped")
@@ -488,7 +492,8 @@ enum PlaybackFixtures {
         release?.resume()
         await reopened.finish()
         await first.finish()
-        precondition(written == [30, 35, 60])
+        let updated = await watched.value
+        precondition(updated && written == [30, 35, 0, 60])
 
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)

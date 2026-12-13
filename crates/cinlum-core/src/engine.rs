@@ -69,6 +69,14 @@ struct ResumeRead {
 
 type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
 
+/// A manual change can supersede only the checkpoint present at the button press.
+pub struct WatchedChange {
+    owner: ProgressOwner,
+    item_id: String,
+    watched: bool,
+    pending: Option<i64>,
+}
+
 /// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
 /// available to recovery, including on cancellation or queue shutdown.
 pub struct StagedProgress {
@@ -930,19 +938,8 @@ impl CinlumEngine {
         item_id: String,
         watched: bool,
     ) -> Result<()> {
-        let _write = self.watch_writes.lock().await;
-        let server = self.mutation_server(&owner)?;
-        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
-        self.send_watched(&server, &item_id, watched).await?;
-        // Never clear a newer Stop staged during the provider request.
-        let mut reads = self.resume_reads.lock().unwrap();
-        if self.storage.item_watch_update_id(&server, &item_id)? == pending {
-            if let Some(id) = pending {
-                self.storage.delete_offline_watch_entry(id)?;
-            }
-            Self::update_resume_reads(&mut reads, &owner, &item_id, 0);
-        }
-        Ok(())
+        let change = self.prepare_watched_change(owner, item_id, watched)?;
+        self.deliver_watched_change(change).await
     }
 
     pub async fn set_favorite_for_owner(
@@ -1969,6 +1966,45 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    pub fn prepare_watched_change(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<WatchedChange> {
+        let server = self.mutation_server(&owner)?;
+        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
+        Ok(WatchedChange {
+            owner,
+            item_id,
+            watched,
+            pending,
+        })
+    }
+
+    pub async fn deliver_watched_change(&self, change: WatchedChange) -> Result<()> {
+        let WatchedChange {
+            owner,
+            item_id,
+            watched,
+            pending,
+        } = change;
+        let _write = self.watch_writes.lock().await;
+        let server = self.mutation_server(&owner)?;
+        self.send_watched(&server, &item_id, watched).await?;
+        // An earlier Stop may already have been acknowledged. A later one
+        // can be staged while this action waits in the FIFO or on the network.
+        let mut reads = self.resume_reads.lock().unwrap();
+        if let Some(current) = self.storage.item_watch_update_id(&server, &item_id)? {
+            if Some(current) != pending {
+                return Ok(());
+            }
+            self.storage.delete_offline_watch_entry(current)?;
+        }
+        Self::update_resume_reads(&mut reads, &owner, &item_id, 0);
+        Ok(())
+    }
+
     /// Desktop persists each callback in order before handing it to the network
     /// worker. A stalled provider cannot block staging the final stop at quit.
     pub fn stage_playback_progress(

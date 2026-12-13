@@ -685,14 +685,16 @@ final class AppState: ObservableObject {
         return MediaAction(revision: profileRevision, owner: engine.mediaActionOwner(server: server))
     }
 
-    func toggleWatched(_ item: MediaItem, action: MediaAction) async -> Bool {
-        guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
-        do {
-            try await engine.setWatchedForOwner(owner: action.owner, itemId: item.id, watched: !item.isWatched)
-            return action.revision == profileRevision
-        } catch {
-            if action.revision == profileRevision { errorBanner = error.userFacingMessage }
-            return false
+    func toggleWatched(_ item: MediaItem, action: MediaAction) -> Task<Bool, Never> {
+        PlaybackReporter.enqueueWatchedChange { [self] in
+            guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
+            do {
+                try await engine.setWatchedForOwner(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+                return action.revision == profileRevision
+            } catch {
+                if action.revision == profileRevision { errorBanner = error.userFacingMessage }
+                return false
+            }
         }
     }
 

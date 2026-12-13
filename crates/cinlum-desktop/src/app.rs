@@ -194,9 +194,17 @@ impl Progress {
 
 // Commit in callback order. Only network delivery is serialized on Tokio.
 // A stalled delivery must never delay the final local write during quit.
+enum ProgressWork {
+    Report(Option<cinlum_core::engine::StagedProgress>, Progress),
+    Watched(
+        Arc<CinlumEngine>,
+        cinlum_core::engine::WatchedChange,
+        tokio::sync::oneshot::Sender<bool>,
+    ),
+}
+
 struct ProgressQueue {
-    sender:
-        tokio::sync::mpsc::UnboundedSender<(Option<cinlum_core::engine::StagedProgress>, Progress)>,
+    sender: tokio::sync::mpsc::UnboundedSender<ProgressWork>,
 }
 
 impl ProgressQueue {
@@ -211,11 +219,29 @@ impl ProgressQueue {
     {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         runtime.spawn(async move {
-            while let Some((id, report)) = receiver.recv().await {
-                deliver(id, report).await;
+            while let Some(work) = receiver.recv().await {
+                match work {
+                    ProgressWork::Report(id, report) => deliver(id, report).await,
+                    ProgressWork::Watched(engine, change, result) => {
+                        let _ = result.send(engine.deliver_watched_change(change).await.is_ok());
+                    }
+                }
             }
         });
         Self { sender }
+    }
+
+    fn watched(
+        &self,
+        engine: Arc<CinlumEngine>,
+        change: cinlum_core::engine::WatchedChange,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (sender, result) = tokio::sync::oneshot::channel();
+        // A closed queue drops the sender and reports failure to the UI.
+        let _ = self
+            .sender
+            .send(ProgressWork::Watched(engine, change, sender));
+        result
     }
 
     fn enqueue(&self, engine: &CinlumEngine, report: Progress) {
@@ -236,7 +262,7 @@ impl ProgressQueue {
                 }
             }
         };
-        if self.sender.send((id, report)).is_err() {
+        if self.sender.send(ProgressWork::Report(id, report)).is_err() {
             tracing::warn!("Playback progress writer stopped unexpectedly");
         }
     }
@@ -2379,7 +2405,6 @@ impl CinlumApp {
     pub fn toggle_watched(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         let next = !item.is_watched;
         let engine = Arc::clone(&self.engine);
-        let tk = self.tokio.clone();
         let Some(owner) = self.active_profile.as_ref().and_then(|profile| {
             crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
         }) else {
@@ -2388,17 +2413,23 @@ impl CinlumApp {
             cx.notify();
             return;
         };
-        let iid = item.id.clone();
+        let Some(queue) = &self.progress_queue else {
+            return;
+        };
+        let Ok(change) = engine.prepare_watched_change(owner, item.id.clone(), next) else {
+            self.error_banner = Some("Could not update watched status. Please try again.".into());
+            cx.notify();
+            return;
+        };
+        let pending = queue.watched(engine, change);
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
-            let result = tk
-                .spawn(async move { engine.set_watched_for_owner(owner, iid, next).await })
-                .await;
+            let result = pending.await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != profile_generation {
                     return;
                 }
-                if !matches!(result, Ok(Ok(()))) {
+                if !matches!(result, Ok(true)) {
                     app.error_banner =
                         Some("Could not update watched status. Please try again.".into());
                     cx.notify();
@@ -6672,6 +6703,115 @@ mod progress_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn manual_watch_follows_queued_stop_and_preserves_a_later_stop() {
+        use cinlum_core::{ServerConnection, ServerType};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn request(listener: &TcpListener, expected: &str) -> TcpStream {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(expected), "{line}");
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = size.trim().parse::<usize>().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).await.unwrap();
+            reader.into_inner()
+        }
+
+        async fn acknowledge(mut stream: TcpStream) {
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+
+        for (kind, later) in [(ServerType::Jellyfin, false), (ServerType::Emby, true)] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let dir = tempfile::tempdir().unwrap();
+                let engine =
+                    cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let server = ServerConnection {
+                    server_type: kind,
+                    id: "library".into(),
+                    name: "Library".into(),
+                    profile_id: engine.active_profile().unwrap().id,
+                    machine_id: "fixture".into(),
+                    user_id: Some("user".into()),
+                    access_token: "fixture".into(),
+                    alternate_urls: vec![],
+                    base_url: format!("http://{}", listener.local_addr().unwrap()),
+                    is_owned: false,
+                    is_online: true,
+                };
+                let owner = ProgressOwner::from(&server);
+                engine.add_manual_server(server).unwrap();
+                let writer = engine.clone();
+                let queue =
+                    ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
+                        report.deliver(writer.clone(), id)
+                    });
+                let report = |position, state| {
+                    queue.enqueue(
+                        &engine,
+                        Progress {
+                            owner: owner.clone(),
+                            item: "film".into(),
+                            position,
+                            duration: 100,
+                            state,
+                        },
+                    )
+                };
+                let resume = || engine.download_resume_position(owner.clone(), "film".into());
+                report(0, "started");
+                let blocked = request(&listener, "POST /Sessions/Playing ").await;
+                report(35, "stopped");
+                let change = engine
+                    .prepare_watched_change(owner.clone(), "film".into(), !later)
+                    .unwrap();
+                let result = queue.watched(engine.clone(), change);
+                if later {
+                    report(60, "stopped");
+                }
+                assert_eq!(resume(), if later { 60 } else { 35 });
+                acknowledge(blocked).await;
+                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+                let method = if later { "DELETE" } else { "POST" };
+                acknowledge(
+                    request(
+                        &listener,
+                        &format!("{method} /Users/user/PlayedItems/film "),
+                    )
+                    .await,
+                )
+                .await;
+                assert!(result.await.unwrap());
+                assert_eq!(resume(), if later { 60 } else { 0 });
+                if later {
+                    acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+                    while resume() != 0 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            })
+            .await
+            .expect("manual watch and live callbacks must drain in order");
+        }
     }
 
     async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {

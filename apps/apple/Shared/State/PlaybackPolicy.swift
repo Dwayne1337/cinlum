@@ -59,6 +59,18 @@ final class PlaybackReporter {
         }
     }
 
+    // Reserve the button press in the same order as player callbacks. A
+    // delayed Stop must finish before the manual change reaches the server.
+    static func enqueueWatchedChange(_ change: @escaping @MainActor () async -> Bool) -> Task<Bool, Never> {
+        let previous = tail
+        let result = Task {
+            await previous?.value
+            return await change()
+        }
+        tail = Task { _ = await result.value }
+        return result
+    }
+
     func finish() async {
         await pending?.value
     }

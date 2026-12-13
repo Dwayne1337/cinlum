@@ -352,7 +352,7 @@ struct HomeLoadingCheck {
             isOwned: false, isOnline: true, profileId: guest.id
         ))
         state.refreshLocalState()
-        let staleWrite = await state.toggleWatched(original, action: action)
+        let staleWrite = await state.toggleWatched(original, action: action).value
         await state.enqueue(original, action: action)
         precondition(!staleWrite && state.downloads.isEmpty)
         do {

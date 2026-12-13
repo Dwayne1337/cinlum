@@ -349,8 +349,9 @@ struct MediaDetailView: View {
 
                 Button {
                     guard let action = appState.mediaAction(for: item) else { return }
+                    let change = appState.toggleWatched(item, action: action)
                     Task {
-                        guard await appState.toggleWatched(item, action: action) else { return }
+                        guard await change.value, action.revision == appState.profileRevision else { return }
                         await refreshSource(item)
                     }
                 } label: {
