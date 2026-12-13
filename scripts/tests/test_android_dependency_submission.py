@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -147,6 +148,9 @@ class CommittedAndroidDependencySubmissionTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        XDG_CONFIG_HOME=str(self.root / ".config"))
         inventory, lock = fixture()
         self.run_git("init", "--quiet")
         self.run_git("config", "user.name", "Snapshot test")
@@ -165,29 +169,31 @@ class CommittedAndroidDependencySubmissionTests(unittest.TestCase):
         self.output = self.root / "snapshot.json"
 
     def run_git(self, *arguments):
-        return subprocess.check_output(["git", "-C", str(self.root), *arguments], text=True, stderr=subprocess.PIPE)
+        return subprocess.check_output(["git", "-C", str(self.root), *arguments],
+                                       env=self.env, text=True, stderr=subprocess.PIPE)
 
-    def command(self, sha=None, ref="refs/heads/main"):
-        return [sys.executable, str(SCRIPT), "--repository-root", str(self.root),
-                "--repository", "Dwayne1337/cinlum", "--sha", sha or self.sha, "--ref", ref,
-                "--run-id", "123", "--run-attempt", "1", "--output", str(self.output)]
+    def run_cli(self, sha=None, ref="refs/heads/main"):
+        command = [sys.executable, str(SCRIPT), "--repository-root", str(self.root),
+                   "--repository", "Dwayne1337/cinlum", "--sha", sha or self.sha, "--ref", ref,
+                   "--run-id", "123", "--run-attempt", "1", "--output", str(self.output)]
+        return subprocess.run(command, env=self.env, text=True, capture_output=True)
 
     def test_cli_uses_exact_committed_blobs_despite_workspace_changes(self):
         (self.root / SUBMISSION.INVENTORY).write_text("not the committed inventory", encoding="utf-8")
-        result = subprocess.run(self.command(), text=True, capture_output=True)
+        result = self.run_cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         snapshot = json.loads(self.output.read_text(encoding="utf-8"))
         self.assertEqual(snapshot["sha"], self.sha)
         self.assertEqual(len(snapshot["manifests"][SUBMISSION.MANIFEST]["resolved"]), 3)
 
     def test_cli_rejects_wrong_head_before_writing(self):
-        result = subprocess.run(self.command(sha="b" * 40), text=True, capture_output=True)
+        result = self.run_cli(sha="b" * 40)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match", result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_cli_rejects_nonmain_context_before_writing(self):
-        result = subprocess.run(self.command(ref="refs/pull/1/merge"), text=True, capture_output=True)
+        result = self.run_cli(ref="refs/pull/1/merge")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("restricted to main", result.stderr)
         self.assertFalse(self.output.exists())
@@ -199,7 +205,7 @@ class CommittedAndroidDependencySubmissionTests(unittest.TestCase):
         self.run_git("add", SUBMISSION.INVENTORY)
         self.run_git("-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Incomplete fixture")
         self.sha = self.run_git("rev-parse", "HEAD").strip()
-        result = subprocess.run(self.command(), text=True, capture_output=True)
+        result = self.run_cli()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs", result.stderr)
         self.assertFalse(self.output.exists())

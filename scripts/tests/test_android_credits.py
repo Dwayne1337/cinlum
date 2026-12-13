@@ -103,7 +103,9 @@ class AndroidCreditStorageTests(unittest.TestCase):
                self.package("second", poms=[str(alias), str(parent)])]
         generated, _ = CREDITS.generate(raw)
         inventory = json.loads(generated[Path("licenses/android-dependencies.json")])
-        for package, primary in zip(inventory["packages"], (self.pom, alias)):
+        self.assertEqual([package["id"] for package in inventory["packages"]],
+                         ["org.example:first:1.0", "org.example:second:1.0"])
+        for package, primary in zip(inventory["packages"], (self.pom, alias), strict=True):
             self.assertEqual([item["source_filename"] for item in package["source_metadata"]], [primary.name, parent.name])
             self.assertEqual([item["parent_index"] for item in package["source_metadata"]], [0, 1])
             for item, original in zip(package["source_metadata"], (primary, parent)):
