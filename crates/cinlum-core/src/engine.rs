@@ -1421,6 +1421,7 @@ impl CinlumEngine {
         is_playing: bool,
         remaining_secs: Option<i64>,
     ) {
+        let _session = self.profile_session.lock().unwrap();
         if self
             .get_settings()
             .map(|s| s.discord_rpc_enabled)
@@ -1485,8 +1486,13 @@ impl CinlumEngine {
     }
 
     pub fn save_settings(&self, settings: AppSettings) -> Result<()> {
+        let _session = self.profile_session.lock().unwrap();
         let profile = self.storage.active_profile()?;
-        self.storage.save_settings(&profile.id, &settings)
+        self.storage.save_settings(&profile.id, &settings)?;
+        if !settings.discord_rpc_enabled {
+            self.discord.clear_presence();
+        }
+        Ok(())
     }
 
     pub fn export_settings_json(&self) -> Result<String> {
@@ -1495,8 +1501,13 @@ impl CinlumEngine {
     }
 
     pub fn import_settings_json(&self, json: String) -> Result<AppSettings> {
+        let _session = self.profile_session.lock().unwrap();
         let profile = self.storage.active_profile()?;
-        self.storage.import_settings_json(&profile.id, &json)
+        let settings = self.storage.import_settings_json(&profile.id, &json)?;
+        if !settings.discord_rpc_enabled {
+            self.discord.clear_presence();
+        }
+        Ok(settings)
     }
 
     // ---- Plex Server Admin ----
@@ -1996,6 +2007,7 @@ impl CinlumEngine {
         session.revision = session.revision.wrapping_add(1);
         session.pending_plex_pin = None;
         self.remote.stop();
+        self.discord.clear_presence();
         self.watch_together.leave_room();
     }
 

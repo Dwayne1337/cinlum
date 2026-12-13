@@ -3,48 +3,58 @@ mod imp {
     use serde_json::json;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, mpsc};
 
     pub struct DiscordRpc {
-        socket: Mutex<Option<UnixStream>>,
+        latest: Arc<Mutex<Option<serde_json::Value>>>,
+        wake: mpsc::SyncSender<()>,
     }
 
     impl DiscordRpc {
         pub fn new() -> Self {
-            Self {
-                socket: Mutex::new(None),
-            }
+            Self::with_connector(connect)
         }
 
-        fn connect_if_needed(&self) -> Option<()> {
-            // Forks must use their own Discord registration. Presence stays off
-            // until the user supplies a Cinlum application ID; no upstream ID ships.
-            let application_id = std::env::var("CINLUM_DISCORD_APP_ID").ok()?;
-            if application_id.is_empty() || !application_id.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let mut guard = self.socket.lock().unwrap();
-            if guard.is_some() {
-                return Some(());
-            }
-            let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
-            for i in 0..10 {
-                let path = format!("{}/discord-ipc-{}", tmp.trim_end_matches('/'), i);
-                if let Ok(mut stream) = UnixStream::connect(&path) {
-                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
-                    let handshake = json!({
-                        "v": 1,
-                        "client_id": application_id,
-                    });
-                    if write_frame(&mut stream, 0, &handshake.to_string()).is_ok() {
-                        let _ = read_frame(&mut stream);
-                        *guard = Some(stream);
-                        return Some(());
+        fn with_connector(
+            mut connect: impl FnMut() -> Option<UnixStream> + Send + 'static,
+        ) -> Self {
+            let (wake, rx) = mpsc::sync_channel(1);
+            let latest = Arc::new(Mutex::new(None::<serde_json::Value>));
+            let pending = latest.clone();
+            // The UI replaces pending activity without waiting on IPC. One
+            // worker owns all I/O, so a clear supersedes any delayed update.
+            let _ = std::thread::Builder::new()
+                .name("cinlum-presence".into())
+                .spawn(move || {
+                    let mut socket = None;
+                    while rx.recv().is_ok() {
+                        let Some(activity) = pending.lock().unwrap().take() else {
+                            continue;
+                        };
+                        if !activity.is_null() && socket.is_none() {
+                            socket = connect();
+                        }
+                        if pending.lock().unwrap().is_some() {
+                            continue;
+                        }
+                        if let Some(stream) = socket.as_mut() {
+                            let payload = json!({
+                                "cmd":"SET_ACTIVITY",
+                                "args":{"pid":std::process::id(),"activity":activity},
+                                "nonce":uuid::Uuid::new_v4().to_string(),
+                            });
+                            if write_frame(stream, 1, &payload.to_string()).is_err() {
+                                socket = None;
+                            }
+                        }
                     }
-                }
-            }
-            None
+                });
+            Self { latest, wake }
+        }
+
+        fn publish(&self, activity: serde_json::Value) {
+            *self.latest.lock().unwrap() = Some(activity);
+            let _ = self.wake.try_send(());
         }
 
         pub fn update_presence(
@@ -54,55 +64,58 @@ mod imp {
             is_playing: bool,
             remaining_secs: Option<i64>,
         ) {
-            if self.connect_if_needed().is_none() {
-                return;
+            let mut activity = json!({
+                "details":title,
+                "state":subtitle.unwrap_or(if is_playing {"Watching on Cinlum"} else {"Paused"}),
+                "type":3,
+                "assets":{"large_image":"cinlum_icon","large_text":"Cinlum for macOS"}
+            });
+            if is_playing
+                && let Some(rem) = remaining_secs
+                && rem > 0
+            {
+                activity["timestamps"] = json!({"end":crate::services::library_cache::now_seconds().saturating_add(rem)});
             }
-            let mut guard = self.socket.lock().unwrap();
-            if let Some(stream) = guard.as_mut() {
-                let now = crate::services::library_cache::now_seconds();
-                let mut activity = json!({
-                    "details": title,
-                    "state": subtitle.unwrap_or(if is_playing { "Watching on Cinlum" } else { "Paused" }),
-                    "type": 3,
-                    "assets": {
-                        "large_image": "cinlum_icon",
-                        "large_text": "Cinlum for macOS"
-                    }
-                });
-                if is_playing
-                    && let Some(rem) = remaining_secs
-                    && rem > 0
-                {
-                    activity["timestamps"] = json!({ "end": now + rem });
-                }
-                let payload = json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": {
-                        "pid": std::process::id(),
-                        "activity": activity,
-                    },
-                    "nonce": uuid::Uuid::new_v4().to_string(),
-                });
-                if write_frame(stream, 1, &payload.to_string()).is_err() {
-                    *guard = None;
-                }
-            }
+            self.publish(activity);
         }
 
         pub fn clear_presence(&self) {
-            let mut guard = self.socket.lock().unwrap();
-            if let Some(stream) = guard.as_mut() {
-                let payload = json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": {
-                        "pid": std::process::id(),
-                        "activity": serde_json::Value::Null,
-                    },
-                    "nonce": uuid::Uuid::new_v4().to_string(),
-                });
-                let _ = write_frame(stream, 1, &payload.to_string());
-            }
+            self.publish(serde_json::Value::Null);
         }
+    }
+
+    impl Drop for DiscordRpc {
+        fn drop(&mut self) {
+            self.clear_presence();
+        }
+    }
+
+    fn connect() -> Option<UnixStream> {
+        let id = std::env::var("CINLUM_DISCORD_APP_ID").ok()?;
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
+        (0..10).find_map(|i| {
+            let path = format!("{}/discord-ipc-{}", tmp.trim_end_matches('/'), i);
+            let stream = UnixStream::connect(path).ok()?;
+            handshake(stream, &id).ok()
+        })
+    }
+
+    fn handshake(mut stream: UnixStream, id: &str) -> std::io::Result<UnixStream> {
+        let timeout = Some(std::time::Duration::from_millis(500));
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        write_frame(&mut stream, 0, &json!({"v":1,"client_id":id}).to_string())?;
+        let reply = read_frame(&mut stream)?;
+        if reply["evt"] != "READY" || reply["cmd"] != "DISPATCH" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Discord handshake rejected",
+            ));
+        }
+        Ok(stream)
     }
 
     impl Default for DiscordRpc {
@@ -121,13 +134,67 @@ mod imp {
         stream.flush()
     }
 
-    fn read_frame(stream: &mut UnixStream) -> std::io::Result<String> {
+    fn read_frame(stream: &mut UnixStream) -> std::io::Result<serde_json::Value> {
         let mut header = [0u8; 8];
         stream.read_exact(&mut header)?;
         let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        let mut buf = vec![0u8; len.min(65536)];
+        if header[..4] != 1u32.to_le_bytes() || len > 65536 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid Discord frame",
+            ));
+        }
+        let mut buf = vec![0u8; len];
         stream.read_exact(&mut buf)?;
-        Ok(String::from_utf8_lossy(&buf).into_owned())
+        Ok(serde_json::from_slice(&buf)?)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn handshake_requires_ready_dispatch() {
+            for (event, accepted) in [("READY", true), ("ERROR", false)] {
+                let (client, mut peer) = UnixStream::pair().unwrap();
+                write_frame(
+                    &mut peer,
+                    1,
+                    &json!({"cmd":"DISPATCH","evt":event}).to_string(),
+                )
+                .unwrap();
+                assert_eq!(handshake(client, "123").is_ok(), accepted);
+            }
+            let (client, peer) = UnixStream::pair().unwrap();
+            drop(peer);
+            assert!(handshake(client, "123").is_err());
+        }
+
+        #[test]
+        fn clear_supersedes_a_delayed_connection_without_blocking_caller() {
+            let (client, mut peer) = UnixStream::pair().unwrap();
+            peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let (started, waiting) = mpsc::channel();
+            let (resume, delay) = mpsc::channel();
+            let mut client = Some(client);
+            let rpc = DiscordRpc::with_connector(move || {
+                started.send(()).unwrap();
+                delay
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                client.take()
+            });
+            rpc.update_presence("Film", None, true, None);
+            waiting
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            rpc.clear_presence();
+            resume.send(()).unwrap();
+            let frame = read_frame(&mut peer).unwrap();
+            assert_eq!(frame["cmd"], "SET_ACTIVITY");
+            assert!(frame["args"]["activity"].is_null());
+        }
     }
 }
 
