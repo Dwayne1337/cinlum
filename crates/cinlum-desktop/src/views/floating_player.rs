@@ -13,6 +13,7 @@ pub struct FloatingPlayer {
     app: Entity<CinlumApp>,
     frame: Option<Arc<RenderImage>>,
     error: Option<String>,
+    skip: Option<crate::state::ActiveSkipPrompt>,
     playing: bool,
     zoom: f64,
     fit: VideoFit,
@@ -56,12 +57,14 @@ impl FloatingPlayer {
                                     v.is_playing,
                                     v.zoom,
                                     v.fit_mode,
+                                    v.active_skip.clone(),
                                 )
                             })
                         });
-                        if let Some((changed, frame, error, playing, zoom, fit)) = snapshot {
+                        if let Some((changed, frame, error, playing, zoom, fit, skip)) = snapshot {
                             let controls = this.last_interaction.elapsed() < Duration::from_secs(2);
                             if changed
+                                || this.skip != skip
                                 || this.error != error
                                 || this.playing != playing
                                 || this.zoom != zoom
@@ -69,6 +72,7 @@ impl FloatingPlayer {
                                 || this.show_controls != controls
                             {
                                 this.frame = frame;
+                                this.skip = skip;
                                 this.error = error;
                                 this.playing = playing;
                                 this.zoom = zoom;
@@ -89,6 +93,7 @@ impl FloatingPlayer {
             app,
             frame,
             error: None,
+            skip: None,
             playing,
             zoom,
             fit,
@@ -237,6 +242,55 @@ impl Render for FloatingPlayer {
                             .icon_size(20.0)
                             .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
                     ),
+                )
+            },
+        )
+        .when_some(
+            self.skip.as_ref().filter(|_| self.error.is_none()),
+            |el, skip| {
+                let label = skip.auto_skip_countdown.map_or_else(
+                    || skip.label.clone(),
+                    |seconds| format!("{} ({seconds}s)", skip.label),
+                );
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(10.))
+                        .right(px(10.))
+                        .flex()
+                        .gap_1()
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(12.))
+                        .rounded(px(6.))
+                        .bg(gpui::rgba(0x000000cc))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(skip.auto_skip_countdown.is_some(), |el| {
+                            el.child(
+                                div()
+                                    .id("pip-cancel-skip")
+                                    .p(px(8.))
+                                    .cursor_pointer()
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.app.update(cx, |app, cx| {
+                                            app.video_cancel_auto_skip(false, cx)
+                                        });
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("pip-skip")
+                                .p(px(8.))
+                                .cursor_pointer()
+                                .child(label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.app
+                                        .update(cx, |app, cx| app.video_skip_active_marker(cx));
+                                })),
+                        ),
                 )
             },
         )

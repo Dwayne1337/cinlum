@@ -69,13 +69,23 @@ pub fn render_video_player(
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
+            cx.listener(|app, event: &gpui::MouseUpEvent, _, cx| {
                 let target = app
                     .active_video
                     .as_ref()
                     .filter(|v| v.seek_dragging)
                     .and_then(|v| v.seek_preview_ms);
                 if let Some(v) = &mut app.active_video {
+                    if v.seek_dragging
+                        && !v
+                            .scrub_bounds
+                            .lock()
+                            .unwrap()
+                            .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        v.seek_preview_ms = None;
+                        cx.notify();
+                    }
                     v.seek_dragging = false;
                     v.volume_dragging = false;
                 }
@@ -1069,6 +1079,7 @@ pub fn render_video_player(
                                     v.duration_ms,
                                     v.current_time_ms,
                                     v.speed,
+                                    v.is_playing,
                                 ),
                                 |el, label| {
                                     el.child(

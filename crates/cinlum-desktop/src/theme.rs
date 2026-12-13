@@ -193,7 +193,15 @@ fn relative_time_label_at(epoch_secs: i64, now: i64) -> String {
     }
 }
 
-pub fn playback_end_time_label(duration_ms: i64, position_ms: i64, speed: f64) -> Option<String> {
+pub fn playback_end_time_label(
+    duration_ms: i64,
+    position_ms: i64,
+    speed: f64,
+    playing: bool,
+) -> Option<String> {
+    if !playing {
+        return None;
+    }
     playback_end_time_label_at(&jiff::ZonedDateTime::now(), duration_ms, position_ms, speed)
 }
 
@@ -301,6 +309,7 @@ mod tests {
         assert!(playback_end_time_label_at(&now, i64::MAX, i64::MIN, 1.0).is_none());
         assert!(playback_end_time_label_at(&now, i64::MAX, 0, 0.25).is_none());
         assert!(playback_end_time_label_at(&now, 10, 10, 1.0).is_none());
+        assert!(playback_end_time_label(3_600_000, 0, 1.0, false).is_none());
     }
 
     #[test]

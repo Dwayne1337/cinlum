@@ -247,23 +247,26 @@ pub fn render_mini_player(
                     )
                 }),
         )
-        .when(video.current_frame.is_none(), |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(rgb(0xFFFFFF))
-                    .child(if video.error.is_some() {
-                        "Playback unavailable"
-                    } else {
-                        "Loading…"
-                    }),
-            )
-        })
+        .when(
+            video.error.is_some() || video.current_frame.is_none(),
+            |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(rgb(0xFFFFFF))
+                        .child(if video.error.is_some() {
+                            "Playback unavailable"
+                        } else {
+                            "Loading…"
+                        }),
+                )
+            },
+        )
         .when(controls_visible, |el| {
             el.child(
                 div()

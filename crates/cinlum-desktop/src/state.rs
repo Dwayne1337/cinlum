@@ -1311,7 +1311,7 @@ pub fn resolve_active_skip(
             if pos_ms < m.start_ms || pos_ms >= m.end_ms {
                 return None;
             }
-            let key = format!("{:?}:{}:{}", m.kind, m.start_ms, m.end_ms);
+            let key = format!("{:?}:{}:{}", m.kind, m.start_ms, m.source_end_ms);
             if skipped.contains(&key) {
                 return None;
             }
@@ -1816,6 +1816,19 @@ mod tests {
                 .unwrap();
         assert_eq!(opening.label, "Skip Intro");
         assert_eq!(opening.mode, SkipMode::AutoSkip);
+        let markers = [MediaMarker {
+            kind: MarkerKind::Intro,
+            start_ms: 10_000,
+            end_ms: 40_000,
+        }];
+        let resolve = |duration, skips: &HashSet<String>| {
+            resolve_active_skip(12_000, &markers, &[], duration, true, &settings, skips)
+        };
+        let (key, first) = resolve(30_000, &skipped).unwrap();
+        let (corrected, second) = resolve(35_000, &skipped).unwrap();
+        assert_eq!(key, corrected);
+        assert_eq!((first.target_ms, second.target_ms), (30_000, 35_000));
+        assert!(resolve(35_000, &HashSet::from([key])).is_none());
     }
 
     #[test]

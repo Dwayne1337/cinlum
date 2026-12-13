@@ -9,6 +9,62 @@ use std::{
     time::{Duration, Instant},
 };
 
+struct ThumbnailRequest {
+    generation: u64,
+    bif: Arc<crate::playback::BifIndex>,
+    position: i64,
+    index: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ThumbnailWorker {
+    busy: bool,
+    pending: Option<ThumbnailRequest>,
+}
+
+impl ThumbnailWorker {
+    fn submit(&mut self, request: ThumbnailRequest) -> Option<ThumbnailRequest> {
+        if self.busy {
+            self.pending = Some(request);
+            None
+        } else {
+            self.busy = true;
+            Some(request)
+        }
+    }
+
+    fn next(&mut self, generation: u64) -> Option<ThumbnailRequest> {
+        let next = self.pending.take().filter(|r| r.generation == generation);
+        self.busy = next.is_some();
+        next
+    }
+}
+
+#[test]
+fn rapid_scrubbing_replaces_the_pending_decode() {
+    let mut bytes = vec![0; 90];
+    bytes[..8].copy_from_slice(b"\x89BIF\r\n\x1a\n");
+    bytes[12..16].copy_from_slice(&1u32.to_le_bytes());
+    bytes[68..72].copy_from_slice(&80u32.to_le_bytes());
+    bytes[76..80].copy_from_slice(&90u32.to_le_bytes());
+    let bif = Arc::new(crate::playback::BifIndex::parse(bytes).unwrap());
+    let request = |index| ThumbnailRequest {
+        generation: 1,
+        bif: bif.clone(),
+        position: 0,
+        index,
+    };
+    let mut worker = ThumbnailWorker::default();
+    assert!(worker.submit(request(0)).is_some());
+    for i in 1..100 {
+        assert!(worker.submit(request(i)).is_none());
+    }
+    assert_eq!(worker.next(1).unwrap().index, 99);
+    assert!(worker.submit(request(100)).is_none());
+    assert!(worker.next(2).is_none());
+    assert!(worker.submit(request(101)).is_some());
+}
+
 fn create_screenshot(
     path: &std::path::Path,
 ) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
@@ -635,31 +691,48 @@ impl CinlumApp {
         }
         v.bif_preview_index = Some(index);
         cx.notify();
-        let generation = self.playback_generation;
+        let Some(mut request) = self.thumbnail_worker.submit(ThumbnailRequest {
+            generation: self.playback_generation,
+            bif,
+            position: position as i64,
+            index,
+        }) else {
+            return;
+        };
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let image = tk
-                .spawn_blocking(move || {
-                    let (_, jpeg) = bif.frame(position as i64);
-                    velorra::decode_to_bgra_render_image(jpeg)
-                })
-                .await
-                .ok()
-                .flatten();
-            let _ = weak.update_in(cx, |app, window, cx| {
-                if app.playback_generation != generation {
-                    return;
-                }
-                if let Some(v) = &mut app.active_video
-                    && v.bif_preview_index == Some(index)
-                {
-                    if let Some(old) = v.bif_preview.take() {
-                        let _ = window.drop_image(old);
+            loop {
+                let ThumbnailRequest {
+                    generation,
+                    bif,
+                    position,
+                    index,
+                } = request;
+                let image = tk
+                    .spawn_blocking(move || {
+                        let (_, jpeg) = bif.frame(position);
+                        velorra::decode_to_bgra_render_image(jpeg)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                let Ok(Some(next)) = weak.update_in(cx, |app, window, cx| {
+                    if app.playback_generation == generation
+                        && let Some(v) = &mut app.active_video
+                        && v.bif_preview_index == Some(index)
+                    {
+                        if let Some(old) = v.bif_preview.take() {
+                            let _ = window.drop_image(old);
+                        }
+                        v.bif_preview = image;
+                        cx.notify();
                     }
-                    v.bif_preview = image;
-                    cx.notify();
-                }
-            });
+                    app.thumbnail_worker.next(app.playback_generation)
+                }) else {
+                    break;
+                };
+                request = next;
+            }
         })
         .detach();
     }

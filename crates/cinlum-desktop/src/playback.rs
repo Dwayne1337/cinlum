@@ -125,12 +125,19 @@ pub fn chapter_target(chapters: &[Chapter], position: i64, delta: isize) -> Opti
     chapters.get(target).map(|c| c.start_ms)
 }
 
+pub struct SkipInterval {
+    pub kind: MarkerKind,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub source_end_ms: i64,
+}
+
 pub fn skip_markers(
     chapters: &[Chapter],
     markers: &[MediaMarker],
     duration: i64,
     episode: bool,
-) -> Vec<MediaMarker> {
+) -> Vec<SkipInterval> {
     let mut chapters: Vec<_> = chapters
         .iter()
         .filter(|c| c.start_ms >= 0 && (c.end_ms == 0 || c.end_ms > c.start_ms))
@@ -143,21 +150,26 @@ pub fn skip_markers(
     };
     let mut result: Vec<_> = markers
         .iter()
-        .cloned()
-        .map(|mut m| {
-            m.end_ms = bounded_seek(m.end_ms, duration);
-            m
+        .map(|m| SkipInterval {
+            kind: m.kind,
+            start_ms: m.start_ms,
+            end_ms: bounded_seek(m.end_ms, duration),
+            source_end_ms: m.end_ms,
         })
         .filter(|m| m.start_ms >= 0 && m.end_ms > m.start_ms)
         .collect();
     let server_kinds: Vec<_> = result.iter().map(|m| m.kind).collect();
     for (i, c) in chapters.iter().enumerate() {
-        let end = if c.end_ms > c.start_ms {
+        let source_end_ms = if c.end_ms > c.start_ms {
             c.end_ms
         } else {
-            chapters.get(i + 1).map(|c| c.start_ms).unwrap_or(runtime)
+            chapters.get(i + 1).map(|c| c.start_ms).unwrap_or(0)
         };
-        let end = end.min(runtime);
+        let end = if source_end_ms == 0 {
+            runtime
+        } else {
+            source_end_ms.min(runtime)
+        };
         if end <= c.start_ms {
             continue;
         }
@@ -197,7 +209,8 @@ pub fn skip_markers(
         if let Some(kind) = kind
             && !server_kinds.contains(&kind)
         {
-            result.push(MediaMarker {
+            result.push(SkipInterval {
+                source_end_ms,
                 kind,
                 start_ms: c.start_ms,
                 end_ms: end,
@@ -232,7 +245,8 @@ pub fn skip_markers(
             && end < runtime / 4
             && !result.iter().any(|m| m.kind == MarkerKind::OpeningChapter)
         {
-            result.push(MediaMarker {
+            result.push(SkipInterval {
+                source_end_ms: end,
                 kind: MarkerKind::OpeningChapter,
                 start_ms: 0,
                 end_ms: end,
