@@ -506,6 +506,39 @@ impl DownloadManager {
         self.register_download(dl, stream_url, headers, None)
     }
 
+    pub(crate) fn recover_completion(
+        &self,
+        selected: &DownloadItem,
+    ) -> Result<Option<DownloadItem>> {
+        let active = self.active_cancels.lock().unwrap();
+        if active.contains_key(&selected.id)
+            || !self
+                .pending_completions
+                .lock()
+                .unwrap()
+                .contains_key(&selected.id)
+        {
+            return Ok(None);
+        }
+        let Some(stored) = self
+            .storage
+            .list_downloads(&selected.profile_id)?
+            .into_iter()
+            .find(|row| row.id == selected.id)
+        else {
+            return Ok(None);
+        };
+        let Some(path) = &stored.local_path else {
+            return Ok(None);
+        };
+        if stored.status == DownloadStatus::Completed
+            || self.storage.shared_download_path(&stored.id, path)?
+        {
+            return Ok(None);
+        }
+        self.promote_verified(&stored, selected)
+    }
+
     // Callers hold the registration lock and re-read the stored row so a
     // deletion, restart or ownership change cannot be undone by a late retry.
     fn promote_verified(

@@ -3070,17 +3070,43 @@ impl CinlumEngine {
                     && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
             })
             .ok_or_else(missing)?;
-        let server = self.media_server(&row.server_id).await?;
-        let owner = ProgressOwner::from(&server);
-        if row
-            .progress_owner
-            .as_ref()
-            .is_some_and(|saved| *saved != owner)
-        {
-            return Err(CinlumError::InvalidInput {
-                message: "Reconnect the original account to retry this download.".into(),
-            });
-        }
+        let (server, owner) = {
+            let session = self.profile_session.lock().unwrap();
+            self.require_profile_context(&session, &context)?;
+            let server = self
+                .storage
+                .get_server_for_profile(&row.server_id, &context.id)?;
+            let owner = ProgressOwner::from(&server);
+            if row
+                .progress_owner
+                .as_ref()
+                .is_some_and(|saved| *saved != owner)
+            {
+                return Err(CinlumError::InvalidInput {
+                    message: "Reconnect the original account to retry this download.".into(),
+                });
+            }
+            // Only a worker-verified completion for this account and exact
+            // edition can finish locally. Restart always requests new bytes.
+            if mode == RetryMode::Resume
+                && row.progress_owner.is_some()
+                && let Some(version) = row.version_id.as_deref().filter(|v| !v.is_empty())
+                && crate::storage::matches_download_edition(
+                    &row,
+                    &crate::storage::scoped_download_id(
+                        &context.id,
+                        &row.server_id,
+                        &row.item_id,
+                        version,
+                    ),
+                )
+                && let Some(completed) = self.downloads.recover_completion(&row)?
+            {
+                return Ok(completed);
+            }
+            (server, owner)
+        };
+        let server = self.reachable_media_server(server).await?;
         let (detail, resolved) = self
             .playback_detail_for_server(&server, &row.item_id)
             .await?;
@@ -3489,6 +3515,83 @@ mod home_tests {
             is_online: true,
             profile_id: "default".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn resume_promotes_only_the_verified_account_and_edition_while_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = server(format!("http://{}", listener.local_addr().unwrap()), "plex");
+        connection.user_id = Some("original".into());
+        engine.add_manual_server(connection.clone()).unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_final BEFORE UPDATE OF status ON downloads
+             WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        let item: MediaItem = serde_json::from_value(serde_json::json!({
+            "server_id":"plex","server_name":"Fixture","server_type":"Plex","id":"movie",
+            "media_type":"Movie","title":"Movie","duration_ms":90000,"view_offset_ms":0,
+            "is_watched":false,"is_favorite":false,"genres":[],"external_ids":{},"alternate_copies":[],
+            "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false}
+        })).unwrap();
+        let row = engine
+            .downloads
+            .enqueue(
+                &item,
+                format!("{}/part", connection.base_url),
+                vec![],
+                dir.path().to_owned(),
+                ProgressOwner::from(&connection),
+                "edition",
+            )
+            .unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(request.starts_with("GET /part "));
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew")
+            .await
+            .unwrap();
+        drop(socket);
+        drop(listener);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while engine.list_downloads().unwrap()[0].status != DownloadStatus::Failed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        let mut other = connection.clone();
+        other.user_id = Some("other".into());
+        engine.add_manual_server(other).unwrap();
+        assert!(matches!(
+            engine.resume_download(row.id.clone()).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        engine.add_manual_server(connection).unwrap();
+        let mut changed = row.clone();
+        changed.version_id = Some("other".into());
+        engine.storage.upsert_download(&changed).unwrap();
+        assert!(engine.resume_download(row.id.clone()).await.is_err());
+        engine.storage.upsert_download(&row).unwrap();
+        assert!(engine.restart_download(row.id.clone()).await.is_err());
+        let completed = engine.resume_download(row.id.clone()).await.unwrap();
+        assert_eq!(completed.status, DownloadStatus::Completed);
+        assert_eq!(completed.version_id, row.version_id);
+        assert_eq!(completed.progress_owner, row.progress_owner);
+        assert_eq!(completed.downloaded_bytes, 3);
+        assert_eq!(
+            std::fs::read(completed.local_path.unwrap()).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            engine.list_downloads().unwrap()[0].status,
+            DownloadStatus::Completed
+        );
     }
 
     #[tokio::test]
