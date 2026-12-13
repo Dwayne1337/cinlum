@@ -54,3 +54,11 @@ extension Hub {
             || key.hasPrefix("recent_library:") || key.hasPrefix("recent_") || key.hasPrefix("recentlyadded")
     }
 }
+
+extension LiveTvChannel {
+    var scopedID: [String] { [serverId, id] }
+}
+
+extension DvrRecording {
+    var scopedID: [String] { [serverId, id] }
+}

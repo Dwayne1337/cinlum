@@ -7,6 +7,8 @@ struct LibraryView: View {
     @State private var items: [MediaItem] = []
     @State private var isLoading = false
     @State private var loadError: String?
+    @State private var nextOffset: Int32?
+    private var supportsFilters: Bool { !collectionsMode && !(folderMode && section.serverType == .plex) }
     @State private var loadToken = UUID()
     @State private var sortBy = "title"
     @State private var sortDescending = false
@@ -41,7 +43,7 @@ struct LibraryView: View {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
                     Text(error).font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Retry") { Task { await loadItems() } }.disabled(isLoading)
+                    Button("Retry") { Task { await loadItems(offset: nextOffset ?? 0) } }.disabled(isLoading)
                 }.padding(16)
             }
 
@@ -81,7 +83,7 @@ struct LibraryView: View {
                         VStack(spacing: 2) {
                             Button {
                                 selectedLetter = nil
-                                Task { await loadItems() }
+                                reload()
                             } label: {
                                 ZStack {
                                     Circle()
@@ -100,7 +102,7 @@ struct LibraryView: View {
                                 let isSelected = selectedLetter == letter
                                 Button {
                                     selectedLetter = isSelected ? nil : letter
-                                    Task { await loadItems() }
+                                    reload()
                                 } label: {
                                     ZStack {
                                         Circle()
@@ -152,8 +154,9 @@ struct LibraryView: View {
                         gridWidth: width,
                         onTap: {
                             if item.mediaType == .folder {
+                                guard items.contains(where: { $0.id == item.id }) else { return }
                                 folderStack.append((item.id, item.title))
-                                Task { await loadItems() }
+                                reload()
                             } else {
                                 selectedItem = item
                             }
@@ -167,6 +170,13 @@ struct LibraryView: View {
             .padding(.horizontal, CinlumLayout.inset)
             .padding(.vertical, 20)
             .blendedScrollbars()
+            if let offset = nextOffset {
+                Button(isLoading ? "Loading…" : "Load More") {
+                    Task { await loadItems(offset: offset) }
+                }
+                .disabled(isLoading)
+                .padding()
+            }
         }
     }
 
@@ -176,7 +186,7 @@ struct LibraryView: View {
             if !folderStack.isEmpty {
                 Button("Parent folder", systemImage: "arrow.up.left") {
                     folderStack.removeLast()
-                    Task { await loadItems() }
+                    reload()
                 }.labelStyle(.iconOnly)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -193,10 +203,12 @@ struct LibraryView: View {
                     Text("Recently Added").tag("added")
                     Text("Duration").tag("duration")
                 }
+                .disabled(!supportsFilters)
                 Button(sortDescending ? "Sort Ascending" : "Sort Descending", systemImage: sortDescending ? "arrow.up" : "arrow.down") {
                     sortDescending.toggle()
-                    Task { await loadItems() }
+                    reload()
                 }
+                .disabled(!supportsFilters)
                 Divider()
                 if !folderMode && !collectionsMode {
                     Menu("Starts with") {
@@ -213,8 +225,8 @@ struct LibraryView: View {
                     .font(.title2).frame(width: 44, height: 44)
             }
             .accessibilityLabel("Sort and filter")
-            .onChange(of: sortBy) { _, _ in Task { await loadItems() } }
-            .onChange(of: selectedLetter) { _, _ in Task { await loadItems() } }
+            .onChange(of: sortBy) { _, _ in reload() }
+            .onChange(of: selectedLetter) { _, _ in reload() }
             shuffleButton.labelStyle(.iconOnly).frame(width: 44, height: 44)
         }
         .padding(.horizontal, CinlumLayout.inset).padding(.vertical, 8)
@@ -228,7 +240,7 @@ struct LibraryView: View {
             if !folderStack.isEmpty {
                 Button {
                     folderStack.removeLast()
-                    Task { await loadItems() }
+                    reload()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: CinlumLayout.tv(13, 26), weight: .bold))
@@ -259,11 +271,11 @@ struct LibraryView: View {
                 }
                 .labelsHidden()
                 .frame(width: CinlumLayout.tv(130, 380))
-                .onChange(of: sortBy) { _, _ in Task { await loadItems() } }
+                .onChange(of: sortBy) { _, _ in reload() }
 
                 Button {
                     sortDescending.toggle()
-                    Task { await loadItems() }
+                    reload()
                 } label: {
                     Image(systemName: sortDescending ? "arrow.down" : "arrow.up")
                         .font(.system(size: CinlumLayout.tv(11, 23), weight: .semibold))
@@ -278,6 +290,7 @@ struct LibraryView: View {
                 #endif
                 .help("Toggle Sort Direction")
             }
+            .disabled(!supportsFilters)
 
             #if os(tvOS)
             Menu("Filters") {
@@ -289,7 +302,7 @@ struct LibraryView: View {
                 }
                 filterControls
             }
-            .onChange(of: selectedLetter) { _, _ in Task { await loadItems() } }
+            .onChange(of: selectedLetter) { _, _ in reload() }
             #else
             filterControls
             #endif
@@ -303,14 +316,14 @@ struct LibraryView: View {
     @ViewBuilder private var filterControls: some View {
         filterPill("Unwatched", active: unwatchedOnly) {
             unwatchedOnly.toggle()
-            Task { await loadItems() }
-        }
+            reload()
+        }.disabled(!supportsFilters)
 
         if section.serverType != .plex {
             filterPill("Favorites", active: favoritesOnly) {
                 favoritesOnly.toggle()
-                Task { await loadItems() }
-            }
+                reload()
+            }.disabled(!supportsFilters)
         }
 
         filterPill("Folders", active: folderMode) {
@@ -318,7 +331,7 @@ struct LibraryView: View {
             folderMode.toggle()
             collectionsMode = false
             folderStack = []
-            Task { await loadItems() }
+            reload()
         }
 
         filterPill("Collections", active: collectionsMode) {
@@ -326,7 +339,7 @@ struct LibraryView: View {
             selectedLetter = nil
             collectionsMode.toggle()
             folderMode = false
-            Task { await loadItems() }
+            reload()
         }
     }
 
@@ -376,7 +389,23 @@ struct LibraryView: View {
         #endif
     }
 
-    private func loadItems() async {
+    private func reload() {
+        // Retire the old parent synchronously, before scheduling the next read.
+        loadToken = UUID()
+        items = []
+        nextOffset = nil
+        if !supportsFilters {
+            unwatchedOnly = false
+            favoritesOnly = false
+            sortBy = "title"
+            sortDescending = false
+        }
+        Task { await loadItems() }
+    }
+
+    private func loadItems(offset: Int32 = 0) async {
+        if offset != 0 && (isLoading || offset != nextOffset) { return }
+        if offset == 0 { items = []; nextOffset = nil }
         let token = UUID()
         loadToken = token
         isLoading = true
@@ -403,12 +432,18 @@ struct LibraryView: View {
             // Browse the root of TV libraries first; drill down through the show detail.
             folderMode: folderMode || (section.kind == .shows && section.serverType != .plex),
             folderId: folderStack.last?.id,
-            offset: 0,
+            offset: offset,
             limit: 120
         )
         do {
-            let result = try await appState.engine.getLibraryItems(query: query)
-            if token == loadToken { items = result }
+            let page = try await appState.engine.getLibraryPage(query: query)
+            guard token == loadToken, !Task.isCancelled else { return }
+            var seen = Set(items.map(\.scopedID))
+            let fresh = page.items.filter { seen.insert($0.scopedID).inserted }
+            items.append(contentsOf: fresh)
+            let end = Int(offset) + page.items.count
+            let hasMore = page.totalCount.map { end < Int($0) } ?? (page.items.count >= Int(query.limit))
+            nextOffset = hasMore && !fresh.isEmpty ? Int32(exactly: end) : nil
         } catch { if token == loadToken { loadError = error.userFacingMessage } }
     }
 }

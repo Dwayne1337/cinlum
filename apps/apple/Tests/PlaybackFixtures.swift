@@ -3,6 +3,10 @@ import Foundation
 enum PlaybackFixtures {
     @MainActor
     static func run() async throws {
+        precondition(RequestSeasons.parse("1, 2") == [1, 2])
+        for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
+            precondition(RequestSeasons.parse(invalid) == nil)
+        }
         var profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "shared", itemID: "track")
         var reports: [(PlaybackOwner, Int64, String)] = []

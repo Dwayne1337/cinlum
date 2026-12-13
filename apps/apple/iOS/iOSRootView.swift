@@ -3,7 +3,16 @@ import SwiftUI
 struct iOSRootView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var selectedTab = 0
+    @State private var libraryPath: [SidebarDestination] = []
+
+    private var selectedTab: Binding<SidebarDestination> {
+        Binding(get: {
+            switch appState.selection ?? .home {
+            case .home, .discover, .search, .settings: return appState.selection ?? .home
+            default: return .playlists
+            }
+        }, set: { appState.selection = $0 })
+    }
 
     var body: some View {
         Group {
@@ -24,7 +33,7 @@ struct iOSRootView: View {
             }
         }
         .id(appState.homeRevision)
-        .onChange(of: appState.homeRevision) { _, _ in selectedTab = 0 }
+
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
         .sheet(isPresented: $appState.showAddServerSheet) {
             NavigationStack {
@@ -50,7 +59,7 @@ struct iOSRootView: View {
 
     private var iPhoneTabView: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
+            TabView(selection: selectedTab) {
                 NavigationStack {
                     HomeView()
                         .toolbar {
@@ -63,34 +72,57 @@ struct iOSRootView: View {
                         }
                 }
                 .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(0)
+                .tag(SidebarDestination.home)
 
-                NavigationStack {
+                NavigationStack(path: $libraryPath) {
                     iOSLibrariesIndexView()
+                        .navigationDestination(for: SidebarDestination.self) { destination in
+                            switch destination {
+                            case .liveTV: LiveTVView()
+                            case .downloads: DownloadsView()
+                            case .watchTogether: WatchTogetherView()
+                            case .explore: ExploreView()
+                            case .library(let key):
+                                if let library = appState.libraries.first(where: { $0.scopedID == key }) {
+                                    LibraryView(section: library)
+                                }
+                            default: EmptyView()
+                            }
+                        }
                 }
                 .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-                .tag(1)
+                .tag(SidebarDestination.playlists)
 
                 NavigationStack {
                     DiscoverView()
                 }
                 .tabItem { Label("Discover", systemImage: "sparkles.tv") }
-                .tag(2)
+                .tag(SidebarDestination.discover)
 
                 NavigationStack {
                     SearchView()
                         .navigationTitle("Search")
                 }
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                .tag(3)
+                .tag(SidebarDestination.search)
 
                 NavigationStack {
                     SettingsView()
                 }
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                .tag(4)
+                .tag(SidebarDestination.settings)
             }
 
+            .onChange(of: appState.selection, initial: true) { _, destination in
+                switch destination {
+                case .liveTV, .downloads, .watchTogether, .explore, .library:
+                    libraryPath = destination.map { [$0] } ?? []
+                default: libraryPath = []
+                }
+            }
+            .onChange(of: libraryPath) { _, path in
+                if path.isEmpty && selectedTab.wrappedValue == .playlists { appState.selection = .playlists }
+            }
             MusicMiniPlayerView(music: appState.musicPlayer)
                 .padding(.bottom, 72)
         }

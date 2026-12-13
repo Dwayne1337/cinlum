@@ -22,13 +22,22 @@ struct SearchView: View {
             .padding(.top, 20)
             .padding(.bottom, 12)
 
+            if let failed = results?.failedServers, !failed.isEmpty {
+                Text("Search incomplete. Could not reach " + failed.joined(separator: ", ")).foregroundStyle(.secondary)
+                Button("Retry", action: performSearch)
+            }
             if isSearching {
                 ProgressView("Searching all connected servers...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let searchError {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(searchError))
+                Button("Retry", action: performSearch)
             } else if let res = results, res.movies.isEmpty && res.shows.isEmpty && res.episodes.isEmpty && res.music.isEmpty && res.people.isEmpty {
-                ContentUnavailableView.search(text: submittedQuery)
+                if res.failedServers.isEmpty {
+                    ContentUnavailableView.search(text: submittedQuery)
+                } else {
+                    ContentUnavailableView("No Matches on Responding Servers", systemImage: "wifi.exclamationmark")
+                }
             } else if let res = results {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {

@@ -2,63 +2,65 @@ import SwiftUI
 
 struct tvOSRootView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var selectedTab = 0
+    private var selectedTab: Binding<SidebarDestination> {
+        Binding(get: { appState.selection ?? .home }, set: { appState.selection = $0 })
+    }
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: selectedTab) {
             NavigationStack {
                 HomeView()
             }
             .tabItem { Label("Home", systemImage: "house.fill") }
-            .tag(0)
+            .tag(SidebarDestination.home)
             if appState.sidebarVisible("discover") {
                 NavigationStack {
                     DiscoverView()
                 }
                 .tabItem { Label("Discover", systemImage: "sparkles.tv") }
-                .tag(7)
+                .tag(SidebarDestination.discover)
             }
             NavigationStack {
                 tvOSLibrariesView()
             }
             .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-            .tag(1)
+            .tag(SidebarDestination.playlists)
             if appState.sidebarVisible("explore") {
                 NavigationStack {
                     ExploreView()
                 }
                 .tabItem { Label("Explore", systemImage: "safari") }
-                .tag(2)
+                .tag(SidebarDestination.explore)
             }
             if appState.sidebarVisible("search") {
                 NavigationStack {
                     SearchView()
                 }
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                .tag(3)
+                .tag(SidebarDestination.search)
             }
             if appState.sidebarVisible("liveTV") {
                 NavigationStack {
                     LiveTVView()
                 }
                 .tabItem { Label("Live TV", systemImage: "tv.and.mediabox") }
-                .tag(4)
+                .tag(SidebarDestination.liveTV)
             }
             if appState.sidebarVisible("watchTogether") {
                 NavigationStack {
                     WatchTogetherView()
                 }
                 .tabItem { Label("Watch Together", systemImage: "person.2.wave.2") }
-                .tag(5)
+                .tag(SidebarDestination.watchTogether)
             }
             NavigationStack {
                 tvOSSettingsContainerView()
             }
             .tabItem { Label("Settings", systemImage: "gearshape") }
-            .tag(6)
+            .tag(SidebarDestination.settings)
         }
         .id(appState.homeRevision)
-        .onChange(of: appState.homeRevision) { _, _ in selectedTab = 0 }
+        .sheet(item: $appState.copyPickerItem) { item in CopyPickerSheet(item: item) }
         .fullScreenCover(isPresented: Binding(
             get: { appState.activeVideoSession != nil && appState.activeVideoItem != nil },
             set: { if !$0 && appState.activeVideoSession != nil { appState.closeVideoPlayer() } }
@@ -121,8 +123,8 @@ private struct tvOSLibrariesView: View {
                                     .foregroundStyle(CinlumTheme.accent(from: appState.settings.accentHex))
                                     .frame(width: 60)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(lib.title).font(.headline).foregroundStyle(.white)
-                                    Text(appState.sourceName(lib.serverId, fallback: lib.serverName)).font(.subheadline).foregroundStyle(.white.opacity(0.82))
+                                    Text(lib.title).font(.headline).foregroundStyle(.primary)
+                                    Text(appState.sourceName(lib.serverId, fallback: lib.serverName)).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                             }

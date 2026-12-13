@@ -4,20 +4,33 @@ struct ExploreView: View {
     @EnvironmentObject private var appState: AppState
     @State private var searchQuery = ""
     @State private var searchResults: [CatalogItem] = []
+    @State private var searchID = UUID()
+    @State private var searchMessage: String?
+    private var configured: Bool {
+        [appState.settings.seerrUrl, appState.settings.seerrApiKey].allSatisfy {
+            !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
     @State private var selectedForRequest: CatalogItem?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 CinlumSearchBar(
-                    placeholder: "Search Seerr & Catalogs...",
+                    placeholder: "Search Seerr",
                     text: $searchQuery,
                     onSubmit: runCatalogSearch,
-                    onClear: { searchResults = [] }
+                    onClear: clearSearch
                 )
                 .padding(.horizontal, CinlumLayout.inset)
                 .padding(.top, 20)
 
+                if !configured {
+                    Text("To search or request titles, enter a Seerr URL and API key in Settings → Services.")
+                        .padding(.horizontal, CinlumLayout.inset)
+                } else if let searchMessage {
+                    Text(searchMessage).padding(.horizontal, CinlumLayout.inset)
+                }
                 if !searchResults.isEmpty {
                     catalogRowView(title: "Catalog Search Results", items: searchResults)
                 }
@@ -29,7 +42,7 @@ struct ExploreView: View {
                     ContentUnavailableView(
                         "Connect Services to Explore",
                         systemImage: "safari",
-                        description: Text("Configure Plex, Trakt, AniList, Simkl, or Seerr in Settings → Services to browse trending titles, watchlists, and submit requests.")
+                        description: Text("Configure Plex, Trakt, AniList, or Seerr in Settings → Services to browse trending titles, watchlists, and submit requests.")
                     )
                     .frame(maxWidth: .infinity, minHeight: 360)
                 } else {
@@ -45,6 +58,8 @@ struct ExploreView: View {
         .background(CinlumTheme.background(for: appState.settings.themeMode))
         .cinlumPageTitle("Explore & Requests")
         .task { await appState.refreshExplore() }
+        .onChange(of: searchQuery) { _, _ in clearSearch() }
+        .onDisappear(perform: clearSearch)
         .sheet(item: $selectedForRequest) { item in
             SeerrRequestSheet(item: item)
         }
@@ -88,7 +103,9 @@ struct ExploreView: View {
                                 if let y = item.year { Text(String(y)).font(.caption).foregroundStyle(.secondary) }
                                 Spacer()
                                 if item.source == .seerr || item.externalIds.tmdb != nil {
-                                    Button("Request") { selectedForRequest = item }
+                                    Button(configured ? "Request" : "Set up Seerr") {
+                                        if configured { selectedForRequest = item } else { appState.selection = .settings }
+                                    }
                                         .font(.caption)
                                         .buttonStyle(.bordered)
                                 }
@@ -102,10 +119,28 @@ struct ExploreView: View {
         }
     }
 
+    private func clearSearch() {
+        searchID = UUID()
+        searchResults = []
+        searchMessage = nil
+    }
+
     private func runCatalogSearch() {
-        guard !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        clearSearch()
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard configured, !query.isEmpty else { return }
+        let request = searchID
+        searchMessage = "Searching…"
         Task {
-            searchResults = (try? await appState.engine.searchCatalog(query: searchQuery)) ?? []
+            do {
+                let rows = try await appState.engine.searchCatalog(query: query)
+                guard request == searchID else { return }
+                searchResults = rows
+                searchMessage = rows.isEmpty ? "No Seerr matches." : nil
+            } catch {
+                guard request == searchID else { return }
+                searchMessage = "Search failed: \(error.userFacingMessage)"
+            }
         }
     }
 }
@@ -117,6 +152,8 @@ struct SeerrRequestSheet: View {
     @State private var is4k = false
     @State private var seasonsText = "1"
     @State private var statusMessage: String?
+    @State private var submitting = false
+    @State private var submitted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -128,15 +165,24 @@ struct SeerrRequestSheet: View {
                     .cinlumFieldStyle()
             }
             if let statusMessage {
-                Text(statusMessage).font(.caption).foregroundStyle(.green)
+                Text(statusMessage).font(.caption).foregroundStyle(submitted ? Color.green : Color.red)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Submit Request") {
+                    guard !submitting, !submitted else { return }
+                    guard let tmdbId = Int64(item.externalIds.tmdb ?? item.id), tmdbId > 0 else {
+                        statusMessage = "This item has no valid TMDB ID."
+                        return
+                    }
+                    guard let seasons = item.mediaType == .show ? RequestSeasons.parse(seasonsText) : [] else {
+                        statusMessage = "Enter every season as a number separated by commas."
+                        return
+                    }
+                    submitting = true
+                    statusMessage = nil
                     Task {
-                        let tmdbId = Int64(item.externalIds.tmdb ?? item.id) ?? 0
-                        let seasons = seasonsText.split(separator: ",").compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
                         let payload = SeerrRequestPayload(
                             tmdbId: tmdbId,
                             mediaType: item.mediaType,
@@ -148,15 +194,18 @@ struct SeerrRequestSheet: View {
                         )
                         do {
                             try await appState.engine.requestOnSeerr(payload: payload)
+                            submitted = true
                             statusMessage = "Request submitted!"
                             try? await Task.sleep(nanoseconds: 800_000_000)
                             dismiss()
                         } catch {
+                            submitting = false
                             statusMessage = "Failed: \(error.userFacingMessage)"
                         }
                     }
                 }
                 .cinlumProminent()
+                .disabled(submitting || submitted)
             }
         }
         .padding(22)

@@ -335,7 +335,7 @@ final class MusicPlayerEngine: ObservableObject {
             Task { @MainActor in self?.sample() }
         }
         NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: nil,
             queue: .main
         ) { [weak self] notif in

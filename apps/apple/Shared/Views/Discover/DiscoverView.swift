@@ -171,7 +171,7 @@ private struct MediaFeedView: View {
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
         }
         .sheet(isPresented: $showHomeCustomization) { HomeCustomizationView() }
-        #if !os(iOS)
+        #if os(macOS)
         .sheet(item: $appState.copyPickerItem) { item in
             CopyPickerSheet(item: item)
         }

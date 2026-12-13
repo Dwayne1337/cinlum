@@ -444,10 +444,10 @@ final class VideoPlayerEngine: ObservableObject {
             }
         }
 
-        NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+        NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
             .sink { [weak self] _ in Task { @MainActor in self?.failAVItem(item) } }
             .store(in: &avNotifications)
-        NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+        NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             .sink { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.avPlayer.currentItem === item, !self.hasNotifiedEnded else { return }

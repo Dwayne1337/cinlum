@@ -60,7 +60,10 @@ struct LiveTVView: View {
             Divider().opacity(0.25)
 
             if selectedTab == 0 {
-                if filteredChannels.isEmpty {
+                if favoritesOnly && filteredChannels.isEmpty && !appState.liveChannels.isEmpty {
+                    ContentUnavailableView("No Favorite Channels", systemImage: "star")
+                    Button("Show All Channels") { favoritesOnly = false }
+                } else if filteredChannels.isEmpty {
                     ContentUnavailableView(
                         "No Live TV Channels",
                         systemImage: "tv.and.mediabox",
@@ -70,7 +73,7 @@ struct LiveTVView: View {
                 } else {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: CinlumLayout.tv(280, 500)), spacing: 16)], spacing: 16) {
-                            ForEach(filteredChannels, id: \.id) { ch in
+                            ForEach(filteredChannels, id: \.scopedID) { ch in
                                 HStack(spacing: 14) {
                                     Group {
                                         if let thumb = ch.thumbUrl, let url = URL(string: thumb) {
@@ -127,7 +130,7 @@ struct LiveTVView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 10) {
-                            ForEach(appState.dvrRecordings, id: \.id) { rec in
+                            ForEach(appState.dvrRecordings, id: \.scopedID) { rec in
                                 HStack(spacing: 12) {
                                     Image(systemName: "record.circle.fill").foregroundStyle(.red)
                                     VStack(alignment: .leading, spacing: 2) {

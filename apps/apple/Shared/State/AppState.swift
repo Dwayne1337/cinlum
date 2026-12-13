@@ -60,6 +60,7 @@ final class AppState: ObservableObject {
     private var statusPollTask: Task<Void, Never>?
 
     @Published var isLoadingDiscover = false
+    private var exploreID = UUID()
     @Published var isLoadingExplore = false
     @Published var errorBanner: String?
 
@@ -210,6 +211,8 @@ final class AppState: ObservableObject {
             serverErrors = [:]
             servers = nextServers
             homeProfileId = activeProfile?.id
+            exploreID = UUID()
+            isLoadingExplore = false
             exploreRows = []; liveChannels = []; dvrRecordings = []
             restoreCachedHome()
         } else {
@@ -381,11 +384,13 @@ final class AppState: ObservableObject {
     }
 
     func refreshExplore() async {
+        let request = UUID()
+        exploreID = request
         isLoadingExplore = true
-        defer { isLoadingExplore = false }
+        defer { if request == exploreID { isLoadingExplore = false } }
         let revision = homeRevision
         let rows = (try? await engine.getExploreRows()) ?? []
-        if revision == homeRevision { exploreRows = rows }
+        if request == exploreID, revision == homeRevision { exploreRows = rows }
     }
 
     func refreshLiveTV() async {

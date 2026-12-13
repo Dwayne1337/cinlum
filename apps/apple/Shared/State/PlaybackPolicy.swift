@@ -36,3 +36,14 @@ final class PlaybackReporter {
         }
     }
 }
+
+enum RequestSeasons {
+    static func parse(_ text: String) -> [Int32]? {
+        var seasons = [Int32]()
+        for part in text.components(separatedBy: ",") {
+            guard let season = Int32(part.trimmingCharacters(in: .whitespacesAndNewlines)), season >= 0 else { return nil }
+            seasons.append(season)
+        }
+        return seasons
+    }
+}

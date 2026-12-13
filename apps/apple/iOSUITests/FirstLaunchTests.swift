@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// Runs on a newly created Simulator. No media account or network fixture is needed.
 final class FirstLaunchTests: XCTestCase {
@@ -26,12 +27,15 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
 
         // The same suite exercises both the phone's tab bar and the tablet layout.
-        let settingsTab = app.tabBars.buttons["Settings"]
-        if settingsTab.exists {
-            settingsTab.tap()
-            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-            app.tabBars.buttons["Home"].tap()
-        }
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        let settings = tablet ? app.descendants(matching: .any)["Settings"].firstMatch : app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let home = tablet ? app.descendants(matching: .any)["Home"].firstMatch : app.tabBars.buttons["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.tap()
+        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
