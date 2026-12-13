@@ -1560,6 +1560,28 @@ impl Storage {
         Ok(self.conn.lock().unwrap().query_row("SELECT duration_ms,updated_at FROM offline_watch_queue WHERE id=?1 AND account=?2 AND profile_id=?3 AND server_id=?4",params![id,watch_account(server),server.profile_id,server.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     }
 
+    /// Only playback checkpoints carry a duration. Explicit watched actions
+    /// and legacy rows without a verified owner cannot provide resume offsets.
+    pub(crate) fn pending_resume_position(
+        &self,
+        owner: &ProgressOwner,
+        item_id: &str,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT CASE WHEN position_ms >= duration_ms THEN 0 ELSE position_ms END
+             FROM offline_watch_queue
+             WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4
+               AND duration_ms > 0 AND position_ms >= 0",
+                params![owner.profile_id, owner.server_id, item_id, owner.account],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn item_watch_update_id(
         &self,
         server: &ServerConnection,

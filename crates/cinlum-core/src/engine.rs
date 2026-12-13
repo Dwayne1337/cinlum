@@ -2275,8 +2275,21 @@ impl CinlumEngine {
         version_id: Option<String>,
         quality: TranscodeQuality,
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
-        self.prepare_video_source(server_id, item_id, version_id, quality, true)
-            .await
+        let (detail, mut session) = self
+            .prepare_video_source(server_id, item_id.clone(), version_id, quality, true)
+            .await?;
+        // A provider can still return the old offset after a failed stop.
+        // Use the resolved episode and the session's actual owner, including
+        // for an offline copy. A history read failure must not block playback.
+        if let Some(owner) = &session.progress_owner {
+            let resolved = detail.as_ref().map_or(&item_id, |d| &d.item.id);
+            match self.storage.pending_resume_position(owner, resolved) {
+                Ok(Some(position)) => session.resume_position_ms = position,
+                Ok(None) => {}
+                Err(_) => tracing::warn!("Could not read the pending playback position"),
+            }
+        }
+        Ok((detail, session))
     }
 
     async fn prepare_video_source(

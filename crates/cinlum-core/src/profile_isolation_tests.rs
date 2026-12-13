@@ -1232,6 +1232,50 @@ async fn watch_event(
     event
 }
 
+#[test]
+fn pending_resume_requires_matching_timeline_and_restarts_at_eof() {
+    let (data, engine) = engine();
+    let user = server("default", "A", ServerType::Jellyfin);
+    let owner = ProgressOwner::from(&user);
+    engine
+        .storage
+        .stage_watch_timeline(&owner, "1", 95, true, Some(100))
+        .unwrap();
+    drop(engine);
+    let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+    let storage = &reopened.storage;
+    assert_eq!(
+        storage.pending_resume_position(&owner, "1").unwrap(),
+        Some(95)
+    );
+    assert_eq!(storage.pending_resume_position(&owner, "2").unwrap(), None);
+    for other in [
+        ProgressOwner {
+            profile_id: "other".into(),
+            ..owner.clone()
+        },
+        ProgressOwner {
+            server_id: "other".into(),
+            ..owner.clone()
+        },
+        ProgressOwner {
+            account: "other".into(),
+            ..owner.clone()
+        },
+    ] {
+        assert_eq!(storage.pending_resume_position(&other, "1").unwrap(), None);
+    }
+    storage
+        .stage_watch_timeline(&owner, "1", 100, true, Some(100))
+        .unwrap();
+    assert_eq!(
+        storage.pending_resume_position(&owner, "1").unwrap(),
+        Some(0)
+    );
+    storage.stage_watch_update(&user, "1", 0, true).unwrap();
+    assert_eq!(storage.pending_resume_position(&owner, "1").unwrap(), None);
+}
+
 #[tokio::test]
 async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
     for kind in [ServerType::Jellyfin, ServerType::Emby] {

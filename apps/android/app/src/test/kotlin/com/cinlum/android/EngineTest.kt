@@ -31,7 +31,7 @@ class EngineTest {
                 "/System/Info/Public" -> """{"ServerName":"$name"}"""
                 "/Users/me/Views" -> """{"Items":[{"Id":"lib","Name":"Movies","CollectionType":"movies"}]}"""
                 "/Users/me/Items/Resume", "/Users/me/Items" -> """{"Items":[$movie],"TotalRecordCount":1}"""
-                "/Users/me/Items/1" -> movie
+                "/Users/${user()}/Items/1" -> movie
                 "/Users/me/Items/Latest" -> "[$movie]"
                 else -> """{"Items":[]}"""
             }.toByteArray()
@@ -71,22 +71,29 @@ class EngineTest {
                 try {
                     val original = engine.activeProfile()
                     val cinema = connect()
-                    val session = engine.startPlaybackSession(cinema.id, "1", null, TranscodeQuality.ORIGINAL)
+                    suspend fun reopen() = engine.startPlaybackSession(cinema.id, "1", null, TranscodeQuality.ORIGINAL)
+                    val session = reopen()
                     engine.reportPlaybackProgress(requireNotNull(session.progressOwner), "1", 2_500L, 8_000L, "stopped")
                     assertEquals(stop, requests.single().first)
                     assertTrue(requests.single().second.contains("\"PositionTicks\":25000000"))
+                    // The writer is idle, but the server still has the old offset.
+                    assertEquals(2_500L, reopen().resumePositionMs)
                     account.set("other")
                     assertEquals(cinema.id, connect().id)
+                    assertEquals(0L, reopen().resumePositionMs)
                     assertEquals(0, reconnect())
                     account.set("me")
                     val guest = engine.createProfile("Guest", null, null, null)
                     engine.switchProfileAuthenticated(guest.id, null)
                     assertEquals(cinema.id, connect().id)
+                    assertEquals(0L, reopen().resumePositionMs)
                     assertEquals(0, reconnect())
                     assertEquals(stop, requests.single().first)
                     engine.switchProfileAuthenticated(original.id, null)
                     connect()
+                    assertEquals(2_500L, reopen().resumePositionMs)
                     assertEquals(1, reconnect())
+                    assertEquals(0L, reopen().resumePositionMs)
                     assertEquals(listOf(stop, progress), requests.map { it.first })
                     assertTrue(requests.last().second.contains("\"PositionTicks\":25000000"))
                     assertEquals(0, reconnect())
