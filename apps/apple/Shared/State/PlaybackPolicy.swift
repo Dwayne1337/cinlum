@@ -55,6 +55,10 @@ final class PlaybackReporter {
         if state == "started" {
             guard !hasStarted else { return }
             hasStarted = true
+        } else if state == "stopped" {
+            hasStarted = false
+        } else if duration <= 0 {
+            return
         }
         guard owner.verifiedProvider != nil else { return }
         if pending == nil {

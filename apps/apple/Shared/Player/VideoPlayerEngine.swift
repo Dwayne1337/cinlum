@@ -100,10 +100,27 @@ final class VideoPlayerEngine: ObservableObject {
     private var hasStarted = false
 
     private func playbackStarted() {
-        guard !hasStarted else { return }
+        guard !hasStarted, !hasNotifiedEnded else { return }
         hasStarted = true
         onProgressReport?(currentTimeMs, durationMs, "started")
     }
+
+    private func playbackEnded() {
+        guard !hasNotifiedEnded else { return }
+        hasNotifiedEnded = true
+        hasStarted = false
+        lastReportedMs = -1
+        isPlaying = false
+        if durationMs > 0 { currentTimeMs = durationMs }
+        onProgressReport?(currentTimeMs, durationMs, "stopped")
+        if !sleepAtEndOfVideo {
+            onEnded?()
+        } else {
+            sleepExpired = true
+            showToast("Sleep Timer: Playback Stopped")
+        }
+    }
+
     private var hasNotifiedEnded = false
     private var currentSettings: AppSettings?
     private var onProgressReport: ((Int64, Int64, String) -> Void)?
@@ -507,15 +524,17 @@ final class VideoPlayerEngine: ObservableObject {
                 if let durSec = self.mpvBackend.getDouble("duration"), durSec.isFinite, durSec > 0 {
                     self.durationMs = Int64(durSec * 1000)
                 }
+                let eof = self.mpvBackend.getFlag("eof-reached")
+                if eof == false { self.hasNotifiedEnded = false }
                 if let paused = self.mpvBackend.getFlag("pause") {
-                    self.isPlaying = !paused
+                    self.isPlaying = !paused && eof != true
                 }
                 let pausedForCache = self.mpvBackend.getFlag("paused-for-cache") ?? false
                 let coreIdle = self.mpvBackend.getFlag("core-idle") ?? false
                 self.isBuffering = pausedForCache || (coreIdle && self.durationMs == 0)
 
                 if self.isPlaying, !pausedForCache, self.mpvBackend.getFlag("core-idle") == false,
-                   self.mpvBackend.getFlag("eof-reached") != true {
+                   eof != true {
                     self.playbackStarted()
                 }
                 self.loadEmbeddedChaptersIfReady()
@@ -528,16 +547,8 @@ final class VideoPlayerEngine: ObservableObject {
                     self.onProgressReport?(self.currentTimeMs, self.durationMs, self.isPlaying ? "playing" : "paused")
                 }
 
-                if let eof = self.mpvBackend.getFlag("eof-reached"), eof, !self.hasNotifiedEnded, self.durationMs > 0 {
-                    self.hasNotifiedEnded = true
-                    self.isPlaying = false
-                    self.onProgressReport?(self.durationMs, self.durationMs, "stopped")
-                    if !self.sleepAtEndOfVideo {
-                        self.onEnded?()
-                    } else {
-                        self.sleepExpired = true
-                        self.showToast("Sleep Timer: Playback Stopped")
-                    }
+                if eof == true, self.hasStarted || self.durationMs > 0 {
+                    self.playbackEnded()
                 }
             }
         }
@@ -588,16 +599,8 @@ final class VideoPlayerEngine: ObservableObject {
         NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             .sink { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.avPlayer.currentItem === item, !self.hasNotifiedEnded else { return }
-                    self.hasNotifiedEnded = true
-                    self.isPlaying = false
-                    self.currentTimeMs = self.durationMs
-                    self.onProgressReport?(self.durationMs, self.durationMs, "stopped")
-                    if !self.sleepAtEndOfVideo { self.onEnded?() }
-                    else {
-                        self.sleepExpired = true
-                        self.showToast("Sleep Timer: Playback Stopped")
-                    }
+                    guard let self, self.avPlayer.currentItem === item else { return }
+                    self.playbackEnded()
                 }
             }.store(in: &avNotifications)
     }
@@ -724,14 +727,15 @@ final class VideoPlayerEngine: ObservableObject {
 
     func seek(toMs ms: Int64) {
         let clamped = max(0, durationMs > 0 ? min(ms, durationMs) : ms)
-        if clamped < durationMs { hasNotifiedEnded = false }
         currentTimeMs = clamped
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
+            // mpv can still report the previous EOF until it applies the seek.
             mpvBackend.command(["seek", String(format: "%.3f", Double(clamped) / 1000.0), "absolute"])
             return
         }
         #endif
+        if durationMs <= 0 || clamped < durationMs { hasNotifiedEnded = false }
         guard avSession != nil else { return }
         roomStart = nil
         guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {

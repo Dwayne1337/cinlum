@@ -1407,7 +1407,12 @@ async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
             .storage
             .stage_watch_update(&user, "1", 1, false)
             .unwrap();
-        for (state, pos) in [("started", 0), ("stopped", 8)] {
+        for (state, pos) in [
+            ("started", 0),
+            ("paused", 5),
+            ("playing", 6),
+            ("stopped", 8),
+        ] {
             engine
                 .report_playback_progress(owner.clone(), "1".into(), pos, 0, state.into())
                 .await

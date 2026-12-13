@@ -839,6 +839,9 @@ impl CinlumEngine {
         duration_ms: i64,
         state: String,
     ) -> Result<()> {
+        if duration_ms <= 0 && !matches!(state.as_str(), "started" | "stopped") {
+            return Ok(());
+        }
         let _write = self.watch_writes.lock().await;
         // Start and the matching stop for an unknown-length stream are
         // session events. Neither should replace a saved resume checkpoint.

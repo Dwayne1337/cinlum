@@ -437,6 +437,15 @@ enum PlaybackFixtures {
         nextSession.report(0, 0, "started")
         await nextSession.finish()
         precondition(reports.count == 6 && reports.last?.2 == "started")
+        nextSession.report(2, 0, "paused")
+        nextSession.report(2, 0, "playing")
+        nextSession.report(3, 0, "stopped")
+        precondition(!nextSession.hasStarted)
+        nextSession.report(0, 100, "started") // repeat-one reuses the same reporter
+        nextSession.report(1, 100, "started")
+        nextSession.report(100, 100, "stopped")
+        await nextSession.finish()
+        precondition(reports.dropFirst(5).map { $0.2 } == ["started", "stopped", "started", "stopped"])
 
         var release: CheckedContinuation<Void, Never>?
         var written: [Int64] = []
