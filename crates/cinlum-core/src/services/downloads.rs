@@ -89,7 +89,7 @@ fn response_plan(
         message: "Invalid media range response. Choose Restart to download from the beginning."
             .into(),
     };
-    if content_length.is_some_and(|length| length > i64::MAX as u64) {
+    if content_length.is_some_and(|length| length == 0 || length > i64::MAX as u64) {
         return Err(invalid());
     }
     if headers.get(header::CONTENT_ENCODING).is_some_and(|value| {
@@ -209,7 +209,8 @@ fn response_body_matches(plan: &ResponsePlan, downloaded_bytes: u64, file_length
 }
 
 fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
-    response_body_matches(plan, downloaded_bytes, file_length)
+    downloaded_bytes > 0
+        && response_body_matches(plan, downloaded_bytes, file_length)
         && plan
             .total_bytes
             .is_none_or(|length| length == downloaded_bytes)
@@ -552,10 +553,10 @@ impl DownloadManager {
                 });
             }
             if retry == Some(RetryMode::Restart) {
-                self.storage
-                    .set_download_resume_state(&dl.id, &dl.profile_id, None)?;
+                self.storage.register_restart(&dl)?;
+            } else {
+                self.storage.upsert_download(&dl)?;
             }
-            self.storage.upsert_download(&dl)?;
             active.insert(dl.id.clone(), tx);
         }
         let queued = dl.clone();
@@ -1115,6 +1116,93 @@ mod lifecycle_tests {
             DownloadStatus::Paused
         );
         assert_eq!(std::fs::read(row.local_path.unwrap()).unwrap(), b"part");
+    }
+
+    #[tokio::test]
+    async fn failed_restart_registration_preserves_the_resumable_prefix() {
+        let (dir, storage, manager) = setup();
+        let mut row = item(dir.path(), &storage, "rollback");
+        row.status = DownloadStatus::Paused;
+        row.downloaded_bytes = 3;
+        std::fs::write(row.local_path.as_ref().unwrap(), b"old").unwrap();
+        storage.upsert_download(&row).unwrap();
+        let server = Server::new(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nETag: \"a\"\r\n\r\nnew").await;
+        storage
+            .set_download_resume_state(
+                &row.id,
+                &row.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&row, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
+                    etag: "\"a\"".into(),
+                    total_bytes: 6,
+                }),
+            )
+            .unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_queue BEFORE UPDATE ON downloads
+            WHEN NEW.status='queued' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        row.status = DownloadStatus::Queued;
+        let register =
+            |mode| manager.register_download(row.clone(), server.url.clone(), vec![], Some(mode));
+        assert!(register(RetryMode::Restart).is_err());
+        assert_eq!(
+            storage.list_downloads(&row.profile_id).unwrap()[0].status,
+            DownloadStatus::Paused
+        );
+        assert!(manager.active_cancels.lock().unwrap().is_empty());
+        assert_eq!(
+            storage
+                .download_resume_state(&row.id, &row.profile_id)
+                .unwrap()
+                .unwrap()
+                .etag,
+            "\"a\""
+        );
+        db.execute_batch("DROP TRIGGER reject_queue").unwrap();
+        register(RetryMode::Resume).unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(
+            storage.list_downloads(&row.profile_id).unwrap()[0].status,
+            DownloadStatus::Completed
+        );
+        assert_eq!(std::fs::read(row.local_path.unwrap()).unwrap(), b"oldnew");
+    }
+
+    #[tokio::test]
+    async fn empty_media_is_never_complete_and_declared_zero_does_not_truncate() {
+        for (declared, body) in [
+            (
+                true,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".as_slice(),
+            ),
+            (
+                false,
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".as_slice(),
+            ),
+        ] {
+            let (dir, storage, manager) = setup();
+            let row = item(dir.path(), &storage, "empty");
+            let path = row.local_path.as_ref().unwrap();
+            if declared {
+                std::fs::write(path, b"old").unwrap();
+            }
+            let server = Server::new(body).await;
+            manager
+                .spawn_download(row.clone(), server.url.clone(), vec![])
+                .unwrap();
+            wait_idle(&manager).await;
+            assert_eq!(
+                storage.list_downloads(&row.profile_id).unwrap()[0].status,
+                DownloadStatus::Failed
+            );
+            if declared {
+                assert_eq!(std::fs::read(path).unwrap(), b"old");
+            }
+        }
     }
 
     #[tokio::test]

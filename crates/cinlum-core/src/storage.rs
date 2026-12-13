@@ -1225,7 +1225,23 @@ impl Storage {
     }
 
     pub fn upsert_download(&self, item: &DownloadItem) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::write_download(&self.conn.lock().unwrap(), item)
+    }
+
+    pub(crate) fn register_restart(&self, item: &DownloadItem) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM download_resume WHERE download_id=?1",
+            [&item.id],
+        )?;
+        // write_download checks the profile, server and item before commit.
+        Self::write_download(&tx, item)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_download(conn: &Connection, item: &DownloadItem) -> Result<()> {
         let media_type_json = serde_json::to_string(&item.media_type)?;
         let status = match item.status {
             DownloadStatus::Queued => "queued",
