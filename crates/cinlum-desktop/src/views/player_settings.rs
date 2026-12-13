@@ -101,6 +101,9 @@ pub fn render_panel(
                     "View all".into(),
                 ),
             ] {
+                if dest == PlayerPanel::SubtitleSearch && !v.supports_subtitle_search() {
+                    continue;
+                }
                 rows.push(navigation_row(
                     format!("settings-{dest:?}"),
                     title.into(),
@@ -482,6 +485,14 @@ pub fn render_panel(
             ));
             if let Some(error) = &v.subtitle_search_error {
                 rows.push(note(p, error));
+            } else if v.subtitle_search_complete
+                && !v.subtitle_search_busy
+                && v.online_subtitles.is_empty()
+            {
+                rows.push(note(
+                    p,
+                    "No subtitles found. Try a different query or language.",
+                ));
             }
             for result in &v.online_subtitles {
                 let result = result.clone();
@@ -668,14 +679,7 @@ pub fn render_panel(
                 |app, _, cx| {
                     app.settings.loudness_normalization = !app.settings.loudness_normalization;
                     if let Some(p) = app.active_video.as_ref().and_then(|v| v.player.as_ref()) {
-                        p.set_string(
-                            "af",
-                            if app.settings.loudness_normalization {
-                                "lavfi=[loudnorm]"
-                            } else {
-                                ""
-                            },
-                        );
+                        p.set_normalization(app.settings.loudness_normalization);
                     }
                     app.persist_settings(cx);
                 },

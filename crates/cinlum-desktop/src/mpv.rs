@@ -394,6 +394,7 @@ pub struct MpvPlayer {
     target_width: Mutex<u32>,
     target_height: Mutex<u32>,
     playback_error: Mutex<Option<String>>,
+    normalization_enabled: AtomicBool,
     passthrough_enabled: AtomicBool,
 }
 
@@ -498,6 +499,9 @@ impl MpvPlayer {
             set_opt("sid", "no");
         }
 
+        if settings.loudness_normalization {
+            set_opt("af", NORMALIZATION);
+        }
         set_opt("audio-spdif", passthrough_codecs(settings));
         apply_headers_and_audio(
             set_opt,
@@ -605,6 +609,7 @@ impl MpvPlayer {
             target_width: Mutex::new(1280),
             target_height: Mutex::new(720),
             playback_error: Mutex::new(None),
+            normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
         });
 
@@ -657,6 +662,7 @@ impl MpvPlayer {
         let _events = self.event_lock.lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(!self.is_loading(), "Previous file is still loading");
         self.try_set_string("audio-spdif", passthrough_codecs(settings))?;
+        self.set_normalization(settings.loudness_normalization);
         self.passthrough_enabled
             .store(settings.audio_passthrough, Ordering::Release);
         self.audio_output_failed.store(false, Ordering::Release);
@@ -751,6 +757,9 @@ impl MpvPlayer {
         set_opt("ytdl", "no");
         set_opt("terminal", "no");
         set_opt("clipboard-backends", "");
+        if settings.loudness_normalization {
+            set_opt("af", NORMALIZATION);
+        }
         set_opt("audio-spdif", passthrough_codecs(settings));
         apply_headers_and_audio(
             set_opt,
@@ -790,6 +799,7 @@ impl MpvPlayer {
             target_width: Mutex::new(0),
             target_height: Mutex::new(0),
             playback_error: Mutex::new(None),
+            normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
         });
         #[cfg(feature = "debug-bridge")]
@@ -1007,6 +1017,20 @@ impl MpvPlayer {
     pub fn invalidate_frame(&self) {
         self.redraw_requested.store(true, Ordering::Release);
         self.frame_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn set_normalization(&self, enabled: bool) {
+        if enabled == self.normalization_enabled.load(Ordering::Acquire) {
+            return;
+        }
+        let args = if enabled {
+            ["af", "add", NORMALIZATION]
+        } else {
+            ["af", "remove", "@cinlum-normalize"]
+        };
+        if self.try_command(&args).is_ok() {
+            self.normalization_enabled.store(enabled, Ordering::Release);
+        }
     }
 
     pub fn command(&self, args: &[&str]) {
@@ -1258,6 +1282,8 @@ impl Drop for MpvPlayer {
     }
 }
 
+const NORMALIZATION: &str = "@cinlum-normalize:lavfi=[loudnorm]";
+
 fn passthrough_codecs(settings: &AppSettings) -> &'static str {
     if settings.audio_passthrough {
         "ac3,eac3,dts,dts-hd,truehd"
@@ -1281,12 +1307,9 @@ fn apply_headers_and_audio(
         set_opt("http-header-fields", &joined);
     }
     match settings.audio_channel_limit {
-        cinlum_core::AudioChannelLimit::Auto => {}
+        cinlum_core::AudioChannelLimit::Auto => set_opt("audio-channels", "auto"),
         cinlum_core::AudioChannelLimit::Surround51 => set_opt("audio-channels", "5.1"),
         cinlum_core::AudioChannelLimit::Stereo => set_opt("audio-channels", "stereo"),
-    }
-    if settings.loudness_normalization {
-        set_opt("af", "lavfi=[loudnorm]");
     }
     if resume_ms > 0 {
         set_opt("start", &format!("{:.3}", resume_ms as f64 / 1000.0));
@@ -1501,12 +1524,21 @@ mod transition_tests {
         }
         player.set_shader_paths(&[]).unwrap();
         let renderer = player.render_ctx;
+        player.set_string("audio-channels", "stereo");
+        player.set_string("af", "@user:lavfi=[anull]");
+        player.set_normalization(true);
         player.set_double("volume", 31.0);
         player.set_double("speed", 1.25);
         player
             .load_video(&second, &settings, None, None, None)
             .unwrap();
         let stats = wait_for_color(true);
+        assert_eq!(player.get_string("audio-channels").as_deref(), Some("auto"));
+        let filters = player.get_string("af").unwrap();
+        assert!(
+            filters.contains("anull") && !filters.contains("loudnorm"),
+            "{filters}"
+        );
         assert_eq!(player.render_ctx, renderer);
         assert!(
             stats.current_time_ms < 1000,

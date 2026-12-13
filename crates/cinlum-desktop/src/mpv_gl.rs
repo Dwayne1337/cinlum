@@ -131,10 +131,15 @@ impl GlTarget {
                     std::ptr::null(),
                 );
                 glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, self.texture, 0);
+                if glCheckFramebufferStatus(0x8D40) != 0x8CD5 {
+                    self.width = 0;
+                    self.height = 0;
+                    return None;
+                }
                 self.width = width;
                 self.height = height;
             }
-            (glCheckFramebufferStatus(0x8D40) == 0x8CD5).then_some(self.framebuffer as i32)
+            Some(self.framebuffer as i32)
         }
     }
     pub fn read(&self, bytes: &mut [u8]) {

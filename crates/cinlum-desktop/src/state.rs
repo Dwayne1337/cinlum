@@ -415,6 +415,7 @@ pub struct ActiveVideoState {
     pub bif_preview: Option<Arc<RenderImage>>,
     pub online_subtitles: Vec<cinlum_core::SubtitleSearchResult>,
     pub subtitle_search_busy: bool,
+    pub subtitle_search_complete: bool,
     pub subtitle_search_error: Option<String>,
     pub selected_audio_id: Option<String>,
     pub selected_subtitle_id: Option<String>,
@@ -454,6 +455,14 @@ pub struct ActiveAudioState {
     pub show_lyrics: bool,
     pub last_reported_ms: i64,
     pub error: Option<String>,
+}
+
+impl ActiveVideoState {
+    pub fn supports_subtitle_search(&self) -> bool {
+        self.item.server_type == cinlum_core::ServerType::Plex
+            && !self.session.is_offline
+            && self.item.media_type != cinlum_core::MediaType::Channel
+    }
 }
 
 impl ActiveAudioState {

@@ -93,6 +93,19 @@ pub fn download_session(
     Some((item, session))
 }
 
+pub fn chapter_target(chapters: &[Chapter], position: i64, delta: isize) -> Option<i64> {
+    let insertion = chapters.partition_point(|c| c.start_ms <= position);
+    let current = insertion.saturating_sub(1);
+    let target = if delta > 0 {
+        insertion.saturating_add(delta as usize - 1)
+    } else if position.saturating_sub(chapters.get(current)?.start_ms) > 3000 {
+        current
+    } else {
+        current.saturating_add_signed(delta)
+    };
+    chapters.get(target).map(|c| c.start_ms)
+}
+
 pub fn skip_markers(
     chapters: &[Chapter],
     markers: &[MediaMarker],
@@ -142,8 +155,11 @@ pub fn skip_markers(
         let kind = if title == "recap" || title == "rückblick" || title.starts_with("previously on")
         {
             (length <= 300_000 && c.start_ms < runtime / 4).then_some(MarkerKind::Recap)
-        } else if has(&["intro", "introduction", "opening", "vorspann"])
-            || title == "op"
+        } else if matches!(
+            words.as_slice(),
+            ["intro" | "introduction" | "opening" | "vorspann"]
+                | ["opening", "credits" | "theme" | "sequence"]
+        ) || title == "op"
             || title
                 .strip_prefix("op ")
                 .is_some_and(|s| s.parse::<u32>().is_ok())
@@ -284,6 +300,23 @@ mod tests {
             thumb_url: None,
         }
     }
+    #[test]
+    fn opening_words_are_not_intro_labels_and_next_uses_first_future_chapter() {
+        let chapters = [
+            chapter("Opening the case", 5000, 35000),
+            chapter("Scene", 35000, 60000),
+        ];
+        assert!(skip_markers(&chapters, &[], 900000, true).is_empty());
+        assert_eq!(chapter_target(&chapters, 0, 1), Some(5000));
+        assert_eq!(chapter_target(&chapters, 5000, 1), Some(35000));
+        assert_eq!(chapter_target(&chapters, 37000, -1), Some(5000));
+        assert_eq!(chapter_target(&chapters, 40000, -1), Some(35000));
+        assert_eq!(
+            skip_markers(&[chapter("Opening", 0, 30000)], &[], 900000, true)[0].kind,
+            MarkerKind::Intro
+        );
+    }
+
     #[test]
     fn dexter_long_opening_is_offered_manually_but_never_for_a_movie() {
         let chapters = [

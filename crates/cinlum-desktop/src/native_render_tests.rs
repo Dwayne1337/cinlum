@@ -243,7 +243,7 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
     player
         .load_video(&session, &settings, None, None, first.to_str())
         .unwrap();
-    player.select_subtitle_track(None, None);
+    crate::app::apply_subtitle_selection(&player, &session.subtitle_streams, None);
     let deadline = Instant::now() + Duration::from_secs(5);
     while player.media_loading.load(Ordering::Acquire) {
         player.poll_stats();

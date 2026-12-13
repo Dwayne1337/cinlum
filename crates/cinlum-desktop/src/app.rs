@@ -27,6 +27,29 @@ use velorra::{
     toast_banner,
 };
 
+pub(crate) fn apply_subtitle_selection(
+    p: &MpvPlayer,
+    streams: &[MediaStream],
+    stream: Option<&MediaStream>,
+) {
+    match stream {
+        Some(st) => {
+            if st.is_external {
+                if let Some(url) = &st.external_url {
+                    p.select_subtitle_track(None, Some(url));
+                }
+            } else {
+                let embedded: Vec<&MediaStream> =
+                    streams.iter().filter(|s| !s.is_external).collect();
+                if let Some(idx) = embedded.iter().position(|s| s.id == st.id) {
+                    p.select_subtitle_track(Some(idx), None);
+                }
+            }
+        }
+        None => p.select_subtitle_track(None, None),
+    }
+}
+
 struct OpeningVideo {
     video: ActiveVideoState,
     restore: Option<crate::player_actions::PlaybackRestore>,
@@ -2090,6 +2113,13 @@ impl CinlumApp {
 
     // ---- Video & Audio Playback ----
 
+    fn advance_playback(&mut self) {
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        if let Some(video) = &mut self.active_video {
+            video.subtitle_search_busy = false;
+        }
+    }
+
     pub fn play_by_id(
         &mut self,
         server_id: String,
@@ -2104,7 +2134,7 @@ impl CinlumApp {
         {
             self.resume_after_failed_transition(v.is_playing);
         }
-        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.advance_playback();
         let generation = self.playback_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -2249,7 +2279,7 @@ impl CinlumApp {
             item
         };
         // A media change keeps the overlay, renderer, PiP and last frame alive.
-        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.advance_playback();
         let was_playing = self.active_video.as_ref().is_some_and(|v| v.is_playing);
         let continuation =
             self.active_video
@@ -2451,6 +2481,7 @@ impl CinlumApp {
                             bif_preview: None,
                             online_subtitles: vec![],
                             subtitle_search_busy: false,
+                            subtitle_search_complete: false,
                             subtitle_search_error: None,
                             selected_audio_id,
                             selected_subtitle_id,
@@ -2681,7 +2712,7 @@ impl CinlumApp {
         if self.mini_player.take().is_some() {
             window.focus(&self.focus_handle, cx);
         }
-        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.advance_playback();
         self.video_return_from_pip(cx);
         if let Some(mut v) = self.active_video.take() {
             if let Some(old_frame) = v.current_frame.take() {
@@ -2903,26 +2934,7 @@ impl CinlumApp {
             v.selected_subtitle_id = stream.as_ref().map(|s| s.id.clone());
             v.show_sub_menu = false;
             if let Some(p) = &v.player {
-                match &stream {
-                    Some(st) => {
-                        if st.is_external {
-                            if let Some(url) = &st.external_url {
-                                p.select_subtitle_track(None, Some(url));
-                            }
-                        } else {
-                            let embedded: Vec<&MediaStream> = v
-                                .session
-                                .subtitle_streams
-                                .iter()
-                                .filter(|s| !s.is_external)
-                                .collect();
-                            if let Some(idx) = embedded.iter().position(|s| s.id == st.id) {
-                                p.select_subtitle_track(Some(idx), None);
-                            }
-                        }
-                    }
-                    None => p.select_subtitle_track(None, None),
-                }
+                apply_subtitle_selection(p, &v.session.subtitle_streams, stream.as_ref());
             }
             let msg = match stream {
                 Some(st) => format!("Subtitles: {}", st.display_title),
@@ -3665,7 +3677,7 @@ impl CinlumApp {
         {
             self.resume_after_failed_transition(v.is_playing);
         }
-        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.advance_playback();
         let generation = self.playback_generation;
         let engine = self.engine.clone();
         let tk = self.tokio.clone();
@@ -4878,7 +4890,7 @@ impl CinlumApp {
         self.opening_video = None;
         self.profile_generation = self.profile_generation.wrapping_add(1);
         self.stop_audio(cx);
-        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.advance_playback();
         self.video_return_from_pip(cx);
         self.mini_player = None;
         if let Some(video) = self.active_video.take() {

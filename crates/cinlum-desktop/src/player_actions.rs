@@ -9,6 +9,38 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn create_screenshot(
+    path: &std::path::Path,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut candidate = path.to_owned();
+    for suffix in 1u64.. {
+        match std::fs::File::create_new(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = path.with_file_name(format!("{stem}-{suffix}.png"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn screenshots_reserve_distinct_files_for_the_same_timestamp() {
+    let dir = std::env::temp_dir().join(format!("cinlum-screenshots-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("Cinlum-20261210-000405-007.png");
+    let (a, first) = create_screenshot(&path).unwrap();
+    let (b, second) = create_screenshot(&path).unwrap();
+    assert_eq!(a, path);
+    assert_eq!(b, dir.join("Cinlum-20261210-000405-007-1.png"));
+    drop((first, second));
+    std::fs::remove_file(a).unwrap();
+    std::fs::remove_file(b).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 pub struct PlaybackRestore {
     pub server_id: String,
     pub item_id: String,
@@ -118,8 +150,11 @@ impl CinlumApp {
             v.speed = r.speed;
             v.zoom = r.zoom;
             v.fit_mode = r.fit;
-            v.audio_delay_ms = r.audio_delay_ms;
-            v.subtitle_delay_ms = r.subtitle_delay_ms;
+            // A continuation has no position. Keep the new title's saved delays.
+            if r.position_ms.is_some() {
+                v.audio_delay_ms = r.audio_delay_ms;
+                v.subtitle_delay_ms = r.subtitle_delay_ms;
+            }
             v.subtitle_position = r.subtitle_position;
             v.sleep_deadline = r.sleep_deadline;
             v.sleep_at_end = r.sleep_at_end;
@@ -394,25 +429,8 @@ impl CinlumApp {
     }
     pub fn video_step_chapter(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some(v) = &self.active_video {
-            let index = v
-                .session
-                .chapters
-                .partition_point(|c| c.start_ms <= v.current_time_ms)
-                .saturating_sub(1);
-            let target = if delta < 0
-                && v.current_time_ms.saturating_sub(
-                    v.session
-                        .chapters
-                        .get(index)
-                        .map(|c| c.start_ms)
-                        .unwrap_or(0),
-                ) > 3_000
-            {
-                v.session.chapters.get(index)
-            } else {
-                v.session.chapters.get(index.saturating_add_signed(delta))
-            }
-            .map(|c| c.start_ms);
+            let target =
+                crate::playback::chapter_target(&v.session.chapters, v.current_time_ms, delta);
             if let Some(target) = target {
                 self.video_seek_to_ms(target, cx);
             }
@@ -658,12 +676,14 @@ impl CinlumApp {
                     for p in pixels.as_chunks_mut::<4>().0 {
                         p.swap(0, 2);
                     }
-                    image::save_buffer(
-                        &path,
+                    let (path, mut file) = create_screenshot(&path)?;
+                    image::write_buffer_with_format(
+                        &mut file,
                         &pixels,
                         size.width.0 as u32,
                         size.height.0 as u32,
                         image::ColorType::Rgba8,
+                        image::ImageFormat::Png,
                     )?;
                     Ok(path)
                 })
@@ -685,9 +705,11 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        if v.subtitle_search_busy {
+        if v.subtitle_search_busy || v.transitioning || !v.supports_subtitle_search() {
             return;
         }
+        v.online_subtitles.clear();
+        v.subtitle_search_complete = false;
         v.subtitle_search_busy = true;
         v.subtitle_search_error = None;
         let sid = v.item.server_id.clone();
@@ -723,7 +745,10 @@ impl CinlumApp {
                 if let Some(v) = &mut app.active_video {
                     v.subtitle_search_busy = false;
                     match result {
-                        Ok(Ok(rows)) => v.online_subtitles = rows,
+                        Ok(Ok(rows)) => {
+                            v.subtitle_search_complete = true;
+                            v.online_subtitles = rows;
+                        }
                         Ok(Err(e)) => v.subtitle_search_error = Some(e.to_string()),
                         Err(e) => v.subtitle_search_error = Some(e.to_string()),
                     }
@@ -742,7 +767,7 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        if v.subtitle_search_busy {
+        if v.subtitle_search_busy || v.transitioning || !v.supports_subtitle_search() {
             return;
         }
         v.subtitle_search_busy = true;
