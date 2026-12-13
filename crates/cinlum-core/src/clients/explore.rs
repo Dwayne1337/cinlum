@@ -741,18 +741,10 @@ impl ExploreClient {
                     .await?)
             }
             .await;
-            let value = match response {
-                Ok(value) if value.is_object() => value,
-                Ok(_) => {
-                    detail.metadata_error = Some("Invalid Seerr detail response.".into());
-                    return Ok(detail);
-                }
-                Err(error) => {
-                    detail.metadata_error = Some(error.to_string());
-                    return Ok(detail);
-                }
-            };
-            merge_seerr_detail(&mut detail, seed, kind, &value);
+            match response {
+                Ok(value) => merge_seerr_detail(&mut detail, seed, kind, &value),
+                Err(error) => detail.metadata_error = Some(error.to_string()),
+            }
         }
         Ok(detail)
     }
@@ -849,43 +841,61 @@ impl ExploreClient {
 }
 
 fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str, value: &Value) {
-    let mut normalized = value.clone();
-    normalized["mediaType"] = json!(kind);
-    if let Some(mut item) = parse_seerr_results(&json!({"results":[normalized]})).pop() {
-        item.id = seed.id.clone();
-        item.source = seed.source;
-        item.in_watchlist = seed.in_watchlist;
-        item.external_ids.imdb = value["externalIds"]["imdbId"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| detail.item.external_ids.imdb.clone());
-        item.external_ids.tvdb = value["externalIds"]["tvdbId"]
-            .as_i64()
-            .filter(|id| *id > 0)
-            .map(|id| id.to_string())
-            .or_else(|| detail.item.external_ids.tvdb.clone());
-        item.external_ids.plex_guid = detail
-            .item
-            .external_ids
-            .plex_guid
-            .clone()
-            .or_else(|| seed.external_ids.plex_guid.clone());
-        item.summary = item
-            .summary
-            .filter(|text| !text.trim().is_empty())
-            .or_else(|| detail.item.summary.take());
-        item.year = item.year.filter(|year| *year > 0).or(detail.item.year);
-        item.rating = item
-            .rating
-            .filter(|score| *score > 0.0 && *score <= 10.0)
-            .or(detail.item.rating);
-        item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
-        item.backdrop_url = item
-            .backdrop_url
-            .or_else(|| detail.item.backdrop_url.clone());
-        detail.item = item;
-    }
+    // Validate the response before replacing any metadata or retaining the
+    // seed's catalog key. A requestable title may have no mediaInfo yet.
+    let parsed = value.as_object().and_then(|object| {
+        if ["mediaType", "media_type"].iter().any(|key| {
+            object
+                .get(*key)
+                .is_some_and(|field| field.as_str() != Some(kind))
+        }) || (!value["mediaInfo"].is_null() && value["mediaInfo"]["status"].as_i64().is_none())
+        {
+            return None;
+        }
+        let mut normalized = value.clone();
+        normalized["mediaType"] = json!(kind);
+        parse_seerr_results(&json!({"results":[normalized]})).pop()
+    });
+    let Some(mut item) =
+        parsed.filter(|item| item.external_ids.tmdb == detail.item.external_ids.tmdb)
+    else {
+        detail.metadata_error =
+            Some("Seerr did not return the requested title. Please retry.".into());
+        return;
+    };
+    item.id = seed.id.clone();
+    item.source = seed.source;
+    item.in_watchlist = seed.in_watchlist;
+    item.external_ids.imdb = value["externalIds"]["imdbId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| detail.item.external_ids.imdb.clone());
+    item.external_ids.tvdb = value["externalIds"]["tvdbId"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .map(|id| id.to_string())
+        .or_else(|| detail.item.external_ids.tvdb.clone());
+    item.external_ids.plex_guid = detail
+        .item
+        .external_ids
+        .plex_guid
+        .clone()
+        .or_else(|| seed.external_ids.plex_guid.clone());
+    item.summary = item
+        .summary
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| detail.item.summary.take());
+    item.year = item.year.filter(|year| *year > 0).or(detail.item.year);
+    item.rating = item
+        .rating
+        .filter(|score| *score > 0.0 && *score <= 10.0)
+        .or(detail.item.rating);
+    item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
+    item.backdrop_url = item
+        .backdrop_url
+        .or_else(|| detail.item.backdrop_url.clone());
+    detail.item = item;
     let genres: Vec<_> = value["genres"]
         .as_array()
         .into_iter()
@@ -1200,6 +1210,24 @@ mod browse_tests {
         for (status, body, failed) in [
             (503, "{}", true),
             (200, "[]", true),
+            (200, "{}", true),
+            (200, r#"{"id":0,"title":"Missing"}"#, true),
+            (200, r#"{"id":"42","title":"Invalid"}"#, true),
+            (
+                200,
+                r#"{"id":43,"title":"Wrong","mediaInfo":{"status":5},"genres":[{"name":"Drama"}]}"#,
+                true,
+            ),
+            (
+                200,
+                r#"{"id":42,"mediaType":"tv","name":"Wrong type"}"#,
+                true,
+            ),
+            (
+                200,
+                r#"{"id":42,"title":"Movie","mediaInfo":{"status":"invalid"}}"#,
+                true,
+            ),
             (
                 200,
                 r#"{"id":42,"title":"Movie","recommendations":{"results":[null,{"id":4,"title":"Other"}]}}"#,
@@ -1223,6 +1251,11 @@ mod browse_tests {
             assert_eq!(detail.metadata_error.is_some(), failed);
             assert_eq!(detail.item.poster_url, seed.poster_url);
             assert_eq!(detail.item.backdrop_url, seed.backdrop_url);
+            assert_eq!(detail.item.id, seed.id);
+            assert_eq!(detail.item.external_ids.tmdb.as_deref(), Some("42"));
+            assert_eq!(detail.item.title, seed.title);
+            assert!(detail.genres.is_empty());
+            assert!(detail.item.seerr_status.is_none());
             if !failed {
                 assert_eq!(detail.recommendations.len(), 1);
             }
@@ -1269,7 +1302,7 @@ mod browse_tests {
             false,
         );
         let full = parse_plex_catalog(
-            &json!({"guid":"plex://movie/full","title":"Movie"}),
+            &json!({"guid":"plex://movie/full","title":"Movie","Guid":[{"id":"tmdb://42"}]}),
             "fixture",
             false,
         );
@@ -1308,10 +1341,12 @@ mod browse_tests {
             assert_eq!(detail.item.external_ids.imdb.as_deref(), Some("tt1"));
             assert_eq!(detail.item.external_ids.tvdb.as_deref(), Some("2"));
         }
-        let mut response = json!({"id":42,"title":"Movie","externalIds":{"imdbId":"tt42"},
+        assert!(detail.metadata_error.is_none());
+        let mut response = json!({"id":42,"title":"Movie","mediaInfo":{"status":2},"externalIds":{"imdbId":"tt42"},
             "overview":"New summary","releaseDate":"2024-01-02","voteAverage":9.0,
             "credits":{"cast":[{"id":3,"name":"New"}]}});
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(detail.item.seerr_status.as_deref(), Some("Pending"));
         assert_eq!(detail.item.summary.as_deref(), Some("New summary"));
         assert_eq!(detail.item.year, Some(2024));
         assert_eq!(detail.item.rating, Some(9.0));
