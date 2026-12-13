@@ -75,9 +75,12 @@ but does not enable FFmpeg's GPL or nonfree build switches.
 
 To rebuild or relink a modified library:
 
-1. Obtain the source archive accompanying the exact Cinlum release, including
-   the pinned dependency sources and build scripts.
-2. Build the matching MPVKit checkout with the desired library changes. Its
+1. Obtain the source archive accompanying the exact Cinlum release. It includes
+   vendored Rust dependencies and Android runtime sources. The MPVKit checkout
+   and complete Apple relink inputs are outside this archive.
+2. Separately check out [MPVKit](https://github.com/mpvkit/MPVKit) at the
+   revision pinned in that release's `apps/apple/project.yml`. Obtain the
+   matching dependency sources and build MPVKit with your changes. Its
    `Makefile` and `Sources/BuildScripts` describe its dependency/build inputs.
 3. Change the MPVKit package reference in `apps/apple/project.yml` to the local
    rebuilt package, or update its binary targets to the rebuilt XCFrameworks.

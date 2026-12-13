@@ -59,4 +59,6 @@ Follow [BUILDING.md](BUILDING.md), then choose your own Apple signing team in Xc
 
 Create a local profile, connect a server, and select the libraries you want to browse.
 Cinlum stores profiles and settings in its own `cinlum.sqlite3` database.
-Use `cinlum://` for links that open the app.
+The macOS app bundle and the iPhone, iPad and Apple TV source builds register
+`cinlum://` links. On Windows and Linux, pass the link as a command-line
+argument to the desktop executable. Android does not register this scheme.
