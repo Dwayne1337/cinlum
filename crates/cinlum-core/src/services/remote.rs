@@ -4,29 +4,30 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio_tungstenite::{accept_async_with_config, tungstenite::protocol::WebSocketConfig};
 
 const MAX_CLIENTS: usize = 8;
 const MAX_PENDING_COMMANDS: usize = 128;
-const MAX_COMMAND_BYTES: usize = 1024;
 
 pub struct CompanionRemoteService {
     session: Mutex<Option<RemoteSession>>,
-    listener_lifetime: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct RemoteSession {
     commands: Arc<Mutex<VecDeque<String>>>,
-    task: JoinHandle<()>,
-    stopped: bool,
+    port: u16,
+    code: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for RemoteSession {
     fn drop(&mut self) {
-        // Aborting the listener also drops its JoinSet and cancels every client,
-        // including clients still waiting to finish the WebSocket handshake.
-        self.task.abort();
+        self.stop.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -40,46 +41,77 @@ impl CompanionRemoteService {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
-            listener_lifetime: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
-    pub fn start(&self, port: u16) -> Result<(), tokio::runtime::TryCurrentError> {
+    pub fn start(&self, port: u16) -> std::io::Result<String> {
         let mut session = self.session.lock().unwrap();
-        if session
-            .as_ref()
-            .is_some_and(|s| !s.stopped && !s.task.is_finished())
+        if let Some(active) = &*session
+            && active.port == port
+            && active
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
         {
-            return Ok(());
+            return Ok(active.code.clone());
         }
-        let runtime = tokio::runtime::Handle::try_current()?;
         session.take();
         let commands = Arc::new(Mutex::new(VecDeque::new()));
         let queue = commands.clone();
-        let listener_lifetime = self.listener_lifetime.clone();
-        let task = runtime.spawn(async move {
-            // Every generation holds the same lease until its listener drops.
-            // This also covers repeated stop/start calls that cancel an
-            // intermediate generation before it ever starts running.
-            let _lease = listener_lifetime.lock().await;
-            if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)).await {
-                serve(listener, queue).await;
-            }
-        });
+        let code = format!("{:012}", rand::random_range(0..1_000_000_000_000u64));
+        let pairing = code.clone();
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let (started, ready) = std::sync::mpsc::sync_channel(1);
+        // UI callers may have no Tokio context. Own the runtime and join its
+        // thread on retirement so a successful restart never races an old bind.
+        let worker = std::thread::Builder::new()
+            .name("cinlum-remote".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    let listener = match TcpListener::bind(("0.0.0.0", port)).await {
+                        Ok(listener) => listener,
+                        Err(error) => {
+                            let _ = started.send(Err(error));
+                            return;
+                        }
+                    };
+                    if started
+                        .send(listener.local_addr().map(|addr| addr.port()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = shutdown => {},
+                        _ = serve(listener, queue, pairing) => {},
+                    }
+                });
+            })?;
+        let port = ready
+            .recv()
+            .map_err(|_| std::io::Error::other("Remote listener exited during startup"))??;
         *session = Some(RemoteSession {
             commands,
-            task,
-            stopped: false,
+            port,
+            code: code.clone(),
+            stop: Some(stop),
+            worker: Some(worker),
         });
-        Ok(())
+        Ok(code)
     }
 
     pub fn stop(&self) {
-        if let Some(session) = self.session.lock().unwrap().as_mut() {
-            session.stopped = true;
-            session.task.abort();
-            session.commands.lock().unwrap().clear();
-        }
+        self.session.lock().unwrap().take();
     }
 
     pub fn drain_commands(&self) -> Vec<String> {
@@ -87,7 +119,11 @@ impl CompanionRemoteService {
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|s| !s.stopped)
+            .filter(|s| {
+                s.worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished())
+            })
             .map(|s| s.commands.lock().unwrap().drain(..).collect())
             .unwrap_or_default()
     }
@@ -99,7 +135,7 @@ impl Drop for CompanionRemoteService {
     }
 }
 
-async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>) {
+async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, code: String) {
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -111,6 +147,7 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>) {
                     continue;
                 }
                 let queue = commands.clone();
+                let pairing = code.clone();
                 clients.spawn(async move {
                     let config = WebSocketConfig::default()
                         .max_message_size(Some(16 * 1024))
@@ -122,8 +159,11 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>) {
                     if ws.send(tokio_tungstenite::tungstenite::Message::Text(hello.to_string().into())).await.is_err() {
                         return;
                     }
+                    let Ok(Some(Ok(pair))) = tokio::time::timeout(Duration::from_secs(30), ws.next()).await else { return };
+                    if !pair.is_text() || serde_json::from_slice::<Value>(&pair.into_data()).ok()
+                        .is_none_or(|v| v["pair"].as_str() != Some(pairing.as_str())) { return; }
                     while let Some(Ok(msg)) = ws.next().await {
-                        if let Ok(text) = msg.to_text()
+                        if msg.is_text() && let Ok(text) = msg.to_text()
                             && let Ok(v) = serde_json::from_str::<Value>(text)
                             && let Some(command) = v["command"].as_str()
                         {
@@ -138,7 +178,10 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>) {
 }
 
 fn queue_command(queue: &mut VecDeque<String>, command: &str) {
-    if command.len() > MAX_COMMAND_BYTES {
+    if !matches!(
+        command,
+        "play" | "pause" | "toggle" | "seek_forward" | "seek_backward"
+    ) {
         return;
     }
     // Playback commands are transient. Prefer recent input when the UI has
@@ -155,31 +198,53 @@ mod tests {
     use tokio::net::TcpStream;
 
     #[test]
-    fn starting_without_a_runtime_returns_an_error_without_a_session() {
+    fn starts_without_ambient_runtime_and_reports_bind_failure() {
         let service = CompanionRemoteService::new();
-        assert!(service.start(0).is_err());
+        let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = busy.local_addr().unwrap().port();
+        assert!(service.start(port).is_err());
         assert!(service.session.lock().unwrap().is_none());
+        drop(busy);
+        let code = service.start(port).unwrap();
+        assert_eq!(service.start(port).unwrap(), code);
+        service.stop();
+        assert_ne!(service.start(port).unwrap(), code);
     }
 
     async fn start_fixture() -> (CompanionRemoteService, std::net::SocketAddr) {
-        // Match production's bind address; clients still connect over loopback.
-        let listener = TcpListener::bind(("0.0.0.0", 0)).await.unwrap();
-        let addr =
-            std::net::SocketAddr::from(([127, 0, 0, 1], listener.local_addr().unwrap().port()));
         let service = CompanionRemoteService::new();
-        let commands = Arc::new(Mutex::new(VecDeque::new()));
-        let queue = commands.clone();
-        let listener_lifetime = service.listener_lifetime.clone();
-        let task = tokio::spawn(async move {
-            let _lease = listener_lifetime.lock().await;
-            serve(listener, queue).await;
-        });
-        *service.session.lock().unwrap() = Some(RemoteSession {
-            commands,
-            task,
-            stopped: false,
-        });
-        (service, addr)
+        service.start(0).unwrap();
+        let port = service.session.lock().unwrap().as_ref().unwrap().port;
+        (service, ([127, 0, 0, 1], port).into())
+    }
+
+    #[tokio::test]
+    async fn paired_client_delivers_playback_commands() {
+        use tokio_tungstenite::tungstenite::Message;
+        let (service, addr) = start_fixture().await;
+        let code = service.start(addr.port()).unwrap();
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+            .await
+            .unwrap();
+        client.next().await.unwrap().unwrap();
+        for msg in [json!({"pair":code}), json!({"command":"play"})] {
+            client
+                .send(Message::Text(msg.to_string().into()))
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let batch = service.drain_commands();
+                if !batch.is_empty() {
+                    assert_eq!(batch, ["play"]);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn wait_for_hello(addr: std::net::SocketAddr) {
@@ -286,15 +351,13 @@ mod tests {
     #[test]
     fn command_backlog_keeps_only_bounded_recent_input() {
         let mut queue = VecDeque::new();
-        for i in 0..MAX_PENDING_COMMANDS * 4 {
-            queue_command(&mut queue, &i.to_string());
+        queue_command(&mut queue, "unsupported");
+        assert!(queue.is_empty());
+        queue_command(&mut queue, "play");
+        for _ in 0..MAX_PENDING_COMMANDS {
+            queue_command(&mut queue, "pause");
         }
         assert_eq!(queue.len(), MAX_PENDING_COMMANDS);
-        assert_eq!(
-            queue.front().unwrap(),
-            &(MAX_PENDING_COMMANDS * 3).to_string()
-        );
-        queue_command(&mut queue, &"x".repeat(MAX_COMMAND_BYTES + 1));
-        assert_eq!(queue.len(), MAX_PENDING_COMMANDS);
+        assert_eq!(queue.front().unwrap(), "pause");
     }
 }

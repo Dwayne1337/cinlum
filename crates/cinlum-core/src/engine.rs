@@ -1371,13 +1371,22 @@ impl CinlumEngine {
     }
 
     pub fn set_companion_remote_enabled(&self, enabled: bool, port: u16) {
-        if enabled {
-            // This core API is retained for integrations that supply a runtime.
-            // Application controls remain unavailable until playback consumes it.
-            let _ = self.remote.start(port);
-        } else {
+        let _ = self.configure_companion_remote(enabled, port);
+    }
+
+    pub fn configure_companion_remote(&self, enabled: bool, port: u16) -> Result<Option<String>> {
+        let _session = self.profile_session.lock().unwrap();
+        if !enabled {
             self.remote.stop();
+            return Ok(None);
         }
+        if port == 0 {
+            self.remote.stop();
+            return Err(CinlumError::InvalidInput {
+                message: "Choose a nonzero Companion Remote port.".into(),
+            });
+        }
+        Ok(Some(self.remote.start(port)?))
     }
 
     pub fn drain_remote_commands(&self) -> Vec<String> {
