@@ -567,6 +567,15 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, "no longer"):
                 CHANNEL.validate_publication(repository, self.candidate)
 
+    def test_intervening_lower_stable_requires_new_notes_before_tag_creation(self):
+        older = stable("2.9.9", A)
+        self.repository.data.append(older)
+        self.repository.tags[older["tag_name"]] = A
+        with self.assertRaisesRegex(ValueError, "baseline changed.*fresh draft"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
+        self.assertNotIn(self.candidate["tag"], self.repository.tags)
+        CHANNEL.validate_publication(self.repository, {**self.candidate, "previous_tag": older["tag_name"]})
+
     def test_stable_cannot_be_overtaken_while_building(self):
         newer = stable("3.0.0", B)
         self.repository.data.append(newer)

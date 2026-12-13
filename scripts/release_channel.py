@@ -420,10 +420,6 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
         if not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), commit):
             raise ValueError("Candidate source predates or diverges from the current stable source")
     if channel == "stable":
-        if existing_draft is not None:
-            baseline = previous_tag(releases, channel, commit, repository, tag, release_platforms(candidate))
-            if candidate.get("previous_tag") != baseline:
-                raise ValueError("Stable release notes baseline changed; prepare a fresh draft")
         source_tag = candidate.get("source_nightly", "")
         selected = next((release for release in published(releases, "nightly")
                          if release["tag_name"] == source_tag), None)
@@ -448,6 +444,11 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
             raise ValueError("A published release has an invalid build number; publication cannot safely proceed")
         if previous_build >= build:
             raise ValueError("A newer release build has already been published; start a fresh release run")
+
+    if channel == "stable":
+        baseline = previous_tag(releases, channel, commit, repository, tag, release_platforms(candidate))
+        if candidate.get("previous_tag") != baseline:
+            raise ValueError("Stable release notes baseline changed. Prepare a fresh draft with updated notes.")
 
 
 def write_result(candidate: dict, output: Path, github_output: bool = False) -> None:
