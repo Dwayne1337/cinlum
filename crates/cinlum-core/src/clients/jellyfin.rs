@@ -837,19 +837,20 @@ impl JellyfinClient {
             }
             for value in page.iter().take(cap) {
                 let item = parse_jf_item(server, value);
-                if item.id.trim().is_empty() || !seen.insert(item.id.clone()) {
+                // A malformed filtered hit must neither establish absence nor
+                // mask a usable row from the provider-ID scan for the same ID.
+                if item.id.trim().is_empty()
+                    || !matches!(item.media_type, MediaType::Movie | MediaType::Show)
+                    || value["Name"]
+                        .as_str()
+                        .is_none_or(|name| name.trim().is_empty())
+                    || value.get("ProviderIds").is_some_and(|ids| !ids.is_object())
+                    || !seen.insert(item.id.clone())
+                {
                     consistent = false;
                     continue;
                 }
                 if let CatalogQuery::EmbyCatalog { title, ids } = query {
-                    if !matches!(item.media_type, MediaType::Movie | MediaType::Show)
-                        || value["Name"]
-                            .as_str()
-                            .is_none_or(|name| name.trim().is_empty())
-                        || value.get("ProviderIds").is_some_and(|ids| !ids.is_object())
-                    {
-                        consistent = false;
-                    }
                     // The engine applies the seed's media type and year after
                     // merging all servers. Avoid holding unrelated rows here.
                     if !crate::services::versions::matches_title(
@@ -1577,6 +1578,34 @@ mod authentication_tests {
         assert!(items.is_empty() && complete);
         ids.tmdb = None;
         assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_filtered_hits_cannot_hide_a_valid_catalog_copy_or_confirm_absence() {
+        let title = "GET /Users/user/Items?SearchTerm=Title";
+        let malformed = (
+            title,
+            200,
+            r#"{"Items":[{"Id":"1","Name":"Title"}],"TotalRecordCount":1}"#,
+        );
+        let (mut server, task) = responses(vec![
+            malformed,
+            malformed,
+            ("GET /Users/user/Items?Recursive=true&", 200,
+             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Titre","ProviderIds":{"Tmdb":"42"}}],"TotalRecordCount":1}"#),
+        ]).await;
+        let client = JellyfinClient::new("test".into());
+        let mut ids: ExternalIds = serde_json::from_value(json!({})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(items.is_empty() && !complete);
+        server.server_type = ServerType::Emby;
+        ids.tmdb = Some("42".into());
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(!complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Titre");
+        assert_eq!(items[0].media_type, MediaType::Movie);
         task.await.unwrap();
     }
 
