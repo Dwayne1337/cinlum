@@ -777,30 +777,10 @@ impl CinlumEngine {
         state: String,
     ) -> Result<()> {
         let _write = self.watch_writes.lock().await;
-        let watched =
-            duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
-        let id = self.storage.stage_watch_timeline(
-            &owner,
-            &item_id,
-            position_ms,
-            watched,
-            Some(duration_ms),
-        )?;
-        // A delayed callback can outlive a provider sign-in. Keep the
-        // original account's row for replay when that user reconnects.
-        let server = match self
-            .storage
-            .get_server_for_profile(&owner.server_id, &owner.profile_id)
-        {
-            Ok(server) if ProgressOwner::from(&server) == owner => server,
-            Ok(_) | Err(CinlumError::NotFound { .. }) => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let result = self
-            .send_progress(&server, &item_id, position_ms, duration_ms, &state)
-            .await;
-        self.acknowledge_offline_watch_state(id, result)?;
-        Ok(())
+        let id =
+            self.stage_playback_progress(owner.clone(), item_id.clone(), position_ms, duration_ms)?;
+        self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
+            .await
     }
 
     pub async fn sync_offline_watch_states(&self) -> Result<i32> {
@@ -858,9 +838,8 @@ impl CinlumEngine {
         watched: bool,
     ) -> Result<()> {
         let server = self.storage.get_server(&server_id)?;
-        let _write = self.watch_writes.lock().await;
-        self.send_watched(&server, &item_id, watched).await?;
-        self.storage.clear_item_watch_updates(&server, &item_id)
+        self.set_watched_for_owner((&server).into(), item_id, watched)
+            .await
     }
 
     pub async fn set_favorite(
@@ -870,20 +849,8 @@ impl CinlumEngine {
         favorite: bool,
     ) -> Result<()> {
         let server = self.storage.get_server(&server_id)?;
-        match server.server_type {
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin
-                    .set_favorite(&server, &item_id, favorite)
-                    .await
-            }
-            ServerType::Plex => Err(CinlumError::InvalidInput {
-                message: "Plex does not support this favorite action.".into(),
-            }),
-        }?;
-        let _ = self
-            .storage
-            .expire_library_cache(&server_id, &server.profile_id);
-        Ok(())
+        self.set_favorite_for_owner((&server).into(), item_id, favorite)
+            .await
     }
 
     pub async fn search_online_subtitles(
@@ -1213,18 +1180,7 @@ impl CinlumEngine {
     }
 
     pub async fn toggle_watchlist(&self, rating_key: String, add: bool) -> Result<()> {
-        let servers = self.list_servers()?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
-        self.explore
-            .toggle_plex_watchlist(&token, &rating_key, add)
+        self.toggle_watchlist_for_profile(self.storage.active_profile()?.id, rating_key, add)
             .await
     }
 
@@ -1814,6 +1770,165 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    /// Desktop persists each callback in order before handing it to the network
+    /// worker. A stalled provider cannot block staging the final stop at quit.
+    pub fn stage_playback_progress(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+    ) -> Result<i64> {
+        let watched =
+            duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
+        self.storage
+            .stage_watch_timeline(&owner, &item_id, position_ms, watched, Some(duration_ms))
+    }
+
+    pub async fn deliver_playback_progress(
+        &self,
+        id: i64,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        let _write = self.watch_writes.lock().await;
+        self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
+            .await
+    }
+
+    async fn send_staged_progress(
+        &self,
+        id: i64,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        // A delayed callback can outlive a provider sign-in. Keep the
+        // original account's row for replay when that user reconnects.
+        let server = match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if ProgressOwner::from(&server) == owner => server,
+            Ok(_) | Err(CinlumError::NotFound { .. }) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if self.storage.item_watch_update_id(&server, &item_id)? != Some(id) {
+            return Ok(());
+        }
+        let result = self
+            .send_progress(&server, &item_id, position_ms, duration_ms, &state)
+            .await;
+        self.acknowledge_offline_watch_state(id, result)?;
+        Ok(())
+    }
+
+    fn require_active_profile(&self, profile_id: &str) -> Result<()> {
+        if self.storage.active_profile()?.id != profile_id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn mutation_server(&self, owner: &ProgressOwner) -> Result<ServerConnection> {
+        let _session = self.profile_session.lock().unwrap();
+        self.require_active_profile(&owner.profile_id)?;
+        let server = self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)?;
+        if ProgressOwner::from(&server) != *owner {
+            return Err(CinlumError::Auth {
+                message: "Your server account changed. Please try again.".into(),
+            });
+        }
+        Ok(server)
+    }
+
+    pub async fn set_watched_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<()> {
+        let _write = self.watch_writes.lock().await;
+        let server = self.mutation_server(&owner)?;
+        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
+        self.send_watched(&server, &item_id, watched).await?;
+        // Never clear a newer Stop staged during the provider request.
+        if let Some(id) = pending {
+            self.storage.delete_offline_watch_entry(id)?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_favorite_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        favorite: bool,
+    ) -> Result<()> {
+        let server = self.mutation_server(&owner)?;
+        match server.server_type {
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin
+                    .set_favorite(&server, &item_id, favorite)
+                    .await
+            }
+            ServerType::Plex => Err(CinlumError::InvalidInput {
+                message: "Plex does not support this favorite action.".into(),
+            }),
+        }?;
+        let _ = self
+            .storage
+            .expire_library_cache(&server.id, &server.profile_id);
+        Ok(())
+    }
+
+    pub async fn toggle_watchlist_for_profile(
+        &self,
+        profile_id: String,
+        rating_key: String,
+        add: bool,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let servers = self.storage.list_servers(&profile_id)?;
+        let plex = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "No Plex account connected for watchlist".into(),
+            })?;
+        let token = self
+            .plex_session(plex)?
+            .unwrap_or_else(|| plex.access_token.clone());
+        self.explore
+            .toggle_plex_watchlist(&token, &rating_key, add)
+            .await
+    }
+
+    pub async fn enqueue_download_for_profile(
+        &self,
+        profile_id: String,
+        item: MediaItem,
+        version_id: Option<String>,
+    ) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        if context.id != profile_id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        self.enqueue_for_profile(context, item, version_id, None)
+            .await
+    }
+
     /// Allocate a loopback-only listener for desktop integration fixtures.
     pub fn start_ephemeral_companion_remote(&self) -> Result<(u16, String)> {
         let _session = self.profile_session.lock().unwrap();

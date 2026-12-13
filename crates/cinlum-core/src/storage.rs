@@ -1459,13 +1459,15 @@ impl Storage {
         Ok(self.conn.lock().unwrap().query_row("SELECT duration_ms,updated_at FROM offline_watch_queue WHERE id=?1 AND account=?2 AND profile_id=?3 AND server_id=?4",params![id,watch_account(server),server.profile_id,server.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     }
 
-    pub(crate) fn clear_item_watch_updates(
+    pub(crate) fn item_watch_update_id(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<()> {
-        self.conn.lock().unwrap().execute("DELETE FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4",params![server.profile_id,server.id,item_id,watch_account(server)])?;
-        Ok(())
+    ) -> Result<Option<i64>> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT id FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND item_id=?3 AND account=?4",
+            params![server.profile_id,server.id,item_id,watch_account(server)], |row|row.get(0)
+        ).optional()?)
     }
 
     pub fn take_offline_watch_queue(&self, profile_id: &str) -> Result<Vec<OfflineWatchEntry>> {

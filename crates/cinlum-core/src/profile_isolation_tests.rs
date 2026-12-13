@@ -856,3 +856,100 @@ fn recent_rooms_migrate_and_remove_by_relay() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].last_title.as_deref(), Some("Second"));
 }
+
+#[tokio::test]
+async fn stale_library_actions_are_rejected_after_account_or_profile_replacement() {
+    let (_data, engine) = engine();
+    let user = server("default", "A", ServerType::Jellyfin);
+    let owner = ProgressOwner::from(&user);
+    engine.add_manual_server(user.clone()).unwrap();
+    assert!(engine.mutation_server(&owner).is_ok());
+    engine
+        .add_manual_server(server("default", "B", ServerType::Jellyfin))
+        .unwrap();
+    assert!(matches!(
+        engine
+            .set_favorite_for_owner(owner.clone(), "1".into(), true)
+            .await,
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(matches!(
+        engine
+            .set_watched_for_owner(owner.clone(), "1".into(), true)
+            .await,
+        Err(CinlumError::Auth { .. })
+    ));
+    engine.add_manual_server(user).unwrap();
+    let other = engine
+        .create_profile("Guest".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(other.id, None).unwrap();
+    assert!(matches!(
+        engine.mutation_server(&owner),
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(matches!(
+        engine
+            .toggle_watchlist_for_profile("default".into(), "1".into(), true)
+            .await,
+        Err(CinlumError::Auth { .. })
+    ));
+}
+
+#[tokio::test]
+async fn desktop_stop_persists_while_a_provider_write_is_pending() {
+    use tokio::io::AsyncWriteExt;
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut user = server("default", "A", ServerType::Jellyfin);
+    user.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let owner = ProgressOwner::from(&user);
+    engine.add_manual_server(user.clone()).unwrap();
+    let old = engine
+        .stage_playback_progress(owner.clone(), "1".into(), 20, 100)
+        .unwrap();
+    let pending = tokio::spawn({
+        let engine = engine.clone();
+        let owner = owner.clone();
+        async move { engine.set_watched_for_owner(owner, "1".into(), true).await }
+    });
+    let (mut socket, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+    let mut request = String::new();
+    tokio::io::AsyncBufReadExt::read_line(
+        &mut tokio::io::BufReader::new(&mut socket),
+        &mut request,
+    )
+    .await
+    .unwrap();
+    assert!(request.starts_with("POST /Users/A/PlayedItems/1 "));
+    let stop = engine
+        .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
+        .unwrap();
+    assert_ne!(old, stop);
+    let reopened = Storage::open(crate::storage::database_path(data.path())).unwrap();
+    assert_eq!(
+        reopened.take_offline_watch_queue("default").unwrap()[0].3,
+        80
+    );
+    socket
+        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    pending.await.unwrap().unwrap();
+    assert_eq!(
+        engine.storage.item_watch_update_id(&user, "1").unwrap(),
+        Some(stop)
+    );
+    engine
+        .deliver_playback_progress(old, owner, "1".into(), 20, 100, "playing".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.storage.item_watch_update_id(&user, "1").unwrap(),
+        Some(stop)
+    );
+}
