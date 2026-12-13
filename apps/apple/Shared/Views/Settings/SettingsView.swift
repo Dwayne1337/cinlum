@@ -832,7 +832,8 @@ struct SettingsView: View {
 
             settingsCard(title: "Trackers & Scrobbling") {
                 VStack(spacing: 0) {
-                    settingsRow(title: "Trakt", subtitle: "Real-time scrobbling & watchlist", stacked: true) {
+                    settingsRow(title: "Trakt", subtitle: "Client ID for catalogs and optional access token", stacked: true) {
+                        TextField("Client ID", text: optionalBinding(\.traktClientId)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
                         SecureField("Access Token", text: optionalBinding(\.traktToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)

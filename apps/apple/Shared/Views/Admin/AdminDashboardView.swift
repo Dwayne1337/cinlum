@@ -5,6 +5,7 @@ struct AdminDashboardView: View {
     let selectedServerId: String
     @State private var selectedTab: AdminTab = .nowPlaying
     @State private var snapshot: AdminDashboardSnapshot?
+    @State private var refreshID = UUID()
     @State private var isLoading = false
     @State private var actionInProgress = false
     @State private var maintenanceRequestedAt: [String: Date] = [:]
@@ -130,7 +131,7 @@ struct AdminDashboardView: View {
         }
         .sheet(item: $editingUser) { user in
             if let snap = snapshot {
-                EditUserAccessSheet(serverId: snap.serverId, user: user) { msg in
+                EditUserAccessSheet(serverId: snap.serverId, user: user, sections: snap.shareableSections) { msg in
                     statusBanner = msg
                     Task { await refresh() }
                 }
@@ -147,7 +148,7 @@ struct AdminDashboardView: View {
         }
         .sheet(isPresented: $showCreateUserSheet) {
             if let snap = snapshot {
-                CreateManagedUserSheet(serverId: snap.serverId, sampleSections: snap.users.first(where: { !$0.sections.isEmpty })?.sections ?? []) { msg in
+                CreateManagedUserSheet(serverId: snap.serverId, sections: snap.shareableSections) { msg in
                     statusBanner = msg
                     Task { await refresh() }
                 }
@@ -182,7 +183,6 @@ struct AdminDashboardView: View {
                                 reason: terminateReason
                             )
                     }
-                    await refresh()
                     }
                 }
                 terminateTarget = nil
@@ -202,7 +202,6 @@ struct AdminDashboardView: View {
                     Task { await runAction(success: "Deleted managed profile \(user.name).") {
                         try await appState.engine.adminDeleteManagedUser(serverId: snap.serverId, userId: user.userId)
                     }
-                    await refresh()
                     }
                 }
                 deleteUserTarget = nil
@@ -253,11 +252,11 @@ struct AdminDashboardView: View {
                         } label: {
                             Text(tabLabel(tab))
                                 .font(.system(size: CinlumLayout.tv(12.5, 26), weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? Color.black : Color.primary)
+                                .foregroundStyle(Color.primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(isSelected ? accentColor : surfaceColor, in: Capsule())
-                                .overlay(Capsule().strokeBorder(isSelected ? .clear : .white.opacity(0.08), lineWidth: 1))
+                                .background(surfaceColor, in: Capsule())
+                                .overlay(Capsule().strokeBorder(isSelected ? accentColor : .white.opacity(0.08), lineWidth: isSelected ? 3 : 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -470,7 +469,7 @@ struct AdminDashboardView: View {
             VStack(spacing: 10) {
                 ForEach(snap.users, id: \.userId) { user in
                     let sharedCount = user.sections.filter(\.isShared).count
-                    let totalCount = user.sections.count
+                    let totalCount = snap.shareableSections.isEmpty ? user.sections.count : snap.shareableSections.count
                     HStack(spacing: 14) {
                         ProfileAvatar(identity: user.uuid.isEmpty ? user.userId : user.uuid, url: user.thumbUrl)
 
@@ -509,7 +508,7 @@ struct AdminDashboardView: View {
                             }.buttonStyle(.bordered)
                         }
                         if !user.isAdmin {
-                            if user.sharedServerId != nil {
+                            if user.sharedServerId != nil || user.isManaged {
                                 Button {
                                     editingUser = user
                                 } label: {
@@ -677,24 +676,28 @@ struct AdminDashboardView: View {
         actionInProgress = true
         errorMessage = nil
         statusBanner = nil
-        defer { actionInProgress = false }
         do {
             try await operation()
             statusBanner = success
+            actionInProgress = false
+            await refresh()
         } catch {
+            actionInProgress = false
             errorMessage = error.userFacingMessage
         }
     }
 
     @MainActor
     private func refresh(silent: Bool = false) async {
-        guard appState.canManageServer(selectedServerId), !isLoading, !actionInProgress else { return }
+        guard appState.canManageServer(selectedServerId), !actionInProgress, !silent || !isLoading else { return }
+        let request = UUID()
+        refreshID = request
         let serverId = selectedServerId
         isLoading = true
-        defer { isLoading = false }
+        defer { if refreshID == request { isLoading = false } }
         do {
             let result = try await appState.engine.adminGetDashboard(serverId: serverId)
-            guard !Task.isCancelled, appState.canManageServer(serverId) else { return }
+            guard request == refreshID, serverId == selectedServerId, !Task.isCancelled, appState.canManageServer(serverId) else { return }
             snapshot = result
             maintenanceRequestedAt = maintenanceRequestedAt.filter { action, requested in
                 Date().timeIntervalSince(requested) < 10 || result.activities.contains {
@@ -704,7 +707,7 @@ struct AdminDashboardView: View {
             if !silent || !dashboardAvailable { errorMessage = nil }
             dashboardAvailable = true
         } catch {
-            guard !Task.isCancelled, appState.canManageServer(serverId) else { return }
+            guard request == refreshID, serverId == selectedServerId, !Task.isCancelled, appState.canManageServer(serverId) else { return }
             dashboardAvailable = false
             errorMessage = error.userFacingMessage
         }
@@ -721,6 +724,7 @@ extension AdminManagedUser: Identifiable {
 private struct EditUserAccessSheet: View {
     let serverId: String
     let user: AdminManagedUser
+    let sections: [AdminSectionAccess]
     let onSaved: (String) -> Void
 
     @EnvironmentObject private var appState: AppState
@@ -738,9 +742,10 @@ private struct EditUserAccessSheet: View {
     @State private var isSaving = false
     @State private var errorMsg: String?
 
-    init(serverId: String, user: AdminManagedUser, onSaved: @escaping (String) -> Void) {
+    init(serverId: String, user: AdminManagedUser, sections: [AdminSectionAccess], onSaved: @escaping (String) -> Void) {
         self.serverId = serverId
         self.user = user
+        self.sections = sections.isEmpty ? user.sections : sections
         self.onSaved = onSaved
         _enabledSectionIds = State(initialValue: Set(user.sections.filter(\.isShared).map(\.sectionId)))
         _allowSync = State(initialValue: user.allowSync)
@@ -758,12 +763,12 @@ private struct EditUserAccessSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Manage Access: \(user.name)").font(.title3.bold())
-                    Text("\(enabledSectionIds.count) of \(user.sections.count) libraries enabled")
+                    Text("\(enabledSectionIds.count) of \(sections.count) libraries enabled")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("All") { enabledSectionIds = Set(user.sections.map(\.sectionId)) }.buttonStyle(.bordered)
+                Button("All") { enabledSectionIds = Set(sections.map(\.sectionId)) }.buttonStyle(.bordered)
                 Button("None") { enabledSectionIds = [] }.buttonStyle(.bordered)
             }
 
@@ -773,7 +778,7 @@ private struct EditUserAccessSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("LIBRARIES").font(.caption.bold()).foregroundStyle(.secondary)
-                        ForEach(user.sections, id: \.sectionId) { sec in
+                        ForEach(sections, id: \.sectionId) { sec in
                             Toggle(isOn: Binding(
                                 get: { enabledSectionIds.contains(sec.sectionId) },
                                 set: { on in
@@ -793,22 +798,26 @@ private struct EditUserAccessSheet: View {
 
                     Divider()
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("PERMISSIONS").font(.caption.bold()).foregroundStyle(.secondary)
-                        Toggle("Allow Downloads / Sync", isOn: $allowSync)
-                        Toggle("Allow Live TV & DVR Tuners", isOn: $allowTuners)
-                        Toggle("Allow Channels", isOn: $allowChannels)
-                        Toggle("Allow Subtitle Management", isOn: $allowSubtitleAdmin)
-                        Toggle("Allow Camera Upload", isOn: $allowCameraUpload)
-                    }
+                    if user.sharedServerId == nil {
+                        Text("Create the library share first. You can then edit permissions and restrictions here.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("PERMISSIONS").font(.caption.bold()).foregroundStyle(.secondary)
+                            Toggle("Allow Downloads / Sync", isOn: $allowSync)
+                            Toggle("Allow Live TV & DVR Tuners", isOn: $allowTuners)
+                            Toggle("Allow Channels", isOn: $allowChannels)
+                            Toggle("Allow Subtitle Management", isOn: $allowSubtitleAdmin)
+                            Toggle("Allow Camera Upload", isOn: $allowCameraUpload)
+                        }
 
-                    Divider()
+                        Divider()
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("CONTENT RESTRICTIONS (OPTIONAL)").font(.caption.bold()).foregroundStyle(.secondary)
-                        TextField("Movie Filter (e.g. contentRating=G,PG,PG-13)", text: $filterMovies).cinlumFieldStyle()
-                        TextField("TV Filter (e.g. contentRating=TV-G,TV-PG)", text: $filterTelevision).cinlumFieldStyle()
-                        TextField("Music Filter", text: $filterMusic).cinlumFieldStyle()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("CONTENT RESTRICTIONS (OPTIONAL)").font(.caption.bold()).foregroundStyle(.secondary)
+                            TextField("Movie Filter (e.g. contentRating=G,PG,PG-13)", text: $filterMovies).cinlumFieldStyle()
+                            TextField("TV Filter (e.g. contentRating=TV-G,TV-PG)", text: $filterTelevision).cinlumFieldStyle()
+                            TextField("Music Filter", text: $filterMusic).cinlumFieldStyle()
+                        }
                     }
                 }
                 .padding(.trailing, 8)
@@ -839,24 +848,33 @@ private struct EditUserAccessSheet: View {
     }
 
     private func save() {
-        guard let ssId = user.sharedServerId else { return }
+        guard !isSaving else { return }
+        guard user.sharedServerId != nil || !enabledSectionIds.isEmpty else {
+            errorMsg = "Select at least one library to create the share."
+            return
+        }
         isSaving = true
         errorMsg = nil
         Task {
             do {
-                let update = AdminUserAccessUpdate(
-                    sharedServerId: ssId,
-                    librarySectionIds: Array(enabledSectionIds).sorted(),
-                    allowSync: allowSync,
-                    allowChannels: allowChannels,
-                    allowTuners: allowTuners,
-                    allowCameraUpload: allowCameraUpload,
-                    allowSubtitleAdmin: allowSubtitleAdmin,
-                    filterMovies: filterMovies,
-                    filterTelevision: filterTelevision,
-                    filterMusic: filterMusic
-                )
-                try await appState.engine.adminUpdateUserAccess(serverId: serverId, update: update)
+                if let ssId = user.sharedServerId {
+                    let update = AdminUserAccessUpdate(
+                        sharedServerId: ssId,
+                        librarySectionIds: Array(enabledSectionIds).sorted(),
+                        allowSync: allowSync,
+                        allowChannels: allowChannels,
+                        allowTuners: allowTuners,
+                        allowCameraUpload: allowCameraUpload,
+                        allowSubtitleAdmin: allowSubtitleAdmin,
+                        filterMovies: filterMovies,
+                        filterTelevision: filterTelevision,
+                        filterMusic: filterMusic
+                    )
+                    try await appState.engine.adminUpdateUserAccess(serverId: serverId, update: update)
+                } else {
+                    try await appState.engine.adminCreateUserShare(serverId: serverId, userId: user.userId,
+                        librarySectionIds: enabledSectionIds.sorted())
+                }
                 onSaved("Updated library access for \(user.name).")
                 dismiss()
             } catch {
@@ -871,7 +889,7 @@ private struct EditUserAccessSheet: View {
 
 private struct CreateManagedUserSheet: View {
     let serverId: String
-    let sampleSections: [AdminSectionAccess]
+    let sections: [AdminSectionAccess]
     let onCreated: (String) -> Void
 
     @EnvironmentObject private var appState: AppState
@@ -883,11 +901,11 @@ private struct CreateManagedUserSheet: View {
     @State private var isSaving = false
     @State private var errorMsg: String?
 
-    init(serverId: String, sampleSections: [AdminSectionAccess], onCreated: @escaping (String) -> Void) {
+    init(serverId: String, sections: [AdminSectionAccess], onCreated: @escaping (String) -> Void) {
         self.serverId = serverId
-        self.sampleSections = sampleSections
+        self.sections = sections
         self.onCreated = onCreated
-        _selectedSectionIds = State(initialValue: Set(sampleSections.map(\.sectionId)))
+        _selectedSectionIds = State(initialValue: Set(sections.map(\.sectionId)))
     }
 
     var body: some View {
@@ -896,11 +914,13 @@ private struct CreateManagedUserSheet: View {
             TextField("Profile Name (e.g. Kids, Guest)", text: $name).cinlumFieldStyle()
             SecureField("Plex PIN (4 digits, optional)", text: $pin).cinlumFieldStyle()
 
-            if !sampleSections.isEmpty {
+            if sections.isEmpty {
+                Text("No shareable Plex libraries found. Refresh the dashboard and try again.")
+            } else {
                 Text("INITIAL LIBRARY ACCESS").font(.caption.bold()).foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(sampleSections, id: \.sectionId) { sec in
+                        ForEach(sections, id: \.sectionId) { sec in
                             Toggle(sec.title, isOn: Binding(
                                 get: { selectedSectionIds.contains(sec.sectionId) },
                                 set: { on in
@@ -926,7 +946,7 @@ private struct CreateManagedUserSheet: View {
                 }
                 .cinlumProminent()
                 .tint(CinlumTheme.accent(from: appState.settings.accentHex))
-                .disabled(isSaving || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isSaving || selectedSectionIds.isEmpty || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(22)
@@ -938,6 +958,7 @@ private struct CreateManagedUserSheet: View {
     }
 
     private func create() {
+        guard !isSaving, !selectedSectionIds.isEmpty else { return }
         isSaving = true
         errorMsg = nil
         Task {
@@ -948,6 +969,9 @@ private struct CreateManagedUserSheet: View {
                     librarySectionIds: Array(selectedSectionIds).sorted(), pin: pin.isEmpty ? nil : pin
                 )
                 onCreated("Created managed profile \"\(name)\".")
+                dismiss()
+            } catch let error as CinlumError where error.isPartialCreation {
+                onCreated(error.userFacingMessage)
                 dismiss()
             } catch {
                 errorMsg = error.userFacingMessage
@@ -996,5 +1020,13 @@ private struct ManageProfilePinSheet: View {
             } catch { self.error = error.userFacingMessage; pin = ""; currentPin = "" }
             isSaving = false
         }
+    }
+}
+
+
+private extension CinlumError {
+    var isPartialCreation: Bool {
+        if case .ManagedUserCreated = self { return true }
+        return false
     }
 }

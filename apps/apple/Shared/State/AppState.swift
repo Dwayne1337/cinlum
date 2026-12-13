@@ -136,6 +136,7 @@ final class AppState: ObservableObject {
             watchTogetherRelayUrl: "wss://relay.openwatch.party",
             downloadDirectory: "",
             dvrTargetLibraryId: nil,
+            traktClientId: nil,
             traktToken: nil,
             simklToken: nil,
             malToken: nil,
