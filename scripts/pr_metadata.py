@@ -328,45 +328,48 @@ def git(directory: Path, *args: str, token: str = "") -> bytes:
     return result.stdout
 
 
-def sum_numstat(raw: bytes) -> int:
+def numstat_changes(raw: bytes):
     """Parse NUL-delimited numstat, including renames and unusual path characters."""
     fields = raw.split(b"\0")
     if fields.pop() != b"":
         raise ValueError("Truncated git numstat output")
-    index = total = 0
+    index = 0
     while index < len(fields):
         record = fields[index].split(b"\t", 2)
         index += 1
         if len(record) != 3:
             raise ValueError("Invalid git numstat record")
         additions, deletions, path = record
+        old = new = path
         if not path:
             if index + 1 >= len(fields) or not fields[index] or not fields[index + 1]:
                 raise ValueError("Incomplete git rename record")
+            old, new = fields[index:index + 2]
             index += 2
         if additions == deletions == b"-":
             continue
         if not additions.isdigit() or not deletions.isdigit():
             raise ValueError("Invalid git numstat line counts")
-        total += int(additions) + int(deletions)
-    return total
+        yield old, int(deletions)
+        yield new, int(additions)
 
 
 def measure_diff(directory: Path, base: str, head: str) -> dict:
-    diff = ("diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv",
-            "--find-renames=50%", "--ignore-all-space", "--ignore-blank-lines",
+    diff = ("diff", "-z", "--no-ext-diff", "--no-textconv",
+            "--ignore-all-space", "--ignore-blank-lines",
             "--submodule=short", f"{commit_sha(base)}...{commit_sha(head)}")
-    total = sum_numstat(git(directory, *diff))
-    production = sum_numstat(git(directory, *diff, "--", ".",
-        *(":(glob,exclude)" + path for path in TEST_PATHS)))
-    if production > total:
-        # Renaming between test/non-test paths may change rename pairing once filtered.
-        # Count each side without rename pairing to keep the categories consistent.
-        diff = tuple("--no-renames" if part == "--find-renames=50%" else part for part in diff)
-        total = sum_numstat(git(directory, *diff))
-        production = sum_numstat(git(directory, *diff, "--", ".",
-            *(":(glob,exclude)" + path for path in TEST_PATHS)))
-    tests = total - production
+    # Use pathspecs only to classify names, including both ends of a move.
+    # Pair renames once across the whole diff so only actual edits count.
+    names = git(directory, *diff, "--name-only", "--no-renames", "--",
+                *(":(glob)" + path for path in TEST_PATHS))
+    test_paths = set(names.split(b"\0"))
+    production = tests = 0
+    for path, lines in numstat_changes(git(directory, *diff, "--numstat", "--find-renames=50%")):
+        if path in test_paths:
+            tests += lines
+        else:
+            production += lines
+    total = production + tests
     effective = production if production else tests
     return {"total": total, "production": production, "tests": tests,
             "effective": effective, "label": size_label(effective)}

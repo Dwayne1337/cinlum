@@ -384,6 +384,23 @@ class PassiveDiff(unittest.TestCase):
         self.write("generated/bindings.rs", "generated\n" * 200)
         self.assertEqual(self.measure()["label"], "size:XL")
 
+    def test_production_and_cross_boundary_moves_ignore_unrelated_test_additions(self):
+        self.write("old.rs", "existing production\n" * 500)
+        self.write("tests/helper.rs", "helper\n" * 80)
+        self.write("example.rs", "example\n" * 40)
+        self.base = self.commit()
+        (self.root / "old.rs").rename(self.root / "new.rs")
+        (self.root / "tests/helper.rs").rename(self.root / "helper.rs")
+        (self.root / "example.rs").rename(self.root / "tests/example.rs")
+        self.write("helper.rs", "helper\n" * 80 + "added to production\n")
+        self.write("tests/example.rs", "example\n" * 39)
+        for extra in (0, 1000):
+            with self.subTest(extra=extra):
+                if extra:
+                    self.write("tests/unrelated.rs", "other\n" * extra)
+                self.assertEqual(self.measure(), {"production": 2, "tests": extra, "total": 2 + extra,
+                                                  "effective": 2, "label": "size:XS"})
+
     def test_binary_and_renamed_paths_parse_without_text_execution(self):
         binary = self.root / "image.bin"
         binary.write_bytes(b"\0binary\xff")
@@ -392,10 +409,11 @@ class PassiveDiff(unittest.TestCase):
         (self.root / "old\tname.rs").rename(self.root / "new\nname.rs")
         binary.write_bytes(b"\0other\xff")
         self.assertEqual(self.measure()["effective"], 0)
-        self.assertEqual(META.sum_numstat(b"2\t3\t\0old\tname\0new\nname\0"), 5)
+        self.assertEqual(list(META.numstat_changes(b"2\t3\t\0old\tname\0new\nname\0")),
+                         [(b"old\tname", 3), (b"new\nname", 2)])
         for invalid in (b"1\t1\tmissing-nul", b"1\t1\t\0old\0", b"-\t1\tx\0"):
             with self.assertRaises(ValueError):
-                META.sum_numstat(invalid)
+                list(META.numstat_changes(invalid))
 
     def test_git_ignores_ambient_configuration_and_keeps_credentials_out_of_argv(self):
         with patch.dict(os.environ, {"GIT_TRACE": "1", "GIT_EXTERNAL_DIFF": "untrusted-command",

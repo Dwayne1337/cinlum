@@ -101,6 +101,7 @@ def sync_catalog(api, entries):
 def latest_state(labels, events):
     active = STATES.intersection(labels)
     ranks = {}
+    cleared = {}
     removed = -1
     for event in events:
         action = event.get("event")
@@ -108,8 +109,10 @@ def latest_state(labels, events):
         event_id = event.get("id")
         if not isinstance(event_id, int) or isinstance(event_id, bool):
             continue
-        if action == "labeled" and name in active:
+        if action == "labeled" and name in STATES:
             ranks[name] = max(event_id, ranks.get(name, -1))
+        if action == "unlabeled" and name in STATES:
+            cleared[name] = max(event_id, cleared.get(name, -1))
         if action == "unlabeled" and name == "takeover":
             removed = max(removed, event_id)
     if not active:
@@ -117,6 +120,12 @@ def latest_state(labels, events):
     if len(active) > 1 and not active.issubset(ranks):
         raise ValueError("Cannot order takeover states without their label history")
     winner = max(active, key=lambda name: ranks.get(name, -1))
+    # Clearing the newest assignment returns to the queue. Removing an
+    # obsolete status during reconciliation leaves a newer assignment intact.
+    if ranks:
+        latest = max(ranks, key=ranks.get)
+        if cleared.get(latest, -1) > ranks[latest]:
+            return None
     # Removing the umbrella label explicitly cancels a takeover, unless a newer
     # state was subsequently added. Use live history, not delivery order.
     # Re-adding just the umbrella queues fresh work without reviving an old state.

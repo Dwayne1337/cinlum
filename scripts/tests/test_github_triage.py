@@ -65,6 +65,20 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(triage.plan(value, history),
                          {"add": [], "remove": ["takeover:in-progress"], "assign": False})
 
+    def test_removing_latest_status_does_not_restore_an_older_assignment(self):
+        history = [event(1, "labeled", "takeover:ready"), event(2, "labeled", "takeover:blocked"),
+                   event(3, "unlabeled", "takeover:blocked")]
+        self.assertEqual(triage.plan(item(["takeover", "takeover:ready"]), reversed(history)),
+                         {"add": [], "remove": ["takeover:ready"], "assign": False})
+        history.append(event(4, "labeled", "takeover:ready"))
+        self.assertEqual(triage.plan(item(["takeover", "takeover:ready"]), history)["remove"], [])
+
+    def test_removing_superseded_status_preserves_current_assignment(self):
+        history = [event(1, "labeled", "takeover:ready"), event(2, "labeled", "takeover:blocked"),
+                   event(3, "unlabeled", "takeover:ready")]
+        self.assertEqual(triage.plan(item(["takeover", "takeover:blocked"]), history),
+                         {"add": [], "remove": [], "assign": False})
+
     def test_a_state_joins_the_takeover_queue(self):
         result = triage.plan(item(["takeover:blocked"]), [event(4, "labeled", "takeover:blocked")])
         self.assertEqual(result["add"], ["takeover"])
