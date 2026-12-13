@@ -3611,7 +3611,7 @@ mod home_tests {
             .unwrap();
         assert!(legacy.is_offline && legacy.progress_owner.is_none());
         let upgraded = engine
-            .enqueue_download_version(detail.item, Some("2".into()))
+            .enqueue_download_version(detail.item.clone(), Some("2".into()))
             .await
             .unwrap();
         assert_eq!(upgraded.status, DownloadStatus::Queued);
@@ -3656,6 +3656,11 @@ mod home_tests {
         .unwrap();
         assert!(matches!(engine.resume_download(paused.id.clone()).await,
             Err(CinlumError::InvalidInput { message }) if message.contains("Restart")));
+        // The detail page uses generic enqueue, which must not bypass Restart.
+        assert!(
+            matches!(engine.enqueue_download_version(detail.item, Some("2".into())).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart"))
+        );
         assert_eq!(std::fs::read(partial).unwrap(), b"part");
         let resumed = engine.restart_download(paused.id.clone()).await.unwrap();
         assert_eq!(resumed.id, paused.id);

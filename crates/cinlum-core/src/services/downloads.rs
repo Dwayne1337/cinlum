@@ -50,7 +50,7 @@ fn final_url_digest(url: &str) -> String {
     crate::encoding::hex_lower(&Sha256::digest(url.as_bytes()))
 }
 
-const RESTART_REQUIRED: &str = "The original download source could not be verified. Choose Restart to download from the beginning.";
+const RESTART_REQUIRED: &str = "The original download source could not be verified. Choose Restart or remove the partial download before downloading again.";
 
 fn valid_etag(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -444,7 +444,7 @@ impl DownloadManager {
         mut dl: DownloadItem,
         stream_url: String,
         headers: Vec<(String, String)>,
-        retry: Option<RetryMode>,
+        mut retry: Option<RetryMode>,
     ) -> Result<DownloadItem> {
         let (tx, mut rx) = watch::channel(DownloadControl::Running);
         {
@@ -472,6 +472,18 @@ impl DownloadManager {
                     return Err(CinlumError::InvalidInput {
                         message: "The download account changed. Please retry.".into(),
                     });
+                }
+                // Download on a detail page can select the same account/edition
+                // as a previous transfer. It is not consent to discard that file.
+                if retry.is_none()
+                    && existing.status != DownloadStatus::Completed
+                    && (dl.progress_owner.is_some()
+                        || matches!(
+                            existing.status,
+                            DownloadStatus::Paused | DownloadStatus::Failed
+                        ))
+                {
+                    retry = Some(RetryMode::Resume);
                 }
                 let adopting_legacy =
                     existing.progress_owner.is_none() && dl.progress_owner.is_some();
@@ -1155,7 +1167,11 @@ mod lifecycle_tests {
             let path = legacy.local_path.as_ref().unwrap();
             std::fs::write(path, b"old").unwrap();
             storage.upsert_download(&legacy).unwrap();
-            let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
+            let server = if same_source {
+                Server::new(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nETag: \"a\"\r\n\r\nnew").await
+            } else {
+                Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await
+            };
             storage
                 .set_download_resume_state(
                     &legacy.id,
@@ -1197,7 +1213,14 @@ mod lifecycle_tests {
             wait_idle(&manager).await;
             assert_eq!(queued.id == legacy.id, same_source);
             assert_eq!(queued.local_path == legacy.local_path, same_source);
-            assert_eq!(std::fs::read(queued.local_path.unwrap()).unwrap(), b"new");
+            assert_eq!(
+                std::fs::read(queued.local_path.unwrap()).unwrap(),
+                if same_source {
+                    &b"oldnew"[..]
+                } else {
+                    &b"new"[..]
+                }
+            );
             if !same_source {
                 assert_eq!(std::fs::read(path).unwrap(), b"old");
                 let old = storage
