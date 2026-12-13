@@ -966,11 +966,11 @@ impl JellyfinClient {
         })
     }
 
-    fn check_watch_response(response: reqwest::Response) -> Result<()> {
+    fn require_success(response: reqwest::Response) -> Result<()> {
         let status = response.error_for_status()?.status();
         if !status.is_success() {
             return Err(CinlumError::Protocol {
-                message: format!("Watch update was not accepted ({status})."),
+                message: format!("Update was not accepted ({status})."),
             });
         }
         Ok(())
@@ -1006,7 +1006,7 @@ impl JellyfinClient {
             .json(&event)
             .send()
             .await?;
-        Self::check_watch_response(response)
+        Self::require_success(response)
     }
 
     pub async fn set_watched(
@@ -1031,7 +1031,7 @@ impl JellyfinClient {
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .send()
             .await?;
-        Self::check_watch_response(response)
+        Self::require_success(response)
     }
 
     pub async fn set_favorite(
@@ -1052,11 +1052,11 @@ impl JellyfinClient {
         } else {
             self.http.delete(&url)
         };
-        req.headers(self.auth_header(server.server_type, Some(&server.access_token)))
+        let response = req
+            .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn get_instant_mix(
@@ -1485,6 +1485,22 @@ mod authentication_tests {
             }
         });
         (server, task)
+    }
+
+    #[tokio::test]
+    async fn favorites_require_final_success() {
+        let (server, task) = responses(vec![
+            ("POST /Users/user/FavoriteItems/1 ", 304, ""),
+            ("DELETE /Users/user/FavoriteItems/1 ", 204, ""),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        assert!(matches!(
+            client.set_favorite(&server, "1", true).await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        client.set_favorite(&server, "1", false).await.unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]

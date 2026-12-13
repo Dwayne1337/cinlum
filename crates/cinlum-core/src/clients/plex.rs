@@ -1359,14 +1359,14 @@ impl PlexClient {
             item_id,
             urlencoding(download_key)
         );
-        self.http
+        let response = self
+            .http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn edit_metadata(
@@ -1900,13 +1900,13 @@ impl PlexClient {
             urlencoding(session_id),
             urlencoding(reason)
         );
-        self.http
+        let response = self
+            .http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn update_shared_server_access(
@@ -1919,14 +1919,14 @@ impl PlexClient {
             self.account_base, update.shared_server_id
         );
         let body = update.share_body(&server.machine_id);
-        self.http
+        let response = self
+            .http
             .post(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .json(&body)
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn create_managed_user(
@@ -1995,14 +1995,14 @@ impl PlexClient {
         validate_share_sections(&update.library_section_ids)?;
         let mut share_body = update.share_body(&server.machine_id);
         share_body["invitedId"] = new_user_id.into();
-        self.http
+        let response = self
+            .http
             .post(format!("{}/api/v2/shared_servers", self.account_base))
             .headers(self.base_headers(Some(&server.access_token)))
             .json(&share_body)
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn delete_managed_user(
@@ -2011,13 +2011,13 @@ impl PlexClient {
         user_id: &str,
     ) -> Result<()> {
         let url = format!("{}/api/v2/home/users/{}", self.account_base, user_id);
-        self.http
+        let response = self
+            .http
             .delete(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn scan_library(
@@ -2033,27 +2033,27 @@ impl PlexClient {
         } else {
             format!("{}/library/sections/{}/refresh", base, library_id)
         };
-        self.http
+        let response = self
+            .http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
         let route = self.verified_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
-        self.http
+        let response = self
+            .http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn run_server_maintenance(
@@ -2072,16 +2072,16 @@ impl PlexClient {
                 });
             }
         };
-        self.http
+        let response = self
+            .http
             .post(format!("{}{}", base, path))
             .body("")
             .header(header::CONTENT_LENGTH, "0")
             .timeout(Duration::from_secs(12))
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 }
 
@@ -2905,6 +2905,51 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn subtitle_and_admin_writes_require_final_success() {
+        let (server, fixture) = plex_responses(vec![
+            ("PUT /library/metadata/1/subtitles?", "304 Not Modified", ""),
+            ("PUT /library/metadata/1/subtitles?", "204 No Content", ""),
+            ("POST /api/v2/shared_servers/7 ", "304 Not Modified", ""),
+            ("POST /api/v2/shared_servers/7 ", "204 No Content", ""),
+            ("POST /api/v2/home/users?", "200 OK", r#"{"id":42}"#),
+            ("POST /api/v2/shared_servers ", "304 Not Modified", ""),
+            ("POST /api/v2/shared_servers ", "204 No Content", ""),
+            ("POST /butler/OptimizeDatabase ", "304 Not Modified", ""),
+        ])
+        .await;
+        let client = PlexClient::with_account_base(server.base_url.clone());
+        assert!(matches!(
+            client.download_subtitle(&server, "1", "key").await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        client.download_subtitle(&server, "1", "key").await.unwrap();
+        let mut access = AdminUserAccessUpdate::initial_share(vec![1]);
+        access.shared_server_id = "7".into();
+        assert!(
+            client
+                .update_shared_server_access(&server, &access)
+                .await
+                .is_err()
+        );
+        client
+            .update_shared_server_access(&server, &access)
+            .await
+            .unwrap();
+        assert!(
+            matches!(client.create_managed_user(&server, "Test", &[1], None).await,
+            Err(CinlumError::ManagedUserCreated {user_id, ..}) if user_id == "42")
+        );
+        client.create_user_share(&server, 42, &[1]).await.unwrap();
+        assert!(
+            client
+                .run_server_maintenance(&server, "optimize")
+                .await
+                .is_err()
+        );
+        fixture.await.unwrap();
     }
 
     #[tokio::test]
