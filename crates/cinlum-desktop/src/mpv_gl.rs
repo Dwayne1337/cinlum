@@ -113,10 +113,14 @@ impl GlTarget {
         }
     }
     pub fn target(&mut self, width: u32, height: u32) -> Option<i32> {
-        self.make_current();
         unsafe {
+            if CGLSetCurrentContext(self.context) != 0 {
+                return None;
+            }
             glBindFramebuffer(0x8D40, self.framebuffer);
             if self.width != width || self.height != height {
+                // libmpv also uses this context. Isolate errors from this allocation.
+                while glGetError() != 0 {}
                 glBindTexture(0x0DE1, self.texture);
                 glTexParameteri(0x0DE1, 0x2801, 0x2601);
                 glTexParameteri(0x0DE1, 0x2800, 0x2601);

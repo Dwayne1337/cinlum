@@ -217,14 +217,21 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
     let player =
         MpvPlayer::start_video(&session, &settings, None, None, first.to_str(), false).unwrap();
     let wait = |expected: &str| {
+        let mut confirmed = false;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let stats = player.poll_stats();
             assert!(stats.error.is_none(), "{stats:?}");
             player.render_next_frame();
-            if player
-                .get_string("sub-text")
-                .is_some_and(|text| text.contains(expected))
+            // The subtitle can become visible before its command reply is drained.
+            if let Some(success) = player.take_subtitle_result() {
+                assert!(success, "failed to add {expected}");
+                confirmed = true;
+            }
+            if confirmed
+                && player
+                    .get_string("sub-text")
+                    .is_some_and(|text| text.contains(expected))
             {
                 break;
             }
@@ -237,12 +244,10 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         }
     };
     wait("FIRST SUBTITLE");
-    assert_eq!(player.take_subtitle_result(), Some(true));
     player
         .load_video(&session, &settings, None, None, second.to_str(), false)
         .unwrap();
     wait("REPLACEMENT SUBTITLE");
-    assert_eq!(player.take_subtitle_result(), Some(true));
     player
         .load_video(&session, &settings, None, None, first.to_str(), false)
         .unwrap();
