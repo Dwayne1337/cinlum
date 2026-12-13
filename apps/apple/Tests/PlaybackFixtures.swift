@@ -378,6 +378,14 @@ enum PlaybackFixtures {
         precondition(music.currentIndex == 0 && music.currentTrack == other)
         music.removeFromQueue(at: IndexSet(integer: 0))
         precondition(music.currentTrack == nil && !music.isPlaying)
+        music.queue = [other, track]
+        music.currentIndex = 1
+        music.isPlaying = true
+        music.showNowPlayingSheet = true
+        music.removeFromQueue(at: [1])
+        precondition(music.currentTrack == other && music.showNowPlayingSheet && !music.isPlaying)
+        music.removeFromQueue(at: [0])
+        precondition(music.queue.isEmpty && !music.showNowPlayingSheet)
 
         var room = WatchTogetherRoomState(roomCode: "Room", formattedCode: "Room", relayName: "Relay", relayUrl: "",
             selfPeerId: "guest", isConnected: true, isHost: false, canControl: false, sharedControl: false,

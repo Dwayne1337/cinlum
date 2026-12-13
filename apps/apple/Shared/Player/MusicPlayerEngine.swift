@@ -70,6 +70,7 @@ final class MusicPlayerEngine: ObservableObject {
     private(set) var offlineSession: PlaybackSessionInfo?
     #if os(iOS)
     private let audio = VideoPlayerEngine()
+    private var audioErrorBinding: AnyCancellable?
     #else
     private let player = AVPlayer()
     private var installed: (item: AVPlayerItem, reporter: PlaybackReporter)?
@@ -92,7 +93,11 @@ final class MusicPlayerEngine: ObservableObject {
         audio.$currentTimeMs.assign(to: &$currentTimeMs)
         audio.$durationMs.assign(to: &$durationMs)
         audio.$isPlaying.assign(to: &$isPlaying)
-        audio.$playbackError.assign(to: &$playbackError)
+        // Assigning to the projected publisher would bypass playbackError's
+        // didSet and leave stale Now Playing metadata after a decoder error.
+        audioErrorBinding = audio.$playbackError.sink { [weak self] error in
+            self?.playbackError = error
+        }
         #else
         setupTimeObserver()
         #endif
