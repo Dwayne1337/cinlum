@@ -9,6 +9,7 @@ This command generates text only; it never creates tags or publishes a release.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,18 @@ def validate(metadata: dict, repository: str, previous_tag: str, source_nightly:
             raise ValueError("Previous release must be an earlier tag in the correct channel")
     if source_nightly and (channel != "stable" or not NIGHTLY.fullmatch(source_nightly)):
         raise ValueError("Only stable releases can name a source nightly")
+
+
+def notes_digest(body: str) -> str:
+    """Bind the exact UTF-8 release body to the attested manifest."""
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("Release notes are missing or empty")
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def verify_notes(manifest: dict, body: str) -> None:
+    if manifest.get("release_notes_sha256") != notes_digest(body):
+        raise ValueError("Release notes differ from the attested manifest")
 
 
 def plain(text: str) -> str:
@@ -249,7 +262,8 @@ def main() -> None:
     nightly = args.source_nightly if args.source_nightly is not None else metadata.get("source_nightly", "")
     validate(metadata, repository, previous, nightly)
     body = changelog(metadata, repository, previous, run_git=lambda *command: git(*command, root=args.root))
-    args.output.write_text(render(metadata, repository, body, nightly), encoding="utf-8")
+    # Avoid a trailing line break that a release editor may strip.
+    args.output.write_bytes(render(metadata, repository, body, nightly).rstrip("\n").encode("utf-8"))
     print(f"Release notes written for {metadata['tag']} at {metadata['commit']}")
 
 

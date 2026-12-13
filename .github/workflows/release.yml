@@ -407,16 +407,9 @@ jobs:
         with:
           name: android-signing-identity
           path: ${{ runner.temp }}/android-signing
-      - name: Verify exactly the selected platform/source artifacts and write checksums
+      - name: Stamp the selected release for publication
         run: |
           python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
-          if [ "$HAS_ANDROID" = true ]; then
-            python3 .release-tools/scripts/release.py --root . finalize --android-signing-identity "$RUNNER_TEMP/android-signing/android-signing.json"
-          else
-            python3 .release-tools/scripts/release.py --root . finalize
-          fi
-          cd dist
-          sha256sum --check SHA256SUMS
       - name: Generate changes and contributor credits
         env:
           GH_TOKEN: ${{ github.token }}
@@ -424,6 +417,15 @@ jobs:
           python3 .release-tools/scripts/release_notes.py --root .
           --metadata release-version.json --previous-tag "$PREVIOUS_TAG"
           --source-nightly "$SOURCE_NIGHTLY" --output release-notes.md
+      - name: Verify the selected artifacts and bind the notes to the manifest
+        run: |
+          if [ "$HAS_ANDROID" = true ]; then
+            python3 .release-tools/scripts/release.py --root . finalize --notes release-notes.md --android-signing-identity "$RUNNER_TEMP/android-signing/android-signing.json"
+          else
+            python3 .release-tools/scripts/release.py --root . finalize --notes release-notes.md
+          fi
+          cd dist
+          sha256sum --check SHA256SUMS
       - name: Attest the release workflow and artifacts
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -443,6 +445,8 @@ jobs:
           python3 - <<'PY'
           import json, os, subprocess, sys
           from pathlib import Path
+          sys.path.insert(0, ".release-tools/scripts")
+          from release_notes import verify_notes
           def gh(*args, capture=False):
               return subprocess.run(["gh", *args], check=True, text=True, encoding="utf-8", capture_output=capture)
           repo, tag, sha = (os.environ[key] for key in ("GITHUB_REPOSITORY", "RELEASE_TAG", "RELEASE_SHA"))
@@ -467,9 +471,12 @@ jobs:
           gh(*args)
           assets = sorted(str(path) for path in Path("dist").iterdir() if path.is_file())
           gh("release", "upload", tag, *assets, "--repo", repo)
-          actual = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "assets", capture=True).stdout)["assets"]
+          draft = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "assets,body,isDraft", capture=True).stdout)
+          if draft.get("isDraft") is not True:
+              raise SystemExit("Expected an unpublished release draft")
+          verify_notes(manifest, draft.get("body"))
           expected = {Path(path).name: Path(path).stat().st_size for path in assets}
-          received = {item["name"]: item["size"] for item in actual}
+          received = {item["name"]: item["size"] for item in draft["assets"]}
           if received != expected:
               raise SystemExit("Uploaded asset set/size mismatch; release remains a draft.")
           if os.environ["PUBLISH_RELEASE"] == "true":

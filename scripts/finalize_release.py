@@ -19,6 +19,7 @@ import tempfile
 from android_signing import validate_manifest_signer
 from release_channel import (CHECKSUMS, MANIFEST, GitHubRepository, ROOT, SHA, SHA256,
                              asset_map, numeric_version, parsed_tag, validate_publication)
+from release_notes import verify_notes
 from release_platforms import expected_kinds
 
 PREDICATE = "https://cinlum.com/attestations/release/v1"
@@ -192,6 +193,7 @@ def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
         manifest = parse_json(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("Invalid release manifest")
+        verify_notes(manifest, release.get("body"))
         repository.clear_tag_cache()
         validate_publication(repository, manifest, existing_draft=release)
         if not repository.is_ancestor(manifest["workflow_commit"], main_sha):

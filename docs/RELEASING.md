@@ -73,7 +73,7 @@ Change publish to true only when you intend the workflow to make the completed r
 
 ## Publish a tested existing draft
 
-When a release was created with **Publish** off, keep that exact draft for testing. Download its packages, matching source, `release-manifest.json`, and `SHA256SUMS`; verify the checksums and attestations, inspect the release notes, and test every selected platform. Record the SHA-256 of the manifest you inspected:
+When a release was created with **Publish** off, keep that exact draft for testing. Download its packages, matching source, `release-manifest.json`, and `SHA256SUMS`; verify the checksums and attestations, inspect the release notes, and test every selected platform. The attested manifest binds the exact UTF-8 Markdown body in `release_notes_sha256`. Edits to the notes, including line endings, prevent publication. Rebuild drafts created before this field was added. Record the SHA-256 of the manifest you inspected:
 
 ~~~bash
 # macOS; on Linux, use sha256sum release-manifest.json

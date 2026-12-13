@@ -93,7 +93,7 @@ class SelectionTests(unittest.TestCase):
                 identity = ({"schema_version": 1, "certificate_sha256": "a" * 64,
                              "apk_sha256": release.digest(filenames["android"])}
                             if "android" in expected else None)
-                manifest = release.finalize(root, data, identity)
+                manifest = release.finalize(root, data, identity, notes="Release notes")
                 self.assertEqual(set(item["kind"] for item in manifest["artifacts"]), expected)
                 self.assertEqual(manifest["platforms"], selection)
                 checksums = (root / "SHA256SUMS").read_text().splitlines()
@@ -106,7 +106,7 @@ class SelectionTests(unittest.TestCase):
                 for kind, path in filenames.items():
                     path.unlink()
                     with self.assertRaisesRegex(ValueError, "Missing release assets"):
-                        release.finalize(root, data)
+                        release.finalize(root, data, notes="Release notes")
                     path.write_bytes(kind.encode())
                 extra = platforms.ALL_KINDS - expected
                 if extra:
@@ -115,7 +115,7 @@ class SelectionTests(unittest.TestCase):
                     path = root / f"Cinlum-{data['version']}-{kind}{suffix}"
                     path.write_bytes(b"unexpected unselected binary")
                     with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
-                        release.finalize(root, data)
+                        release.finalize(root, data, notes="Release notes")
 
     def test_matrix_cli_outputs_valid_json_and_booleans(self):
         with tempfile.TemporaryDirectory() as temporary:

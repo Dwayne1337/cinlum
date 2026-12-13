@@ -26,7 +26,9 @@ def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=
                     manifest_updates=None):
     platforms = platforms or (["macos"] if channel == "nightly" else list(CHANNEL.ALL_OS))
     version = "3.0.0" if channel == "stable" else f"3.0.0-nightly.20261213.{build}"
+    body = "Reviewed changes and contributors"
     manifest = {
+        "release_notes_sha256": digest(body.encode("utf-8")),
         "name": "Cinlum", "channel": channel, "tag": "v" + version, "version": version,
         "base_version": "3.0.0", "source_version": "3.0.0", "commit": B, "workflow_commit": C,
         "date": "20261213", "build": build, "platforms": platforms,
@@ -56,7 +58,7 @@ def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=
                "created_at": "2026-12-13T01:00:00Z", "updated_at": "2026-12-13T01:00:00Z"}
               for index, (name, value) in enumerate(contents.items(), 1)]
     release = {"id": identifier, "tag_name": "v" + version, "name": "Cinlum " + version,
-               "body": "Reviewed changes and contributors", "target_commitish": B,
+               "body": body, "target_commitish": B,
                "prerelease": channel == "nightly", "draft": not published,
                "published_at": "2026-12-13T01:30:00Z" if published else None,
                "updated_at": "2026-12-13T01:00:00Z", "assets": assets}
@@ -226,6 +228,19 @@ class FinalizeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "current reviewed main history"):
             FINALIZE.finalize(repository, repository.item["tag_name"], repository.inspected,
                               main_sha=B, publish=True, verify=mock.Mock())
+
+    def test_notes_must_match_inspected_manifest_before_verification_starts(self):
+        for body in ("Edited before dispatch", "", None, "Reviewed changes and contributors\n"):
+            repository = Repository()
+            repository.item["body"] = body
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "Release notes"):
+                self.finish(repository)
+            self.assertEqual(repository.downloaded, [FINALIZE.MANIFEST])
+            self.assertEqual(repository.published, [])
+        repository = Repository(manifest_updates={"release_notes_sha256": None})
+        with self.assertRaisesRegex(ValueError, "Release notes differ"):
+            self.finish(repository)
+        self.assertEqual(repository.published, [])
 
     def test_draft_or_tag_changed_during_verification_is_rejected(self):
         for mode in ("asset", "notes", "tag"):

@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
+from release_notes import notes_digest
 from release_platforms import ALL_KINDS, DESKTOP, expected_kinds, source_nightly_platforms
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -287,7 +288,7 @@ def classify(filename: str, version: str) -> str | None:
     return None
 
 
-def finalize(directory: Path, data: dict, android_identity: dict | None = None) -> dict:
+def finalize(directory: Path, data: dict, android_identity: dict | None = None, *, notes: str) -> dict:
     required = expected_kinds(data)
     source_nightly_platforms(data)
     files = sorted(path for path in directory.iterdir() if path.is_file())
@@ -305,7 +306,7 @@ def finalize(directory: Path, data: dict, android_identity: dict | None = None) 
         artifacts.append({"file": path.name, "kind": kind, "bytes": path.stat().st_size, "sha256": digest(path)})
     if kinds != required:
         raise ValueError("Missing release assets: " + ", ".join(sorted(required - kinds)))
-    manifest = {**data, "artifacts": artifacts}
+    manifest = {**data, "artifacts": artifacts, "release_notes_sha256": notes_digest(notes)}
     if "android" in required:
         apk = next(directory / entry["file"] for entry in artifacts if entry["kind"] == "android")
         manifest[CERTIFICATE_FIELD] = validate_android_signing_identity(android_identity, apk)
@@ -326,6 +327,7 @@ def main() -> None:
     pack.add_argument("platform", choices=(*PLATFORMS, "android"))
     sub.add_parser("source")
     finish = sub.add_parser("finalize")
+    finish.add_argument("--notes", required=True, type=Path, help="Exact Markdown body to publish")
     finish.add_argument("--android-signing-identity", type=Path)
     args = parser.parse_args()
     args.root = args.root.resolve()
@@ -337,7 +339,7 @@ def main() -> None:
         data = metadata(args.root)
         identity = (json.loads(args.android_signing_identity.read_text(encoding="utf-8"))
                     if args.android_signing_identity else None)
-        finalize(args.root / "dist", data, identity)
+        finalize(args.root / "dist", data, identity, notes=args.notes.read_bytes().decode("utf-8"))
         print("Verified selected release set, manifest and checksums")
 
 

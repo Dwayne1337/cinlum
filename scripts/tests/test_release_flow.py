@@ -171,8 +171,11 @@ class ReleaseFlowTests(unittest.TestCase):
         apk = directory / f"Cinlum-{metadata['version']}-android.apk"
         identity = ({"schema_version": 1, "certificate_sha256": "a" * 64,
                      "apk_sha256": release.digest(apk)} if "android" in expected else None)
-        release.finalize(directory, metadata, identity)
+        body = notes.render(metadata, "example/cinlum", "Updates by Zoë", metadata["source_nightly"])
+        release.finalize(directory, metadata, identity, notes=body)
         manifest = json.loads((directory / "release-manifest.json").read_text(encoding="utf-8"))
+        notes.verify_notes(manifest, body)
+        self.assertEqual(manifest["release_notes_sha256"], hashlib.sha256(body.encode("utf-8")).hexdigest())
         self.assertEqual(set(manifest["platforms"]), {target.split("-")[0] for target in expected})
         self.assertEqual({entry["kind"] for entry in manifest["artifacts"]}, expected | {"source"})
         assets = {entry["file"] for entry in manifest["artifacts"]}
