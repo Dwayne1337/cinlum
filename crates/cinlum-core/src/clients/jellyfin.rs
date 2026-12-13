@@ -517,7 +517,7 @@ impl JellyfinClient {
             urlencoding(library_id)
         );
         Ok(self
-            .required_items(server, &path)
+            .required_items(server, &path, MediaType::Collection)
             .await?
             .into_iter()
             .filter(|item| item.media_type == MediaType::Collection)
@@ -528,14 +528,23 @@ impl JellyfinClient {
         &self,
         server: &ServerConnection,
         path: &str,
+        parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        crate::services::library::collect_declared_items(|offset, limit| async move {
+        crate::services::library::collect_declared_items(parent, |offset, limit| async move {
             let path = if offset == 0 {
                 path.to_owned()
             } else {
                 format!("{path}&StartIndex={offset}&Limit={limit}")
             };
             let json = self.get_json(server, &path).await?;
+            if json
+                .get("StartIndex")
+                .is_some_and(|v| v.as_i64() != Some(i64::from(offset)))
+            {
+                return Err(CinlumError::Protocol {
+                    message: "The server returned a different page than requested.".into(),
+                });
+            }
             jf_library_page(server, &json)
         })
         .await
@@ -674,7 +683,7 @@ impl JellyfinClient {
                     "/Users/{}/Items?ParentId={}&Fields=Overview,MediaSources,ProviderIds",
                     uid, item_id
                 );
-                let children = self.required_items(server, &path).await;
+                let children = self.required_items(server, &path, item.media_type).await;
                 if full || item.media_type == MediaType::Season {
                     children?
                 } else {
@@ -1882,6 +1891,52 @@ mod authentication_tests {
             Err(CinlumError::Protocol { .. })
         ));
         client.set_favorite(&server, "1", false).await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn paged_playlist_preserves_repeats_but_rejects_a_wrong_start_index() {
+        let metadata = (
+            "GET /Users/user/Items/1 ",
+            200,
+            r#"{"Id":"1","Type":"Playlist"}"#,
+        );
+        let children = (
+            "GET /Users/user/Items?ParentId=1&",
+            200,
+            r#"{"Items":[{"Id":"7","Type":"Audio"}],"TotalRecordCount":2}"#,
+        );
+        let second = "GET /Users/user/Items?ParentId=1&Fields=Overview,MediaSources,ProviderIds&StartIndex=1&Limit=1 ";
+        let (server, task) = responses(vec![
+            metadata,
+            children,
+            (
+                second,
+                200,
+                r#"{"StartIndex":0,"Items":[{"Id":"7","Type":"Audio"}],"TotalRecordCount":2}"#,
+            ),
+            metadata,
+            children,
+            (
+                second,
+                200,
+                r#"{"StartIndex":1,"Items":[{"Id":"7","Type":"Audio"}],"TotalRecordCount":2}"#,
+            ),
+            ("GET /Users/user/Items/1/SpecialFeatures ", 503, ""),
+            ("GET /Items/1/Similar?", 503, ""),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        assert!(client.get_detail(&server, "1").await.is_err());
+        let detail = client.get_detail(&server, "1").await.unwrap();
+        assert_eq!(
+            detail
+                .children
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["7", "7"]
+        );
         task.await.unwrap();
     }
 

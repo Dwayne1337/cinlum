@@ -120,7 +120,10 @@ where
 /// Children and collections normally arrive in a single response, which
 /// may omit the total. If a server advertises more, finish its capped list
 /// before publishing a queue or replacing a cached collection.
-pub(crate) async fn collect_declared_items<F, Fut>(mut fetch: F) -> Result<Vec<crate::MediaItem>>
+pub(crate) async fn collect_declared_items<F, Fut>(
+    parent: crate::MediaType,
+    mut fetch: F,
+) -> Result<Vec<crate::MediaItem>>
 where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<LibraryPage>>,
@@ -133,7 +136,11 @@ where
         return Ok(first.items);
     }
     let stride = i32::try_from(first.items.len()).map_err(|_| changed_library())?;
-    Ok(collect_remaining_pages(first, stride, fetch).await?.items)
+    Ok(
+        collect_remaining_pages(first, stride, parent == crate::MediaType::Playlist, fetch)
+            .await?
+            .items,
+    )
 }
 
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
@@ -149,12 +156,13 @@ where
 {
     let first = fetch(0, page_size).await?;
     preview(&first.items);
-    collect_remaining_pages(first, page_size, fetch).await
+    collect_remaining_pages(first, page_size, false, fetch).await
 }
 
 async fn collect_remaining_pages<F, Fut>(
     first: LibraryPage,
     page_size: i32,
+    playlist: bool,
     mut fetch: F,
 ) -> Result<LibraryPage>
 where
@@ -165,8 +173,11 @@ where
     let expected = first.total_count.map(|total| total.max(0) as usize);
     let stride = first.items.len();
     let mut items = Vec::new();
-    let mut seen = HashSet::new();
-    append_unique(&mut items, &mut seen, first.items)?;
+    // A playlist position identifies an entry. The same media ID can
+    // legitimately occupy several positions, including on separate pages.
+    // Only counted playlists reach this branch, so the total bounds paging.
+    let mut seen = (!playlist || expected.is_none()).then(HashSet::new);
+    append_page(&mut items, &mut seen, first.items)?;
     if let Some(total) = expected {
         if stride == 0 && total > 0 {
             return Err(incomplete_library());
@@ -191,7 +202,7 @@ where
                 if page.items.len() != stride.min(total - offset) {
                     return Err(incomplete_library());
                 }
-                append_unique(&mut items, &mut seen, page.items)?;
+                append_page(&mut items, &mut seen, page.items)?;
             }
         }
     } else if stride > 0 {
@@ -205,7 +216,7 @@ where
             if page.items.is_empty() {
                 break;
             }
-            append_unique(&mut items, &mut seen, page.items)?;
+            append_page(&mut items, &mut seen, page.items)?;
             if expected.is_some_and(|total| items.len() == total) {
                 break;
             }
@@ -239,13 +250,15 @@ fn validate_late_count(
     Ok(())
 }
 
-fn append_unique(
+fn append_page(
     items: &mut Vec<crate::MediaItem>,
-    seen: &mut HashSet<(String, String)>,
+    seen: &mut Option<HashSet<(String, String)>>,
     page: Vec<crate::MediaItem>,
 ) -> Result<()> {
     for item in page {
-        if !seen.insert((item.server_id.clone(), item.id.clone())) {
+        if let Some(ids) = seen
+            && !ids.insert((item.server_id.clone(), item.id.clone()))
+        {
             return Err(changed_library());
         }
         items.push(item);

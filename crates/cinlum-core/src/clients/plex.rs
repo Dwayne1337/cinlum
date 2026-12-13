@@ -871,21 +871,31 @@ impl PlexClient {
         library_id: &str,
     ) -> Result<Vec<MediaItem>> {
         let path = format!("/library/sections/{}/collections", library_id);
-        self.required_items(server, &path).await
+        self.required_items(server, &path, MediaType::Collection)
+            .await
     }
 
     async fn required_items(
         &self,
         server: &ServerConnection,
         path: &str,
+        parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        crate::services::library::collect_declared_items(|offset, limit| async move {
+        crate::services::library::collect_declared_items(parent, |offset, limit| async move {
             let path = if offset == 0 {
                 path.to_owned()
             } else {
                 format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
             };
             let (json, base_url) = self.get_json_with_route(server, &path).await?;
+            if json["MediaContainer"]
+                .get("offset")
+                .is_some_and(|v| v.as_i64() != Some(i64::from(offset)))
+            {
+                return Err(CinlumError::Protocol {
+                    message: "Plex returned a different page than requested.".into(),
+                });
+            }
             let resolved = ServerConnection {
                 base_url,
                 ..server.clone()
@@ -1081,7 +1091,7 @@ impl PlexClient {
             _ => None,
         };
         let children = if let Some(path) = child_path {
-            let result = self.required_items(source, &path).await;
+            let result = self.required_items(source, &path, item.media_type).await;
             if expanded != 0 || item.media_type == MediaType::Season {
                 result?
             } else {
@@ -3430,6 +3440,26 @@ mod detail_loading_tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn paged_playlist_preserves_repeated_tracks_in_order() {
+        let (server, task) = plex_responses(vec![
+            ("GET /library/metadata/1?", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"playlist"}]}}"#),
+            ("GET /playlists/1/items ", "200 OK", r#"{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"8","playlistItemID":11}]}}"#),
+            ("GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":2,"totalSize":3,"Metadata":[{"ratingKey":"7","playlistItemID":12}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let detail = client.get_detail(&server, "1").await.unwrap();
+        assert_eq!(
+            detail
+                .children
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["7", "8", "7"]
+        );
+        task.await.unwrap();
     }
 
     #[tokio::test]
