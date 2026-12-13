@@ -777,9 +777,9 @@ impl JellyfinClient {
                     deadline,
                 )
                 .await;
-            let seen: std::collections::HashSet<_> =
-                items.iter().map(|item| item.id.clone()).collect();
-            items.extend(catalog.into_iter().filter(|item| !seen.contains(&item.id)));
+            // A partial title hit may lack the scan's exact provider ID.
+            // The engine deduplicates physical copies after matching both.
+            items.extend(catalog);
             return (items, title_complete && complete);
         }
 
@@ -1610,6 +1610,31 @@ mod authentication_tests {
     }
 
     #[tokio::test]
+    async fn emby_scan_can_identify_a_title_hit_without_provider_ids() {
+        let (mut server, task) = responses(vec![
+            ("GET /Users/user/Items?SearchTerm=Alien", 200,
+             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien (Director's Cut)"}],"TotalRecordCount":1}"#),
+            ("GET /Users/user/Items?Recursive=true&", 200,
+             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien (Director's Cut)","ProviderIds":{"Tmdb":"348"}}],"TotalRecordCount":1}"#),
+        ]).await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({"tmdb":"348"})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Alien", &ids).await;
+        assert!(complete);
+        let matches = items
+            .into_iter()
+            .filter(|row| {
+                crate::services::versions::matches_title(MediaType::Movie, &ids, "Alien", None, row)
+            })
+            .collect();
+        let copies = crate::services::dedup::deduplicate_continue_watching(matches);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].external_ids.tmdb.as_deref(), Some("348"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn emby_keeps_unique_matches_on_failed_or_unstable_scans() {
         let title = "GET /Users/user/Items?SearchTerm=Title";
         let scan = "GET /Users/user/Items?Recursive=true&";
@@ -1641,6 +1666,7 @@ mod authentication_tests {
         for _ in 0..3 {
             let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
             assert!(!complete);
+            let items = crate::services::dedup::deduplicate_continue_watching(items);
             assert_eq!(
                 items
                     .iter()
