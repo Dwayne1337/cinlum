@@ -4,8 +4,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.media3.common.Player
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
+import uniffi.cinlum_core.CinlumException
 import uniffi.cinlum_core.ProgressOwner
 
 class PlaybackLifecycleTest {
@@ -75,6 +83,58 @@ class PlaybackLifecycleTest {
         unowned.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         unowned.stop()
         assertEquals(listOf(replacement to "playing", original to "stopped"), reports)
+    }
+
+    @Test fun pauseAndFinalStopWaitForEarlierProgress() = runBlocking {
+        val dispatcher = Dispatchers.IO.limitedParallelism(1)
+        val scope = CoroutineScope(dispatcher)
+        val caller = Thread.currentThread()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val original = ProgressOwner("profile", "server", "first")
+        val replacement = original.copy(account = "second")
+        val writes = mutableListOf<ProgressUpdate>()
+        val writer = ProgressWriter(scope) { update ->
+            assertNotSame(caller, Thread.currentThread())
+            if (update.status == "playing") {
+                started.complete(Unit)
+                release.await()
+            }
+            writes.add(update)
+            if (update.status == "paused") throw CinlumException.Network("fixture")
+            if (update.owner == replacement) finished.complete(Unit)
+        }
+        try {
+            withTimeout(5_000) {
+                var position = 1_000L
+                val player = PlaybackProgress(original) { owner, status ->
+                    writer.submit(ProgressUpdate(owner, "movie", position, 8_000L, status))
+                }
+                player.onIsPlayingChanged(true)
+                player.tick()
+                started.await()
+                position = 2_000L
+                player.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                position = 8_000L
+                player.onPlaybackStateChanged(Player.STATE_ENDED)
+                player.stop() // disposal must not enqueue a second stop
+                val next = ProgressUpdate(replacement, "movie", 500L, 8_000L, "stopped")
+                writer.submit(next)
+                // Let any independently launched writes run while the first is suspended.
+                withContext(dispatcher) { assertTrue(writes.isEmpty()) }
+                release.complete(Unit)
+                finished.await()
+                assertEquals(listOf(
+                    ProgressUpdate(original, "movie", 1_000L, 8_000L, "playing"),
+                    ProgressUpdate(original, "movie", 2_000L, 8_000L, "paused"),
+                    ProgressUpdate(original, "movie", 8_000L, 8_000L, "stopped"),
+                    next
+                ), writes)
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test fun shortClipEndsBeforeTimerAndDisposalDoesNotReportTwice() {

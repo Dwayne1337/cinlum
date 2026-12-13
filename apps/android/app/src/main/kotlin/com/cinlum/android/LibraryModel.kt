@@ -150,14 +150,6 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun progress(owner: ProgressOwner, itemId: String, position: Long, duration: Long, status: String) {
-        viewModelScope.launch {
-            try {
-                nativeCall {
-                    engine.reportPlaybackProgress(owner, itemId, position, duration, status)
-                }
-            } catch (e: CinlumException) {
-                // A failed progress update must not interrupt playback.
-            }
-        }
+        getApplication<CinlumApplication>().progress.submit(ProgressUpdate(owner, itemId, position, duration, status))
     }
 }
