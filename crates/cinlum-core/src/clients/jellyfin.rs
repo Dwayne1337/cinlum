@@ -24,31 +24,37 @@ enum CatalogQuery<'a> {
 // Both queries address one server. Reconcile what they know about a single
 // physical copy before the engine considers a title-only match.
 fn reconcile_catalog_rows(
-    mut primary: Vec<MediaItem>,
-    mut other: Vec<MediaItem>,
+    primary: Vec<MediaItem>,
+    other: Vec<MediaItem>,
     mut complete: bool,
 ) -> (Vec<MediaItem>, bool) {
-    let mut by_id: std::collections::HashMap<_, _> = primary
-        .iter_mut()
-        .map(|row| (row.id.clone(), row))
-        .collect();
+    // Repeated rows may occur within a page, across pages or across queries.
+    // Keep every title variant but reconcile identifiers for the whole group.
+    let mut groups = std::collections::HashMap::<String, usize>::new();
+    let mut rows: Vec<MediaItem> = Vec::new();
     let mut conflicts = std::collections::HashSet::new();
-    for row in &mut other {
-        let Some(first) = by_id.get_mut(&row.id) else {
-            continue;
-        };
-        if !crate::services::dedup::merge_missing_ids(first, row) {
-            conflicts.insert(row.id.clone());
-            complete = false;
-            continue;
+    for row in primary.into_iter().chain(other) {
+        if let Some(&index) = groups.get(&row.id) {
+            let first = &mut rows[index];
+            if !crate::services::dedup::merge_missing_ids(first, &row) {
+                conflicts.insert(row.id.clone());
+                complete = false;
+            }
+            first.year = first.year.or(row.year);
+        } else {
+            groups.insert(row.id.clone(), rows.len());
         }
-        row.external_ids.clone_from(&first.external_ids);
-        first.year = first.year.or(row.year);
-        row.year = row.year.or(first.year);
+        rows.push(row);
     }
-    primary.extend(other);
-    primary.retain(|row| !conflicts.contains(&row.id));
-    (primary, complete)
+    for i in 0..rows.len() {
+        let first = groups[&rows[i].id];
+        if first != i {
+            rows[i].external_ids = rows[first].external_ids.clone();
+            rows[i].year = rows[i].year.or(rows[first].year);
+        }
+    }
+    rows.retain(|row| !conflicts.contains(&row.id));
+    (rows, complete)
 }
 
 pub struct JellyfinClient {
@@ -794,7 +800,8 @@ impl JellyfinClient {
         let title_search =
             self.catalog_pages(server, uid, CatalogQuery::Filtered(&by_title), deadline);
         if providers.is_empty() {
-            return title_search.await;
+            let (items, complete) = title_search.await;
+            return reconcile_catalog_rows(items, vec![], complete);
         }
         if server.server_type == ServerType::Emby {
             // Emby lacks Jellyfin's provider-ID filter. Keep title matches
@@ -833,7 +840,7 @@ impl JellyfinClient {
         deadline: tokio::time::Instant,
     ) -> (Vec<MediaItem>, bool) {
         let mut items = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashMap::new();
         let mut expected = None;
         let (filter, fields, limit) = match query {
             CatalogQuery::Filtered(filter) => (
@@ -879,9 +886,17 @@ impl JellyfinClient {
                         .as_str()
                         .is_none_or(|name| name.trim().is_empty())
                     || value.get("ProviderIds").is_some_and(|ids| !ids.is_object())
-                    || !seen.insert(item.id.clone())
                 {
                     consistent = false;
+                    continue;
+                }
+                if let Some(&retained) = seen.get(&item.id) {
+                    // Stop paging, but keep evidence that can invalidate a
+                    // candidate already returned by this query.
+                    consistent = false;
+                    if retained {
+                        items.push(item);
+                    }
                     continue;
                 }
                 if let CatalogQuery::EmbyCatalog {
@@ -901,9 +916,11 @@ impl JellyfinClient {
                             &item,
                         )
                     {
+                        seen.insert(item.id, false);
                         continue;
                     }
                 }
+                seen.insert(item.id.clone(), true);
                 items.push(item);
             }
             if !consistent || expected.is_some_and(|total| total < seen.len() as u64) {
@@ -1709,6 +1726,25 @@ mod authentication_tests {
                     ))
             );
         }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn repeated_emby_scan_id_cannot_keep_a_contradicted_match() {
+        let scan = "GET /Users/user/Items?Recursive=true&";
+        let (mut server, task) = responses(vec![
+            ("GET /Users/user/Items?SearchTerm=Alien", 200,
+             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien"}],"TotalRecordCount":1}"#),
+            (scan,200,r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien","ProviderIds":{"Tmdb":"348"}},{"Id":"2","Type":"Movie","Name":"Alien"}],"TotalRecordCount":3}"#),
+            (scan,200,r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien","ProviderIds":{"Tmdb":"99"}}],"TotalRecordCount":3}"#),
+        ]).await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({"tmdb":"348"})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Alien", &ids).await;
+        assert!(!complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "2");
         task.await.unwrap();
     }
 
