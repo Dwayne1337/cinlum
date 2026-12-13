@@ -19,7 +19,7 @@ import zipfile
 
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
 from release_notes import notes_digest
-from release_platforms import ALL_KINDS, DESKTOP, expected_kinds, source_nightly_platforms
+from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = tuple(item["platform"] for item in DESKTOP)
@@ -142,13 +142,13 @@ def package(platform: str, root: Path = ROOT) -> Path:
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     name = f"Cinlum-{data['version']}-{platform}"
+    output = dist / (name + artifact_suffix(platform))
     build = Path(os.environ.get("CARGO_TARGET_DIR", str(root / "target"))) / "release"
     if platform == "android":
         source = root / "apps/android/app/build/outputs/apk/release/app-release.apk"
         if not source.is_file():
             raise ValueError("Expected signed app-release.apk; unsigned APKs are never released")
         verify_android(source, data, root)
-        output = dist / (name + ".apk")
         shutil.copy2(source, output)
         return output
     if platform not in PLATFORMS:
@@ -193,11 +193,9 @@ def package(platform: str, root: Path = ROOT) -> Path:
         write_identity(stage, data)
         (stage / "START_HERE.txt").write_text(start_here(platform), encoding="utf-8")
         if platform.startswith("linux"):
-            output = dist / (name + ".tar.gz")
             with tarfile.open(output, "w:gz") as archive:
                 archive.add(stage, arcname=name)
         else:
-            output = dist / (name + ".zip")
             if platform.startswith("macos"):
                 run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(stage), str(output)], root)
             else:
@@ -223,7 +221,7 @@ def source_archive(root: Path = ROOT) -> Path:
     target = root / "target"
     target.mkdir(exist_ok=True)
     name = f"Cinlum-{data['version']}-source"
-    output = dist / f"{name}.tar.gz"
+    output = dist / (name + artifact_suffix("source"))
     with tempfile.TemporaryDirectory(prefix="cinlum-source-", dir=target) as temporary:
         temp = Path(temporary)
         source = temp / name
@@ -282,8 +280,7 @@ def classify(filename: str, version: str) -> str | None:
         return None
     rest = filename[len(prefix):]
     for kind in sorted(REQUIRED_KINDS):
-        suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
-        if rest == kind + suffix:
+        if rest == kind + artifact_suffix(kind):
             return kind
     return None
 

@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 
-from release_platforms import (ALL_KINDS, ALL_OS, expected_kinds, output_value, plan,
+from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,6 +117,7 @@ class GitHubRepository:
         self.repository = repository
         self.root = root
         self._tags: dict[str, str] = {}
+        self._verified_manifests: dict[int, tuple[int, str, bytes]] = {}
 
     def api(self, path: str, *, missing_ok: bool = False, paginate: bool = False):
         args = ["gh", "api", "-H", "Accept: application/vnd.github+json", path]
@@ -176,19 +177,28 @@ class GitHubRepository:
 
     def manifest(self, release: dict) -> dict:
         assets = [asset for asset in release.get("assets", []) if asset.get("name") == "release-manifest.json"]
-        if len(assets) != 1 or not 0 < assets[0].get("size", 0) <= 2 * 1024**2:
+        if (len(assets) != 1 or type(assets[0].get("size")) is not int
+                or not 0 < assets[0]["size"] <= 2 * 1024**2):
             raise ValueError("Release must contain one nonempty release-manifest.json")
         identifier = assets[0].get("id")
         if not isinstance(identifier, int) or isinstance(identifier, bool) or identifier <= 0:
             raise ValueError("Invalid nightly manifest asset ID")
+        size, digest = assets[0]["size"], assets[0].get("digest")
+        # Always use the current listing. Reparse verified bytes so callers
+        # cannot mutate the history seen by later publication/signer checks.
+        cached = self._verified_manifests.get(identifier)
+        if cached and cached[:2] == (size, digest):
+            return json.loads(cached[2])
+        self._verified_manifests.pop(identifier, None)
         # Hash the original bytes before any newline or JSON normalization.
         raw = subprocess.check_output(
             ["gh", "api", "-H", "Accept: application/octet-stream",
              f"repos/{self.repository}/releases/assets/{identifier}"], cwd=self.root, timeout=120,
         )
-        digest = assets[0].get("digest")
-        if len(raw) != assets[0]["size"] or (digest is not None and digest != "sha256:" + hashlib.sha256(raw).hexdigest()):
+        if len(raw) != size or (digest is not None and digest != "sha256:" + hashlib.sha256(raw).hexdigest()):
             raise ValueError("Downloaded release manifest differs from GitHub asset metadata")
+        if digest is not None:
+            self._verified_manifests[identifier] = (size, digest, raw)
         return json.loads(raw)
 
 
@@ -227,8 +237,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         kind = entry.get("kind")
         if kind not in required or kind in kinds:
             raise ValueError("Missing or duplicate nightly platform/source artifact")
-        suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
-        filename = f"Cinlum-{data['version']}-{kind}{suffix}"
+        filename = f"Cinlum-{data['version']}-{kind}{artifact_suffix(kind)}"
         size = entry.get("bytes")
         if (entry.get("file") != filename or type(size) is not int or not 0 < size < 2 * 1024**3
                 or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
@@ -411,6 +420,10 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
         if not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), commit):
             raise ValueError("Candidate source predates or diverges from the current stable source")
     if channel == "stable":
+        if existing_draft is not None:
+            baseline = previous_tag(releases, channel, commit, repository, tag, release_platforms(candidate))
+            if candidate.get("previous_tag") != baseline:
+                raise ValueError("Stable release notes baseline changed; prepare a fresh draft")
         source_tag = candidate.get("source_nightly", "")
         selected = next((release for release in published(releases, "nightly")
                          if release["tag_name"] == source_tag), None)

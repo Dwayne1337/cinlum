@@ -253,7 +253,32 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(repository.manifest({"assets": [asset]}), {"build": 101})
         with mock.patch.object(CHANNEL.subprocess, "check_output", return_value=raw.replace(b"101", b"102")):
             with self.assertRaisesRegex(ValueError, "differs"):
-                repository.manifest({"assets": [asset]})
+                repository.manifest({"assets": [dict(asset, id=2)]})
+
+    def test_history_cache_requires_unchanged_id_size_and_verified_digest(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        raw = b'{"build":101}'
+        changed = b'{"build":102}'
+        asset = {"id": 1, "name": CHANNEL.MANIFEST, "size": len(raw),
+                 "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        release = {"assets": [asset]}
+        with mock.patch.object(CHANNEL.subprocess, "check_output",
+                               side_effect=[raw, raw, changed, changed, raw, changed]) as fetch:
+            repository.manifest(release)["build"] = 999
+            self.assertEqual(repository.manifest(release)["build"], 101)
+            self.assertEqual(fetch.call_count, 1)
+            asset["id"] = 2
+            self.assertEqual(repository.manifest(release)["build"], 101)
+            asset["digest"] = "sha256:" + hashlib.sha256(changed).hexdigest()
+            self.assertEqual(repository.manifest(release)["build"], 102)
+            asset["size"] += 1
+            with self.assertRaisesRegex(ValueError, "differs"):
+                repository.manifest(release)
+            asset["size"] -= 1
+            asset.pop("digest")
+            self.assertEqual(repository.manifest(release)["build"], 101)
+            self.assertEqual(repository.manifest(release)["build"], 102)
+            self.assertEqual(fetch.call_count, 6)
 
     def test_incomplete_or_changed_published_assets_cannot_be_promoted(self):
         for mutation in ("missing", "wrong_size", "duplicate", "extra", "no_checksums", "wrong_name", "invalid_hash", "missing_manifest_entry"):

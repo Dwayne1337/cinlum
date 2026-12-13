@@ -56,6 +56,16 @@ def source_nightly_platforms(data: dict) -> list[str]:
     return []
 
 
+def artifact_suffix(kind: str) -> str:
+    if kind not in ALL_KINDS:
+        raise ValueError(f"Unknown release artifact kind: {kind}")
+    if kind == "android":
+        return ".apk"
+    if kind == "source" or kind.startswith("linux-"):
+        return ".tar.gz"
+    return ".zip"
+
+
 def expected_kinds(data: dict) -> set[str]:
     selected = release_platforms(data)
     return {item["platform"] for item in DESKTOP if item["platform"].split("-")[0] in selected} | (

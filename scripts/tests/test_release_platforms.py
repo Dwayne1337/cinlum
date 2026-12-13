@@ -17,6 +17,16 @@ import release
 
 
 class SelectionTests(unittest.TestCase):
+    def test_artifact_suffixes_and_packager_classification(self):
+        expected = {"android": ".apk", "source": ".tar.gz", "linux-x64": ".tar.gz",
+                    "linux-arm64": ".tar.gz", "windows-x64": ".zip",
+                    "macos-arm64": ".zip", "macos-x64": ".zip"}
+        self.assertEqual({kind: platforms.artifact_suffix(kind) for kind in platforms.ALL_KINDS}, expected)
+        for kind, suffix in expected.items():
+            self.assertEqual(release.classify(f"Cinlum-1.0.0-{kind}{suffix}", "1.0.0"), kind)
+        with self.assertRaises(ValueError):
+            platforms.artifact_suffix("unknown")
+
     def selections(self):
         for count in range(1, len(platforms.ALL_OS) + 1):
             yield from map(list, itertools.combinations(platforms.ALL_OS, count))

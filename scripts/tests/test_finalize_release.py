@@ -22,21 +22,22 @@ def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=7, published=False,
+def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=7, published=False, base="3.0.0",
                     manifest_updates=None):
     platforms = platforms or (["macos"] if channel == "nightly" else list(CHANNEL.ALL_OS))
-    version = "3.0.0" if channel == "stable" else f"3.0.0-nightly.20261213.{build}"
+    version = base if channel == "stable" else f"{base}-nightly.20261213.{build}"
     body = "Reviewed changes and contributors"
     manifest = {
         "release_notes_sha256": digest(body.encode("utf-8")),
         "name": "Cinlum", "channel": channel, "tag": "v" + version, "version": version,
-        "base_version": "3.0.0", "source_version": "3.0.0", "commit": B, "workflow_commit": C,
+        "base_version": base, "source_version": base, "commit": B, "workflow_commit": C,
         "date": "20261213", "build": build, "platforms": platforms,
-        "source_nightly": "v3.0.0-nightly.20261213.101" if channel == "stable" else "",
+        "previous_tag": "",
+        "source_nightly": f"v{base}-nightly.20261213.101" if channel == "stable" else "",
         "source_nightly_platforms": ["macos"] if channel == "stable" else [],
     }
     if channel == "stable":
-        source, _, _ = release_fixture(build=101, identifier=8, published=True)
+        source, _, _ = release_fixture(build=101, identifier=8, published=True, base=base)
         manifest["source_nightly_identity"] = CHANNEL.nightly_identity(source)
     if "android" in platforms:
         manifest["android_signing_certificate_sha256"] = "e" * 64
@@ -146,6 +147,38 @@ class FinalizeTests(unittest.TestCase):
                 self.assertEqual(repository.item, before)
                 self.assertEqual(set(repository.downloaded), {asset["name"] for asset in before["assets"]})
                 self.assertEqual(verify.call_count, len(before["assets"]))
+
+    def test_stable_rechecks_history_and_signer_with_one_verified_manifest_download(self):
+        repository = Repository(channel="stable")
+        history = CHANNEL.GitHubRepository(repository.repository)
+        repository.manifest = history.manifest
+        repository.releases = mock.Mock(wraps=repository.releases)
+        source = repository.data[1]
+        asset = next(item for item in source["assets"] if item["name"] == FINALIZE.MANIFEST)
+        with mock.patch.object(CHANNEL.subprocess, "check_output",
+                               return_value=repository.contents[asset["id"]]) as fetch:
+            self.finish(repository)
+        self.assertEqual(repository.releases.call_count, 3)
+        fetch.assert_called_once()
+
+    def test_intervening_lower_stable_requires_new_notes_and_draft(self):
+        repository = Repository(channel="stable")
+        before = copy.deepcopy(repository.item)
+
+        def advance(*_):
+            if len(repository.data) == 2:
+                repository.add_published(channel="stable", base="2.9.9", build=150, identifier=9)
+
+        with self.assertRaisesRegex(ValueError, "baseline changed.*fresh draft"):
+            self.finish(repository, verify=advance)
+        self.assertEqual(repository.published, [])
+        self.assertEqual(repository.item, before)
+
+    def test_matching_stable_baseline_preserves_inspected_notes(self):
+        repository = Repository(channel="stable", manifest_updates={"previous_tag": "v2.9.9"})
+        repository.add_published(channel="stable", base="2.9.9", build=150, identifier=9)
+        self.finish(repository)
+        self.assertEqual(repository.published[0]["body"], "Reviewed changes and contributors")
 
     def test_check_only_does_not_publish(self):
         repository = Repository()
