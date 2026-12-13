@@ -65,7 +65,7 @@ bash scripts/build-ios.sh device
 bash scripts/build-tvos.sh simulator
 bash scripts/build-tvos.sh device
 
-# Real XCTest execution, with an isolated simulator
+# XCTest on an isolated simulator requires an Apple silicon Mac (arm64)
 bash scripts/ci/github-apple.sh iOS simulator iPhone
 bash scripts/ci/github-apple.sh iOS simulator iPad
 bash scripts/ci/github-apple.sh tvOS simulator AppleTV
