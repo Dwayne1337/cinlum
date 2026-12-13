@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchTogetherView: View {
     @EnvironmentObject private var appState: AppState
     @State private var displayName = ""
+    @State private var showRoomCode = false
     @State private var joinCode = ""
     @State private var sharedControl = false
     @State private var recentRooms: [RecentWatchRoom] = []
@@ -184,6 +185,11 @@ struct WatchTogetherView: View {
                                 PlatformPasteboard.copy(room.formattedCode)
                             }
                             .buttonStyle(.bordered)
+                        } else {
+                            Button("Show Code", systemImage: "qrcode") { showRoomCode = true }
+                                .sheet(isPresented: $showRoomCode) {
+                                    DeepLinkQRSheet(title: "Watch Together Room Code", link: room.formattedCode)
+                                }
                         }
                     }
                 }

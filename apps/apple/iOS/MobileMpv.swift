@@ -50,6 +50,9 @@ final class MobileMpv {
             layer.backgroundColor = UIColor.black.cgColor
             var pointer = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
             mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &pointer)
+            if let paths = AppleShaders.paths(for: settings.shaderPreset, compute: true), !paths.isEmpty {
+                option("glsl-shaders", paths)
+            }
             option("vo", "gpu-next")
             option("gpu-api", "vulkan")
             option("gpu-context", "moltenvk")

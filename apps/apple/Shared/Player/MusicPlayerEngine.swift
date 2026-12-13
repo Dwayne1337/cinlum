@@ -159,7 +159,7 @@ final class MusicPlayerEngine: ObservableObject {
         lyrics = []
         playbackError = nil
         do {
-            let session: PlaybackSessionInfo
+            var session: PlaybackSessionInfo
             if let offlineSession {
                 session = offlineSession
             } else {
@@ -167,8 +167,11 @@ final class MusicPlayerEngine: ObservableObject {
                     serverId: track.serverId, itemId: track.id, versionId: nil, quality: .original)
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
+            let preferences = try engine.getSettings()
+            session.streamUrl = preferences.audioQuality.musicURL(session.streamUrl, provider: track.serverType,
+                offline: session.isOffline)
             #if os(iOS)
-            var settings = try engine.getSettings()
+            var settings = preferences
             settings.playbackDefaults.speed = 1
             settings.playbackDefaults.volume = volume
             audio.load(session: session, settings: settings, audioOnly: true, durationMs: track.durationMs,
@@ -186,6 +189,9 @@ final class MusicPlayerEngine: ObservableObject {
                 )
             }
             let item = AVPlayerItem(asset: AVURLAsset(url: url, options: opts))
+            if !session.isOffline {
+                item.preferredPeakBitRate = preferences.audioQuality.preferredBitRate
+            }
             statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] playerItem, _ in
                 Task { @MainActor in
                     guard let self, self.loadID == requestID, self.installed?.item === playerItem else { return }

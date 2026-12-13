@@ -159,3 +159,52 @@ extension WatchTogetherRoomState {
         return byTitle.count == 1 ? byTitle[0] : nil
     }
 }
+
+extension AudioQualityPreset {
+    /// The universal audio endpoint negotiates direct play or conversion.
+    /// Preserve the provider's escaped source ID, query and proxy prefix.
+    func musicURL(_ original: String, provider: ServerType, offline: Bool) -> String {
+        guard !offline, provider == .jellyfin || provider == .emby, preferredBitRate > 0,
+              var parts = URLComponents(string: original),
+              parts.path.hasSuffix("/universal"), parts.path.contains("/Audio/") else { return original }
+        var fields = parts.percentEncodedQueryItems ?? []
+        let options = ["MaxStreamingBitrate", "TranscodingContainer", "TranscodingProtocol", "AudioCodec"]
+        fields.removeAll { options.contains($0.name) }
+        fields.append(URLQueryItem(name: "MaxStreamingBitrate", value: String(Int(preferredBitRate))))
+        fields.append(URLQueryItem(name: "TranscodingContainer", value: "mp3"))
+        fields.append(URLQueryItem(name: "TranscodingProtocol", value: "http"))
+        fields.append(URLQueryItem(name: "AudioCodec", value: "mp3"))
+        parts.percentEncodedQueryItems = fields
+        return parts.string ?? original
+    }
+
+    var preferredBitRate: Double {
+        switch self {
+        case .original: return 0
+        case .kbps320: return 320_000
+        case .kbps192: return 192_000
+        case .kbps128: return 128_000
+        }
+    }
+}
+
+enum AppleShaders {
+    static func resources(for preset: String, compute: Bool) -> [String]? {
+        switch preset {
+        case "none", "": return []
+        case "anime4k_fast", "anime4k_hq":
+            let size = preset == "anime4k_fast" ? "M" : "VL"
+            return ["anime4k/Anime4K_Clamp_Highlights.glsl", "anime4k/Anime4K_Restore_CNN_\(size).glsl",
+                    "anime4k/Anime4K_Upscale_CNN_x2_\(size).glsl"]
+        case "artcnn" where compute: return ["artcnn/ArtCNN_C4F16.glsl"]
+        case "nvscaler" where compute: return ["nvscaler/NVScaler.glsl"]
+        default: return nil
+        }
+    }
+
+    static func paths(for preset: String, compute: Bool) -> String? {
+        guard let files = resources(for: preset, compute: compute) else { return nil }
+        let paths = files.compactMap { Bundle.main.url(forResource: $0, withExtension: nil, subdirectory: "shaders")?.path }
+        return paths.count == files.count ? paths.joined(separator: ":") : nil
+    }
+}

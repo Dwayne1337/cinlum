@@ -3,6 +3,18 @@ import Foundation
 enum PlaybackFixtures {
     @MainActor
     static func run() async throws {
+        precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
+        precondition(AudioQualityPreset.original.preferredBitRate == 0)
+        let stream = "http://fixture.invalid/proxy/Audio/1/universal?MediaSourceId=HD%2B1"
+        let converted = AudioQualityPreset.kbps128.musicURL(stream, provider: .jellyfin, offline: false)
+        precondition(converted.hasPrefix(stream + "&MaxStreamingBitrate=128000"))
+        precondition(AudioQualityPreset.kbps320.musicURL(stream, provider: .emby, offline: false).contains("MaxStreamingBitrate=320000"))
+        precondition(AudioQualityPreset.original.musicURL(stream, provider: .jellyfin, offline: false) == stream)
+        precondition(AudioQualityPreset.kbps128.musicURL(stream, provider: .plex, offline: false) == stream)
+        precondition(AudioQualityPreset.kbps128.musicURL(stream, provider: .emby, offline: true) == stream)
+        precondition(AppleShaders.resources(for: "anime4k_hq", compute: false)?.count == 3)
+        precondition(AppleShaders.resources(for: "artcnn", compute: false) == nil)
+        precondition(AppleShaders.resources(for: "nvscaler", compute: true)?.count == 1)
         precondition(RequestSeasons.parse("1, 2") == [1, 2])
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)

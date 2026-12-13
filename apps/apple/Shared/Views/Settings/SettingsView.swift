@@ -4,6 +4,8 @@ struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @State private var selectedSection: SettingsSection = .appearance
     @State private var exportStatus: String?
+    @State private var exportedJSON: String?
+    @State private var importJSON = ""
     @State private var showSidebarEditor = false
     @State private var showHomeEditor = false
 
@@ -58,7 +60,7 @@ struct SettingsView: View {
 
         var subtitle: String {
             switch self {
-            case .appearance: return "Theme, accent color, language, and layout preferences"
+            case .appearance: return "Theme, accent color, regional formats, and layout preferences"
             case .sidebar: return "Visible shortcuts, libraries, and library order"
             case .home: return "Featured banner, visible sections, and section order"
             case .servers: return "Manage connected Plex, Jellyfin, and Emby servers"
@@ -262,6 +264,16 @@ struct SettingsView: View {
                 Text("Original uses the file on your server. Lower quality requires server conversion.")
             }
             Section {
+                Picker("Music quality", selection: $appState.settings.audioQuality) {
+                    Text("Original").tag(AudioQualityPreset.original)
+                    Text("320 kbps").tag(AudioQualityPreset.kbps320)
+                    Text("192 kbps").tag(AudioQualityPreset.kbps192)
+                    Text("128 kbps").tag(AudioQualityPreset.kbps128)
+                }
+            } footer: {
+                Text("Jellyfin and Emby can convert streamed music. Plex and offline files play at original quality.")
+            }
+            Section {
                 Picker("Video fit", selection: $appState.settings.playbackDefaults.fit) {
                     Text("Fit").tag(VideoFit.fit)
                     Text("Fill").tag(VideoFit.fill)
@@ -447,7 +459,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.cornerSpotlightBackdrop).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Language", subtitle: "App display language") {
+                    settingsRow(title: "Regional Formats", subtitle: "Date and number formats. Interface text is in English.") {
                         Picker("", selection: $appState.settings.languageCode) {
                             Text("English").tag("en")
                             Text("Deutsch").tag("de")
@@ -637,7 +649,7 @@ struct SettingsView: View {
                         .frame(width: CinlumLayout.tv(200, 480))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Music Quality", subtitle: "Audio streaming bitrate") {
+                    settingsRow(title: "Music Quality", subtitle: "Request a streaming bitrate from Jellyfin or Emby. Plex and offline files play at original quality.") {
                         Picker("", selection: $appState.settings.audioQuality) {
                             Text("Original").tag(AudioQualityPreset.original)
                             Text("320 kbps").tag(AudioQualityPreset.kbps320)
@@ -669,7 +681,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.ambientLighting).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "GLSL Shader Preset", subtitle: "Upscaling & enhancement shaders") {
+                    settingsRow(title: "GLSL Shader Preset", subtitle: "For supported libmpv video output. AVPlayer and Apple TV play without shaders.") {
                         Picker("", selection: $appState.settings.shaderPreset) {
                             Text("None").tag("none")
                             Text("Anime4K Fast").tag("anime4k_fast")
@@ -840,12 +852,20 @@ struct SettingsView: View {
                         SecureField("Access Token", text: optionalBinding(\.traktToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Simkl", subtitle: "Real-time scrobbling & watchlist", stacked: true) {
-                        SecureField("Access Token", text: optionalBinding(\.simklToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                    settingsRow(title: "Simkl", subtitle: "Saved preference only. This build does not sync with this service.", stacked: true) {
+                        SecureField("Saved token", text: optionalBinding(\.simklToken))
+                            .cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                        if appState.settings.simklToken != nil {
+                            Button("Remove Saved Token", role: .destructive) { appState.settings.simklToken = nil }
+                        }
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "MyAnimeList", subtitle: "Anime tracking & ratings", stacked: true) {
-                        SecureField("Access Token", text: optionalBinding(\.malToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                    settingsRow(title: "MyAnimeList", subtitle: "Saved preference only. This build does not sync with this service.", stacked: true) {
+                        SecureField("Saved token", text: optionalBinding(\.malToken))
+                            .cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                        if appState.settings.malToken != nil {
+                            Button("Remove Saved Token", role: .destructive) { appState.settings.malToken = nil }
+                        }
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "AniList", subtitle: "Anime tracking & trending", stacked: true) {
@@ -893,30 +913,52 @@ struct SettingsView: View {
 
             settingsCard(title: "Settings Backup") {
                 VStack(alignment: .leading, spacing: 12) {
-                    CinlumLayout.adaptiveRow(spacing: 12) {
-                        Button {
-                            if let json = try? appState.engine.exportSettingsJson() {
-                                PlatformPasteboard.copy(json)
-                                exportStatus = "Settings JSON copied to clipboard."
+                    if PlatformPasteboard.isSupported {
+                        CinlumLayout.adaptiveRow(spacing: 12) {
+                            Button {
+                                if let json = try? appState.engine.exportSettingsJson() {
+                                    PlatformPasteboard.copy(json)
+                                    exportStatus = "Settings JSON copied to clipboard."
+                                }
+                            } label: {
+                                Label("Export JSON to Clipboard", systemImage: "square.and.arrow.up")
                             }
-                        } label: {
-                            Label("Export JSON to Clipboard", systemImage: "square.and.arrow.up")
-                        }
-                        .cinlumProminent()
-                        .cinlumControlTint(accentColor)
+                            .cinlumProminent()
+                            .cinlumControlTint(accentColor)
 
-                        Button {
-                            if let str = PlatformPasteboard.readString(),
-                               let imported = try? appState.engine.importSettingsJson(json: str) {
-                                appState.settings = imported
-                                exportStatus = "Settings imported successfully."
-                            } else {
-                                exportStatus = "Clipboard does not contain valid Cinlum settings JSON."
+                            Button {
+                                if let str = PlatformPasteboard.readString(),
+                                   let imported = try? appState.engine.importSettingsJson(json: str) {
+                                    appState.settings = imported
+                                    exportStatus = "Settings imported successfully."
+                                } else {
+                                    exportStatus = "Clipboard does not contain valid Cinlum settings JSON."
+                                }
+                            } label: {
+                                Label("Import JSON from Clipboard", systemImage: "square.and.arrow.down")
                             }
-                        } label: {
-                            Label("Import JSON from Clipboard", systemImage: "square.and.arrow.down")
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
+                    } else {
+                        Button("Show Settings JSON") {
+                            do { exportedJSON = try appState.engine.exportSettingsJson() }
+                            catch { exportStatus = error.userFacingMessage }
+                        }
+                        if let exportedJSON {
+                            ScrollView {
+                                Text(verbatim: exportedJSON).font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
+                            }.frame(height: 300).focusable()
+                            Button("Hide Settings JSON") { self.exportedJSON = nil }
+                        }
+                        TextField("Enter settings JSON", text: $importJSON).cinlumFieldStyle()
+                        Button("Import Settings JSON") {
+                            do {
+                                appState.settings = try appState.engine.importSettingsJson(json: importJSON)
+                                importJSON = ""
+                                exportedJSON = nil
+                                exportStatus = "Settings imported successfully."
+                            } catch { exportStatus = error.userFacingMessage }
+                        }.disabled(importJSON.isEmpty)
                     }
                     if let status = exportStatus {
                         Text(status)

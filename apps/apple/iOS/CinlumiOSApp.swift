@@ -16,6 +16,7 @@ struct CinlumiOSApp: App {
                 .fullScreenCover(isPresented: $check) { PlaybackCheck() }
                 #endif
                 .environmentObject(appState)
+                .environment(\.locale, Locale(identifier: appState.settings.languageCode))
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     appState.setRemoteForeground(phase == .active)
                 }

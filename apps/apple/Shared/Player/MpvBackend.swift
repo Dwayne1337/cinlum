@@ -353,6 +353,9 @@ final class MpvBackend {
         setOption(handle, "audio-delay", String(Double(defaults.audioDelayMs) / 1000))
         setOption(handle, "sub-delay", String(Double(defaults.subtitleDelayMs) / 1000))
         setOption(handle, "video-zoom", String(log2(max(0.5, min(3, defaults.zoom)))))
+        if let paths = AppleShaders.paths(for: settings.shaderPreset, compute: false), !paths.isEmpty {
+            setOption(handle, "glsl-shaders", paths)
+        }
         setOption(handle, "vo", "libmpv")
         setOption(handle, "hwdec", settings.hardwareDecoding ? "videotoolbox" : "no")
         setOption(handle, "hwdec-codecs", "all")

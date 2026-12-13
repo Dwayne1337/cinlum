@@ -859,15 +859,18 @@ struct VideoPlayerOverlayView: View {
             }
 
             #endif
-            #if os(macOS)
+            #if os(macOS) || os(iOS)
             Divider()
-            Picker("Shader Preset", selection: $appState.settings.shaderPreset) {
+            Picker("libmpv Shader Preset", selection: $appState.settings.shaderPreset) {
                 Text("None").tag("none")
                 Text("Anime4K Fast").tag("anime4k_fast")
                 Text("Anime4K HQ").tag("anime4k_hq")
-                Text("ArtCNN").tag("artcnn")
-                Text("NVScaler").tag("nvscaler")
+                if VideoPlayerEngine.computeShaders {
+                    Text("ArtCNN").tag("artcnn")
+                    Text("NVScaler").tag("nvscaler")
+                }
             }
+            .disabled(!player.usesMpvBackend)
             .onChange(of: appState.settings.shaderPreset) { _, _ in appState.saveSettings() }
             #endif
         }

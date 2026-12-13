@@ -214,6 +214,10 @@ struct AddServerSheet: View {
                 }
             }
 
+            #if os(iOS)
+            Text("Scan LAN needs local network access and a build provisioned for multicast. You can always enter the server URL manually.")
+                .font(.footnote).foregroundStyle(.secondary)
+            #endif
             if !discovered.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {

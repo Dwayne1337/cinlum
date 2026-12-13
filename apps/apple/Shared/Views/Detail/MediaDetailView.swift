@@ -288,7 +288,7 @@ struct MediaDetailView: View {
             HStack(spacing: 10) {
                 if !facts.isEmpty { Text(facts.joined(separator: "  •  ")) }
                 if let rating = item.audienceRating ?? item.rating {
-                    Text(String(format: "★ %.1f", rating))
+                    Text("★ \(rating, format: .number.precision(.fractionLength(1)))")
                         .foregroundStyle(.yellow)
                 }
             }
@@ -545,7 +545,7 @@ struct DeepLinkQRSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("cinlum:// Link").font(.title3.bold())
+            Text(link.hasPrefix("cinlum://") ? "cinlum:// Link" : "Room Code").font(.title3.bold())
             Text(title).foregroundStyle(.secondary)
             if let img = QRCodeRenderer.makeImage(from: link) {
                 Image(platformImage: img)

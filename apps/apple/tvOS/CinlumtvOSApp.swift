@@ -9,6 +9,7 @@ struct CinlumtvOSApp: App {
         WindowGroup {
             tvOSRootView()
                 .environmentObject(appState)
+                .environment(\.locale, Locale(identifier: appState.settings.languageCode))
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     appState.setRemoteForeground(phase == .active)
                 }

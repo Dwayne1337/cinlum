@@ -8,6 +8,7 @@ struct MediaCardView: View {
     var onPlay: (() -> Void)? = nil
 
     @EnvironmentObject private var appState: AppState
+    @State private var showLink = false
     @State private var isHovered = false
     #if os(tvOS)
     @FocusState private var isFocused: Bool
@@ -198,7 +199,13 @@ struct MediaCardView: View {
                     let link = appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name)
                     PlatformPasteboard.copy(link)
                 }
+            } else {
+                Button("Show Link & QR", systemImage: "qrcode") { showLink = true }
             }
+        }
+        .sheet(isPresented: $showLink) {
+            DeepLinkQRSheet(title: item.title, link: appState.engine.buildItemDeepLink(
+                serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name))
         }
     }
 

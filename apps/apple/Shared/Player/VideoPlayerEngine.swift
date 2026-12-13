@@ -89,6 +89,14 @@ final class VideoPlayerEngine: ObservableObject {
     private var onProgressReport: ((Int64, Int64, String) -> Void)?
     private var onEnded: (() -> Void)?
 
+    static var computeShaders: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private static let avNativeContainers: Set<String> = [
         "mp4", "mov", "m4v", "m3u8", "hls", "mp3", "aac", "flac", "alac", "wav", "m4a"
     ]
@@ -252,6 +260,9 @@ final class VideoPlayerEngine: ObservableObject {
         let fields = Dictionary(session.headers.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last })
         let asset = AVURLAsset(url: url, options: fields.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": fields])
         let item = AVPlayerItem(asset: asset)
+        #if os(iOS)
+        if audioOnly && !session.isOffline { item.preferredPeakBitRate = currentSettings?.audioQuality.preferredBitRate ?? 0 }
+        #endif
         avPlayer.replaceCurrentItem(with: item)
         setupAVObservers(item)
         monitorStall(item)
@@ -462,6 +473,16 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     func updateSettings(_ settings: AppSettings) {
+        #if os(macOS) || os(iOS)
+        if usesMpvBackend, currentSettings?.shaderPreset != settings.shaderPreset {
+            if let paths = AppleShaders.paths(for: settings.shaderPreset, compute: Self.computeShaders) {
+                mpvBackend.setString("glsl-shaders", paths)
+            } else {
+                mpvBackend.setString("glsl-shaders", "")
+                showToast("This shader is unavailable on this renderer.")
+            }
+        }
+        #endif
         currentSettings = settings
         observedMarker = nil
         updateActiveMarker(settings: settings)
