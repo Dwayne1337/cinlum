@@ -37,6 +37,8 @@ final class MusicPlayerEngine: ObservableObject {
     private var preparingTrack = false
     private var resumeRequiresLoad = false
     private var videoOwnsTransport = false
+    // Collections, direct rows and queue controls can originate in another window.
+    var willPlay: (() -> Void)?
 
     func yieldToVideo() {
         videoOwnsTransport = true
@@ -82,6 +84,7 @@ final class MusicPlayerEngine: ObservableObject {
 
     func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil) async {
         guard !tracks.isEmpty else { return }
+        willPlay?()
         offlineSession = offline
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
@@ -165,6 +168,8 @@ final class MusicPlayerEngine: ObservableObject {
     func retry() { scheduleLoad(keepOffline: true) }
 
     private func scheduleLoad(keepOffline: Bool = false) {
+        guard currentTrack != nil else { return }
+        willPlay?()
         if !keepOffline { offlineSession = nil }
         retireTrack()
         preparingTrack = true
@@ -269,10 +274,11 @@ final class MusicPlayerEngine: ObservableObject {
 
     func togglePlayPause() {
         guard currentTrack != nil else { return }
-        if resumeRequiresLoad || playbackError != nil { retry(); return }
+        if !isPlaying && (resumeRequiresLoad || playbackError != nil) { retry(); return }
         #if !os(iOS)
         guard installed != nil else { return }
         #endif
+        if !isPlaying { willPlay?() }
         #if os(iOS)
         audio.togglePlayPause()
         updateNowPlayingInfo()
@@ -292,6 +298,8 @@ final class MusicPlayerEngine: ObservableObject {
     func nextTrack() {
         guard !queue.isEmpty else { return }
         if repeatMode == .one {
+            if resumeRequiresLoad || playbackError != nil { retry(); return }
+            willPlay?()
             seek(toMs: 0)
             #if os(iOS)
             if !audio.isPlaying { audio.togglePlayPause() }

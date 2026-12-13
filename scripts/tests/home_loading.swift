@@ -27,7 +27,10 @@ struct HomeLoadingCheck {
         defer { observer.cancel() }
         try await socket.send(.string(#"{"command":"seek_forward"}"#))
         try await waitFor("paired video dispatch") { video == ["seek_forward"] }
-        state.closeVideoPlayer()
+        let owner = state.videoID
+        var retired = [UUID]()
+        let retirement = state.retiringVideo.sink { retired.append($0) }
+        defer { retirement.cancel() }
         track.mediaType = .track
         track.durationMs = 30_000
         session.streamUrl = URL(fileURLWithPath: directory).appendingPathComponent("silence.wav").absoluteString
@@ -36,6 +39,7 @@ struct HomeLoadingCheck {
         session.headers = []
         session.progressOwner = nil
         await state.musicPlayer.playTracks([track], offline: session)
+        precondition(retired == [owner] && state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.musicPlayer.isPlaying)
         try await socket.send(.string(#"{"command":"pause"}"#))
         try await waitFor("music pause") { !state.musicPlayer.isPlaying }

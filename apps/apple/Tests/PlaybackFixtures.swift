@@ -433,6 +433,15 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
         return result
     }
+    override func getMediaDetail(serverId: String, itemId: String) async throws -> MediaDetail {
+        guard let detail = await responses.playback?.detail else { throw CinlumError.NotFound(message: "Missing fixture") }
+        return detail
+    }
+    override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
+    override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
+                                       quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
+        throw CinlumError.Network(message: "Stop fixture before audio decoding")
+    }
     override func wtState() -> WatchTogetherRoomState? { nil }
     override func clearDiscordPresence() {}
 }
@@ -511,5 +520,27 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: offline))
         await state.launchPlayback(serverId: "A", itemId: track.id)
         precondition(state.activeVideoSession == nil && state.musicPlayer.currentTrack == track)
+
+        // A collection request in another scene must release the current video.
+        let first = UUID(), second = UUID()
+        state.connectScene(first)
+        state.connectScene(second)
+        state.musicPlayer.configure(engine: engine)
+        state.musicPlayer.profileID = state.activeProfile?.id
+        var video = detail
+        video.item.mediaType = .movie
+        await engine.responses.setPlayback(PreparedPlayback(detail: video, session: offline))
+        await state.playMedia(video.item, scene: first)
+        precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
+        var album = detail
+        album.item.mediaType = .album
+        await engine.responses.setPlayback(PreparedPlayback(detail: album, session: offline))
+        await state.playMedia(album.item, scene: second)
+        precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
+        album.children = [track]
+        await engine.responses.setPlayback(PreparedPlayback(detail: album, session: offline))
+        await state.playMedia(album.item, scene: second)
+        precondition(state.playbackScenes.owner == nil && state.activeVideoSession == nil)
+        precondition(state.musicPlayer.currentTrack == track)
     }
 }

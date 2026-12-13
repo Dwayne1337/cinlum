@@ -153,6 +153,17 @@ final class AppState: ObservableObject {
     init(engine: CinlumEngine, settings: AppSettings) {
         self.engine = engine
         self.settings = settings
+        musicPlayer.willPlay = { [weak self] in
+            guard let self else { return }
+            if self.activeVideoSession != nil {
+                self.retireVideo()
+                if self.watchTogetherState?.isConnected == true {
+                    self.engine.wtReportStatus(playerState: "idle", matchState: nil)
+                }
+            } else {
+                self.launchID = UUID()
+            }
+        }
     }
 
     convenience init() {
@@ -688,7 +699,6 @@ final class AppState: ObservableObject {
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
             if let item, item.mediaType == .track {
-                if activeVideoSession != nil { retireVideo() }
                 await musicPlayer.playTracks([item], startIndex: 0)
                 return
             }
@@ -744,7 +754,6 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
-                if activeVideoSession != nil { retireVideo() }
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }
