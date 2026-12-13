@@ -21,6 +21,7 @@ from android_signing import CERTIFICATE_FIELD, validate_identity as validate_and
 from check_python import require_python
 from release_notes import notes_digest
 from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
+from version import base_version, stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = tuple(item["platform"] for item in DESKTOP)
@@ -233,17 +234,15 @@ def source_archive(root: Path = ROOT) -> Path:
             run(["git", "archive", "--format=tar", data["commit"]], root, stdout=handle)
         with tarfile.open(git_archive) as archive:
             archive.extractall(source, filter="data")
-        # Only these deliberate release metadata mirrors differ from the tagged tree.
-        for relative in (
-            "VERSION", "Cargo.toml", "Cargo.lock", "apps/apple/project.yml",
-            "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh",
-            "release-version.json",
-        ):
-            shutil.copy2(root / relative, source / relative)
+        # Apply the reviewed stamp to the tracked files, independent of any
+        # unrelated changes in the build checkout's version mirrors.
+        if base_version(source) != data["source_version"]:
+            raise ValueError("Release stamp source version differs from the archived commit")
+        stamp(data, source)
         # Ship the exact resolved Rust source, including Git dependencies.
         config = subprocess.check_output(
             ["cargo", "vendor", "--locked", "--versioned-dirs", str(source / "vendor")],
-            cwd=root, text=True, encoding="utf-8",
+            cwd=source, text=True, encoding="utf-8",
         )
         config = config.replace(str(source / "vendor"), "vendor")
         (source / ".cargo").mkdir(exist_ok=True)

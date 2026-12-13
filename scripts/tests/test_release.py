@@ -116,30 +116,42 @@ class VersionGateTests(unittest.TestCase):
                                 base="3.0.1", source_nightly="v3.0.1-nightly.20261212.801")
         # A tracked source snapshot still has the development VERSION; packaging
         # must overlay every stamped mirror, including VERSION itself.
-        tracked = self.root / "tracked-fixture.tar"
-        with tarfile.open(tracked, "w") as archive:
+        tracked = io.BytesIO()
+        with tarfile.open(fileobj=tracked, mode="w") as archive:
             for path in sorted(self.root.rglob("*")):
-                if path.is_file() and path != tracked:
+                if path.is_file():
                     archive.add(path, arcname=str(path.relative_to(self.root)))
         with contextlib.redirect_stdout(io.StringIO()):
             version.stamp(data, self.root)
 
         def fake_run(args, cwd=release.ROOT, **kwargs):
             if args[:2] == ["git", "archive"]:
-                kwargs["stdout"].write(tracked.read_bytes())
+                kwargs["stdout"].write(tracked.getvalue())
             elif args[1:3] == ["scripts/version.py", "check"]:
                 with contextlib.redirect_stdout(io.StringIO()):
                     version.check(cwd)
 
+        def vendor(args, cwd, **kwargs):
+            self.assertEqual(args[:3], ["cargo", "vendor", "--locked"])
+            self.assertEqual(cwd, Path(args[-1]).parent)
+            self.assertNotIn("untracked edit", (cwd / "Cargo.toml").read_text(encoding="utf-8"))
+            return "[source.vendored-sources]\ndirectory = 'vendor'\n"
+
         with mock.patch.object(release, "metadata", return_value=data), \
              mock.patch.object(release, "run", side_effect=fake_run), \
-             mock.patch.object(release.subprocess, "check_output", return_value="[source.vendored-sources]\ndirectory = 'vendor'\n"):
+             mock.patch.object(release.subprocess, "check_output", side_effect=vendor):
             archive_path = release.source_archive(self.root)
             first_digest = hashlib.sha256(archive_path.read_bytes()).digest()
+            for name in ("Cargo.toml", "Cargo.lock", "apps/apple/project.yml",
+                         "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh"):
+                with (self.root / name).open("a", encoding="utf-8") as handle:
+                    handle.write("\n# untracked edit\n")
             for name in ("VERSION", "scripts/build-desktop.sh"):
                 os.utime(self.root / name, (123456789, 123456789))
             release.source_archive(self.root)
             self.assertEqual(hashlib.sha256(archive_path.read_bytes()).digest(), first_digest)
+            with mock.patch.dict(data, source_version="3.0.1"), self.assertRaisesRegex(ValueError, "source version"):
+                release.source_archive(self.root)
         with tarfile.open(archive_path) as archive:
             for member in archive:
                 self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
