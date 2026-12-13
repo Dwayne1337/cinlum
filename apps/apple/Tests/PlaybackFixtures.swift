@@ -148,6 +148,11 @@ enum PlaybackFixtures {
         precondition(LiveTvChannel.matching("1", server: "B", in: channels) == channels[1])
         precondition(LiveTvChannel.matching("abc", server: nil, in: channels) == channels[0])
         precondition(LiveTvChannel.matching("same", server: "C", in: channels) == nil)
+        var firstTuner = channels[0]
+        firstTuner.dvrKey = 17
+        var secondTuner = firstTuner
+        secondTuner.dvrKey = 18
+        precondition(Set((channels + [firstTuner, secondTuner]).map(\.scopedID)).count == 4)
         let provider = ProgressOwner(profileId: "A", serverId: "A", account: "fixture")
         let downloads = ["HD", "UHD"].map {
             DownloadItem(id: $0, serverId: "A", itemId: "1", title: "Movie", subtitle: nil, mediaType: .movie,

@@ -96,7 +96,7 @@ extension Hub {
 }
 
 extension LiveTvChannel {
-    var scopedID: [String] { [serverId, id] }
+    var scopedID: [String] { [serverId, dvrKey.map(String.init) ?? "", id] }
 }
 
 extension DvrRecording {

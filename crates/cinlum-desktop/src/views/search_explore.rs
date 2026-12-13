@@ -431,7 +431,10 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
             .map(|ch| {
                 let channel = ch.clone();
                 div()
-                    .id(SharedString::from(format!("ch-{}-{}", ch.server_id, ch.id)))
+                    .id(SharedString::from(format!(
+                        "ch-{:?}-{:?}-{}",
+                        ch.server_id, ch.dvr_key, ch.id
+                    )))
                     .p(px(14.0))
                     .rounded(px(12.0))
                     .bg(p.surface)
