@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.cinlum_core.CinlumException
+import uniffi.cinlum_core.PlaybackSessionInfo
 import uniffi.cinlum_core.ProgressOwner
 
 class PlaybackLifecycleTest {
@@ -154,6 +155,43 @@ class PlaybackLifecycleTest {
                     next
                 ), writes)
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun reopeningUsesOnlyOverlappingCheckpointsForTheSessionOwnerAndItem() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val release = CompletableDeferred<Unit>()
+        val writer = ProgressWriter(scope) { release.await() }
+        val owner = ProgressOwner("profile", "server", "account")
+        val tick = ProgressUpdate(owner, "movie", 20_000L, 900_000L, "playing")
+        val stale = PlaybackSessionInfo("direct", null, null, true, false, emptyList(), "version",
+            emptyList(), emptyList(), emptyList(), emptyList(), 10_000L, null, null, owner)
+        suspend fun resume(item: String = "movie", viewer: ProgressOwner? = owner) =
+            writer.startSession(item) { stale.copy(progressOwner = viewer) }.resumePositionMs
+        try {
+            writer.submit(tick)
+            assertEquals(20_000L, resume()) // already in flight
+            writer.submit(tick.copy(position = 600_000L, status = "stopped"))
+            writer.submit(tick.copy(position = 0, status = "started"))
+            assertEquals(600_000L, resume())
+            assertEquals(10_000L, resume(item = "episode"))
+            assertEquals(10_000L, resume(viewer = null))
+            assertEquals(10_000L, resume(viewer = owner.copy(profileId = "guest")))
+            assertEquals(10_000L, resume(viewer = owner.copy(serverId = "other")))
+            assertEquals(10_000L, resume(viewer = owner.copy(account = "other")))
+            writer.submit(tick.copy(position = 0, status = "paused"))
+            assertEquals(0L, resume())
+            writer.submit(tick.copy(position = tick.duration, status = "stopped"))
+            assertEquals(0L, resume())
+            val reopened = writer.startSession("movie") {
+                writer.submit(tick.copy(position = 700_000L, status = "stopped"))
+                release.complete(Unit) // delivery catches up while the stale request is outstanding
+                stale
+            }
+            assertEquals(700_000L, reopened.resumePositionMs)
+            assertEquals(10_000L, resume()) // later requests can see progress from another device
         } finally {
             scope.cancel()
         }

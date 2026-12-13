@@ -163,7 +163,11 @@ private fun PlayerScreen(
     val isMusic = item.mediaType == MediaType.TRACK
     val quality = if (isMusic) TranscodeQuality.ORIGINAL else model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        Load({ model.engine.startPlaybackSession(item.serverId, item.id, null, quality) }) { session ->
+        Load({
+            model.progress.startSession(item.id) {
+                model.engine.startPlaybackSession(item.serverId, item.id, null, quality)
+            }
+        }) { session ->
             val context = LocalContext.current
             var failed by remember { mutableStateOf(false) }
             var zoom by remember { mutableFloatStateOf(defaults?.zoom?.toFloat() ?: 1f) }
@@ -189,7 +193,7 @@ private fun PlayerScreen(
                 PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
                     position = { player.currentPosition },
                     duration = { player.duration.takeIf { it > 0 } ?: item.durationMs },
-                    send = model::progress)
+                    send = model.progress::submit)
             }
             DisposableEffect(player) {
                 val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }

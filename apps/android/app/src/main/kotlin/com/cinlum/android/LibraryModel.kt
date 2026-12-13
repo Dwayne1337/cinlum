@@ -151,7 +151,5 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    internal fun progress(update: ProgressUpdate) {
-        getApplication<CinlumApplication>().progress.submit(update)
-    }
+    internal val progress get() = getApplication<CinlumApplication>().progress
 }

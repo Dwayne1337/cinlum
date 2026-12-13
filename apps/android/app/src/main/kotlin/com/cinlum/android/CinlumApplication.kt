@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import uniffi.cinlum_core.CinlumEngine
 import uniffi.cinlum_core.CinlumException
+import uniffi.cinlum_core.PlaybackSessionInfo
 import uniffi.cinlum_core.ProgressOwner
 
 internal data class ProgressUpdate(
@@ -26,12 +27,16 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
     // Enqueue synchronously on the player thread, before any dispatcher can reorder callbacks.
     private val pending = ArrayDeque<ProgressUpdate>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var inFlight: ProgressUpdate? = null
+    private val loading = mutableSetOf<ResumePositions>()
 
     init {
         scope.launch {
             for (signal in wake) {
                 while (true) {
-                    val update = synchronized(pending) { pending.removeFirstOrNull() } ?: break
+                    val update = synchronized(pending) {
+                        pending.removeFirstOrNull().also { inFlight = it }
+                    } ?: break
                     try {
                         write(update)
                     } catch (_: CinlumException) {
@@ -50,8 +55,37 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
                 if (previous >= 0 && pending[previous].status == "playing") pending.removeAt(previous)
             }
             pending.addLast(update)
+            loading.forEach { it.record(update) }
         }
         wake.trySend(Unit).getOrThrow()
+    }
+
+    // The owner is known only after fetching the session. Remember writes
+    // overlapping that fetch even if they finish before the response arrives.
+    private class ResumePositions(val itemId: String) {
+        val positions = mutableMapOf<ProgressOwner, Long>()
+
+        fun record(update: ProgressUpdate) {
+            if (update.itemId != itemId || update.status == "started") return
+            // An ended item should replay from the beginning.
+            positions[update.owner] = if (update.position >= update.duration) 0 else update.position
+        }
+    }
+
+    suspend fun startSession(itemId: String, load: suspend () -> PlaybackSessionInfo): PlaybackSessionInfo {
+        val resume = ResumePositions(itemId)
+        synchronized(pending) {
+            inFlight?.let(resume::record)
+            pending.forEach(resume::record)
+            loading.add(resume)
+        }
+        val session = try {
+            load()
+        } finally {
+            synchronized(pending) { loading.remove(resume) }
+        }
+        val position = resume.positions[session.progressOwner] ?: return session
+        return session.copy(resumePositionMs = position)
     }
 }
 
