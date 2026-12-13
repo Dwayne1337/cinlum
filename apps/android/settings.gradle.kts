@@ -16,9 +16,12 @@ dependencyResolutionManagement {
             maven("https://maven-central.storage-download.googleapis.com/maven2/")
         }
         mavenCentral()
-        // Immutable Maven archive; the verifier AAR/POM hashes are recorded in the credits inventory.
-        maven("https://raw.githubusercontent.com/rustls/rustls-platform-verifier/1aa691352a5e0c215210dfc9a3c2f2078639dc91/android-release-support/maven/") {
-            content { includeModule("org.rustls", "rustls-platform-verifier") }
+        // The verifier lives in the pinned upstream archive. Skip unrelated Central lookups.
+        exclusiveContent {
+            forRepository {
+                maven("https://raw.githubusercontent.com/rustls/rustls-platform-verifier/1aa691352a5e0c215210dfc9a3c2f2078639dc91/android-release-support/maven/")
+            }
+            filter { includeModule("org.rustls", "rustls-platform-verifier") }
         }
     }
 }
