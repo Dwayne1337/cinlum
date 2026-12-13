@@ -284,7 +284,13 @@ final class VideoPlayerEngine: ObservableObject {
                     }
                     guard self.avPlayer.currentItem === item else { return }
                     #endif
-                    if self.isPlaying { self.avPlayer.rate = Float(self.playbackSpeed) }
+                    if self.isPlaying {
+                        self.avPlayer.rate = Float(self.playbackSpeed)
+                    } else {
+                        // An already paused fallback emits no time-control transition.
+                        self.isBuffering = false
+                        self.stallTask?.cancel()
+                    }
                     let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
                     let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
                     guard self.avPlayer.currentItem === item else { return }

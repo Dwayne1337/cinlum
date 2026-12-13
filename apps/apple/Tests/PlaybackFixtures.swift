@@ -66,6 +66,24 @@ enum PlaybackFixtures {
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
                 audioChannels: nil, isAtmos: false), externalIds: external, addedAt: nil, alternateCopies: [])
+        let music = MusicPlayerEngine()
+        var track = movie
+        track.mediaType = .track
+        var other = track
+        other.id = "other"
+        music.queue = [other, track, track, other]
+        music.currentIndex = 2
+        music.removeFromQueue(at: IndexSet(integer: 0))
+        precondition(music.currentIndex == 1 && music.currentTrack == track)
+        music.moveInQueue(from: IndexSet(integer: 1), to: 3)
+        precondition(music.currentIndex == 2 && music.currentTrack == track)
+        music.moveInQueue(from: IndexSet([0, 1]), to: 3)
+        precondition(music.currentIndex == 0 && music.currentTrack == track)
+        music.removeFromQueue(at: IndexSet([0, 1]))
+        precondition(music.currentIndex == 0 && music.currentTrack == other)
+        music.removeFromQueue(at: IndexSet(integer: 0))
+        precondition(music.currentTrack == nil && !music.isPlaying)
+
         var room = WatchTogetherRoomState(roomCode: "Room", formattedCode: "Room", relayName: "Relay", relayUrl: "",
             selfPeerId: "guest", isConnected: true, isHost: false, canControl: false, sharedControl: false,
             isLocked: false, phase: "paused", playbackRate: 1, localOffsetMs: 0, rttMs: nil, participants: [],

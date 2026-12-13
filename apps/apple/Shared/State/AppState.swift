@@ -416,7 +416,7 @@ final class AppState: ObservableObject {
         reconcileRemote()
     }
 
-    private func reconcileRemote() {
+    private func reconcileRemote(savingSettings: Bool = false) {
         let revision = profileRevision
         remoteTask?.cancel()
         remoteTask = nil
@@ -429,6 +429,18 @@ final class AppState: ObservableObject {
             engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
             settings.companionRemoteEnabled = false
             errorBanner = "Companion Remote could not start. \(error.userFacingMessage)"
+            // Foreground and startup also rebind without a Settings view to save the change.
+            guard !savingSettings, let owner = activeProfile?.id else { return }
+            do {
+                var saved = try engine.getSettings()
+                guard saved.companionRemoteEnabled, saved.companionRemotePort == settings.companionRemotePort,
+                      try engine.activeProfile().id == owner else { return }
+                saved.companionRemoteEnabled = false
+                try engine.saveSettings(settings: saved)
+            } catch {
+                errorBanner = "Companion Remote could not start or save its disabled state. \(error.userFacingMessage)"
+            }
+            return
         }
         guard pairingCode != nil else { return }
         remoteTask = Task { [weak self] in
@@ -447,8 +459,8 @@ final class AppState: ObservableObject {
     }
 
     func saveSettings() {
-        guard activeProfile?.id == (try? engine.activeProfile().id) else { return }
-        reconcileRemote()
+        guard let owner = activeProfile?.id, owner == (try? engine.activeProfile().id) else { return }
+        reconcileRemote(savingSettings: true)
         do {
             try engine.saveSettings(settings: settings)
         } catch {
@@ -768,7 +780,7 @@ final class AppState: ObservableObject {
                     if self.activeVideoSession == nil { self.errorBanner = message } else { self.playerMessages.send(message) }
                 }
                 self.watchTogetherState = self.engine.wtState()
-                guard let room = self.watchTogetherState, room.isConnected else { continue }
+                guard self.remoteForeground, let room = self.watchTogetherState, room.isConnected else { continue }
                 let epoch = RoomEpoch(room)
                 defer { previous = epoch }
                 guard self.activeVideoSession != nil else { continue }
