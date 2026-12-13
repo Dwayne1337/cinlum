@@ -75,6 +75,8 @@ The CI scripts create and remove their own simulator. They reject a successful t
 
 For a signed local build, open the generated Cinlum.xcodeproj and choose your development team. Keep signing certificates, provisioning profiles, credentials, and server data out of Git.
 
+**Scan LAN on iPhone and iPad** uses UDP broadcast for Jellyfin and Emby discovery. The iOS target requests [Apple’s multicast networking entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast). For a signed device build, request approval from Apple for your team, enable Multicast Networking on the app identifier and regenerate the provisioning profile. Allow Local Network access on the device. Unsigned CI builds cannot verify these permissions. If discovery is unavailable, you can still enter your server URL manually.
+
 iPhone/iPad playback uses the pinned LGPL MPVKit build. scripts/apple-codecs.py builds the additional FFmpeg codec objects in DerivedData from a pinned source revision. Apple source/relink information is recorded in the third-party notices. To change the linked media build, edit the package pin, regenerate the project, and rebuild.
 
 Opt-in real-server playback diagnostics require CINLUM_PLAYBACK_CHECK and the --cinlum-format-check launch argument. They sample media on an explicitly configured server, can cause transcoding/network traffic, and are not part of public CI. The normal build excludes that diagnostic entry point.
