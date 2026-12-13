@@ -340,13 +340,27 @@ enum PlaybackFixtures {
             await Task.yield()
             reports.append((source, position, state))
         }
+        precondition(reporter.pending == nil)
+        reporter.report(10, 100, "started")
         reporter.report(10, 100, "playing")
+        reporter.report(15, 100, "paused")
+        reporter.report(15, 100, "started") // AVPlayer resumes or fallback opens
         profile = "B"
         reporter.report(20, 100, "playing")
         reporter.report(5, 100, "stopped")
         await reporter.finish()
-        precondition(reports.map { $0.0 } == [owner, owner, owner] && owner.profileID != profile)
-        precondition(reports.map { $0.1 } == [10, 20, 5] && reports.last?.2 == "stopped")
+        precondition(reports.allSatisfy { $0.0 == owner } && owner.profileID != profile)
+        precondition(reports.map { $0.1 } == [10, 10, 15, 20, 5])
+        precondition(reports.map { $0.2 } == ["started", "playing", "paused", "playing", "stopped"])
+        let live = PlaybackReporter(owner: PlaybackOwner(profileID: "A", serverID: "A", itemID: "live", provider: nil)) {
+            _, _, _, _ in fatalError("Ownerless playback cannot report progress")
+        }
+        live.report(0, 0, "started")
+        precondition(live.pending == nil)
+        let nextSession = PlaybackReporter(owner: owner) { _, _, _, state in reports.append((owner, 0, state)) }
+        nextSession.report(0, 0, "started")
+        await nextSession.finish()
+        precondition(reports.count == 6 && reports.last?.2 == "started")
 
         var release: CheckedContinuation<Void, Never>?
         var written: [Int64] = []

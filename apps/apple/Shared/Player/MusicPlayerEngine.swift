@@ -61,6 +61,8 @@ final class MusicPlayerEngine: ObservableObject {
     private var installed: (item: AVPlayerItem, reporter: PlaybackReporter)?
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
+    private var playbackObserver: NSKeyValueObservation?
+    private var reachedEnd = false
     private var lastReportedMs: Int64 = -1
 
     #endif
@@ -243,12 +245,19 @@ final class MusicPlayerEngine: ObservableObject {
             } else {
                 currentTimeMs = 0
             }
+            durationMs = track.durationMs
+            playbackObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self, self.loadID == requestID, self.player.currentItem === item,
+                          self.player.timeControlStatus == .playing else { return }
+                    self.reachedEnd = false
+                    reporter.report(self.currentTimeMs, self.durationMs, "started")
+                    self.sample()
+                }
+            }
             player.play()
             isPlaying = true
-            durationMs = track.durationMs
             updateNowPlayingInfo()
-
-            reporter.report(currentTimeMs, max(durationMs, 1), "playing")
             #endif
             // Load lyrics asynchronously
             Task {
@@ -361,6 +370,9 @@ final class MusicPlayerEngine: ObservableObject {
         #else
         sample(state: "stopped")
         installed = nil
+        playbackObserver?.invalidate()
+        playbackObserver = nil
+        reachedEnd = false
         statusObserver?.invalidate()
         statusObserver = nil
         player.pause()
@@ -385,13 +397,12 @@ final class MusicPlayerEngine: ObservableObject {
 
     #if !os(iOS)
     private func sample(state: String? = nil) {
-        guard let installed, installed.item === player.currentItem else { return }
+        guard let installed, installed.item === player.currentItem, installed.reporter.hasStarted, !reachedEnd else { return }
         let time = installed.item.currentTime()
-        guard time.isNumeric else { return }
-        currentTimeMs = max(0, time.convertScale(1000, method: .default).value)
+        if time.isNumeric { currentTimeMs = max(0, time.convertScale(1000, method: .default).value) }
         let duration = installed.item.duration
         if duration.isNumeric { durationMs = max(0, duration.convertScale(1000, method: .default).value) }
-        guard durationMs > 0, state != nil || lastReportedMs < 0 || abs(currentTimeMs - lastReportedMs) >= 15_000 else { return }
+        guard state != nil || durationMs > 0, state != nil || lastReportedMs < 0 || abs(currentTimeMs - lastReportedMs) >= 15_000 else { return }
         lastReportedMs = currentTimeMs
         installed.reporter.report(currentTimeMs, durationMs, state ?? (isPlaying ? "playing" : "paused"))
     }
@@ -410,6 +421,8 @@ final class MusicPlayerEngine: ObservableObject {
         ) { [weak self] notif in
             Task { @MainActor in
                 guard let self, !self.videoOwnsTransport, let finished = notif.object as? AVPlayerItem, finished == self.player.currentItem else { return }
+                self.sample(state: "stopped")
+                self.reachedEnd = true
                 self.nextTrack()
             }
         }

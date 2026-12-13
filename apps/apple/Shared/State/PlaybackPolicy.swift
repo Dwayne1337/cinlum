@@ -25,6 +25,7 @@ final class PlaybackReporter {
     private static var sessions: [Session] = []
     private static var tail: Task<Void, Never>?
     private var superseded = false
+    private(set) var hasStarted = false
     typealias Writer = (PlaybackOwner, Int64, Int64, String) async -> Void
     let owner: PlaybackOwner
     private let write: Writer
@@ -51,6 +52,11 @@ final class PlaybackReporter {
 
     func report(_ position: Int64, _ duration: Int64, _ state: String) {
         guard !superseded else { return }
+        if state == "started" {
+            guard !hasStarted else { return }
+            hasStarted = true
+        }
+        guard owner.verifiedProvider != nil else { return }
         if pending == nil {
             // A disappearing overlay can still call Stop after its replacement
             // has already reported. Only retire earlier sessions for this owner.

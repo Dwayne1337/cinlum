@@ -94,6 +94,13 @@ final class VideoPlayerEngine: ObservableObject {
     private var audioStreams: [MediaStream] = []
     private var subtitleStreams: [MediaStream] = []
     private var lastReportedMs: Int64 = -1
+    private var hasStarted = false
+
+    private func playbackStarted() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        onProgressReport?(currentTimeMs, durationMs, "started")
+    }
     private var hasNotifiedEnded = false
     private var currentSettings: AppSettings?
     private var onProgressReport: ((Int64, Int64, String) -> Void)?
@@ -504,12 +511,16 @@ final class VideoPlayerEngine: ObservableObject {
                 let coreIdle = self.mpvBackend.getFlag("core-idle") ?? false
                 self.isBuffering = pausedForCache || (coreIdle && self.durationMs == 0)
 
+                if self.isPlaying, !pausedForCache, self.mpvBackend.getFlag("core-idle") == false,
+                   self.mpvBackend.getFlag("eof-reached") != true {
+                    self.playbackStarted()
+                }
                 self.loadEmbeddedChaptersIfReady()
                 if let settings = self.currentSettings {
                     self.updateActiveMarker(settings: settings)
                 }
 
-                if self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
+                if self.hasStarted && !self.hasNotifiedEnded && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
                     self.lastReportedMs = self.currentTimeMs
                     self.onProgressReport?(self.currentTimeMs, self.durationMs, self.isPlaying ? "playing" : "paused")
                 }
@@ -538,6 +549,7 @@ final class VideoPlayerEngine: ObservableObject {
                       !self.initialSeekPending else { return }
                 self.isBuffering = self.avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.isPlaying = self.avPlayer.timeControlStatus != .paused
+                if self.avPlayer.timeControlStatus == .playing { self.playbackStarted() }
                 if self.isBuffering { self.monitorStall(item) } else { self.stallTask?.cancel() }
             }
         }
@@ -559,7 +571,7 @@ final class VideoPlayerEngine: ObservableObject {
                 if let settings = self.currentSettings {
                     self.updateActiveMarker(settings: settings)
                 }
-                if self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
+                if self.hasStarted && !self.hasNotifiedEnded && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
                     self.lastReportedMs = self.currentTimeMs
                     self.onProgressReport?(self.currentTimeMs, self.durationMs, self.isPlaying ? "playing" : "paused")
                 }
@@ -676,7 +688,7 @@ final class VideoPlayerEngine: ObservableObject {
             mpvBackend.setFlag("pause", nextPaused)
             isPlaying = !nextPaused
             showToast(isPlaying ? "Playing" : "Paused")
-            onProgressReport?(currentTimeMs, durationMs, isPlaying ? "playing" : "paused")
+            if hasStarted { onProgressReport?(currentTimeMs, durationMs, isPlaying ? "playing" : "paused") }
             return
         }
         #endif
@@ -700,7 +712,7 @@ final class VideoPlayerEngine: ObservableObject {
             avPlayer.rate = Float(playbackSpeed)
             isPlaying = true
         }
-        onProgressReport?(currentTimeMs, durationMs, isPlaying ? "playing" : "paused")
+        if hasStarted { onProgressReport?(currentTimeMs, durationMs, isPlaying ? "playing" : "paused") }
     }
 
     func seek(toMs ms: Int64) {
@@ -904,9 +916,10 @@ final class VideoPlayerEngine: ObservableObject {
         roomStart = nil
         preferredURL = nil
         pendingHLS = nil
-        if durationMs > 0 && !hasNotifiedEnded && lastReportedMs >= 0 {
+        if hasStarted && !hasNotifiedEnded {
             onProgressReport?(currentTimeMs, durationMs, "stopped")
         }
+        hasStarted = false
         onProgressReport = nil
         onEnded = nil
         permitsAutoSkip = nil
