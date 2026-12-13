@@ -207,6 +207,15 @@ struct HomeLoadingCheck {
         state.saveSettings()
         let failedStart = try state.engine.getSettings()
         precondition(state.pairingCode == nil && !failedStart.companionRemoteEnabled)
+        // A preference saved while inactive defers the bind until foreground.
+        state.setRemoteForeground(false)
+        state.settings.companionRemoteEnabled = true
+        state.saveSettings()
+        let deferredStart = try state.engine.getSettings()
+        precondition(state.pairingCode == nil && deferredStart.companionRemoteEnabled)
+        state.setRemoteForeground(true)
+        let failedRebind = try state.engine.getSettings()
+        precondition(state.pairingCode == nil && !failedRebind.companionRemoteEnabled)
         state.settings.companionRemotePort = remotePort
         state.settings.companionRemoteEnabled = true
         state.saveSettings()
