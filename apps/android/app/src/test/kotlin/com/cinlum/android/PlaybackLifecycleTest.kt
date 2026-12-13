@@ -122,6 +122,45 @@ class PlaybackLifecycleTest {
         assertEquals(ProgressUpdate(owner, "track", 400L, 0L, "stopped"), reports.last())
     }
 
+    private class TestReport(val update: ProgressUpdate) : AutoCloseable {
+        var closes = 0
+        override fun close() { closes++ }
+    }
+
+    private fun progressWriter(scope: CoroutineScope, write: suspend (ProgressUpdate) -> Unit) =
+        ProgressWriter(scope, ::TestReport) { write(it.update) }
+
+    @Test fun reportsAreReleasedAfterDeliveryFailureReplacementAndCancellation() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val blocked = CompletableDeferred<Unit>()
+        val reports = mutableListOf<TestReport>()
+        val delivered = mutableListOf<String>()
+        val writer = ProgressWriter(scope, stage = { update ->
+            if (update.itemId == "rejected") throw CinlumException.InvalidInput("fixture")
+            TestReport(update).also(reports::add)
+        }) { report ->
+            delivered.add(report.update.status)
+            when (report.update.status) {
+                "started" -> throw CinlumException.Network("fixture")
+                "paused" -> blocked.await()
+            }
+        }
+        val tick = ProgressUpdate(ProgressOwner("profile", "server", "account"), "movie", 10L, 100L, "playing")
+        try {
+            writer.submit(tick.copy(itemId = "rejected"))
+            writer.submit(tick.copy(status = "started", duration = 0))
+            writer.submit(tick.copy(status = "paused"))
+            writer.submit(tick)
+            writer.submit(tick.copy(position = 20))
+            writer.submit(tick.copy(status = "stopped", duration = 0))
+            assertEquals(listOf("started", "paused"), delivered)
+            assertEquals(listOf(1, 0, 1, 0, 0), reports.map { it.closes })
+        } finally {
+            scope.cancel()
+        }
+        assertEquals(listOf(1, 1, 1, 1, 1), reports.map { it.closes })
+    }
+
     @Test fun pauseAndFinalStopWaitForEarlierProgress() = runBlocking {
         val dispatcher = Dispatchers.IO.limitedParallelism(1)
         val scope = CoroutineScope(dispatcher)
@@ -132,7 +171,7 @@ class PlaybackLifecycleTest {
         val original = ProgressOwner("profile", "server", "first")
         val replacement = original.copy(account = "second")
         val writes = mutableListOf<ProgressUpdate>()
-        val writer = ProgressWriter(scope) { update ->
+        val writer = progressWriter(scope) { update ->
             assertNotSame(caller, Thread.currentThread())
             if (update.status == "started") {
                 started.complete(Unit)
@@ -181,7 +220,7 @@ class PlaybackLifecycleTest {
         var visible = owner.profileId
         var recorded = 10_000L
         val reloads = mutableListOf<Long>()
-        val writer = ProgressWriter(scope) { update ->
+        val writer = progressWriter(scope) { update ->
             if (update.status == "stopped") {
                 release.await()
                 if (update.itemId == "rejected") throw CinlumException.Network("fixture")
@@ -213,7 +252,7 @@ class PlaybackLifecycleTest {
     @Test fun reopeningUsesOnlyOverlappingCheckpointsForTheSessionOwnerAndItem() = runBlocking {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val release = CompletableDeferred<Unit>()
-        val writer = ProgressWriter(scope) { release.await() }
+        val writer = progressWriter(scope) { release.await() }
         val owner = ProgressOwner("profile", "server", "account")
         val tick = ProgressUpdate(owner, "movie", 20_000L, 900_000L, "playing")
         val stale = PlaybackSessionInfo("direct", null, null, true, false, emptyList(), "version",
@@ -260,7 +299,7 @@ class PlaybackLifecycleTest {
         val stop = first.copy(position = 640_000L, status = "stopped")
         val next = other.copy(position = 20_000L, status = "paused")
         val writes = mutableListOf<ProgressUpdate>()
-        val writer = ProgressWriter(scope) { update ->
+        val writer = progressWriter(scope) { update ->
             started.complete(Unit)
             release.await()
             writes.add(update)

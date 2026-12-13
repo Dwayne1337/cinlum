@@ -3,12 +3,17 @@ package com.cinlum.android
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -39,6 +44,82 @@ class EngineTest {
             exchange.responseBody.use { it.write(body) }
         }
         start()
+    }
+
+    @Test fun blockedRecoveryStillPersistsAnotherServersStopBeforeDelivery() = runBlocking {
+        val recovering = fixture("Cinema")
+        val playing = fixture("Family")
+        val blocked = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val requests = ConcurrentLinkedQueue<String>()
+        recovering.createContext("/Sessions/Playing/Progress") { exchange ->
+            blocked.complete(Unit)
+            exchange.sendResponseHeaders(if (release.await(10, TimeUnit.SECONDS)) 204 else 503, -1)
+            exchange.close()
+        }
+        playing.createContext("/Sessions/Playing") { exchange ->
+            requests.add(exchange.requestURI.path)
+            exchange.sendResponseHeaders(204, -1)
+            exchange.close()
+        }
+        try {
+            CinlumEngine(folder.root.absolutePath).use { engine ->
+                val scope = CoroutineScope(Dispatchers.IO)
+                try {
+                    suspend fun connect(server: HttpServer) = engine.connectJellyfinOrEmby(
+                        "http://127.0.0.1:" + server.address.port, "user", "", ServerType.JELLYFIN)
+                    suspend fun session(server: ServerConnection) =
+                        engine.startPlaybackSession(server.id, "1", null, TranscodeQuality.ORIGINAL)
+                    val original = requireNotNull(session(connect(recovering)).progressOwner)
+                    val other = connect(playing)
+                    val owner = requireNotNull(session(other).progressOwner)
+                    // Dropping an undelivered report leaves its checkpoint available for replay.
+                    engine.stagePlaybackReport(original, "1", 1_000L, 8_000L, "stopped").close()
+                    val recovered = CompletableDeferred<Int>()
+                    val recovery = WatchHistoryRecovery(scope) {
+                        recovered.complete(engine.syncOfflineWatchStatesForProfile(original.profileId))
+                    }
+                    val caller = Thread.currentThread()
+                    val delivering = CompletableDeferred<Unit>()
+                    val staged = CompletableDeferred<Unit>()
+                    val delivered = Channel<Unit>(2)
+                    val writer = ProgressWriter(scope, stage = { update ->
+                        assertNotSame(caller, Thread.currentThread())
+                        engine.stagePlaybackReport(update.owner, update.itemId, update.position,
+                            update.duration, update.status).also {
+                            if (update.status == "stopped") staged.complete(Unit)
+                        }
+                    }) { report ->
+                        delivering.complete(Unit)
+                        engine.deliverPlaybackReport(report)
+                        delivered.send(Unit)
+                    }
+                    withTimeout(5_000) {
+                        recovery.request()
+                        blocked.await()
+                        writer.submit(ProgressUpdate(owner, "1", 2_000L, 8_000L, "paused"))
+                        delivering.await()
+                        writer.submit(ProgressUpdate(owner, "1", 3_000L, 8_000L, "stopped"))
+                        staged.await()
+                        // Bypass the writer's in-memory resume overlay and read from core.
+                        assertEquals(3_000L, session(other).resumePositionMs)
+                        assertFalse(recovered.isCompleted)
+                        assertTrue(requests.isEmpty())
+                        release.countDown()
+                        assertEquals(1, recovered.await())
+                        repeat(2) { delivered.receive() }
+                        assertEquals(listOf("/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"),
+                            requests.toList())
+                    }
+                } finally {
+                    release.countDown()
+                    scope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        } finally {
+            recovering.stop(0)
+            playing.stop(0)
+        }
     }
 
     @Test fun reconnectReplaysFailedStopOnlyForItsProfileAndProviderAccount() = runBlocking {

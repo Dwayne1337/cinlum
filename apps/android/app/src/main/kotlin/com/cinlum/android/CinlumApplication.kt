@@ -9,7 +9,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.cinlum_core.CinlumEngine
 import uniffi.cinlum_core.CinlumException
@@ -24,27 +27,79 @@ internal data class ProgressUpdate(
     val status: String
 )
 
-internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpdate) -> Unit) {
+internal class ProgressWriter<Report : AutoCloseable>(
+    scope: CoroutineScope,
+    stage: (ProgressUpdate) -> Report,
+    deliver: suspend (Report) -> Unit
+) {
+    private class Entry<Report>(val update: ProgressUpdate, var report: Report? = null)
+
     // Enqueue synchronously on the player thread, before any dispatcher can reorder callbacks.
-    private val pending = ArrayDeque<ProgressUpdate>()
-    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val pending = ArrayDeque<Entry<Report>>()
+    private val discarded = ArrayDeque<Report>()
+    private val submissions = Channel<Unit>(Channel.CONFLATED)
+    private val staged = Channel<Unit>(Channel.CONFLATED)
     private var inFlight: ProgressUpdate? = null
     private val loading = mutableSetOf<ResumePositions>()
     private val completedStops = MutableSharedFlow<String>()
 
     init {
         scope.launch {
-            for (signal in wake) {
-                while (true) {
-                    val update = synchronized(pending) {
-                        pending.removeFirstOrNull().also { inFlight = it }
-                    } ?: break
-                    try {
-                        write(update)
-                        if (update.status == "stopped") completedStops.emit(update.owner.profileId)
-                    } catch (_: CinlumException) {
-                        // One rejected report must not prevent a later stop or a new session.
+            try {
+                coroutineScope {
+                    // A replay or a slow provider can block delivery, never the next SQLite write.
+                    launch { stageSubmissions(stage) }
+                    deliverInOrder(deliver)
+                }
+            } finally {
+                val remaining = synchronized(pending) {
+                    pending.mapNotNull { it.report } + discarded
+                }
+                remaining.forEach { it.close() }
+            }
+        }
+    }
+
+    private suspend fun stageSubmissions(stage: (ProgressUpdate) -> Report) {
+        for (signal in submissions) {
+            while (currentCoroutineContext().isActive) {
+                val retired = synchronized(pending) { discarded.removeFirstOrNull() }
+                if (retired != null) {
+                    retired.close()
+                    continue
+                }
+                val entry = synchronized(pending) { pending.firstOrNull { it.report == null } } ?: break
+                val report = try {
+                    stage(entry.update)
+                } catch (_: CinlumException) {
+                    synchronized(pending) { pending.remove(entry) }
+                    continue
+                }
+                // A newer tick may have replaced this one during the native call.
+                synchronized(pending) {
+                    if (entry in pending) entry.report = report else discarded.addLast(report)
+                }
+                staged.trySend(Unit)
+            }
+        }
+    }
+
+    private suspend fun deliverInOrder(deliver: suspend (Report) -> Unit) {
+        for (signal in staged) {
+            while (currentCoroutineContext().isActive) {
+                val entry = synchronized(pending) {
+                    pending.firstOrNull()?.takeIf { it.report != null }?.also {
+                        pending.removeFirst()
+                        inFlight = it.update
                     }
+                } ?: break
+                try {
+                    checkNotNull(entry.report).use { deliver(it) }
+                    if (entry.update.status == "stopped") completedStops.emit(entry.update.owner.profileId)
+                } catch (_: CinlumException) {
+                    // One rejected report must not prevent a later stop or a new session.
+                } finally {
+                    synchronized(pending) { inFlight = null }
                 }
             }
         }
@@ -60,13 +115,17 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
         synchronized(pending) {
             if (update.status == "playing") {
                 // Pause and stop are boundaries, even when the same item resumes.
-                val previous = pending.indexOfLast { it.owner == update.owner && it.itemId == update.itemId }
-                if (previous >= 0 && pending[previous].status == "playing") pending.removeAt(previous)
+                val previous = pending.indexOfLast {
+                    it.update.owner == update.owner && it.update.itemId == update.itemId
+                }
+                if (previous >= 0 && pending[previous].update.status == "playing") {
+                    pending.removeAt(previous).report?.let(discarded::addLast)
+                }
             }
-            pending.addLast(update)
+            pending.addLast(Entry(update))
             loading.forEach { it.record(update) }
         }
-        wake.trySend(Unit).getOrThrow()
+        submissions.trySend(Unit).getOrThrow()
     }
 
     // The owner is known only after fetching the session. Remember writes
@@ -85,7 +144,7 @@ internal class ProgressWriter(scope: CoroutineScope, write: suspend (ProgressUpd
         val resume = ResumePositions(itemId)
         synchronized(pending) {
             inFlight?.let(resume::record)
-            pending.forEach(resume::record)
+            pending.forEach { resume.record(it.update) }
             loading.add(resume)
         }
         val session = try {
@@ -146,9 +205,9 @@ class CinlumApplication : Application() {
 
     // Share the engine's lifetime so leaving the player cannot cancel its queued stop.
     private val historyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    internal val progress = ProgressWriter(historyScope) { update ->
-        engine.reportPlaybackProgress(update.owner, update.itemId, update.position, update.duration, update.status)
-    }
+    internal val progress = ProgressWriter(historyScope, stage = { update ->
+        engine.stagePlaybackReport(update.owner, update.itemId, update.position, update.duration, update.status)
+    }, deliver = { report -> engine.deliverPlaybackReport(report) })
 
     internal val recovery = WatchHistoryRecovery(historyScope) {
         // Core resolves the active profile and matches each row to its original provider account.
