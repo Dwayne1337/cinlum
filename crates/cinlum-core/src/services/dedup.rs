@@ -80,9 +80,9 @@ fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
     )
 }
 
-fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) {
+pub(crate) fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) -> bool {
     if first.media_type != later.media_type {
-        return;
+        return false;
     }
     let ids = &mut first.external_ids;
     let other = &later.external_ids;
@@ -98,13 +98,14 @@ fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) {
         .iter()
         .any(|(a, b)| present(a) && present(b) && **a != **b)
     {
-        return;
+        return false;
     }
     for (a, b) in pairs {
         if !present(a) && present(b) {
             a.clone_from(b);
         }
     }
+    true
 }
 
 fn add_copy(existing: &mut MediaItem, copy: ServerCopyRef) {

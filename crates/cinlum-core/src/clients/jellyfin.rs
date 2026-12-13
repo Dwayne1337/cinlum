@@ -17,7 +17,38 @@ enum CatalogQuery<'a> {
     EmbyCatalog {
         title: &'a str,
         ids: &'a ExternalIds,
+        title_hits: &'a std::collections::HashSet<&'a str>,
     },
+}
+
+// Both queries address one server. Reconcile what they know about a single
+// physical copy before the engine considers a title-only match.
+fn reconcile_catalog_rows(
+    mut primary: Vec<MediaItem>,
+    mut other: Vec<MediaItem>,
+    mut complete: bool,
+) -> (Vec<MediaItem>, bool) {
+    let mut by_id: std::collections::HashMap<_, _> = primary
+        .iter_mut()
+        .map(|row| (row.id.clone(), row))
+        .collect();
+    let mut conflicts = std::collections::HashSet::new();
+    for row in &mut other {
+        let Some(first) = by_id.get_mut(&row.id) else {
+            continue;
+        };
+        if !crate::services::dedup::merge_missing_ids(first, row) {
+            conflicts.insert(row.id.clone());
+            complete = false;
+            continue;
+        }
+        row.external_ids.clone_from(&first.external_ids);
+        first.year = first.year.or(row.year);
+        row.year = row.year.or(first.year);
+    }
+    primary.extend(other);
+    primary.retain(|row| !conflicts.contains(&row.id));
+    (primary, complete)
 }
 
 pub struct JellyfinClient {
@@ -768,27 +799,30 @@ impl JellyfinClient {
         if server.server_type == ServerType::Emby {
             // Emby lacks Jellyfin's provider-ID filter. Keep title matches
             // even if the bounded catalog scan fails or runs out of time.
-            let (mut items, title_complete) = title_search.await;
+            let (items, title_complete) = title_search.await;
+            let title_hits = items.iter().map(|item| item.id.as_str()).collect();
             let (catalog, complete) = self
                 .catalog_pages(
                     server,
                     uid,
-                    CatalogQuery::EmbyCatalog { title, ids },
+                    CatalogQuery::EmbyCatalog {
+                        title,
+                        ids,
+                        title_hits: &title_hits,
+                    },
                     deadline,
                 )
                 .await;
             // A partial title hit may lack the scan's exact provider ID.
             // The engine deduplicates physical copies after matching both.
-            items.extend(catalog);
-            return (items, title_complete && complete);
+            return reconcile_catalog_rows(items, catalog, title_complete && complete);
         }
 
         let filter = format!("AnyProviderIdEquals={}", urlencoding(&providers));
         let exact = self.catalog_pages(server, uid, CatalogQuery::Filtered(&filter), deadline);
-        let ((mut items, exact_complete), (by_title, title_complete)) =
+        let ((items, exact_complete), (by_title, title_complete)) =
             tokio::join!(exact, title_search);
-        items.extend(by_title);
-        (items, exact_complete && title_complete)
+        reconcile_catalog_rows(items, by_title, exact_complete && title_complete)
     }
 
     async fn catalog_pages(
@@ -850,16 +884,23 @@ impl JellyfinClient {
                     consistent = false;
                     continue;
                 }
-                if let CatalogQuery::EmbyCatalog { title, ids } = query {
+                if let CatalogQuery::EmbyCatalog {
+                    title,
+                    ids,
+                    title_hits,
+                } = query
+                {
                     // The engine applies the seed's media type and year after
                     // merging all servers. Avoid holding unrelated rows here.
-                    if !crate::services::versions::matches_title(
-                        item.media_type,
-                        ids,
-                        title,
-                        None,
-                        &item,
-                    ) {
+                    if !title_hits.contains(item.id.as_str())
+                        && !crate::services::versions::matches_title(
+                            item.media_type,
+                            ids,
+                            title,
+                            None,
+                            &item,
+                        )
+                    {
                         continue;
                     }
                 }
@@ -1631,6 +1672,43 @@ mod authentication_tests {
         let copies = crate::services::dedup::deduplicate_continue_watching(matches);
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].external_ids.tmdb.as_deref(), Some("348"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn emby_title_fallback_cannot_override_a_conflicting_id_in_either_response() {
+        let title = "GET /Users/user/Items?SearchTerm=Alien";
+        let scan = "GET /Users/user/Items?Recursive=true&";
+        let sparse = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien"}],"TotalRecordCount":1}"#;
+        let different = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien","ProviderIds":{"Tmdb":"99"}}],"TotalRecordCount":1}"#;
+        let exact = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien","ProviderIds":{"Tmdb":"348"}}],"TotalRecordCount":1}"#;
+        let (mut server, task) = responses(vec![
+            (title, 200, sparse),
+            (scan, 200, different),
+            (title, 200, different),
+            (scan, 200, sparse),
+            (title, 200, exact),
+            (scan, 200, different),
+        ])
+        .await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({"tmdb":"348"})).unwrap();
+        for expected_complete in [true, true, false] {
+            let (items, complete) = client.catalog_candidates(&server, "Alien", &ids).await;
+            assert_eq!(complete, expected_complete);
+            assert!(
+                !items
+                    .iter()
+                    .any(|row| crate::services::versions::matches_title(
+                        MediaType::Movie,
+                        &ids,
+                        "Alien",
+                        None,
+                        row
+                    ))
+            );
+        }
         task.await.unwrap();
     }
 
