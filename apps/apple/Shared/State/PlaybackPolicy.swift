@@ -48,6 +48,35 @@ final class PlaybackReporter {
     }
 }
 
+/// AVFoundation can reorder and omit streams on remux. Never infer identity
+/// from the option's position in a group.
+struct NativeTrack {
+    let key: String
+    let language: String?
+    let forced: Bool
+
+    private static func code(_ language: String?) -> String? {
+        guard let language, !language.isEmpty,
+              let value = Locale.Language(identifier: language).languageCode?.identifier(.alpha3),
+              value != "und" else { return nil }
+        return value
+    }
+
+    static func identities(_ options: [Self], streams: [MediaStream]) -> [String?] {
+        options.map { option in
+            if let code = code(option.language),
+               options.filter({ Self.code($0.language) == code && $0.forced == option.forced }).count == 1 {
+                let matches = streams.filter {
+                    !$0.isExternal && Self.code($0.languageCode) == code && $0.isForced == option.forced
+                }
+                if matches.count == 1, !matches[0].id.isEmpty { return matches[0].id }
+            }
+            guard !option.key.isEmpty, options.filter({ $0.key == option.key }).count == 1 else { return nil }
+            return "av-option:" + option.key
+        }
+    }
+}
+
 extension DeepLinkAction {
     var requestedProfile: String? {
         switch self {

@@ -239,8 +239,10 @@ struct VideoPlayerOverlayView: View {
             var settings = appState.settings
             #if os(iOS)
             UIApplication.shared.isIdleTimerDisabled = true
-            if settings.rememberTracksPerTitle,
-               let pref = try? appState.engine.getScopedTrackPref(itemKey: trackKey) {
+            #endif
+            let preference = settings.rememberTracksPerTitle
+                ? try? appState.engine.getScopedTrackPref(itemKey: trackKey) : nil
+            if let pref = preference {
                 if initial.audioStreams.contains(where: { $0.id == pref.audioStreamId }) {
                     for i in initial.audioStreams.indices {
                         initial.audioStreams[i].isSelected = initial.audioStreams[i].id == pref.audioStreamId
@@ -254,7 +256,6 @@ struct VideoPlayerOverlayView: View {
                 settings.playbackDefaults.audioDelayMs = pref.audioDelayMs
                 settings.playbackDefaults.subtitleDelayMs = pref.subtitleDelayMs
             }
-            #endif
             player.load(
                 session: initial,
                 settings: settings,
@@ -262,6 +263,7 @@ struct VideoPlayerOverlayView: View {
                 isEpisode: item.mediaType == .episode,
                 durationMs: item.durationMs,
                 roomStart: { appState.roomStart(for: videoID) },
+                preferredTracks: preference,
                 onProgress: reporter.report,
                 onEnded: {
                     if appState.settings.autoPlayNext, let next = session.nextItem,
@@ -464,10 +466,14 @@ struct VideoPlayerOverlayView: View {
     private var trackKey: String { "\(item.serverId)::\(item.id)::\(session.versionId)" }
 
     private func rememberTracks() {
-        guard appState.settings.rememberTracksPerTitle else { return }
-        try? appState.engine.saveScopedTrackPref(pref: ScopedTrackPref(itemKey: trackKey,
+        guard appState.settings.rememberTracksPerTitle, appState.videoID == videoID,
+              reporter.owner.profileID == (try? appState.engine.activeProfile().id) else { return }
+        let preference = ScopedTrackPref(itemKey: trackKey,
             audioStreamId: player.selectedAudioId, subtitleStreamId: player.selectedSubtitleId,
-            audioDelayMs: player.audioDelayMs, subtitleDelayMs: player.subtitleDelayMs))
+            audioDelayMs: player.audioDelayMs, subtitleDelayMs: player.subtitleDelayMs)
+        player.preferredTracks = preference
+        do { try appState.engine.saveScopedTrackPref(pref: preference) }
+        catch { player.showToast(error.userFacingMessage) }
     }
 
     private func trackChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -519,13 +525,17 @@ struct VideoPlayerOverlayView: View {
     @ViewBuilder private func trackOptions(_ group: AVMediaSelectionGroup, audio: Bool = false) -> some View {
         let selected = player.avPlayer.currentItem?.currentMediaSelection.selectedMediaOption(in: group)
         if !audio && group.allowsEmptySelection {
-            Button { player.selectAVTrack(nil, in: group) } label: {
+            Button {
+                if player.selectAVTrack(nil, in: group) { rememberTracks() }
+            } label: {
                 HStack { Text("Off"); Spacer(); if selected == nil { Image(systemName: "checkmark") } }
                     .frame(minHeight: 44).contentShape(Rectangle())
             }
         }
         ForEach(group.options, id: \.self) { option in
-            Button { player.selectAVTrack(option, in: group) } label: {
+            Button {
+                if player.selectAVTrack(option, in: group) { rememberTracks() }
+            } label: {
                 let name = audio && group.options.count == 1 && option.locale == nil ? "Default audio" : option.displayName
                 HStack { Text(name); Spacer(); if selected == option { Image(systemName: "checkmark") } }
                     .frame(minHeight: 44).contentShape(Rectangle())

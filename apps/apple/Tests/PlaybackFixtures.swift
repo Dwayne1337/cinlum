@@ -78,6 +78,18 @@ enum PlaybackFixtures {
         precondition(action("seek_forward") == .seek(9_000) && action("seek_backward") == .seek(0))
         precondition(localTarget(10_000, offset: 3000, duration: 90_000) == 13_000)
         precondition(localTarget(.max, offset: 1, duration: 20_000) == 20_000)
+        let english = NativeTrack(key: "en", language: "en-US", forced: false)
+        let german = NativeTrack(key: "de", language: "de", forced: false)
+        let streamEN = MediaStream(id: "main", index: 4, kind: .audio, codec: "aac", displayTitle: "English",
+            language: nil, languageCode: "eng", isDefault: false, isForced: false, isSelected: false, isExternal: false,
+            externalUrl: nil, bitrate: nil, channels: nil, width: nil, height: nil)
+        var commentary = streamEN
+        commentary.id = "commentary"
+        precondition(NativeTrack.identities([german, english], streams: [streamEN]) == ["av-option:de", "main"])
+        precondition(NativeTrack.identities([english], streams: [streamEN, commentary]) == ["av-option:en"])
+        precondition(NativeTrack.identities([english, english], streams: [streamEN]) == [nil, nil])
+        commentary.isExternal = true
+        precondition(NativeTrack.identities([english], streams: [streamEN, commentary]) == ["main"])
         let external = ExternalIds(tmdb: "42", tvdb: nil, imdb: nil, plexGuid: "plex://movie/example")
         var catalog = CatalogItem(id: "42", source: .seerr, mediaType: .movie, title: "Movie", year: nil,
             summary: nil, posterUrl: nil, backdropUrl: nil, rating: nil, externalIds: external, inWatchlist: false,

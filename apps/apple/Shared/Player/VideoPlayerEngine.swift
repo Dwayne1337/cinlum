@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import CryptoKit
 #if os(macOS)
 import AppKit
 #else
@@ -68,6 +69,9 @@ final class VideoPlayerEngine: ObservableObject {
     @Published private(set) var avAudio: AVMediaSelectionGroup?
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
     @Published private(set) var usingHLS = false
+    var preferredTracks: ScopedTrackPref?
+    private var avAudioIDs: [String?] = []
+    private var avSubtitleIDs: [String?] = []
     private var avStatusObserver: NSKeyValueObservation?
     private var mpvPollTimer: Timer?
     private var sleepTimer: Timer?
@@ -110,6 +114,7 @@ final class VideoPlayerEngine: ObservableObject {
         audioOnly: Bool = false,
         durationMs: Int64 = 0,
         roomStart: (() -> RoomPlaybackStart?)? = nil,
+        preferredTracks: ScopedTrackPref? = nil,
         onProgress: @escaping (Int64, Int64, String) -> Void,
         onEnded: @escaping () -> Void
     ) {
@@ -122,6 +127,7 @@ final class VideoPlayerEngine: ObservableObject {
             session.resumePositionMs = start.position
             self.roomStart = roomStart
         }
+        self.preferredTracks = preferredTracks
         self.serverMarkers = session.markers
         self.currentChapters = session.chapters
         self.episodePlayback = isEpisode
@@ -300,6 +306,10 @@ final class VideoPlayerEngine: ObservableObject {
                     }
                     guard self.avPlayer.currentItem === item else { return }
                     #endif
+                    let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
+                    let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
+                    guard self.avPlayer.currentItem === item else { return }
+                    self.restoreAVTracks(item: item, audio: audio, subtitles: subtitles)
                     if self.isPlaying {
                         self.avPlayer.rate = Float(self.playbackSpeed)
                     } else {
@@ -307,11 +317,6 @@ final class VideoPlayerEngine: ObservableObject {
                         self.isBuffering = false
                         self.stallTask?.cancel()
                     }
-                    let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
-                    let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
-                    guard self.avPlayer.currentItem === item else { return }
-                    self.avAudio = audio
-                    self.avSubtitles = subtitles
                 case .failed:
                     self.failAVItem(item)
                 default: break
@@ -358,9 +363,55 @@ final class VideoPlayerEngine: ObservableObject {
             : "Check your server connection and whether the server can convert this video."
     }
 
-    func selectAVTrack(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
-        avPlayer.currentItem?.select(option, in: group)
-        objectWillChange.send()
+    private func avIdentities(_ group: AVMediaSelectionGroup?, streams: [MediaStream]) -> [String?] {
+        guard let group else { return [] }
+        let options = group.options.map { option in
+            // Use AVFoundation's persistent option representation when provider
+            // metadata is ambiguous. Store only a digest of the native identity.
+            let data = try? PropertyListSerialization.data(fromPropertyList: option.propertyList(), format: .xml, options: 0)
+            let key = data.map { Data(SHA256.hash(data: $0)).base64EncodedString() } ?? ""
+            return NativeTrack(key: key, language: option.extendedLanguageTag ?? option.locale?.identifier,
+                               forced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+        }
+        return NativeTrack.identities(options, streams: streams)
+    }
+
+    private func restoreAVTracks(item: AVPlayerItem, audio: AVMediaSelectionGroup?, subtitles: AVMediaSelectionGroup?) {
+        avAudio = audio
+        avSubtitles = subtitles
+        avAudioIDs = avIdentities(audio, streams: audioStreams)
+        avSubtitleIDs = avIdentities(subtitles, streams: subtitleStreams)
+        func restore(_ group: AVMediaSelectionGroup?, ids: [String?], desired: String?, off: Bool) -> String? {
+            guard let group else { return nil }
+            if off && group.allowsEmptySelection {
+                item.select(nil, in: group)
+                return nil
+            }
+            if let desired, let index = ids.firstIndex(of: desired) {
+                item.select(group.options[index], in: group)
+                return desired
+            }
+            guard let actual = item.currentMediaSelection.selectedMediaOption(in: group),
+                  let index = group.options.firstIndex(of: actual) else { return nil }
+            return ids[index]
+        }
+        selectedAudioId = restore(audio, ids: avAudioIDs, desired: preferredTracks?.audioStreamId, off: false)
+        selectedSubtitleId = restore(subtitles, ids: avSubtitleIDs, desired: preferredTracks?.subtitleStreamId,
+                                     off: preferredTracks != nil && preferredTracks?.subtitleStreamId == nil)
+    }
+
+    func selectAVTrack(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) -> Bool {
+        guard let item = avPlayer.currentItem, group === avAudio || group === avSubtitles else { return false }
+        let audio = group === avAudio
+        let ids = audio ? avAudioIDs : avSubtitleIDs
+        let id = option.flatMap { group.options.firstIndex(of: $0) }.flatMap { ids[$0] }
+        item.select(option, in: group)
+        if audio { selectedAudioId = id } else { selectedSubtitleId = id }
+        if option != nil && id == nil {
+            showToast("This track can only be selected for this playback.")
+            return false
+        }
+        return true
     }
 
     private func clearAVObservers() {
