@@ -1,6 +1,6 @@
 use crate::{
     app::CinlumApp,
-    state::{PlayerPanel, VideoFit},
+    state::{PlayerPanel, SubtitleRefresh, VideoFit},
 };
 use cinlum_core::{MediaType, ScopedTrackPref, SkipMode, SubtitleSearchResult, TranscodeQuality};
 use gpui::{Context, Window, prelude::*};
@@ -1072,16 +1072,32 @@ impl CinlumApp {
                 if app.playback_generation != generation { return; }
                 let Some(v) = &mut app.active_video else { return; };
                 v.subtitle_search_busy = false;
-                if let Ok(Ok(streams)) = result
-                    && let Some(chosen) = v.subtitle_downloads.refreshed(&key,v.subtitle_revision,&v.session.subtitle_streams,&streams) {
-                    v.session.subtitle_streams = streams;
-                    if let Some(chosen) = chosen {
+                let outcome = match result {
+                    Ok(Ok(streams)) => {
+                        let outcome = v.subtitle_downloads.refreshed(
+                            &key, v.subtitle_revision, &v.session.subtitle_streams, &streams,
+                        );
+                        if outcome != SubtitleRefresh::Unchanged {
+                            v.session.subtitle_streams = streams;
+                        }
+                        outcome
+                    }
+                    _ => SubtitleRefresh::Unchanged,
+                };
+                match outcome {
+                    SubtitleRefresh::Select(index) => {
+                        let chosen = v.session.subtitle_streams[index].clone();
                         app.video_select_subtitle(Some(chosen),cx);
-                    } else {
+                    }
+                    SubtitleRefresh::Manual => {
                         app.toast = Some("Subtitle downloaded. Select it from Subtitles.".into());
                     }
-                } else {
-                    v.subtitle_search_error = Some("Subtitle downloaded, but the track list did not refresh. Choose Retry refresh to try again.".into());
+                    SubtitleRefresh::Ambiguous => {
+                        v.subtitle_search_error = Some("New tracks are available. Choose one in Subtitles or retry the refresh if yours is missing.".into());
+                    }
+                    SubtitleRefresh::Unchanged => {
+                        v.subtitle_search_error = Some("The requested subtitle is not listed yet. Choose Retry refresh to check again.".into());
+                    }
                 }
                 cx.notify();
             });
