@@ -86,12 +86,12 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.repo.published, [])
 
     def test_schedule_stops_if_final_read_fails(self):
-        self.paused.side_effect = [False, ValueError("unavailable")]
+        self.paused.side_effect = [False, False, ValueError("unavailable")]
         with self.assertRaisesRegex(ValueError, "unavailable"):
             self.run_release(event="schedule")
         self.assertEqual(self.repo.published, [])
 
-    def test_exact_draft_is_read_again_after_the_last_hold_check(self):
+    def test_exact_draft_is_read_again_after_the_post_upload_hold_check(self):
         def change_during_read(*_):
             if self.paused.call_count == 2:
                 self.repo.item["assets"][-1]["id"] = 991
@@ -102,6 +102,80 @@ class PublicationTests(unittest.TestCase):
             self.run_release(event="schedule")
         self.assertEqual(self.repo.published, [])
 
+    def test_hold_set_during_final_draft_read_stops_publication(self):
+        def read_draft(identifier):
+            self.paused.return_value = True
+            return self.repo.item
+
+        self.repo.release = read_draft
+        with self.assertRaisesRegex(publish.ScheduledNightlySkipped, "remains a draft"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.repo.published, [])
+
+    def test_only_tag_moves_during_post_upload_pause_read(self):
+        tag = self.repo.candidate["tag"]
+        cached = self.repo.tags.copy()
+        self.repo.clear_tag_cache = cached.clear
+        self.repo.tag_sha = lambda name: cached.get(name, self.repo.tags[name])
+
+        def move_tag(*_):
+            if self.paused.call_count == 2:
+                self.repo.tags[tag] = "d" * 40
+            return False
+
+        self.paused.side_effect = move_tag
+        with self.assertRaisesRegex(ValueError, "tag differs"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.repo.published, [])
+
+    def test_stable_rechecks_tested_nightly_after_upload(self):
+        self.directory = self.directory / "stable"
+        self.directory.mkdir()
+        for changed in ("tag", "asset", "manifest", "unpublished", None):
+            self.repo = Repository(channel="stable")
+            self.write_files()
+            source = self.repo.data[1]
+            tag = source["tag_name"]
+            cached = self.repo.tags.copy()
+            self.repo.clear_tag_cache = cached.clear
+            self.repo.tag_sha = lambda name: cached.get(name, self.repo.tags[name])
+
+            def upload(*args):
+                if args[:2] != ("release", "upload"):
+                    return
+                if changed == "tag":
+                    self.repo.tags[tag] = "a" * 40
+                elif changed == "asset":
+                    source["assets"][0]["id"] += 1_000
+                elif changed == "manifest":
+                    source["assets"][-2]["digest"] = "sha256:" + "0" * 64
+                elif changed == "unpublished":
+                    source["draft"] = True
+
+            self.gh.side_effect = upload
+            with self.subTest(changed=changed):
+                if changed:
+                    with self.assertRaises(ValueError):
+                        self.run_release()
+                    self.assertEqual(self.repo.published, [])
+                else:
+                    self.run_release()
+                    self.assertEqual(self.repo.published, [self.repo.item])
+
+    def test_confirmed_publication_needs_no_display_request_and_patch_failure_propagates(self):
+        def no_view(*args):
+            if args[:2] == ("release", "view"):
+                raise AssertionError("Unexpected display request")
+
+        self.gh.side_effect = no_view
+        with mock.patch("builtins.print") as report:
+            self.run_release()
+        report.assert_called_once_with(f"Published {self.repo.candidate['tag']} (release 7)")
+        self.repo.publish = mock.Mock(side_effect=ValueError("PATCH failed"))
+        with self.assertRaisesRegex(ValueError, "PATCH failed"):
+            self.run_release()
+        self.repo.publish.assert_called_once()
+
     def test_unexpected_publication_result_is_reported_without_retry(self):
         for update in ({"id": 99}, {"tag_name": "v1.0.0"}, {"draft": True}, {"prerelease": False}):
             self.repo.publish = mock.Mock(return_value={**self.repo.item, "draft": False, **update})
@@ -111,7 +185,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_unpaused_schedule_publishes(self):
         self.run_release(event="schedule")
-        self.assertEqual(self.paused.call_count, 2)
+        self.assertEqual(self.paused.call_count, 3)
         self.assertEqual(self.repo.published, [self.repo.item])
 
     def test_workflow_entry_checks_frozen_source_and_signer_before_writing(self):
@@ -141,6 +215,11 @@ class PublicationTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "signer"):
                     publish.main()
                 self.gh.assert_not_called()
+                def create_tag(*args):
+                    if args[0] == "api":
+                        self.repo.tags[manifest["tag"]] = manifest["commit"]
+
+                self.gh.side_effect = create_tag
                 publish.main()
                 self.assertEqual(self.repo.published, [self.repo.item])
 

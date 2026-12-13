@@ -7,6 +7,7 @@ Only the final PATCH writes GitHub state; every preceding operation is read-only
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -97,12 +98,19 @@ class FinalizationRepository(GitHubRepository):
         return parse_json(result.stdout)
 
 
-def finish_verified_draft(repository, snapshot: dict, *, publish: bool) -> None:
+def finish_verified_draft(repository, snapshot: dict, *, commit: str, publish: bool,
+                          check_hold: Callable[[], None] | None = None) -> None:
     tag = snapshot["tag_name"]
     final = repository.release(snapshot["id"])
     if draft_snapshot(final, tag) != snapshot:
         raise ValueError("Draft changed before publication; inspect it again before publishing")
     if publish:
+        repository.clear_tag_cache()
+        if repository.tag_sha(tag) != commit:
+            raise ValueError("Release tag differs from the verified commit")
+        # A scheduled hold is the last live read before the publication request.
+        if check_hold is not None:
+            check_hold()
         result = repository.publish(final)
         if (not isinstance(result, dict) or type(result.get("id")) is not int
                 or result["id"] != snapshot["id"]
@@ -227,7 +235,7 @@ def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
     repository.clear_tag_cache()
     validate_publication(repository, manifest, existing_draft=current)
     validate_manifest_signer(repository, manifest)
-    finish_verified_draft(repository, snapshot, publish=publish)
+    finish_verified_draft(repository, snapshot, commit=manifest["commit"], publish=publish)
     return manifest
 
 

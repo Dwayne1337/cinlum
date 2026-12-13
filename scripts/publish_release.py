@@ -78,10 +78,19 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     if {name: (asset["size"], asset["digest"]) for name, asset in assets.items()} != expected:
         raise ValueError("Uploaded assets differ from local release files; release remains a draft")
     if publish:
-        if event == "schedule" and nightly_paused(repo, reader):
-            raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; release remains a draft")
-        finish_verified_draft(repository, snapshot, publish=True)
-    gh("release", "view", tag, "--repo", repo)
+        def check_hold() -> None:
+            if event == "schedule" and nightly_paused(repo, reader):
+                raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; release remains a draft")
+
+        check_hold()
+        if not nightly:
+            # The selected nightly and its ref can change during the upload.
+            repository.clear_tag_cache()
+            validate_publication(repository, manifest, existing_draft=draft, event=event)
+        finish_verified_draft(repository, snapshot, commit=sha, publish=True, check_hold=check_hold)
+        print(f"Published {tag} (release {snapshot['id']})")
+    else:
+        gh("release", "view", tag, "--repo", repo)
 
 
 def main() -> None:
