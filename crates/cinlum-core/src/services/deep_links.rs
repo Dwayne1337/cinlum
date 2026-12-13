@@ -113,6 +113,11 @@ fn play_link_requires_and_round_trips_a_target() {
         parse_deep_link("cinlum://play?imdb=tt123"),
         Ok(DeepLinkAction::PlayByExternalId { .. })
     ));
+    for target in ["server=&id=", "server=x&id=%20", "server=&id=y"] {
+        assert!(
+            matches!(parse_deep_link(&format!("cinlum://play?{target}&tmdb=123")),Ok(DeepLinkAction::PlayByExternalId{tmdb:Some(id),..}) if id=="123")
+        );
+    }
     for (server, item) in [("s", "1"), ("a+b&c", "x=y ?#%")] {
         assert!(
             matches!(parse_deep_link(&build_item_link(server,item,Some("A+B"))),Ok(DeepLinkAction::PlayItem{server_id,item_id,profile}) if server_id==server && item_id==item && profile.as_deref()==Some("A+B"))

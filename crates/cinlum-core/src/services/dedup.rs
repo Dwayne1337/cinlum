@@ -24,7 +24,16 @@ fn keys(item: &MediaItem) -> Vec<String> {
         ("plex", &item.external_ids.plex_guid),
     ] {
         if let Some(id) = id.as_ref().filter(|s| !s.is_empty()) {
-            keys.push(format!("{scope}:{provider}:{id}"));
+            // ProviderIds and Guid refer to the item itself. An explicit Plex
+            // series GUID still needs indexes to identify an episode.
+            let id_scope = if item.media_type == MediaType::Episode
+                && (provider != "plex" || id.starts_with("plex://episode/"))
+            {
+                "Episode"
+            } else {
+                &scope
+            };
+            keys.push(format!("{id_scope}:{provider}:{id}"));
         }
     }
     let series = if matches!(item.media_type, MediaType::Episode | MediaType::Season) {
@@ -370,6 +379,30 @@ mod tests {
         let merged = deduplicate_continue_watching(vec![a, b, bridge]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].alternate_copies.len(), 2);
+    }
+
+    #[test]
+    fn exact_episode_ids_do_not_require_indexes_but_series_and_title_keys_do() {
+        let mut a = item("a", "1", "Pilot", "episode");
+        a.parent_index_number = Some(1);
+        a.index_number = Some(1);
+        let mut b = item("b", "2", "Pilot", "episode");
+        assert_eq!(
+            deduplicate_continue_watching(vec![a.clone(), b.clone()]).len(),
+            2
+        );
+        b.title = "Première".into();
+        a.external_ids.plex_guid = Some("plex://show/shared".into());
+        b.external_ids.plex_guid = a.external_ids.plex_guid.clone();
+        assert_eq!(
+            deduplicate_continue_watching(vec![a.clone(), b.clone()]).len(),
+            2
+        );
+        a.external_ids.imdb = Some("tt123".into());
+        b.external_ids.imdb = a.external_ids.imdb.clone();
+        let merged = deduplicate_continue_watching(vec![a, b]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].alternate_copies.len(), 1);
     }
 
     #[test]
