@@ -464,6 +464,40 @@ impl CinlumEngine {
     }
 
     async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
+        self.home_with_library_status(server)
+            .await
+            .map(|(home, _)| home)
+    }
+}
+
+impl CinlumEngine {
+    /// Cached sections remain useful for matches, but cannot prove absence.
+    /// Unrelated Home feed failures do not affect library discovery.
+    pub async fn get_libraries_with_completion(&self) -> Result<(Vec<LibrarySection>, bool)> {
+        use futures_util::{StreamExt, stream};
+        let results = stream::iter(self.list_servers()?)
+            .map(|s| self.home_with_library_status(s))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut sections = Vec::new();
+        let mut complete = true;
+        for result in results {
+            match result {
+                Ok((home, loaded)) => {
+                    complete &= loaded;
+                    sections.extend(home.libraries);
+                }
+                Err(_) => complete = false,
+            }
+        }
+        Ok((sections, complete))
+    }
+
+    async fn home_with_library_status(
+        &self,
+        server: ServerConnection,
+    ) -> Result<(ServerHomeSnapshot, bool)> {
         let server = self.ensure_reachable_server(server).await;
         let mut home = self
             .storage
@@ -484,17 +518,17 @@ impl CinlumEngine {
                 "{} is offline or unreachable. Showing saved library content.",
                 server.name
             ));
-            return Ok(home);
+            return Ok((home, false));
         }
         let mut feed_error = None;
         let (libraries, hubs) = match server.server_type {
             ServerType::Plex => tokio::join!(
-                self.plex.get_libraries(&server),
+                self.plex.get_libraries_with_completion(&server),
                 self.plex.get_hubs(&server)
             ),
             ServerType::Jellyfin | ServerType::Emby => {
                 let (libraries, refresh) = tokio::join!(
-                    self.jellyfin.get_libraries(&server),
+                    self.jellyfin.get_libraries_with_completion(&server),
                     self.jellyfin.get_hubs(&server)
                 );
                 let hubs = refresh.map(|mut refresh| {
@@ -514,6 +548,7 @@ impl CinlumEngine {
             }
         };
         let libraries_loaded = libraries.is_ok();
+        let complete = matches!(&libraries, Ok((_, true)));
         let cached_library_hubs: Vec<_> = home
             .hubs
             .iter()
@@ -531,7 +566,7 @@ impl CinlumEngine {
             .or_else(|| hubs.as_ref().err())
             .or(feed_error.as_ref())
             .map(ToString::to_string);
-        if let Ok(libraries) = libraries {
+        if let Ok((libraries, _)) = libraries {
             home.libraries = libraries;
         }
         if let Ok(hubs) = hubs {
@@ -603,21 +638,16 @@ impl CinlumEngine {
         if home.server.is_online {
             self.storage.save_home(&home)?;
         }
-        Ok(home)
+        Ok((home, complete))
     }
+}
 
+#[uniffi::export(async_runtime = "tokio")]
+impl CinlumEngine {
     pub async fn get_libraries(&self) -> Result<Vec<LibrarySection>> {
-        use futures_util::{StreamExt, stream};
-        let results = stream::iter(self.list_servers()?)
-            .map(|s| self.home_for_server(s))
-            .buffered(8)
-            .collect::<Vec<_>>()
-            .await;
-        Ok(results
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .flat_map(|h| h.libraries)
-            .collect())
+        self.get_libraries_with_completion()
+            .await
+            .map(|(libraries, _)| libraries)
     }
 
     pub async fn get_discover_hubs(&self) -> Result<Vec<Hub>> {

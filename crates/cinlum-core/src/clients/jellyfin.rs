@@ -351,6 +351,15 @@ impl JellyfinClient {
     }
 
     pub async fn get_libraries(&self, server: &ServerConnection) -> Result<Vec<LibrarySection>> {
+        self.get_libraries_with_completion(server)
+            .await
+            .map(|(sections, _)| sections)
+    }
+
+    pub(crate) async fn get_libraries_with_completion(
+        &self,
+        server: &ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
         let uid = self.user_id(server)?;
         let json = self
             .get_json(server, &format!("/Users/{}/Views", uid))
@@ -382,8 +391,20 @@ impl JellyfinClient {
                     art_url: Some(Self::image_url(server, &id, "Primary")),
                 });
             }
+        } else {
+            return Err(CinlumError::Protocol {
+                message: "Library discovery returned no items list.".into(),
+            });
         }
-        Ok(sections)
+        let complete = json
+            .get("TotalRecordCount")
+            .is_none_or(|value| value.as_u64() == Some(sections.len() as u64));
+        if !complete && sections.is_empty() {
+            return Err(CinlumError::Protocol {
+                message: "Library discovery omitted the advertised sections.".into(),
+            });
+        }
+        Ok((sections, complete))
     }
 
     pub async fn get_hubs(&self, server: &ServerConnection) -> Result<HubRefresh> {

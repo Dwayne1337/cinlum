@@ -220,7 +220,13 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
             } else {
                 LibraryKind::Movies
             };
-            for section in engine.get_libraries().await? {
+            let (sections, complete) = engine.get_libraries_with_completion().await?;
+            lookup.incomplete |= !complete;
+            for section in sections {
+                if section.id.trim().is_empty() {
+                    lookup.incomplete = true;
+                    continue;
+                }
                 if section.kind != kind && section.kind != LibraryKind::Mixed {
                     continue;
                 }
@@ -312,6 +318,86 @@ mod tests {
             let action = parse_deep_link(link).unwrap();
             let error = resolve(&engine, action).await.err().unwrap();
             assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn external_id_miss_depends_on_library_discovery_not_home_feeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let empty = r#"{"Items":[],"TotalRecordCount":0}"#;
+        for (views_code, views_body, feeds_code, expected) in [
+            (503, "{}", 200, "incomplete"),
+            (200, "{}", 200, "incomplete"),
+            (
+                200,
+                r#"{"Items":[],"TotalRecordCount":1}"#,
+                200,
+                "incomplete",
+            ),
+            (
+                200,
+                r#"{"Items":[{"Id":"music","CollectionType":"music"}],"TotalRecordCount":2}"#,
+                200,
+                "incomplete",
+            ),
+            (200, empty, 503, "No title"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            engine
+                .add_manual_server(cinlum_core::ServerConnection {
+                    id: "fixture".into(),
+                    name: "Fixture".into(),
+                    server_type: cinlum_core::ServerType::Jellyfin,
+                    base_url: format!("http://{}", listener.local_addr().unwrap()),
+                    alternate_urls: vec![],
+                    access_token: "fixture".into(),
+                    user_id: Some("user".into()),
+                    machine_id: "fixture".into(),
+                    is_owned: true,
+                    is_online: true,
+                    profile_id: engine.active_profile().unwrap().id,
+                })
+                .unwrap();
+            let provider = async {
+                let mut saw_search = false;
+                let mut saw_views = false;
+                let calls = if views_body.contains("music") { 5 } else { 4 };
+                for _ in 0..calls {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    while !buf.ends_with(b"\r\n\r\n") {
+                        buf.push(socket.read_u8().await.unwrap());
+                    }
+                    let request = std::str::from_utf8(&buf).unwrap();
+                    let search = request.starts_with("GET /Users/user/Items?SearchTerm=42");
+                    let views = request.starts_with("GET /Users/user/Views ");
+                    saw_search |= search;
+                    saw_views |= views;
+                    let (code, body) = if search {
+                        (200, empty)
+                    } else if views {
+                        (views_code, views_body)
+                    } else {
+                        (feeds_code, empty)
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+                assert!(saw_search && saw_views);
+            };
+            let action = parse_deep_link("cinlum://play?tmdb=42").unwrap();
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(resolve(&engine, action), provider)
+            })
+            .await
+            .unwrap();
+            let error = result.err().unwrap();
+            assert!(error.to_string().contains(expected), "{error}");
         }
     }
 

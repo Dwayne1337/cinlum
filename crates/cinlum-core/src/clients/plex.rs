@@ -695,6 +695,15 @@ impl PlexClient {
     }
 
     pub async fn get_libraries(&self, server: &ServerConnection) -> Result<Vec<LibrarySection>> {
+        self.get_libraries_with_completion(server)
+            .await
+            .map(|(sections, _)| sections)
+    }
+
+    pub(crate) async fn get_libraries_with_completion(
+        &self,
+        server: &ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
         let json = self.get_json(server, "/library/sections").await?;
         let mut sections = Vec::new();
         if let Some(dirs) = json["MediaContainer"]["Directory"].as_array() {
@@ -723,7 +732,27 @@ impl PlexClient {
                 });
             }
         }
-        Ok(sections)
+        let container = &json["MediaContainer"];
+        if !container.is_object()
+            || container
+                .get("Directory")
+                .is_some_and(|rows| !rows.is_array())
+        {
+            return Err(CinlumError::Protocol {
+                message: "Plex returned an invalid library section list.".into(),
+            });
+        }
+        let complete = ["size", "totalSize"].iter().all(|key| {
+            container
+                .get(*key)
+                .is_none_or(|value| value.as_u64() == Some(sections.len() as u64))
+        });
+        if !complete && sections.is_empty() {
+            return Err(CinlumError::Protocol {
+                message: "Library discovery omitted the advertised sections.".into(),
+            });
+        }
+        Ok((sections, complete))
     }
 
     pub async fn get_hubs(&self, server: &ServerConnection) -> Result<Vec<Hub>> {
