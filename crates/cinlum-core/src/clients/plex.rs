@@ -1697,10 +1697,12 @@ impl PlexClient {
             Err(_) => (Vec::new(), 0),
         };
 
-        let shared_map = shared_res
-            .ok()
-            .map(|xml| parse_shared_servers_xml(&xml))
-            .unwrap_or_default();
+        // An unavailable or malformed response cannot establish that the
+        // user has no share. Keep lookup status separate from row counts.
+        let shares = shared_res.ok().and_then(|xml| shared_servers(&xml));
+        let shared_servers_loaded = shares.is_some();
+        let shared_map = shares.unwrap_or_default();
+        let catalog = catalog_res.ok().and_then(|xml| shareable_catalog(&xml));
 
         let mut users = Vec::new();
         let mut seen_user_ids = std::collections::HashSet::<String>::new();
@@ -1787,9 +1789,9 @@ impl PlexClient {
             activities,
             recent_history,
             libraries: libs_res.unwrap_or_default(),
-            shareable_sections: catalog_res
-                .map(|xml| parse_sections(&xml))
-                .unwrap_or_default(),
+            shared_servers_loaded,
+            shareable_sections_loaded: catalog.is_some(),
+            shareable_sections: catalog.unwrap_or_default(),
             users,
             total_history_count,
         })
@@ -1808,16 +1810,20 @@ impl PlexClient {
     }
 
     async fn get_plex_tv_text(&self, url: &str, token: &str) -> Result<String> {
-        Ok(self
+        let response = self
             .http
             .get(url)
             .headers(self.base_headers(Some(token)))
             .header(header::ACCEPT, "application/xml")
             .send()
             .await?
-            .error_for_status()?
-            .text()
-            .await?)
+            .error_for_status()?;
+        if !response.status().is_success() {
+            return Err(CinlumError::Protocol {
+                message: "Failed to fetch Plex sharing information.".into(),
+            });
+        }
+        Ok(response.text().await?)
     }
 
     pub async fn terminate_session(
@@ -2105,34 +2111,83 @@ fn validate_share_sections(ids: &[i64]) -> Result<()> {
     Ok(())
 }
 
-fn parse_sections(xml: &str) -> Vec<AdminSectionAccess> {
-    static SECTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"<Section\s+([^>]+)>"#).unwrap());
-    SECTION
-        .captures_iter(xml)
-        .filter_map(|cap| {
-            let attrs = &cap[1];
-            let section_id = extract_attr(attrs, "id")?
+fn parse_sections(root: roxmltree::Node<'_, '_>) -> Option<Vec<AdminSectionAccess>> {
+    root.descendants()
+        .filter(|node| node.has_tag_name("Section"))
+        .map(|section| {
+            let section_id = section
+                .attribute("id")?
                 .parse::<i64>()
                 .ok()
                 .filter(|id| *id > 0)?;
             Some(AdminSectionAccess {
                 section_id,
-                section_key: extract_attr(attrs, "key").unwrap_or_default(),
-                title: extract_attr(attrs, "title")
-                    .unwrap_or_default()
-                    .replace("&amp;", "&"),
-                kind: extract_attr(attrs, "type").unwrap_or_default(),
-                is_shared: extract_attr(attrs, "shared").as_deref() == Some("1"),
+                section_key: section.attribute("key").unwrap_or_default().into(),
+                title: section.attribute("title").unwrap_or_default().into(),
+                kind: section.attribute("type").unwrap_or_default().into(),
+                is_shared: section.attribute("shared") == Some("1"),
             })
         })
         .collect()
 }
 
+fn shareable_catalog(xml: &str) -> Option<Vec<AdminSectionAccess>> {
+    let document = roxmltree::Document::parse(xml).ok()?;
+    let root = document.root_element();
+    if !matches!(
+        root.tag_name().name(),
+        "MediaContainer" | "Server" | "Section"
+    ) {
+        return None;
+    }
+    parse_sections(root)
+}
+
+type SharedServers = std::collections::HashMap<String, ParsedSharedServer>;
+
+fn shared_servers(xml: &str) -> Option<SharedServers> {
+    let document = roxmltree::Document::parse(xml).ok()?;
+    let root = document.root_element();
+    if !matches!(root.tag_name().name(), "MediaContainer" | "SharedServer") {
+        return None;
+    }
+    let mut map = SharedServers::new();
+    for share in root
+        .descendants()
+        .filter(|node| node.has_tag_name("SharedServer"))
+    {
+        let attr = |name: &str| share.attribute(name).unwrap_or_default().to_owned();
+        let user_id = share.attribute("userID").filter(|id| !id.is_empty())?;
+        map.insert(
+            user_id.into(),
+            ParsedSharedServer {
+                id: attr("id"),
+                user_id: user_id.into(),
+                username: attr("username"),
+                all_libraries: share.attribute("allLibraries") == Some("1"),
+                allow_sync: share.attribute("allowSync") == Some("1"),
+                allow_channels: share.attribute("allowChannels") == Some("1"),
+                allow_tuners: share.attribute("allowTuners") == Some("1"),
+                allow_camera_upload: share.attribute("allowCameraUpload") == Some("1"),
+                allow_subtitle_admin: share.attribute("allowSubtitleAdmin") == Some("1"),
+                filter_movies: attr("filterMovies"),
+                filter_television: attr("filterTelevision"),
+                filter_music: attr("filterMusic"),
+                sections: parse_sections(share)?,
+            },
+        );
+    }
+    Some(map)
+}
+
+pub fn parse_shared_servers_xml(xml: &str) -> SharedServers {
+    shared_servers(xml).unwrap_or_default()
+}
+
 #[test]
 fn cloud_section_identifiers_are_independent_of_existing_shares() {
     let xml = r#"<Section id="42" key="3" title="Film/TV" type="movie" shared="1"/>"#;
-    let sections = parse_sections(xml);
+    let sections = shareable_catalog(xml).unwrap();
     assert_eq!(sections[0].section_id, 42);
     assert_eq!(sections[0].section_key, "3");
     let shares =
@@ -2141,57 +2196,40 @@ fn cloud_section_identifiers_are_independent_of_existing_shares() {
     assert!(validate_share_sections(&[]).is_err());
 }
 
-pub fn parse_shared_servers_xml(
-    xml: &str,
-) -> std::collections::HashMap<String, ParsedSharedServer> {
-    let mut map = std::collections::HashMap::new();
-    let ss_re = regex::Regex::new(r#"(?s)<SharedServer\s+([^>]+)>(.*?)</SharedServer>"#).unwrap();
-    let attr_re = regex::Regex::new(r#"(\w+)="([^"]*)""#).unwrap();
-
-    let parse_attrs = |s: &str| -> std::collections::HashMap<String, String> {
-        attr_re
-            .captures_iter(s)
-            .map(|c| (c[1].to_string(), c[2].to_string()))
-            .collect()
-    };
-
-    for cap in ss_re.captures_iter(xml) {
-        let attrs = parse_attrs(&cap[1]);
-        let body = &cap[2];
-        let user_id = attrs.get("userID").cloned().unwrap_or_default();
-        if user_id.is_empty() {
-            continue;
-        }
-        let sections = parse_sections(body);
-        map.insert(
-            user_id.clone(),
-            ParsedSharedServer {
-                id: attrs.get("id").cloned().unwrap_or_default(),
-                user_id,
-                username: attrs.get("username").cloned().unwrap_or_default(),
-                all_libraries: attrs.get("allLibraries").map(|v| v == "1").unwrap_or(false),
-                allow_sync: attrs.get("allowSync").map(|v| v == "1").unwrap_or(false),
-                allow_channels: attrs
-                    .get("allowChannels")
-                    .map(|v| v == "1")
-                    .unwrap_or(false),
-                allow_tuners: attrs.get("allowTuners").map(|v| v == "1").unwrap_or(false),
-                allow_camera_upload: attrs
-                    .get("allowCameraUpload")
-                    .map(|v| v == "1")
-                    .unwrap_or(false),
-                allow_subtitle_admin: attrs
-                    .get("allowSubtitleAdmin")
-                    .map(|v| v == "1")
-                    .unwrap_or(false),
-                filter_movies: attrs.get("filterMovies").cloned().unwrap_or_default(),
-                filter_television: attrs.get("filterTelevision").cloned().unwrap_or_default(),
-                filter_music: attrs.get("filterMusic").cloned().unwrap_or_default(),
-                sections,
-            },
-        );
+#[test]
+fn dashboard_distinguishes_empty_lookups_and_decodes_share_attributes_once() {
+    let empty = r#"<MediaContainer size="0"/>"#;
+    assert!(shared_servers(empty).unwrap().is_empty());
+    assert!(shareable_catalog(empty).unwrap().is_empty());
+    for invalid in ["", "<MediaContainer>", "<html/>"] {
+        assert!(shared_servers(invalid).is_none());
+        assert!(shareable_catalog(invalid).is_none());
     }
-    map
+    assert!(shareable_catalog("<Server><Section id='bad'/></Server>").is_none());
+    assert!(shared_servers("<MediaContainer><SharedServer/></MediaContainer>").is_none());
+    let xml = r#"<MediaContainer>
+        <SharedServer userID="7" id="22" username="A &amp; B"
+            filterMovies="contentRating=G&amp;label=kids"
+            filterMusic="literal=&amp;amp;" filterTelevision="title=&#x41;"/>
+        <SharedServer userID="8" id="23"><Section id="5" title="A &amp; B"/></SharedServer>
+    </MediaContainer>"#;
+    let shares = shared_servers(xml).unwrap();
+    assert_eq!(shares["8"].sections[0].title, "A & B");
+    let share = &shares["7"];
+    assert_eq!(share.username, "A & B");
+    let mut access = AdminUserAccessUpdate::initial_share(vec![5]);
+    access.filter_movies.clone_from(&share.filter_movies);
+    access.filter_music.clone_from(&share.filter_music);
+    access
+        .filter_television
+        .clone_from(&share.filter_television);
+    let payload = access.share_body("machine");
+    assert_eq!(
+        payload["settings"]["filterMovies"],
+        "contentRating=G&label=kids"
+    );
+    assert_eq!(payload["settings"]["filterMusic"], "literal=&amp;");
+    assert_eq!(payload["settings"]["filterTelevision"], "title=A");
 }
 
 pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem {

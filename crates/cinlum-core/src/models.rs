@@ -1133,6 +1133,10 @@ pub struct AdminDashboardSnapshot {
     pub libraries: Vec<LibrarySection>,
     #[serde(default)]
     pub shareable_sections: Vec<AdminSectionAccess>,
+    #[serde(default)]
+    pub shareable_sections_loaded: bool,
+    #[serde(default)]
+    pub shared_servers_loaded: bool,
     pub users: Vec<AdminManagedUser>,
     pub total_history_count: i64,
 }
