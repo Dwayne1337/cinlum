@@ -7,6 +7,24 @@ enum PlaybackFixtures {
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
+        let channels = ["A", "B"].map {
+            LiveTvChannel(id: "same", serverId: $0, serverName: $0, number: "1", callSign: "ABC",
+                          name: "One", thumbUrl: nil, isFavorite: false, currentProgram: nil)
+        }
+        precondition(channels[0].requiresPlexTune(provider: .plex))
+        precondition(!channels[1].requiresPlexTune(provider: .jellyfin))
+        precondition(LiveTvChannel.matching("1", server: "B", in: channels) == channels[1])
+        precondition(LiveTvChannel.matching("abc", server: nil, in: channels) == channels[0])
+        precondition(LiveTvChannel.matching("same", server: "C", in: channels) == nil)
+        let downloads = ["HD", "UHD"].map {
+            DownloadItem(id: $0, serverId: "A", itemId: "1", title: "Movie", subtitle: nil, mediaType: .movie,
+                thumbUrl: nil, status: .completed, progress: 1, downloadedBytes: 100, totalBytes: 100,
+                localPath: "/Media/My \($0).mp4", errorMessage: nil, profileId: "A")
+        }
+        let offline = DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in true }
+        precondition(offline?.1.streamUrl == "file:///Media/My%20UHD.mp4" && offline?.1.isOffline == true)
+        precondition(DownloadItem.offlineSession(id: "UHD", profile: "B", rows: downloads) { _ in true } == nil)
+        precondition(DownloadItem.offlineSession(id: "UHD", profile: "A", rows: downloads) { _ in false } == nil)
         var profile = "A"
         let owner = PlaybackOwner(profileID: profile, serverID: "shared", itemID: "track")
         var reports: [(PlaybackOwner, Int64, String)] = []

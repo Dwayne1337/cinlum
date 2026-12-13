@@ -2,6 +2,25 @@ import SwiftUI
 
 struct DownloadsView: View {
     @EnvironmentObject private var appState: AppState
+    @State private var syncMessage: String?
+    @State private var syncing = false
+    @State private var resuming: Set<String> = []
+
+    private func syncWatchState() {
+        guard !syncing else { return }
+        syncing = true
+        let revision = appState.profileRevision
+        Task {
+            defer { syncing = false }
+            do {
+                let count = try await appState.engine.syncOfflineWatchStates()
+                guard revision == appState.profileRevision else { return }
+                syncMessage = count == 0 ? "No updates acknowledged. Pending changes will retry when connected."
+                    : "Synced \(count) watch updates. Any remaining changes will retry."
+            } catch { if revision == appState.profileRevision { syncMessage = error.userFacingMessage } }
+        }
+    }
+
     @State private var selectedTab = 0
 
     private var accentColor: Color {
@@ -33,10 +52,7 @@ struct DownloadsView: View {
                 }
 
                 Button {
-                    Task {
-                        _ = try? await appState.engine.syncOfflineWatchStates()
-                        appState.refreshLocalState()
-                    }
+                    syncWatchState()
                 } label: {
                     Label("Sync Watch State", systemImage: "arrow.triangle.2.circlepath")
                         .font(.system(size: 12.5, weight: .medium))
@@ -52,6 +68,7 @@ struct DownloadsView: View {
 
             #endif
             Divider().opacity(0.25)
+            if let syncMessage { Text(syncMessage).padding() }
 
             if selectedTab == 0 {
                 if appState.downloads.isEmpty {
@@ -88,10 +105,21 @@ struct DownloadsView: View {
                                     Spacer()
                                     if dl.status == .completed {
                                         Button("Play Offline", systemImage: "play.fill") {
-                                            Task { await appState.launchPlayback(serverId: dl.serverId, itemId: dl.itemId) }
+                                            Task { await appState.launchPlayback(serverId: dl.serverId, itemId: dl.itemId, downloadID: dl.id) }
                                         }
                                         .cinlumProminent()
                                         .tint(accentColor)
+                                    } else if dl.status == .paused {
+                                        Button("Resume") {
+                                            guard resuming.insert(dl.id).inserted else { return }
+                                            Task {
+                                                defer { resuming.remove(dl.id) }
+                                                do {
+                                                    _ = try await appState.engine.resumeDownload(downloadId: dl.id)
+                                                    appState.downloads = try appState.engine.listDownloads()
+                                                } catch { appState.errorBanner = error.userFacingMessage }
+                                            }
+                                        }.disabled(resuming.contains(dl.id))
                                     } else if dl.status == .downloading {
                                         Button("Pause") {
                                             appState.engine.pauseDownload(downloadId: dl.id)
@@ -100,7 +128,8 @@ struct DownloadsView: View {
                                         .buttonStyle(.bordered)
                                     }
                                     Button(role: .destructive) {
-                                        try? appState.engine.deleteDownload(downloadId: dl.id)
+                                        do { try appState.engine.deleteDownload(downloadId: dl.id) }
+                                        catch { appState.errorBanner = error.userFacingMessage }
                                         appState.refreshLocalState()
                                     } label: {
                                         Image(systemName: "trash")
@@ -166,10 +195,7 @@ struct DownloadsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Sync Watch State", systemImage: "arrow.triangle.2.circlepath") {
-                    Task {
-                        _ = try? await appState.engine.syncOfflineWatchStates()
-                        appState.refreshLocalState()
-                    }
+                    syncWatchState()
                 }
             }
         }

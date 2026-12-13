@@ -437,12 +437,18 @@ final class AppState: ObservableObject {
         await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, versionId: versionId, quality: forceQuality ?? settings.transcodeQuality)
     }
 
+    func tune(_ channel: LiveTvChannel) async {
+        await launchPlayback(serverId: channel.serverId, itemId: channel.id, live: channel)
+    }
+
     func launchPlayback(
         serverId: String,
         itemId: String,
         item: MediaItem? = nil,
         versionId: String? = nil,
-        quality: TranscodeQuality? = nil
+        quality: TranscodeQuality? = nil,
+        downloadID: String? = nil,
+        live: LiveTvChannel? = nil
     ) async {
         let request = UUID()
         launchID = request
@@ -454,24 +460,48 @@ final class AppState: ObservableObject {
             }
             // Prepare once: a show or season can resolve to a different item.
             // Use that episode for the player, progress and Watch Together.
-            let prepared = try await engine.preparePlayback(
-                serverId: serverId, itemId: itemId, versionId: versionId,
-                quality: quality ?? settings.transcodeQuality
-            )
+            let prepared: PreparedPlayback
+            var offlineItem: MediaItem?
+            if let downloadID {
+                guard let (row, session) = DownloadItem.offlineSession(id: downloadID, profile: profile,
+                    rows: try engine.listDownloads(), readable: {
+                        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true &&
+                            FileManager.default.isReadableFile(atPath: $0.path)
+                    }), row.serverId == serverId, row.itemId == itemId else {
+                    throw CinlumError.NotFound(message: "This downloaded file is missing. Download this version again.")
+                }
+                offlineItem = downloadedItem(serverId, itemId, row: row)
+                prepared = PreparedPlayback(detail: nil, session: session)
+            } else if let live {
+                guard let server = servers.first(where: { $0.id == live.serverId }) else {
+                    throw CinlumError.NotFound(message: "Channel server unavailable.")
+                }
+                if live.requiresPlexTune(provider: server.serverType) {
+                    prepared = try await engine.tunePlexChannel(channel: live)
+                } else {
+                    prepared = try await engine.preparePlayback(serverId: serverId, itemId: itemId,
+                        versionId: nil, quality: settings.transcodeQuality)
+                }
+            } else {
+                prepared = try await engine.preparePlayback(serverId: serverId, itemId: itemId,
+                    versionId: versionId, quality: quality ?? settings.transcodeQuality)
+            }
             guard request == launchID, !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
             let session = prepared.session
-            guard let resolvedItem = prepared.detail?.item ?? item ?? downloadedItem(serverId, itemId) else {
+            guard let resolvedItem = prepared.detail?.item ?? offlineItem ?? item ?? downloadedItem(serverId, itemId) else {
                 errorBanner = "This download is no longer available."
                 return
             }
             if resolvedItem.mediaType == .track {
-                await musicPlayer.playTracks([resolvedItem], startIndex: 0)
+                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }
             if musicPlayer.isPlaying { musicPlayer.togglePlayPause() }
             videoID = request
-            videoReporter = PlaybackReporter(owner: PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId,
-                itemID: resolvedItem.id), engine: engine)
+            let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id)
+            videoReporter = live == nil && resolvedItem.mediaType != .channel
+                ? PlaybackReporter(owner: owner, engine: engine)
+                : PlaybackReporter(owner: owner) { _, _, _, _ in }
             activeVideoDetail = prepared.detail
             activeVideoItem = resolvedItem
             activeVideoSession = session
@@ -497,12 +527,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func downloadedItem(_ serverId: String, _ itemId: String) -> MediaItem? {
-        guard let download = downloads.first(where: { $0.serverId == serverId && $0.itemId == itemId }),
-              let server = servers.first(where: { $0.id == serverId }) else { return nil }
+    private func downloadedItem(_ serverId: String, _ itemId: String, row: DownloadItem? = nil) -> MediaItem? {
+        guard let download = row ?? downloads.first(where: { $0.serverId == serverId && $0.itemId == itemId && $0.status == .completed }) else { return nil }
+        let server = servers.first(where: { $0.id == serverId })
         return MediaItem(
-            libraryTitle: nil, id: itemId, serverId: serverId, serverName: server.name,
-            serverType: server.serverType, mediaType: download.mediaType, title: download.title,
+            libraryTitle: nil, id: itemId, serverId: serverId, serverName: server?.name ?? "Offline",
+            serverType: server?.serverType ?? .plex, mediaType: download.mediaType, title: download.title,
             sortTitle: nil, subtitle: download.subtitle, summary: nil, tagline: nil, year: nil,
             contentRating: nil, rating: nil, audienceRating: nil, durationMs: 0, viewOffsetMs: 0,
             isWatched: false, isFavorite: false, thumbUrl: download.thumbUrl, artUrl: nil,
@@ -601,17 +631,20 @@ final class AppState: ObservableObject {
                         await launchPlayback(serverId: first.serverId, itemId: first.id, item: first)
                     }
                 }
-            case .tuneLiveChannel(let channel, _, _, let profile):
+            case .tuneLiveChannel(let channel, let server, _, let profile):
                 if let p = profile {
                     do { try await switchProfile(identifier: p, pin: nil) }
                     catch { errorBanner = error.userFacingMessage; showProfileSwitcher = true; return }
                 }
                 selection = .liveTV
+                let request = UUID()
+                launchID = request
                 await refreshLiveTV()
-                if let match = liveChannels.first(where: {
-                    $0.number == channel || $0.callSign.caseInsensitiveCompare(channel) == .orderedSame || $0.id == channel
-                }) {
-                    await launchPlayback(serverId: match.serverId, itemId: match.id)
+                guard launchID == request else { return }
+                if let match = LiveTvChannel.matching(channel, server: server, in: liveChannels) {
+                    await tune(match)
+                } else {
+                    errorBanner = "This live channel is unavailable on the requested server."
                 }
             }
         }

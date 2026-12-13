@@ -58,3 +58,28 @@ extension MediaItem {
         return url.lastPathComponent
     }
 }
+
+extension LiveTvChannel {
+    static func matching(_ channel: String, server: String?, in channels: [Self]) -> Self? {
+        channels.first {
+            (server == nil || $0.serverId == server) &&
+            ($0.id == channel || $0.number == channel || $0.callSign.caseInsensitiveCompare(channel) == .orderedSame)
+        }
+    }
+
+    func requiresPlexTune(provider: ServerType) -> Bool { provider == .plex }
+}
+
+extension DownloadItem {
+    static func offlineSession(id: String, profile: String, rows: [Self],
+                               readable: (URL) -> Bool) -> (Self, PlaybackSessionInfo)? {
+        guard let row = rows.first(where: { $0.id == id && $0.profileId == profile && $0.status == .completed }),
+              let path = row.localPath, !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: path)
+        guard readable(url) else { return nil }
+        return (row, PlaybackSessionInfo(streamUrl: url.absoluteString, hlsStreamUrl: nil,
+            container: url.pathExtension, isDirectPlay: true, isOffline: true, headers: [],
+            versionId: row.id, audioStreams: [], subtitleStreams: [], chapters: [], markers: [],
+            resumePositionMs: 0, nextItem: nil, scrubBifUrl: nil))
+    }
+}

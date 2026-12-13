@@ -102,7 +102,7 @@ struct LiveTVView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        Task { await appState.launchPlayback(serverId: ch.serverId, itemId: ch.id) }
+                                        Task { await appState.tune(ch) }
                                     } label: {
                                         Image(systemName: "play.fill")
                                             .padding(10)
