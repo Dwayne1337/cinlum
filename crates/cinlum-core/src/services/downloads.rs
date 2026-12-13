@@ -187,7 +187,7 @@ async fn open_download_destination(
     })?
 }
 
-fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
+fn response_body_matches(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
     file_length == downloaded_bytes
         && downloaded_bytes
             .checked_sub(plan.offset)
@@ -195,6 +195,10 @@ fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length:
                 plan.response_bytes
                     .is_none_or(|length| length == body_length)
             })
+}
+
+fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
+    response_body_matches(plan, downloaded_bytes, file_length)
         && plan
             .total_bytes
             .is_none_or(|length| length == downloaded_bytes)
@@ -528,7 +532,7 @@ impl DownloadManager {
                 }
             };
 
-            let existing_len = tokio::fs::metadata(&path)
+            let mut existing_len = tokio::fs::metadata(&path)
                 .await
                 .map(|m| m.len())
                 .unwrap_or(0);
@@ -550,7 +554,7 @@ impl DownloadManager {
             };
             dl.status = DownloadStatus::Downloading;
             save_worker_status(&storage, &dl, &rx).await;
-            let (resp, requested_offset) = loop {
+            loop {
                 let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
 
                 let mut req = http
@@ -614,144 +618,160 @@ impl DownloadManager {
                     }
                 };
 
-                break (resp, requested_offset);
-            };
-            let plan = match response_plan(
-                resp.status(),
-                resp.headers(),
-                resp.content_length(),
-                requested_offset,
-                previous.as_ref(),
-            ) {
-                Ok(plan) => plan,
-                Err(error) => {
-                    let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
-                    dl.status = DownloadStatus::Failed;
-                    dl.error_message = Some(error.to_string());
-                    save_worker_status(&storage, &dl, &rx).await;
-                    return;
-                }
-            };
-            dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
-            dl.downloaded_bytes = plan.offset as i64;
-            dl.progress = 0.0;
-
-            let mut file = match open_download_destination(&path, plan.offset, rx.clone()).await {
-                Ok(f) => f,
-                Err(e) => {
-                    let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
-                    dl.status = DownloadStatus::Failed;
-                    dl.error_message = Some(e.to_string());
-                    save_worker_status(&storage, &dl, &rx).await;
-                    return;
-                }
-            };
-
-            let resume_state = plan
-                .etag
-                .as_ref()
-                .zip(plan.total_bytes.filter(|total| *total > 0))
-                .map(|(etag, total_bytes)| DownloadResumeState {
-                    source_fingerprint: fingerprint,
-                    final_url_digest: final_url_digest(resp.url().as_str()),
-                    etag: etag.clone(),
-                    total_bytes,
-                });
-            if let Err(error) =
-                storage.set_download_resume_state(&dl.id, &dl.profile_id, resume_state.as_ref())
-            {
-                dl.status = DownloadStatus::Failed;
-                dl.error_message = Some(error.to_string());
-                save_worker_status(&storage, &dl, &rx).await;
-                return;
-            }
-
-            let mut stream = resp.bytes_stream();
-            let mut last_persisted = tokio::time::Instant::now();
-
-            loop {
-                let chunk = tokio::select! {
-                    biased;
-                    _ = rx.changed() => {
-                        dl.status = DownloadStatus::Paused;
-                        if let Err(error) = file.flush().await {
-                            dl.status = DownloadStatus::Failed;
-                            dl.error_message = Some(error.to_string());
-                        }
-                        save_worker_status(&storage, &dl, &rx).await;
-                        return;
-                    }
-                    chunk = stream.next() => chunk,
-                };
-                let Some(chunk_res) = chunk else { break };
-                match chunk_res {
-                    Ok(chunk) => {
-                        let next_length =
-                            dl.downloaded_bytes.checked_add_unsigned(chunk.len() as u64);
-                        if next_length.is_none_or(|length| {
-                            plan.response_bytes
-                                .is_some_and(|expected| length as u64 - plan.offset > expected)
-                                || plan
-                                    .total_bytes
-                                    .is_some_and(|expected| length as u64 > expected)
-                        }) {
-                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
-                            dl.status = DownloadStatus::Failed;
-                            dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
-                            save_worker_status(&storage, &dl, &rx).await;
-                            return;
-                        }
-                        if let Err(e) = file.write_all(&chunk).await {
-                            dl.status = DownloadStatus::Failed;
-                            dl.error_message = Some(e.to_string());
-                            save_worker_status(&storage, &dl, &rx).await;
-                            return;
-                        }
-                        dl.downloaded_bytes =
-                            next_length.expect("the downloaded length was checked");
-                        if dl.total_bytes > 0 {
-                            dl.progress =
-                                (dl.downloaded_bytes as f64 / dl.total_bytes as f64).min(1.0);
-                        }
-                        if last_persisted.elapsed().as_millis() > 500 {
-                            save_worker_status(&storage, &dl, &rx).await;
-                            last_persisted = tokio::time::Instant::now();
-                        }
-                    }
-                    Err(e) => {
-                        dl.status = DownloadStatus::Failed;
-                        dl.error_message = Some(e.without_url().to_string());
-                        save_worker_status(&storage, &dl, &rx).await;
-                        return;
-                    }
-                }
-            }
-
-            let final_length = async {
-                file.flush().await?;
-                file.metadata().await.map(|metadata| metadata.len())
-            }
-            .await;
-            match final_length {
-                Ok(file_length)
-                    if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
-                {
-                    dl.status = DownloadStatus::Completed;
-                    dl.progress = 1.0;
-                }
-                Ok(file_length) => {
-                    if file_length != dl.downloaded_bytes as u64 {
+                let plan = match response_plan(
+                    resp.status(),
+                    resp.headers(),
+                    resp.content_length(),
+                    requested_offset,
+                    previous.as_ref(),
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => {
                         let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(error.to_string());
+                        save_worker_status(&storage, &dl, &rx).await;
+                        return;
                     }
-                    dl.status = DownloadStatus::Failed;
-                    dl.error_message = Some("The media response ended before the complete file was received. Retry the download.".into());
-                }
-                Err(error) => {
+                };
+                dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
+                dl.downloaded_bytes = plan.offset as i64;
+                dl.progress = 0.0;
+
+                let mut file = match open_download_destination(&path, plan.offset, rx.clone()).await
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(e.to_string());
+                        save_worker_status(&storage, &dl, &rx).await;
+                        return;
+                    }
+                };
+
+                let resume_state = plan
+                    .etag
+                    .as_ref()
+                    .zip(plan.total_bytes.filter(|total| *total > 0))
+                    .map(|(etag, total_bytes)| DownloadResumeState {
+                        source_fingerprint: fingerprint.clone(),
+                        final_url_digest: final_url_digest(resp.url().as_str()),
+                        etag: etag.clone(),
+                        total_bytes,
+                    });
+                if let Err(error) =
+                    storage.set_download_resume_state(&dl.id, &dl.profile_id, resume_state.as_ref())
+                {
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(error.to_string());
+                    save_worker_status(&storage, &dl, &rx).await;
+                    return;
                 }
+
+                let mut stream = resp.bytes_stream();
+                let mut last_persisted = tokio::time::Instant::now();
+
+                loop {
+                    let chunk = tokio::select! {
+                        biased;
+                        _ = rx.changed() => {
+                            dl.status = DownloadStatus::Paused;
+                            if let Err(error) = file.flush().await {
+                                dl.status = DownloadStatus::Failed;
+                                dl.error_message = Some(error.to_string());
+                            }
+                            save_worker_status(&storage, &dl, &rx).await;
+                            return;
+                        }
+                        chunk = stream.next() => chunk,
+                    };
+                    let Some(chunk_res) = chunk else { break };
+                    match chunk_res {
+                        Ok(chunk) => {
+                            let next_length =
+                                dl.downloaded_bytes.checked_add_unsigned(chunk.len() as u64);
+                            if next_length.is_none_or(|length| {
+                                plan.response_bytes
+                                    .is_some_and(|expected| length as u64 - plan.offset > expected)
+                                    || plan
+                                        .total_bytes
+                                        .is_some_and(|expected| length as u64 > expected)
+                            }) {
+                                let _ =
+                                    storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                                dl.status = DownloadStatus::Failed;
+                                dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
+                                save_worker_status(&storage, &dl, &rx).await;
+                                return;
+                            }
+                            if let Err(e) = file.write_all(&chunk).await {
+                                dl.status = DownloadStatus::Failed;
+                                dl.error_message = Some(e.to_string());
+                                save_worker_status(&storage, &dl, &rx).await;
+                                return;
+                            }
+                            dl.downloaded_bytes =
+                                next_length.expect("the downloaded length was checked");
+                            if dl.total_bytes > 0 {
+                                dl.progress =
+                                    (dl.downloaded_bytes as f64 / dl.total_bytes as f64).min(1.0);
+                            }
+                            if last_persisted.elapsed().as_millis() > 500 {
+                                save_worker_status(&storage, &dl, &rx).await;
+                                last_persisted = tokio::time::Instant::now();
+                            }
+                        }
+                        Err(e) => {
+                            dl.status = DownloadStatus::Failed;
+                            dl.error_message = Some(e.without_url().to_string());
+                            save_worker_status(&storage, &dl, &rx).await;
+                            return;
+                        }
+                    }
+                }
+
+                let final_length = async {
+                    file.flush().await?;
+                    file.metadata().await.map(|metadata| metadata.len())
+                }
+                .await;
+                match final_length {
+                    Ok(file_length)
+                        if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
+                    {
+                        dl.status = DownloadStatus::Completed;
+                        dl.progress = 1.0;
+                    }
+                    Ok(file_length)
+                        if response_body_matches(
+                            &plan,
+                            dl.downloaded_bytes as u64,
+                            file_length,
+                        ) && plan.total_bytes.is_some_and(|total| file_length < total)
+                            && resume_state.is_some() =>
+                    {
+                        // A server may cap each 206. Advance only after flushing a
+                        // complete, validated range, and keep the same If-Range.
+                        existing_len = file_length;
+                        previous = resume_state;
+                        continue;
+                    }
+                    Ok(file_length) => {
+                        if file_length != dl.downloaded_bytes as u64 {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        }
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some("The media response ended before the complete file was received. Retry the download.".into());
+                    }
+                    Err(error) => {
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(error.to_string());
+                    }
+                }
+                save_worker_status(&storage, &dl, &rx).await;
+                break;
             }
-            save_worker_status(&storage, &dl, &rx).await;
         });
         Ok(queued)
     }
@@ -1678,6 +1698,60 @@ mod lifecycle_tests {
             std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
             b"partial"
         );
+    }
+
+    #[tokio::test]
+    async fn short_ranges_continue_until_complete_and_reject_truncated_or_changed_bodies() {
+        for (end, body, status) in [
+            (9, "789", DownloadStatus::Completed),
+            (9, "78", DownloadStatus::Failed),
+            (8, "789", DownloadStatus::Failed),
+        ] {
+            let (dir, storage, manager) = setup();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/media", listener.local_addr().unwrap());
+            let dl = item(dir.path(), &storage, "short");
+            std::fs::write(dl.local_path.as_ref().unwrap(), b"0123").unwrap();
+            storage.upsert_download(&dl).unwrap();
+            storage
+                .set_download_resume_state(
+                    &dl.id,
+                    &dl.profile_id,
+                    Some(&DownloadResumeState {
+                        source_fingerprint: source_fingerprint(&dl, &url, &[]),
+                        final_url_digest: final_url_digest(&url),
+                        etag: "\"edition\"".into(),
+                        total_bytes: 10,
+                    }),
+                )
+                .unwrap();
+            let fixture = tokio::spawn(async move {
+                for (start, end, bytes) in [(4, 6, "456"), (7, end, body)] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let headers = crate::clients::plex::read_fixture_headers(&mut socket)
+                        .await
+                        .to_ascii_lowercase();
+                    assert!(headers.contains(&format!("range: bytes={start}-")));
+                    assert!(headers.contains("if-range: \"edition\""));
+                    socket.write_all(format!("HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Range: bytes {start}-{end}/10\r\nETag: \"edition\"\r\n\r\n{bytes}").as_bytes()).await.unwrap();
+                }
+            });
+            manager.spawn_download(dl.clone(), url, vec![]).unwrap();
+            wait_idle(&manager).await;
+            tokio::time::timeout(Duration::from_secs(2), fixture)
+                .await
+                .unwrap()
+                .unwrap();
+            let stored = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+            assert_eq!(stored.status, status);
+            if status == DownloadStatus::Completed {
+                assert_eq!(stored.downloaded_bytes, 10);
+                assert_eq!(
+                    std::fs::read(dl.local_path.unwrap()).unwrap(),
+                    b"0123456789"
+                );
+            }
+        }
     }
 
     #[tokio::test]
