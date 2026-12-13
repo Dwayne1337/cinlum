@@ -381,6 +381,26 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
     page.into_any_element()
 }
 
+fn channel_row_id(channel: &cinlum_core::LiveTvChannel) -> SharedString {
+    format!(
+        "ch-{:?}-{:?}-{:?}-{}",
+        channel.server_id, channel.lineup_id, channel.dvr_key, channel.id
+    )
+    .into()
+}
+
+#[test]
+fn keyless_tuners_with_the_same_channel_have_distinct_rows() {
+    let mut channel: cinlum_core::LiveTvChannel = serde_json::from_value(serde_json::json!({
+        "id":"same","server_id":"server","server_name":"server","lineup_id":"A",
+        "number":"1","call_sign":"ONE","name":"One","is_favorite":false
+    }))
+    .unwrap();
+    let first = channel_row_id(&channel);
+    channel.lineup_id = Some("B".into());
+    assert_ne!(first, channel_row_id(&channel));
+}
+
 pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let mut page = div()
         .id("livetv-scroll")
@@ -433,10 +453,7 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
             .map(|ch| {
                 let channel = ch.clone();
                 div()
-                    .id(SharedString::from(format!(
-                        "ch-{:?}-{:?}-{}",
-                        ch.server_id, ch.dvr_key, ch.id
-                    )))
+                    .id(channel_row_id(ch))
                     .p(px(14.0))
                     .rounded(px(12.0))
                     .bg(p.surface)
