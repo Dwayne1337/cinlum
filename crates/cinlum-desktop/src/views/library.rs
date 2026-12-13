@@ -13,6 +13,17 @@ const ALPHABET: &[&str] = &[
     "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
 ];
 
+fn rail_state(letter: &str, filter: Option<&str>, visible: Option<&str>) -> (bool, bool) {
+    (filter.unwrap_or("•") == letter, visible == Some(letter))
+}
+
+#[test]
+fn clearing_filter_keeps_scroll_marker_without_selecting_d() {
+    assert_eq!(rail_state("D", Some("D"), Some("D")), (true, true));
+    assert_eq!(rail_state("D", None, Some("D")), (false, true));
+    assert_eq!(rail_state("•", None, Some("D")), (true, false));
+}
+
 pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let lv = &this.library_view;
 
@@ -23,17 +34,14 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
         _ => "Title",
     };
 
-    let active_letter = visible_library_letter(this);
+    let visible_letter = visible_library_letter(this);
 
     let letter_pills: Vec<AnyElement> = ALPHABET
         .iter()
         .map(|&ch| {
             let is_all = ch == "•";
-            let is_active = if is_all {
-                active_letter.is_none()
-            } else {
-                active_letter.as_deref() == Some(ch)
-            };
+            let (is_active, is_visible) =
+                rail_state(ch, lv.letter.as_deref(), visible_letter.as_deref());
             let target = if is_all { None } else { Some(ch.to_string()) };
             div()
                 .id(SharedString::from(format!("az-{ch}")))
@@ -61,6 +69,18 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                     p.accent_text
                 } else {
                     p.text_muted
+                })
+                .relative()
+                .when(is_visible, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(-5.))
+                            .w(px(3.))
+                            .h(px(12.))
+                            .rounded_full()
+                            .bg(p.accent),
+                    )
                 })
                 .child(ch)
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -332,7 +352,6 @@ pub fn visible_library_letter(this: &CinlumApp) -> Option<String> {
     lv.items
         .get(index)
         .map(|item| title_letter(&item.title, item.sort_title.as_deref()))
-        .or_else(|| lv.letter.clone())
 }
 
 /// Follow the edge where new titles enter while scrolling. A mixed-letter row

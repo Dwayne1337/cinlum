@@ -906,7 +906,10 @@ impl CinlumApp {
             && self
                 .library_cache_scope
                 .as_ref()
-                .and_then(|scope| self.library_cache.saved_at(scope))
+                .and_then(|scope| {
+                    self.library_cache
+                        .displayed_saved_at(scope, self.library_snapshot.as_ref())
+                })
                 .is_some_and(|saved| {
                     !cinlum_core::services::library_cache::is_fresh(
                         saved,
@@ -2515,10 +2518,11 @@ impl CinlumApp {
                 {
                     d.item.is_watched = next;
                 }
-                app.library_cache.expire_server(&item.server_id);
-                if app.library_view.server_id == item.server_id {
-                    app.pending_library_snapshot = None;
-                }
+                app.library_cache.expire_after_change(
+                    &item.server_id,
+                    &app.library_view.server_id,
+                    &mut app.pending_library_snapshot,
+                );
                 app.refresh_all(cx);
             });
         })
@@ -2562,7 +2566,11 @@ impl CinlumApp {
                 {
                     d.item.is_favorite = next;
                 }
-                app.library_cache.expire_server(&item.server_id);
+                app.library_cache.expire_after_change(
+                    &item.server_id,
+                    &app.library_view.server_id,
+                    &mut app.pending_library_snapshot,
+                );
                 cx.notify();
             });
         })

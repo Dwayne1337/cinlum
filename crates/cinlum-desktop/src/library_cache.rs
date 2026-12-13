@@ -190,6 +190,27 @@ impl LibraryCache {
             entry.snapshot.saved_at = 0;
         }
     }
+    pub fn expire_after_change(
+        &mut self,
+        server: &str,
+        displayed_server: &str,
+        pending: &mut Option<Snapshot>,
+    ) {
+        self.expire_server(server);
+        if server == displayed_server {
+            *pending = None;
+        }
+    }
+
+    pub fn displayed_saved_at(
+        &self,
+        scope: &LibraryCacheScope,
+        displayed: Option<&Snapshot>,
+    ) -> Option<i64> {
+        self.saved_at(scope)
+            .or_else(|| displayed.map(|s| s.saved_at))
+    }
+
     pub fn saved_at(&self, scope: &LibraryCacheScope) -> Option<i64> {
         self.entries.get(&scope.key).map(|e| e.snapshot.saved_at)
     }
@@ -362,6 +383,27 @@ mod tests {
         assert!(!snapshot(&["a", "b", "c"]).same_order(&original.items));
         assert!(!snapshot(&["a"]).same_order(&original.items));
     }
+    #[test]
+    fn oversized_display_refreshes_and_confirmed_changes_retire_pending_updates() {
+        let mut cache = LibraryCache::default();
+        let scope = scope("movies");
+        let mut displayed = snapshot(&["old"]);
+        displayed.bytes = MAX_BYTES + 1;
+        cache.insert(&scope, displayed.clone());
+        assert_eq!(cache.saved_at(&scope), None);
+        assert_eq!(
+            cache.displayed_saved_at(&scope, Some(&displayed)),
+            Some(100)
+        );
+        let mut pending = Some(snapshot(&["new", "old"]));
+        cache.insert(&scope, pending.clone().unwrap());
+        cache.expire_after_change("other", "s", &mut pending);
+        assert!(pending.is_some());
+        cache.expire_after_change("s", "s", &mut pending);
+        assert!(pending.is_none());
+        assert_eq!(cache.displayed_saved_at(&scope, Some(&displayed)), Some(0));
+    }
+
     #[test]
     fn memory_cache_is_bounded_lru_and_watched_changes_expire_server_entries() {
         let mut cache = LibraryCache::default();
