@@ -1253,6 +1253,23 @@ impl SecondaryData {
         self.catalog_search_error = None;
     }
 
+    pub fn finish_catalog_search(
+        &mut self,
+        started: (u64, u64),
+        current: (u64, u64),
+        result: Result<Vec<CatalogItem>, String>,
+    ) -> bool {
+        if started != current {
+            return false;
+        }
+        self.catalog_search_loading = false;
+        match result {
+            Ok(items) => self.catalog_search = items,
+            Err(error) => self.catalog_search_error = Some(error),
+        }
+        true
+    }
+
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         self.watchlist_revision = self.watchlist_revision.wrapping_add(1);
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
@@ -1325,6 +1342,37 @@ fn discover_and_watchlist_failures_clear_independently_on_retry() {
 }
 
 #[test]
+fn old_catalog_success_and_failure_leave_the_replacement_search_running() {
+    let item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"Seerr","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":false,"matched_local_items":[]
+    }))
+    .unwrap();
+    let mut data = SecondaryData::default();
+    data.catalog_search.push(item.clone());
+    data.catalog_search_loading = true;
+    data.catalog_search_error = Some("old provider".into());
+    data.clear_catalog_search();
+    assert!(
+        data.catalog_search.is_empty()
+            && !data.catalog_search_loading
+            && data.catalog_search_error.is_none()
+    );
+    data.catalog_search_loading = true;
+    let current = (1, 2);
+    assert!(!data.finish_catalog_search((1, 1), current, Ok(vec![item.clone()])));
+    assert!(!data.finish_catalog_search((1, 1), current, Err("old provider".into())));
+    assert!(!data.finish_catalog_search((0, 2), current, Err("old query".into())));
+    assert!(
+        data.catalog_search_loading
+            && data.catalog_search.is_empty()
+            && data.catalog_search_error.is_none()
+    );
+    assert!(data.finish_catalog_search(current, current, Ok(vec![item])));
+    assert!(!data.catalog_search_loading && data.catalog_search.len() == 1);
+}
+
+#[test]
 fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     let mut data = SecondaryData::default();
     let item: CatalogItem = serde_json::from_value(serde_json::json!({
@@ -1339,15 +1387,6 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     };
     assert!(data.accept_explore(failed.clone(), 0).is_none());
     assert!(!data.explore_loaded && data.explore_error.is_some());
-    data.catalog_search.push(item.clone());
-    data.catalog_search_loading = true;
-    data.catalog_search_error = Some("old provider".into());
-    data.clear_catalog_search();
-    assert!(
-        data.catalog_search.is_empty()
-            && !data.catalog_search_loading
-            && data.catalog_search_error.is_none()
-    );
     data.update_watchlist(item);
     let loaded = cinlum_core::ExploreResult {
         rows: data.explore_rows.clone(),

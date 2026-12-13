@@ -4261,16 +4261,16 @@ impl CinlumApp {
                 .spawn(async move { engine.search_catalog(query).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.search_generation != generation || app.seerr_requests.generation != config {
-                    return;
+                let current = (app.search_generation, app.seerr_requests.generation);
+                let result = response
+                    .map_err(|e| e.to_string())
+                    .and_then(|result| result.map_err(|e| e.to_string()));
+                if app
+                    .secondary
+                    .finish_catalog_search((generation, config), current, result)
+                {
+                    cx.notify();
                 }
-                app.secondary.catalog_search_loading = false;
-                match response {
-                    Ok(Ok(items)) => app.secondary.catalog_search = items,
-                    Ok(Err(e)) => app.secondary.catalog_search_error = Some(e.to_string()),
-                    Err(e) => app.secondary.catalog_search_error = Some(e.to_string()),
-                }
-                cx.notify();
             });
         })
         .detach();
