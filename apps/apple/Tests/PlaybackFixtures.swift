@@ -977,8 +977,8 @@ extension PlaybackFixtures {
         let engine = FeedFixtureEngine(noHandle: .init())
         let downloads = SubtitleDownloads()
         let key = "choice"
-        func refresh() async -> [MediaStream]? {
-            await downloads.fetch(key, item: movie, edition: "second", existing: [], engine: engine) { true }
+        func refresh(existing: [MediaStream] = []) async -> SubtitleDownloads.Refresh? {
+            await downloads.fetch(key, item: movie, edition: "second", existing: existing, engine: engine) { true }
         }
         let missing = await refresh()
         precondition(missing == nil && downloads.pendingKeys == [key] && engine.subtitleWrites == 1)
@@ -1006,29 +1006,36 @@ extension PlaybackFixtures {
             return current
         }
         precondition(stale == nil)
+        // A single new subtitle may come from another client. Show it but
+        // keep the original download key available for read-only refreshes.
         let tracks = await refresh()
-        precondition(tracks == [subtitle] && downloads.pendingKeys.isEmpty && engine.subtitleWrites == 1)
-        precondition(downloads.completedKeys == [key])
-        let repeated = await refresh()
-        precondition(repeated == nil && engine.subtitleWrites == 1)
+        precondition(tracks?.streams == [subtitle] && tracks?.hasNewTracks == true)
+        precondition(downloads.pendingKeys == [key] && engine.subtitleWrites == 1)
+        let repeated = await refresh(existing: [subtitle])
+        precondition(repeated?.streams == [subtitle] && repeated?.hasNewTracks == false && engine.subtitleWrites == 1)
 
         var old = subtitle
         old.isSelected.toggle()
         old.externalUrl = "https://fixture.invalid/alternate"
-        let unchanged = await downloads.fetch("first", item: movie, edition: "second", existing: [old], engine: engine) { true }
-        precondition(unchanged == nil && downloads.pendingKeys == ["first"])
         var late = subtitle
         late.id = "43"
+        let removed = await refresh(existing: [old, late])
+        precondition(removed?.streams == [subtitle] && removed?.hasNewTracks == false)
+        precondition(downloads.pendingKeys == [key] && engine.subtitleWrites == 1)
+        detail.versions[1].streams = [stream]
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        let empty = await refresh(existing: [subtitle])
+        precondition(empty?.streams == [] && empty?.hasNewTracks == false && engine.subtitleWrites == 1)
         version.streams.append(late)
         detail.versions[1] = version
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
         let ambiguous = await downloads.fetch("second", item: movie, edition: "second", existing: [old], engine: engine) { true }
-        precondition(ambiguous == [subtitle, late] && downloads.message != nil)
-        precondition(downloads.pendingKeys == ["first", "second"] && engine.subtitleWrites == 3)
-        for outstanding in ["first", "second"] {
+        precondition(ambiguous?.streams == [subtitle, late] && downloads.message != nil)
+        precondition(downloads.pendingKeys == [key, "second"] && engine.subtitleWrites == 2)
+        for outstanding in [key, "second"] {
             let retry = await downloads.fetch(outstanding, item: movie, edition: "second",
                 existing: [subtitle, late], engine: engine) { true }
-            precondition(retry == nil && engine.subtitleWrites == 3)
+            precondition(retry?.hasNewTracks == false && engine.subtitleWrites == 2)
         }
         var later = subtitle
         later.id = "44"
@@ -1036,19 +1043,19 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
         let updated = await downloads.fetch("second", item: movie, edition: "second",
             existing: [subtitle, late], engine: engine) { true }
-        precondition(updated == [subtitle, late, later] && downloads.pendingKeys == ["first", "second"])
-        precondition(engine.subtitleWrites == 3 && downloads.completedKeys == [key])
+        precondition(updated?.streams == [subtitle, late, later] && downloads.pendingKeys == [key, "second"])
+        precondition(engine.subtitleWrites == 2)
         let single = SubtitleDownloads()
         let several = await single.fetch("third", item: movie, edition: "second", existing: [old], engine: engine) { true }
-        precondition(several == updated && single.pendingKeys == ["third"] && single.message != nil)
+        precondition(several?.streams == updated?.streams && single.pendingKeys == ["third"] && single.message != nil)
         var extra = subtitle
         extra.id = "45"
         detail.versions[1].streams.append(extra)
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
         let next = await single.fetch("third", item: movie, edition: "second",
             existing: [subtitle, late, later], engine: engine) { true }
-        precondition(next == [subtitle, late, later, extra] && single.pendingKeys == ["third"])
-        precondition(single.completedKeys.isEmpty && single.message != nil && engine.subtitleWrites == 4)
+        precondition(next?.streams == [subtitle, late, later, extra] && single.pendingKeys == ["third"])
+        precondition(single.message != nil && engine.subtitleWrites == 3)
 
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!

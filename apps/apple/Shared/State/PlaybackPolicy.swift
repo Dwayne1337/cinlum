@@ -186,12 +186,15 @@ final class SubtitleDownloads: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var pendingKeys = Set<String>()
     @Published private(set) var message: String?
-    private(set) var completedKeys = Set<String>()
-    private var ambiguous = false
+
+    struct Refresh {
+        let streams: [MediaStream]
+        let hasNewTracks: Bool
+    }
 
     func fetch(_ key: String, item: MediaItem, edition: String, existing: [MediaStream], engine: CinlumEngine,
-               isCurrent: () -> Bool) async -> [MediaStream]? {
-        guard !busy, !completedKeys.contains(key), isCurrent() else { return nil }
+               isCurrent: () -> Bool) async -> Refresh? {
+        guard !busy, isCurrent() else { return nil }
         busy = true
         message = nil
         defer { busy = false }
@@ -207,22 +210,14 @@ final class SubtitleDownloads: ObservableObject {
             guard detail.item.scopedID == item.scopedID, let streams else {
                 throw CinlumError.NotFound(message: "Subtitle tracks unavailable.")
             }
-            let added = Set(streams.map(\.id)).subtracting(existing.map(\.id)).subtracting([""])
-            guard !added.isEmpty else {
-                message = "The requested subtitle is not listed yet. Retry the refresh to check again."
-                return nil
-            }
-            // Plex stream IDs do not identify their download keys. A delayed
-            // track could belong to any outstanding download.
-            if !ambiguous && pendingKeys.count == 1 && added.count == 1 {
-                pendingKeys.remove(key)
-                completedKeys.insert(key)
-            } else {
-                // Later additions cannot identify tracks from a previous batch.
-                ambiguous = true
-                message = "New tracks are available. Choose one in Subtitles or retry if yours is missing."
-            }
-            return streams
+            // Plex stream IDs do not identify download keys. Even a single
+            // addition may come from another client. Keep retries read-only.
+            let previous = Set(existing.map(\.id))
+            let added = streams.contains { !$0.id.isEmpty && !previous.contains($0.id) }
+            message = added
+                ? "New tracks are available. Choose one in Subtitles or retry if yours is missing."
+                : "No new subtitle tracks found. Retry the refresh to check again."
+            return Refresh(streams: streams, hasNewTracks: added)
         } catch {
             guard isCurrent() else { return nil }
             message = pendingKeys.contains(key)

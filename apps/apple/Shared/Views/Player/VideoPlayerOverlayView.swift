@@ -963,11 +963,12 @@ struct VideoPlayerOverlayView: View {
 
     private func downloadSubtitle(_ key: String) {
         Task {
-            let streams = await subtitleDownloads.fetch(key, item: item, edition: session.versionId,
+            let refresh = await subtitleDownloads.fetch(key, item: item, edition: session.versionId,
                 existing: player.subtitleStreams, engine: appState.engine) { appState.videoID == videoID && !Task.isCancelled }
-            guard appState.videoID == videoID, let streams else { return }
-            player.refreshSubtitles(streams)
-            player.showToast(subtitleDownloads.message ?? "Subtitle downloaded. Choose it in Audio and Subtitles.")
+            guard appState.videoID == videoID, let refresh else { return }
+            player.refreshSubtitles(refresh.streams)
+            guard refresh.hasNewTracks else { return }
+            if let message = subtitleDownloads.message { player.showToast(message) }
             showSubtitleSearchSheet = false
         }
     }
@@ -1012,14 +1013,10 @@ struct VideoPlayerOverlayView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if subtitleDownloads.completedKeys.contains(sub.downloadKey) {
-                        Text("Downloaded").foregroundStyle(.secondary)
-                    } else {
-                        Button(subtitleDownloads.pendingKeys.contains(sub.downloadKey) ? "Retry Refresh" : "Download") {
-                            downloadSubtitle(sub.downloadKey)
-                        }
-                        .disabled(subtitleDownloads.busy)
+                    Button(subtitleDownloads.pendingKeys.contains(sub.downloadKey) ? "Retry Refresh" : "Download") {
+                        downloadSubtitle(sub.downloadKey)
                     }
+                    .disabled(subtitleDownloads.busy)
                 }
             }
             HStack {
