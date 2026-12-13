@@ -237,14 +237,16 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         }
     };
     wait("FIRST SUBTITLE");
+    assert_eq!(player.take_subtitle_result(), Some(true));
     player
         .load_video(&session, &settings, None, None, second.to_str(), false)
         .unwrap();
     wait("REPLACEMENT SUBTITLE");
+    assert_eq!(player.take_subtitle_result(), Some(true));
     player
         .load_video(&session, &settings, None, None, first.to_str(), false)
         .unwrap();
-    crate::app::apply_subtitle_selection(&player, &session.subtitle_streams, None);
+    player.select_subtitle_track(None, None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let stats = player.poll_stats();
@@ -263,4 +265,19 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         Some("no"),
         "Off must cancel a queued sidecar"
     );
+    let missing = fixture.0.join("missing.srt");
+    player
+        .select_subtitle_track(None, missing.to_str())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stats = player.poll_stats();
+        assert!(stats.error.is_none(), "{stats:?}");
+        if let Some(result) = player.take_subtitle_result() {
+            assert!(!result, "missing subtitle reported success");
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing subtitle reply");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

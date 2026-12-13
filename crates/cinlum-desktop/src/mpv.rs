@@ -376,6 +376,57 @@ pub struct MpvPlaybackStats {
 static DEBUG_PLAYERS: Mutex<Vec<std::sync::Weak<MpvPlayer>>> = Mutex::new(Vec::new());
 
 /// Cross-platform libmpv video/audio instance rendering BGRA frames directly for GPUI.
+// IDs 0 and 1 belong to fire-and-forget commands and loadfile, respectively.
+// Never reset the serial on reload: old replies can still be in the event queue.
+#[derive(Default)]
+struct SubtitleCommands {
+    serial: u64,
+    queued: Option<String>,
+    waiting: Option<u64>,
+    result: Option<bool>,
+}
+
+impl SubtitleCommands {
+    fn replace(&mut self, url: Option<&str>) {
+        self.queued = url.filter(|url| !url.is_empty()).map(str::to_owned);
+        self.waiting = None;
+        self.result = None;
+    }
+
+    fn begin(&mut self) -> Option<(u64, String)> {
+        let url = self.queued.take()?;
+        self.serial = self.serial.wrapping_add(1).max(2);
+        self.waiting = Some(self.serial);
+        Some((self.serial, url))
+    }
+
+    fn finish(&mut self, serial: u64, success: bool) {
+        if self.waiting == Some(serial) {
+            self.waiting = None;
+            self.result = Some(success);
+        }
+    }
+}
+
+#[test]
+fn subtitle_replies_are_single_use_and_scoped_to_the_latest_selection() {
+    let mut commands = SubtitleCommands::default();
+    commands.replace(Some("first.srt"));
+    let first = commands.begin().unwrap().0;
+    commands.replace(Some("second.srt"));
+    let second = commands.begin().unwrap().0;
+    commands.finish(first, true);
+    assert_eq!(commands.result, None);
+    commands.finish(second, false);
+    commands.finish(second, true);
+    assert_eq!(commands.result.take(), Some(false));
+    commands.replace(Some("queued.srt"));
+    commands.replace(None);
+    assert!(commands.begin().is_none());
+    commands.finish(first, true);
+    assert_eq!(commands.result, None);
+}
+
 pub struct MpvPlayer {
     api: &'static LibMpvApi,
     handle: *mut c_void,
@@ -390,7 +441,7 @@ pub struct MpvPlayer {
     media_loading: AtomicBool,
     awaiting_start: AtomicBool,
     audio_output_failed: AtomicBool,
-    pending_external_subtitle: Mutex<Option<String>>,
+    subtitles: Mutex<SubtitleCommands>,
     #[cfg(target_os = "macos")]
     gpu: Option<Mutex<crate::mpv_gl::GlTarget>>,
     target_width: Mutex<u32>,
@@ -606,7 +657,7 @@ impl MpvPlayer {
             media_loading: AtomicBool::new(true),
             awaiting_start: AtomicBool::new(true),
             audio_output_failed: AtomicBool::new(false),
-            pending_external_subtitle: Mutex::new(None),
+            subtitles: Mutex::default(),
             #[cfg(target_os = "macos")]
             gpu: gpu.map(Mutex::new),
             target_width: Mutex::new(1280),
@@ -621,30 +672,45 @@ impl MpvPlayer {
         if settings.hardware_decoding && player.supports_shaders() {
             player.set_string("hwdec", "auto-safe");
         }
-        *player.pending_external_subtitle.lock().unwrap() = external_sub_url
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        player.subtitles.lock().unwrap().replace(external_sub_url);
         player.try_command(&["loadfile", &session.stream_url, "replace"])?;
         Ok(player)
     }
 
-    pub fn select_subtitle_track(&self, ordinal: Option<usize>, external_url: Option<&str>) {
-        let mut pending = self.pending_external_subtitle.lock().unwrap();
-        *pending = external_url.filter(|s| !s.is_empty()).map(str::to_string);
-        if pending.is_some() && self.media_loading.load(Ordering::Acquire) {
-            return;
+    fn submit_queued_subtitle(&self) {
+        let mut commands = self.subtitles.lock().unwrap();
+        if let Some((reply, url)) = commands.begin()
+            && self
+                .command_with_reply(&["sub-add", &url, "select"], reply)
+                .is_err()
+        {
+            commands.finish(reply, false);
         }
-        let external = pending.take();
-        drop(pending);
-        if let Some(url) = external {
-            self.command(&["sub-add", &url, "select"]);
+    }
+
+    pub fn take_subtitle_result(&self) -> Option<bool> {
+        self.subtitles.lock().unwrap().result.take()
+    }
+
+    pub fn select_subtitle_track(
+        &self,
+        ordinal: Option<usize>,
+        external_url: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let _events = self.event_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.subtitles.lock().unwrap().replace(external_url);
+        if external_url.is_some() {
+            if !self.is_loading() {
+                self.submit_queued_subtitle();
+            }
+            Ok(())
         } else {
-            self.set_string(
+            self.try_set_string(
                 "sid",
                 &ordinal
                     .map(|n| (n + 1).to_string())
                     .unwrap_or_else(|| "no".into()),
-            );
+            )
         }
     }
 
@@ -698,9 +764,7 @@ impl MpvPlayer {
         );
         self.awaiting_start.store(true, Ordering::Release);
         self.media_loading.store(true, Ordering::Release);
-        *self.pending_external_subtitle.lock().unwrap() = external_subtitle
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        self.subtitles.lock().unwrap().replace(external_subtitle);
         self.has_video_frame.store(false, Ordering::Release);
         // The UI applies the latest controls at activation, after FILE_LOADED.
         if start_paused {
@@ -800,7 +864,7 @@ impl MpvPlayer {
             media_loading: AtomicBool::new(true),
             awaiting_start: AtomicBool::new(true),
             audio_output_failed: AtomicBool::new(false),
-            pending_external_subtitle: Mutex::new(None),
+            subtitles: Mutex::default(),
             #[cfg(target_os = "macos")]
             gpu: None,
             target_width: Mutex::new(0),
@@ -1045,13 +1109,16 @@ impl MpvPlayer {
     }
 
     fn try_command(&self, args: &[&str]) -> anyhow::Result<()> {
+        self.command_with_reply(args, u64::from(args.first() == Some(&"loadfile")))
+    }
+
+    fn command_with_reply(&self, args: &[&str], reply: u64) -> anyhow::Result<()> {
         let strings = args
             .iter()
             .map(|s| CString::new(*s))
             .collect::<Result<Vec<_>, _>>()?;
         let mut pointers: Vec<_> = strings.iter().map(|s| s.as_ptr()).collect();
         pointers.push(std::ptr::null());
-        let reply = u64::from(args.first() == Some(&"loadfile"));
         let error = unsafe { (self.api.mpv_command_async)(self.handle, reply, pointers.as_ptr()) };
         anyhow::ensure!(error >= 0, "mpv rejected media command ({error})");
         Ok(())
@@ -1179,9 +1246,13 @@ impl MpvPlayer {
             if event.id == 8 {
                 self.media_loading.store(false, Ordering::Release);
                 // sub-add requires a loaded file; issuing it immediately after loadfile races the demuxer.
-                if let Some(url) = self.pending_external_subtitle.lock().unwrap().take() {
-                    self.command(&["sub-add", &url, "select"]);
-                }
+                self.submit_queued_subtitle();
+            }
+            if event.id == 5 && event.reply >= 2 {
+                self.subtitles
+                    .lock()
+                    .unwrap()
+                    .finish(event.reply, event.error >= 0);
             }
             if event.id == 2 && !event.data.is_null() {
                 let message = unsafe { &*event.data.cast::<MpvLogMessage>() };
@@ -1484,7 +1555,7 @@ mod transition_tests {
                 .load_video(&second, &settings, None, None, Some("other.srt"), false)
                 .is_err()
         );
-        assert!(player.pending_external_subtitle.lock().unwrap().is_none());
+        assert!(player.subtitles.lock().unwrap().queued.is_none());
         player.set_render_size(64, 64);
         let wait_for_color = |green: bool| {
             let deadline = Instant::now() + Duration::from_secs(8);

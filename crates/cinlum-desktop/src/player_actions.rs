@@ -217,29 +217,22 @@ impl CinlumApp {
                     }
                     v.selected_audio_id = Some(id);
                 }
-                if let Some(id) = pref.subtitle_stream_id {
-                    if id == "off" {
-                        if let Some(p) = &v.player {
-                            p.select_subtitle_track(None, None);
-                        }
-                        v.selected_subtitle_id = None;
-                    } else if let Some(st) = v.session.subtitle_streams.iter().find(|s| s.id == id)
+                if v.subtitle_revision == 0
+                    && let Some(id) = pref.subtitle_stream_id
+                {
+                    let stream = v
+                        .session
+                        .subtitle_streams
+                        .iter()
+                        .find(|s| s.id == id)
+                        .cloned();
+                    if (id == "off" || stream.is_some())
+                        && v.pending_subtitle
+                            .as_ref()
+                            .is_none_or(|(pending, _)| pending != &id)
+                        && v.select_subtitle(stream.as_ref(), false).is_err()
                     {
-                        if let Some(p) = &v.player {
-                            if let Some(url) = st.external_url.as_deref().filter(|_| st.is_external)
-                            {
-                                p.select_subtitle_track(None, Some(url));
-                            } else if let Some(idx) = v
-                                .session
-                                .subtitle_streams
-                                .iter()
-                                .filter(|s| !s.is_external)
-                                .position(|s| s.id == id)
-                            {
-                                p.select_subtitle_track(Some(idx), None);
-                            }
-                        }
-                        v.selected_subtitle_id = Some(id);
+                        Self::set_video_toast(v, "Could not restore subtitles.");
                     }
                 }
             }

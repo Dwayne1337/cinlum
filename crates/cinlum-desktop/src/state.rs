@@ -602,6 +602,8 @@ pub struct ActiveVideoState {
     pub subtitle_search_error: Option<String>,
     pub selected_audio_id: Option<String>,
     pub selected_subtitle_id: Option<String>,
+    pub pending_subtitle: Option<(String, bool)>,
+    pub subtitle_revision: u64,
     pub show_controls: bool,
     pub show_audio_menu: bool,
     pub show_sub_menu: bool,

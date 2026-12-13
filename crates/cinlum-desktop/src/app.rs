@@ -27,26 +27,40 @@ use velorra::{
     toast_banner,
 };
 
-pub(crate) fn apply_subtitle_selection(
-    p: &MpvPlayer,
-    streams: &[MediaStream],
-    stream: Option<&MediaStream>,
-) {
-    match stream {
-        Some(st) => {
-            if st.is_external {
-                if let Some(url) = &st.external_url {
-                    p.select_subtitle_track(None, Some(url));
-                }
-            } else {
-                let embedded: Vec<&MediaStream> =
-                    streams.iter().filter(|s| !s.is_external).collect();
-                if let Some(idx) = embedded.iter().position(|s| s.id == st.id) {
-                    p.select_subtitle_track(Some(idx), None);
-                }
-            }
+impl ActiveVideoState {
+    pub(crate) fn select_subtitle(
+        &mut self,
+        stream: Option<&MediaStream>,
+        remember: bool,
+    ) -> anyhow::Result<()> {
+        let player = self
+            .player
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Player unavailable"))?;
+        if let Some(track) = stream.filter(|st| st.is_external) {
+            let url = track
+                .external_url
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Subtitle unavailable"))?;
+            player.select_subtitle_track(None, Some(url))?;
+            self.pending_subtitle = Some((track.id.clone(), remember));
+        } else {
+            let ordinal = stream
+                .map(|st| {
+                    self.session
+                        .subtitle_streams
+                        .iter()
+                        .filter(|s| !s.is_external)
+                        .position(|s| s.id == st.id)
+                        .ok_or_else(|| anyhow::anyhow!("Subtitle unavailable"))
+                })
+                .transpose()?;
+            player.select_subtitle_track(ordinal, None)?;
+            self.pending_subtitle = None;
+            self.selected_subtitle_id = stream.map(|s| s.id.clone());
         }
-        None => p.select_subtitle_track(None, None),
+        Ok(())
     }
 }
 
@@ -841,6 +855,7 @@ impl CinlumApp {
 
     fn poll_video_and_audio_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Video stats
+        let mut remember_subtitle = false;
         let mut video_start = None;
         let mut report_payload = None;
         let mut play_next: Option<MediaItem> = None;
@@ -848,9 +863,30 @@ impl CinlumApp {
         let (can_control, can_advance) = self.video_permissions();
         if let Some(v) = &mut self.active_video
             && !v.transitioning
-            && let Some(player) = &v.player
+            && let Some(player) = v.player.clone()
         {
             let st = player.poll_stats();
+            if let Some(success) = player.take_subtitle_result()
+                && let Some((id, remember)) = v.pending_subtitle.take()
+            {
+                if success {
+                    if remember {
+                        let title = v
+                            .session
+                            .subtitle_streams
+                            .iter()
+                            .find(|s| s.id == id)
+                            .map(|s| s.display_title.as_str())
+                            .unwrap_or("On");
+                        Self::set_video_toast(v, format!("Subtitles: {title}"));
+                        remember_subtitle = true;
+                    }
+                    v.selected_subtitle_id = Some(id);
+                } else {
+                    Self::set_video_toast(v, "Could not load subtitles.");
+                }
+                cx.notify();
+            }
             if player.is_loading() {
                 return;
             }
@@ -1023,6 +1059,9 @@ impl CinlumApp {
             }
         }
 
+        if remember_subtitle {
+            self.remember_video_tracks();
+        }
         self.submit_progress(video_start);
         self.submit_progress(report_payload);
         if let Some(next_item) = play_next {
@@ -2645,8 +2684,24 @@ impl CinlumApp {
                         });
                         let ext_sub = sel_sub_obj
                             .filter(|s| s.is_external)
-                            .and_then(|s| s.external_url.as_deref());
+                            .and_then(|s| s.external_url.as_deref())
+                            .filter(|url| !url.is_empty());
 
+                        let (selected_subtitle_id, pending_subtitle) =
+                            if sel_sub_obj.is_some_and(|s| s.is_external) {
+                                if ext_sub.is_none() {
+                                    app.error_banner =
+                                        Some("The selected subtitle has no source.".into());
+                                }
+                                (
+                                    None,
+                                    selected_subtitle_id
+                                        .filter(|_| ext_sub.is_some())
+                                        .map(|id| (id, false)),
+                                )
+                            } else {
+                                (selected_subtitle_id, None)
+                            };
                         let previous_player =
                             app.active_video.as_ref().and_then(|v| v.player.clone());
                         let staged = app.active_video.is_some() || room_media.is_some();
@@ -2725,6 +2780,8 @@ impl CinlumApp {
                             subtitle_search_error: None,
                             selected_audio_id,
                             selected_subtitle_id,
+                            pending_subtitle,
+                            subtitle_revision: 0,
                             show_controls: true,
                             show_audio_menu: false,
                             show_sub_menu: false,
@@ -2842,6 +2899,11 @@ impl CinlumApp {
                     player.set_double("speed", v.speed);
                     player.set_double("audio-delay", v.audio_delay_ms as f64 / 1000.0);
                     player.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
+                    v.pending_subtitle = if sidecar.is_some() {
+                        v.selected_subtitle_id.take().map(|id| (id, false))
+                    } else {
+                        None
+                    };
                     v.player = Some(player);
                 }
                 Err(error) => {
@@ -2935,6 +2997,13 @@ impl CinlumApp {
         video.current_frame = previous_frame;
         self.active_video = Some(video);
         self.initialize_player_controls(restore, window, cx);
+        if self
+            .active_video
+            .as_ref()
+            .is_some_and(|v| v.subtitle_revision != 0)
+        {
+            self.remember_video_tracks();
+        }
         if let Some(room) = self.secondary.wt_state.as_ref().filter(|r| r.is_connected)
             && let Some(video) = &mut self.active_video
             && video
@@ -3191,26 +3260,34 @@ impl CinlumApp {
     }
 
     pub fn video_select_subtitle(&mut self, stream: Option<MediaStream>, cx: &mut Context<Self>) {
-        if let Some(opening) = &mut self.opening_video
-            && stream.is_none()
-        {
-            opening.video.selected_subtitle_id = None;
-            if let Some(player) = &opening.video.player {
-                player.select_subtitle_track(None, None);
+        if let Some(opening) = &mut self.opening_video {
+            if stream.is_none() {
+                if opening.video.select_subtitle(None, true).is_err() {
+                    self.error_banner = Some("Could not turn off subtitles.".into());
+                } else {
+                    opening.video.subtitle_revision =
+                        opening.video.subtitle_revision.wrapping_add(1);
+                }
+                cx.notify();
             }
+            return;
         }
         if let Some(v) = &mut self.active_video {
-            v.selected_subtitle_id = stream.as_ref().map(|s| s.id.clone());
-            v.show_sub_menu = false;
-            if let Some(p) = &v.player {
-                apply_subtitle_selection(p, &v.session.subtitle_streams, stream.as_ref());
+            if v.transitioning {
+                return;
             }
-            let msg = match stream {
-                Some(st) => format!("Subtitles: {}", st.display_title),
-                None => "Subtitles Off".into(),
-            };
-            Self::set_video_toast(v, msg);
-            self.remember_video_tracks();
+            v.subtitle_revision = v.subtitle_revision.wrapping_add(1);
+            v.show_sub_menu = false;
+            if v.select_subtitle(stream.as_ref(), true).is_err() {
+                Self::set_video_toast(v, "Could not apply subtitle selection.");
+            } else if v.pending_subtitle.is_none() {
+                let msg = match stream {
+                    Some(st) => format!("Subtitles: {}", st.display_title),
+                    None => "Subtitles Off".into(),
+                };
+                Self::set_video_toast(v, msg);
+                self.remember_video_tracks();
+            }
             cx.notify();
         }
     }
