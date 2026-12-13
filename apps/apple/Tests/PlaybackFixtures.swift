@@ -12,8 +12,17 @@ enum PlaybackFixtures {
         precondition(AudioQualityPreset.original.musicURL(stream, provider: .jellyfin, offline: false) == stream)
         precondition(AudioQualityPreset.kbps128.musicURL(stream, provider: .plex, offline: false) == stream)
         precondition(AudioQualityPreset.kbps128.musicURL(stream, provider: .emby, offline: true) == stream)
-        precondition(AppleShaders.resources(for: "anime4k_hq", compute: false)?.count == 3)
-        precondition(AppleShaders.resources(for: "artcnn", compute: false) == nil)
+        for (preset, size) in [("anime4k_fast", "M"), ("anime4k_hq", "VL")] {
+            let passes = ["anime4k/Anime4K_Compute_Statistics.glsl",
+                          "anime4k/Anime4K_Restore_CNN_\(size).glsl",
+                          "anime4k/Anime4K_Upscale_CNN_x2_\(size).glsl",
+                          "anime4k/Anime4K_Clamp_Highlights.glsl"]
+            for compute in [true, false] {
+                precondition(AppleShaders.resources(for: preset, compute: compute) == passes)
+            }
+        }
+        precondition(AppleShaders.resources(for: "artcnn", compute: false) == ["artcnn/ArtCNN_C4F16.glsl"])
+        precondition(AppleShaders.resources(for: "nvscaler", compute: false) == nil)
         precondition(AppleShaders.resources(for: "nvscaler", compute: true)?.count == 1)
         precondition(RequestSeasons.parse("1, 2") == [1, 2])
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {

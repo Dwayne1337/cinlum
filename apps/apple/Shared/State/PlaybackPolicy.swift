@@ -194,9 +194,9 @@ enum AppleShaders {
         case "none", "": return []
         case "anime4k_fast", "anime4k_hq":
             let size = preset == "anime4k_fast" ? "M" : "VL"
-            return ["anime4k/Anime4K_Clamp_Highlights.glsl", "anime4k/Anime4K_Restore_CNN_\(size).glsl",
-                    "anime4k/Anime4K_Upscale_CNN_x2_\(size).glsl"]
-        case "artcnn" where compute: return ["artcnn/ArtCNN_C4F16.glsl"]
+            return ["anime4k/Anime4K_Compute_Statistics.glsl", "anime4k/Anime4K_Restore_CNN_\(size).glsl",
+                    "anime4k/Anime4K_Upscale_CNN_x2_\(size).glsl", "anime4k/Anime4K_Clamp_Highlights.glsl"]
+        case "artcnn": return ["artcnn/ArtCNN_C4F16.glsl"]
         case "nvscaler" where compute: return ["nvscaler/NVScaler.glsl"]
         default: return nil
         }
