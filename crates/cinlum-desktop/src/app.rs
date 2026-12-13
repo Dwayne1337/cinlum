@@ -334,15 +334,33 @@ impl WatchReplay {
     }
 }
 
-fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) -> bool {
-    let mut item = video.item.clone();
-    item.duration_ms = video.duration_ms;
-    let version = &video.session.version_id;
-    engine.wt_set_media(
-        item,
-        (!version.is_empty() && version != "offline").then(|| version.clone()),
-        video.current_time_ms,
-    )
+fn publish_room_video(
+    engine: &CinlumEngine,
+    video: &mut ActiveVideoState,
+) -> Result<(), cinlum_core::CinlumError> {
+    let now = Instant::now();
+    if video.duration_ms <= 0
+        || !video
+            .pending_publication
+            .as_ref()
+            .is_some_and(|p| p.due(now))
+    {
+        return Ok(());
+    }
+    if let Some(pending) = video.pending_publication.take() {
+        video.pending_publication = pending.attempt(now, engine.wt_state().as_ref(), |target| {
+            let mut item = video.item.clone();
+            item.duration_ms = video.duration_ms;
+            let version = &video.session.version_id;
+            target.publish(
+                engine,
+                item,
+                (!version.is_empty() && version != "offline").then(|| version.clone()),
+                video.current_time_ms,
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn save_profile_settings(
@@ -1107,17 +1125,9 @@ impl CinlumApp {
             if st.duration_ms > 0 {
                 v.duration_ms = st.duration_ms;
             }
-            if v.duration_ms > 0
-                && let Some(pending) = v.pending_publication.take()
-            {
-                let room = self.engine.wt_state();
-                if pending.is_current(room.as_ref())
-                    && room.is_some_and(|r| r.is_host && r.can_control)
-                    && !publish_room_video(&self.engine, v)
-                {
-                    self.error_banner = Some("Could not share this video with the room.".into());
-                    cx.notify();
-                }
+            if publish_room_video(&self.engine, v).is_err() {
+                self.error_banner = Some("Could not share this video with the room.".into());
+                cx.notify();
             }
             v.is_playing = st.is_playing;
             v.is_buffering = st.is_buffering;
@@ -3255,16 +3265,12 @@ impl CinlumApp {
                 && wt.can_control
                 && video.item.media_type != MediaType::Channel
             {
+                video.pending_publication = Some(crate::state::RoomPublication::new(wt));
                 if video.error.is_none()
-                    && video.duration_ms > 0
                     && video.player.as_ref().is_some_and(|p| !p.is_loading())
+                    && publish_room_video(&self.engine, &mut video).is_err()
                 {
-                    if !publish_room_video(&self.engine, &video) {
-                        self.error_banner =
-                            Some("Could not share this video with the room.".into());
-                    }
-                } else {
-                    video.pending_publication = Some(RoomMedia::from_room(wt));
+                    self.error_banner = Some("Could not share this video with the room.".into());
                 }
             } else if let Some(media) = &video.room_media {
                 media.report(&self.engine, "ready", Some("matched"));

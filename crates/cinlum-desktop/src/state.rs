@@ -237,6 +237,40 @@ pub struct RoomMedia {
     title: Option<String>,
 }
 
+pub struct RoomPublication {
+    target: RoomMedia,
+    next_attempt: Instant,
+}
+
+impl RoomPublication {
+    pub fn new(room: &WatchTogetherRoomState) -> Self {
+        Self {
+            target: RoomMedia::from_room(room),
+            next_attempt: Instant::now(),
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next_attempt
+    }
+
+    pub fn attempt<E>(
+        mut self,
+        now: Instant,
+        room: Option<&WatchTogetherRoomState>,
+        send: impl FnOnce(&RoomMedia) -> Result<bool, E>,
+    ) -> Result<Option<Self>, E> {
+        if !self.target.is_current(room) || !room.is_some_and(|r| r.is_host && r.can_control) {
+            return Ok(None);
+        }
+        if send(&self.target)? {
+            return Ok(None);
+        }
+        self.next_attempt = now + std::time::Duration::from_millis(350);
+        Ok(Some(self))
+    }
+}
+
 pub fn room_view_changed(
     old: Option<&WatchTogetherRoomState>,
     new: Option<&WatchTogetherRoomState>,
@@ -274,6 +308,24 @@ impl RoomMedia {
                     cinlum_core::ServerType::Jellyfin | cinlum_core::ServerType::Emby
                 )
                 && id == item.id)
+    }
+
+    pub fn publish(
+        &self,
+        engine: &cinlum_core::CinlumEngine,
+        item: MediaItem,
+        version: Option<String>,
+        position: i64,
+    ) -> Result<bool, cinlum_core::CinlumError> {
+        engine.wt_set_media_for_epoch(
+            self.code.clone(),
+            self.relay.clone(),
+            self.peer.clone(),
+            self.epoch,
+            item,
+            version,
+            position,
+        )
     }
 
     pub fn idle_match(available: bool) -> &'static str {
@@ -607,7 +659,7 @@ pub struct ActiveSkipPrompt {
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
-    pub pending_publication: Option<RoomMedia>,
+    pub pending_publication: Option<RoomPublication>,
     pub quality: cinlum_core::TranscodeQuality,
     pub room_media: Option<RoomMedia>,
     pub transitioning: bool,
@@ -1866,7 +1918,46 @@ mod tests {
         assert!(!RoomMedia::permits_launch(None, Some(&room)));
         room.is_host = true;
         assert!(RoomMedia::permits_launch(None, Some(&room)));
+        let pending = RoomPublication::new(&room);
+        let now = Instant::now();
+        let pending = pending
+            .attempt(now, Some(&room), |target| {
+                assert_eq!(target, &launch);
+                Ok::<_, ()>(false)
+            })
+            .unwrap()
+            .unwrap();
+        assert!(!pending.due(now));
+        let later = now + std::time::Duration::from_secs(1);
+        assert!(pending.due(later));
+        assert!(
+            pending
+                .attempt(later, Some(&room), |_| Ok::<_, ()>(true))
+                .unwrap()
+                .is_none()
+        );
+        let stale = RoomPublication::new(&room);
+        room.media_epoch += 1;
+        assert!(
+            stale
+                .attempt::<()>(later, Some(&room), |_| panic!("stale publication"))
+                .unwrap()
+                .is_none()
+        );
+        room.media_epoch -= 1;
+        assert!(
+            RoomPublication::new(&room)
+                .attempt(later, Some(&room), |_| Err(()))
+                .is_err()
+        );
+        let demoted = RoomPublication::new(&room);
         room.is_host = false;
+        assert!(
+            demoted
+                .attempt::<()>(later, Some(&room), |_| panic!("guest publication"))
+                .unwrap()
+                .is_none()
+        );
         assert!(launch.is_current(Some(&room)));
         assert!(!launch.is_current(None));
         let mut changed = room.clone();
