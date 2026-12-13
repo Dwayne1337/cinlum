@@ -823,6 +823,9 @@ pub struct AppSettings {
     pub anilist_token: Option<String>,
     pub seerr_url: Option<String>,
     pub seerr_api_key: Option<String>,
+    /// Explicit local consent for this exact unencrypted Seerr endpoint.
+    #[serde(default)]
+    pub seerr_http_allowed_url: Option<String>,
     pub mdblist_api_key: Option<String>,
     pub hotkeys: Vec<HotkeyBinding>,
     #[serde(default)]
@@ -883,6 +886,7 @@ impl Default for AppSettings {
             anilist_token: None,
             seerr_url: None,
             seerr_api_key: None,
+            seerr_http_allowed_url: None,
             mdblist_api_key: None,
             hotkeys: default_hotkeys(),
             hidden_sidebar_items: vec![],

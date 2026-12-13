@@ -9,6 +9,41 @@ pub struct ExploreClient {
     http: Client,
 }
 
+impl AppSettings {
+    // All Seerr consumers use the same local, endpoint-specific permission.
+    pub(crate) fn seerr_connection(&self) -> Result<Option<(&str, &str)>> {
+        let Some((base, key)) = self.seerr_url.as_deref().zip(self.seerr_api_key.as_deref()) else {
+            return Ok(None);
+        };
+        let base = base.trim();
+        if base.is_empty() || key.trim().is_empty() {
+            return Ok(None);
+        }
+        let invalid = || crate::error::CinlumError::InvalidInput {
+            message: "Enter the Seerr address including http:// or https:// and any proxy path."
+                .into(),
+        };
+        let url = url::Url::parse(base).map_err(|_| invalid())?;
+        if url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        match url.scheme() {
+            "https" => {}
+            "http" if self.seerr_http_allowed_url.as_deref()==Some(base) => {}
+            "http" => return Err(crate::error::CinlumError::InvalidInput {
+                message: "Use HTTPS or explicitly allow unencrypted HTTP for this Seerr address in Services.".into()
+            }),
+            _ => return Err(invalid()),
+        }
+        Ok(Some((base, key)))
+    }
+}
+
 impl ExploreResult {
     fn add(
         &mut self,
@@ -54,15 +89,11 @@ impl ExploreClient {
             ))
         };
         let seerr = async {
-            let url = settings
-                .seerr_url
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())?;
-            let key = settings
-                .seerr_api_key
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())?;
-            Some(self.seerr_trending(url, key).await)
+            match settings.seerr_connection() {
+                Ok(Some((url, key))) => Some(self.seerr_trending(url, key).await),
+                Ok(None) => None,
+                Err(err) => Some(Err(err)),
+            }
         };
         let trakt = async {
             let id = settings
@@ -169,7 +200,7 @@ impl ExploreClient {
             .collect())
     }
 
-    pub async fn seerr_trending(&self, base_url: &str, api_key: &str) -> Result<Vec<CatalogItem>> {
+    async fn seerr_trending(&self, base_url: &str, api_key: &str) -> Result<Vec<CatalogItem>> {
         let url = format!(
             "{}/api/v1/discover/trending",
             base_url.trim_end_matches('/')
@@ -606,13 +637,15 @@ impl ExploreClient {
                     .collect();
             }
         }
-        if let (Some(base), Some(key), Some(id)) = (
-            &settings.seerr_url,
-            &settings.seerr_api_key,
-            &detail.item.external_ids.tmdb,
-        ) && !base.is_empty()
-            && !key.is_empty()
-        {
+        if let Some(id) = &detail.item.external_ids.tmdb {
+            let (base, key) = match settings.seerr_connection() {
+                Ok(Some(connection)) => connection,
+                Ok(None) => return Ok(detail),
+                Err(err) => {
+                    detail.metadata_error = Some(err.to_string());
+                    return Ok(detail);
+                }
+            };
             let kind = if seed.media_type == MediaType::Show {
                 "tv"
             } else {
@@ -655,14 +688,12 @@ impl ExploreClient {
         person: &PersonCredit,
         settings: &AppSettings,
     ) -> Result<PersonDetail> {
-        let base = settings
-            .seerr_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| crate::error::CinlumError::NotFound {
-                message: "No person metadata service connected".into(),
-            })?;
-        let key = settings.seerr_api_key.as_deref().unwrap_or("");
+        let (base, key) =
+            settings
+                .seerr_connection()?
+                .ok_or_else(|| crate::error::CinlumError::NotFound {
+                    message: "No person metadata service connected".into(),
+                })?;
         let id = if let Some(id) = person.id.strip_prefix("tmdb:") {
             id.to_string()
         } else {
@@ -903,6 +934,29 @@ mod browse_tests {
     use super::*;
 
     #[test]
+    fn seerr_transport_consent_is_bound_to_the_explicit_address() {
+        let mut settings = AppSettings {
+            seerr_api_key: Some("fixture".into()),
+            ..Default::default()
+        };
+        assert!(settings.seerr_connection().unwrap().is_none());
+        settings.seerr_url = Some("https://media.example/proxy/seerr".into());
+        assert_eq!(
+            settings.seerr_connection().unwrap().unwrap().0,
+            "https://media.example/proxy/seerr"
+        );
+        settings.seerr_url = Some("http://media.local:5055/path".into());
+        assert!(settings.seerr_connection().is_err());
+        settings.seerr_http_allowed_url = settings.seerr_url.clone();
+        assert_eq!(
+            settings.seerr_connection().unwrap().unwrap().0,
+            "http://media.local:5055/path"
+        );
+        settings.seerr_url = Some("http://media.local:5055/other".into());
+        assert!(settings.seerr_connection().is_err());
+    }
+
+    #[test]
     fn explore_distinguishes_absent_empty_and_partial_feeds() {
         let mut feeds = ExploreResult::default();
         assert!(!feeds.configured);
@@ -995,6 +1049,7 @@ mod browse_tests {
             let settings = AppSettings {
                 seerr_url: Some(format!("http://{}", listener.local_addr().unwrap())),
                 seerr_api_key: Some("fixture".into()),
+                seerr_http_allowed_url: Some(format!("http://{}", listener.local_addr().unwrap())),
                 ..Default::default()
             };
             let task = tokio::spawn(async move {

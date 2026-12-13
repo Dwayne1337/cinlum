@@ -1073,10 +1073,7 @@ impl CinlumEngine {
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
         let settings = self.get_settings()?;
-        if let (Some(url), Some(key)) = (&settings.seerr_url, &settings.seerr_api_key)
-            && !url.is_empty()
-            && !key.is_empty()
-        {
+        if let Some((url, key)) = settings.seerr_connection()? {
             return self.explore.seerr_search(url, key, &query).await;
         }
         Ok(vec![])
@@ -1854,17 +1851,12 @@ impl CinlumEngine {
         payload: SeerrRequestPayload,
     ) -> Result<()> {
         let settings = self.storage.get_settings(&profile_id)?;
-        let url = settings
-            .seerr_url
+        let (url, key) = settings
+            .seerr_connection()?
             .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Seerr URL not configured".into(),
+                message: "Configure the Seerr URL and API key in Services.".into(),
             })?;
-        let key = settings
-            .seerr_api_key
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Seerr API key not configured".into(),
-            })?;
-        self.explore.seerr_request(&url, &key, &payload).await
+        self.explore.seerr_request(url, key, &payload).await
     }
 
     /// Keep any matches from responding servers, but only a complete lookup can confirm absence.
@@ -3229,6 +3221,7 @@ mod home_tests {
             .unwrap();
         assert_eq!(imported.seerr_url.as_deref(), Some("https://example.org"));
         assert_eq!(imported.seerr_api_key.as_deref(), Some("key"));
+        assert!(imported.seerr_http_allowed_url.is_none());
         assert_eq!(
             imported.watch_together_relay_url,
             "wss://relay.example/ws?token=dummy"

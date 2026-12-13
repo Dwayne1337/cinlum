@@ -446,6 +446,7 @@ async fn explicit_seerr_profile_survives_switch_before_submission() {
     let settings = AppSettings {
         seerr_url: Some(format!("http://{}", listener.local_addr().unwrap())),
         seerr_api_key: Some("fixture".into()),
+        seerr_http_allowed_url: Some(format!("http://{}", listener.local_addr().unwrap())),
         ..Default::default()
     };
     engine.save_settings(settings).unwrap();
