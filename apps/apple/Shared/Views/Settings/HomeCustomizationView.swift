@@ -12,6 +12,7 @@ struct HomeCustomizationView: View {
     #endif
 
     var body: some View {
+        let hubs = appState.orderedHomeHubs
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
@@ -49,7 +50,7 @@ struct HomeCustomizationView: View {
                         Text("SECTIONS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Text("Hidden sections stay available in your libraries and search. New sections appear automatically.")
                             .font(.caption).foregroundStyle(.secondary)
-                        ForEach(appState.orderedHomeHubs, id: \.id) { hub in
+                        ForEach(hubs, id: \.id) { hub in
                             HStack(spacing: 10) {
                                 #if os(iOS)
                                 if let library = appState.recentLibrary(hub) {
@@ -67,15 +68,15 @@ struct HomeCustomizationView: View {
                                 Toggle(appState.homeTitle(hub), isOn: visibility(hub.id))
                                     .labelsHidden().homeToggleStyle()
                                 Button { appState.moveHomeSection(hub.id, by: -1) } label: { Image(systemName: "chevron.up") }
-                                    .disabled(appState.orderedHomeHubs.first?.id == hub.id)
+                                    .disabled(hubs.first?.id == hub.id)
                                     .help("Move Up").accessibilityLabel("Move \(appState.homeTitle(hub)) Up")
                                 Button { appState.moveHomeSection(hub.id, by: 1) } label: { Image(systemName: "chevron.down") }
-                                    .disabled(appState.orderedHomeHubs.last?.id == hub.id)
+                                    .disabled(hubs.last?.id == hub.id)
                                     .help("Move Down").accessibilityLabel("Move \(appState.homeTitle(hub)) Down")
                             }
-                            if hub.id != appState.orderedHomeHubs.last?.id { Divider().opacity(0.2) }
+                            if hub.id != hubs.last?.id { Divider().opacity(0.2) }
                         }
-                        if appState.orderedHomeHubs.isEmpty {
+                        if hubs.isEmpty {
                             Text("Sections will appear here when your server's home content is available.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }

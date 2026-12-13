@@ -49,6 +49,7 @@ struct SidebarCustomizationView: View {
     #endif
 
     var body: some View {
+        let libraries = orderedLibraries
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
@@ -86,7 +87,7 @@ struct SidebarCustomizationView: View {
                         Text("LIBRARIES").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Text("Hidden libraries remain accessible through Search and Discover.")
                             .font(.caption).foregroundStyle(.secondary)
-                        ForEach(orderedLibraries, id: \.scopedID) { library in
+                        ForEach(libraries, id: \.scopedID) { library in
                             HStack(spacing: 10) {
                                 #if os(iOS)
                                 LibraryLabel(library: library, customization: true)
@@ -100,15 +101,15 @@ struct SidebarCustomizationView: View {
                                 Toggle(appState.libraryTitle(library), isOn: visibility(library.scopedID))
                                     .labelsHidden().sidebarToggleStyle()
                                 Button { move(library, by: -1) } label: { Image(systemName: "chevron.up") }
-                                    .disabled(orderedLibraries.first?.scopedID == library.scopedID)
+                                    .disabled(libraries.first?.scopedID == library.scopedID)
                                     .help("Move Up")
                                 Button { move(library, by: 1) } label: { Image(systemName: "chevron.down") }
-                                    .disabled(orderedLibraries.last?.scopedID == library.scopedID)
+                                    .disabled(libraries.last?.scopedID == library.scopedID)
                                     .help("Move Down")
                             }
-                            if library.scopedID != orderedLibraries.last?.scopedID { Divider().opacity(0.2) }
+                            if library.scopedID != libraries.last?.scopedID { Divider().opacity(0.2) }
                         }
-                        if orderedLibraries.isEmpty { Text("Your connected libraries will appear here.").foregroundStyle(.secondary) }
+                        if libraries.isEmpty { Text("Your connected libraries will appear here.").foregroundStyle(.secondary) }
                     }
                     .padding(18).frame(maxWidth: .infinity, alignment: .leading).background(surface, in: RoundedRectangle(cornerRadius: 14))
                     Button("Restore Defaults") {

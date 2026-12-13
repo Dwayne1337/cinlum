@@ -945,6 +945,15 @@ struct SettingsView: View {
         }
     }
 
+    private func importSettings(_ json: String) {
+        do {
+            appState.settings = try appState.engine.importSettingsJson(json: json)
+            importJSON = ""
+            exportedJSON = nil
+            exportStatus = "Settings imported successfully."
+        } catch { exportStatus = error.userFacingMessage }
+    }
+
     private var dataSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             settingsCard(title: "Offline Downloads") {
@@ -972,13 +981,11 @@ struct SettingsView: View {
                             .cinlumControlTint(accentColor)
 
                             Button {
-                                if let str = PlatformPasteboard.readString(),
-                                   let imported = try? appState.engine.importSettingsJson(json: str) {
-                                    appState.settings = imported
-                                    exportStatus = "Settings imported successfully."
-                                } else {
-                                    exportStatus = "Clipboard does not contain valid Cinlum settings JSON."
+                                guard let json = PlatformPasteboard.readString() else {
+                                    exportStatus = "Clipboard does not contain text."
+                                    return
                                 }
+                                importSettings(json)
                             } label: {
                                 Label("Import JSON from Clipboard", systemImage: "square.and.arrow.down")
                             }
@@ -997,12 +1004,7 @@ struct SettingsView: View {
                         }
                         TextField("Enter settings JSON", text: $importJSON).cinlumFieldStyle()
                         Button("Import Settings JSON") {
-                            do {
-                                appState.settings = try appState.engine.importSettingsJson(json: importJSON)
-                                importJSON = ""
-                                exportedJSON = nil
-                                exportStatus = "Settings imported successfully."
-                            } catch { exportStatus = error.userFacingMessage }
+                            importSettings(importJSON)
                         }.disabled(importJSON.isEmpty)
                     }
                     if let status = exportStatus {
