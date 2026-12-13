@@ -52,3 +52,29 @@ struct PlexHLS {
         _ = try? await session.data(for: request)
     }
 }
+
+/// A temporary subtitle transcode must not replace the ordinary playback
+/// route. Once direct playback fails, HLS becomes that route for this load.
+struct AVPlaybackRoute {
+    private(set) var preferred: URL?
+    let hls: URL?
+
+    init(preferred: URL? = nil, hls: URL? = nil) {
+        self.preferred = preferred
+        self.hls = hls
+    }
+
+    var hasFallback: Bool { hls != nil && preferred != hls }
+
+    mutating func takeFallback() -> URL? {
+        guard hasFallback else { return nil }
+        preferred = hls
+        return preferred
+    }
+
+    func reloadURL(burning subtitleID: String?) -> URL? {
+        guard let subtitleID else { return preferred }
+        guard let hls else { return nil }
+        return PlexHLS(hls, restarting: true)?.burningSubtitle(subtitleID)
+    }
+}

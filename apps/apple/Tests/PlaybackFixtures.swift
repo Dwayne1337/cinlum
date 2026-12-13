@@ -942,7 +942,17 @@ extension PlaybackFixtures {
         precondition(tracks == [subtitle] && downloads.pendingKey == nil && engine.subtitleWrites == 1)
 
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
-        let reload = PlexHLS(url, restarting: true)!.burningSubtitle(subtitle.id)!
+        let direct = URL(string: "https://fixture.invalid/movie.mp4")!
+        var route = AVPlaybackRoute(preferred: direct, hls: url)
+        precondition(route.reloadURL(burning: subtitle.id) != nil)
+        precondition(route.reloadURL(burning: nil) == direct && route.hasFallback)
+        precondition(route.takeFallback() == url && !route.hasFallback)
+        let reload = route.reloadURL(burning: subtitle.id)!
+        precondition(route.reloadURL(burning: nil) == url && route.takeFallback() == nil)
+        let restored = PlexHLS(route.reloadURL(burning: nil)!, restarting: true)!.playlist
+        let restoredFields = URLComponents(url: restored, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(restoredFields.contains(URLQueryItem(name: "mediaIndex", value: "2")))
+        precondition(!restoredFields.contains { ["subtitles", "subtitleStreamID"].contains($0.name) })
         let query = URLComponents(url: reload, resolvingAgainstBaseURL: false)!.queryItems!
         for (name, value) in [("subtitleStreamID", "42"), ("mediaIndex", "2"), ("directStream", "0"), ("subtitles", "burn")] {
             precondition(query.contains(URLQueryItem(name: name, value: value)))

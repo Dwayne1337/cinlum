@@ -69,8 +69,7 @@ final class VideoPlayerEngine: ObservableObject {
     private var retryPlexStart = false
     private var stallTask: Task<Void, Never>?
     private var avSession: PlaybackSessionInfo?
-    private var pendingHLS: URL?
-    private var preferredURL: URL?
+    private var avRoute = AVPlaybackRoute()
     private var pendingSeekMs: Int64?
     private var initialSeekPending: Bool { pendingSeekMs != nil }
     private var roomStart: (() -> RoomPlaybackStart?)?
@@ -205,11 +204,8 @@ final class VideoPlayerEngine: ObservableObject {
             || ["vp8", "vp9", "mpeg2video", "vc1", "wmv3", "vvc", "vvc1", "h266", "vvi1"].contains(video)
             || ["truehd", "dts", "dca", "dts-hd", "vorbis"].contains(audio)
         let direct = URL(string: session.streamUrl)
-        if !session.isOffline, needsConversion, let hls = session.hlsStreamUrl, !hls.isEmpty {
-            preferredURL = URL(string: hls) ?? direct
-        } else {
-            preferredURL = direct
-        }
+        let hls = session.isOffline ? nil : session.hlsStreamUrl.flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        avRoute = AVPlaybackRoute(preferred: needsConversion ? hls ?? direct : direct, hls: hls)
         isPlaying = start?.playing ?? true
         #if os(macOS)
         if LibMpvLoader.shared.isAvailable {
@@ -280,27 +276,19 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     func reloadPlexSubtitles(_ stream: MediaStream?) {
-        guard !usesMpvBackend, let session = avSession, let preferredURL else { return }
-        let url: URL
-        if let stream {
-            guard let hls = session.hlsStreamUrl.flatMap(URL.init(string:)),
-                  let playlist = PlexHLS(hls, restarting: true)?.burningSubtitle(stream.id) else {
-                showToast("Plex could not provide this subtitle.")
-                return
-            }
-            url = playlist
-        } else {
-            url = preferredURL
+        guard !usesMpvBackend, let session = avSession else { return }
+        guard let url = avRoute.reloadURL(burning: stream?.id) else {
+            showToast("Plex could not provide this subtitle.")
+            return
         }
         plexSubtitleID = stream?.id
-        pendingHLS = nil
         // startAVItem captures currentTimeMs and seeks before resuming,
         // retaining the current play/pause state and progress reporter.
         startAVItem(url, session: session, restarting: stream == nil)
     }
 
     private func beginPlayback(restarting: Bool) {
-        guard let session = avSession, let url = preferredURL else {
+        guard let session = avSession, let url = avRoute.preferred else {
             isBuffering = false
             playbackError = "The server did not provide a playable address."
             return
@@ -312,10 +300,6 @@ final class VideoPlayerEngine: ObservableObject {
         if let currentSettings { TVAudioOutput.begin(avPlayer, settings: currentSettings) }
         #endif
         #endif
-        pendingHLS = nil
-        if !session.isOffline, let hls = session.hlsStreamUrl, !hls.isEmpty, hls != url.absoluteString {
-            pendingHLS = URL(string: hls)
-        }
         retryPlexStart = !restarting
         startAVItem(url, session: session, restarting: restarting)
     }
@@ -374,7 +358,7 @@ final class VideoPlayerEngine: ObservableObject {
                         if self.pendingSeekMs == target { self.pendingSeekMs = nil }
                     }
                     #if os(iOS)
-                    if self.expectsVideo && !self.usingHLS && self.pendingHLS != nil,
+                    if self.expectsVideo && !self.usingHLS && self.avRoute.hasFallback,
                        let tracks = try? await asset.loadTracks(withMediaType: .video), tracks.isEmpty {
                         self.failAVItem(item)
                         return
@@ -423,8 +407,7 @@ final class VideoPlayerEngine: ObservableObject {
     private func failAVItem(_ item: AVPlayerItem) {
         guard avPlayer.currentItem === item else { return }
         // Consume the alternate once. Never bounce back to a broken direct URL.
-        if let hls = pendingHLS, let session = avSession {
-            pendingHLS = nil
+        if plexSubtitleID == nil, let session = avSession, let hls = avRoute.takeFallback() {
             startAVItem(hls, session: session)
             return
         }
@@ -958,8 +941,7 @@ final class VideoPlayerEngine: ObservableObject {
         avSession = nil
         plexSubtitleID = nil
         roomStart = nil
-        preferredURL = nil
-        pendingHLS = nil
+        avRoute = AVPlaybackRoute()
         if hasStarted && endState == .active {
             onProgressReport?(currentTimeMs, durationMs, "stopped")
         }
