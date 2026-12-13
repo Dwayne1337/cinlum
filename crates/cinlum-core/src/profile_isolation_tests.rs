@@ -953,3 +953,64 @@ async fn desktop_stop_persists_while_a_provider_write_is_pending() {
         Some(stop)
     );
 }
+
+#[tokio::test]
+async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::Message;
+    let (_dir, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        for create in [false, true] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                if !frame.is_text() {
+                    continue;
+                }
+                let message: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+                if message["type"] == "join" {
+                    assert_eq!(message["create"].as_bool().unwrap_or(false), create);
+                    socket
+                        .send(Message::Text(
+                            json!({
+                                "type":"joined", "code":"K7MQ2X", "you":{"peerId":"self"},
+                                "room":{"epoch":1, "rev":1, "phase":"paused", "participants":[]}
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await
+                        .unwrap();
+                } else if message["type"] == "leave" {
+                    break;
+                }
+            }
+        }
+    });
+    let provider = server("default", "fixture", ServerType::Plex);
+    let mut movie = crate::clients::plex::parse_plex_item(
+        &provider,
+        &json!({"ratingKey":"1","title":"Accepted","type":"movie"}),
+    );
+    for create in [false, true] {
+        engine
+            .wt_rejoin_room("K7MQ2X".into(), relay.clone(), "Fixture".into(), create)
+            .await
+            .unwrap();
+        assert!(engine.wt_set_media(movie.clone(), None, 0));
+        engine.wt_leave_room();
+    }
+    movie.title = "Rejected".into();
+    assert!(!engine.wt_set_media(movie, None, 0));
+    let rooms = engine.wt_list_recent_rooms().unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].relay_url.as_deref(), Some(relay.as_str()));
+    assert_eq!(rooms[0].last_title.as_deref(), Some("Accepted"));
+    tokio::time::timeout(std::time::Duration::from_secs(3), fixture)
+        .await
+        .unwrap()
+        .unwrap();
+}

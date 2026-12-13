@@ -156,10 +156,20 @@ impl Drop for CompanionRemoteService {
 }
 
 async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, code: String) {
+    serve_with_accept(|| listener.accept(), commands, code).await;
+}
+
+async fn serve_with_accept<F>(
+    mut accept: impl FnMut() -> F,
+    commands: Arc<Mutex<VecDeque<String>>>,
+    code: String,
+) where
+    F: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>>,
+{
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => {
+            accepted = accept() => {
                 let Ok((stream, _)) = accepted else {
                     // Temporary resource exhaustion can affect accept. The outer
                     // shutdown select cancels this delay as well as the accept.
@@ -221,6 +231,30 @@ fn queue_command(queue: &mut VecDeque<String>, command: &str) {
 mod tests {
     use super::*;
     use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn temporary_accept_error_backs_off_and_retries_until_cancelled() {
+        let retried = tokio::sync::Notify::new();
+        let mut initial: Option<tokio::time::Instant> = None;
+        let accept = || {
+            if let Some(start) = initial {
+                assert!(start.elapsed() >= Duration::from_millis(90));
+                retried.notify_one();
+            } else {
+                initial = Some(tokio::time::Instant::now());
+            }
+            std::future::ready(Err(std::io::Error::other("temporary accept failure")))
+        };
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let mut serving = Box::pin(serve_with_accept(accept, queue.clone(), String::new()));
+        tokio::select! {
+            _ = &mut serving => panic!("a failed accept stopped the worker"),
+            _ = retried.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("accept was not retried"),
+        }
+        drop(serving);
+        assert_eq!(Arc::strong_count(&queue), 1);
+    }
 
     #[test]
     fn ephemeral_session_reports_bound_port_and_retirement() {
