@@ -75,6 +75,22 @@ pub fn resolve_data_dir() -> PathBuf {
     std::env::temp_dir().join("cinlum")
 }
 
+fn cinlum_link(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    (url.scheme() == "cinlum").then_some(url)
+}
+
+#[test]
+fn launcher_accepts_mixed_case_schemes_and_preserves_arguments() {
+    let url = cinlum_link("CINLUM://play/Path?server=PlEx&id=AbC").unwrap();
+    assert_eq!(url.as_str(), "cinlum://play/Path?server=PlEx&id=AbC");
+    assert!(cinlum_link("https://stop").is_none());
+    assert_ne!(
+        cinlum_link("cinlum://stopping").unwrap().host_str(),
+        Some("stop")
+    );
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--version") {
@@ -83,7 +99,7 @@ fn main() {
     }
     // Capture any `cinlum://...` passed on the CLI
     for arg in args {
-        if arg.starts_with("cinlum://") {
+        if cinlum_link(&arg).is_some() {
             push_deep_link(arg);
         }
     }

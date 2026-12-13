@@ -4575,10 +4575,20 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(url) = reqwest::Url::parse(raw) {
+        if let Some(url) = crate::cinlum_link(raw) {
             let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
             let target =
                 match url.host_str().unwrap_or_default() {
+                    "admin" => {
+                        self.close_video_player(window, cx);
+                        self.settings_tab = SettingsTab::Servers;
+                        Some(Destination::Settings)
+                    }
+                    "stop" => {
+                        self.close_video_player(window, cx);
+                        self.stop_audio(cx);
+                        return;
+                    }
                     "home" => Some(Destination::Home),
                     "discover" => {
                         self.search_input
@@ -4614,17 +4624,6 @@ impl CinlumApp {
                 self.navigate(target, cx);
                 return;
             }
-        }
-        if raw.starts_with("cinlum://admin") {
-            self.close_video_player(window, cx);
-            self.settings_tab = SettingsTab::Servers;
-            self.navigate(Destination::Settings, cx);
-            return;
-        }
-        if raw.starts_with("cinlum://stop") {
-            self.close_video_player(window, cx);
-            self.stop_audio(cx);
-            return;
         }
         if let Ok(action) = self.engine.parse_deep_link(raw.to_string()) {
             match action {

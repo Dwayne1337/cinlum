@@ -7,13 +7,24 @@ pub fn skip_markers(
     duration: i64,
     episode: bool,
 ) -> Vec<MediaMarker> {
-    let mut chapters: Vec<_> = chapters.iter().collect();
+    let mut chapters: Vec<_> = chapters
+        .iter()
+        .filter(|c| c.start_ms >= 0 && (c.end_ms == 0 || c.end_ms > c.start_ms))
+        .collect();
     chapters.sort_by_key(|c| c.start_ms);
-    let runtime = duration.max(chapters.iter().map(|c| c.end_ms).max().unwrap_or(0));
+    let runtime = if duration > 0 {
+        duration
+    } else {
+        chapters.iter().map(|c| c.end_ms).max().unwrap_or(0)
+    };
     let mut result: Vec<_> = markers
         .iter()
-        .filter(|m| m.start_ms >= 0 && m.end_ms > m.start_ms)
         .cloned()
+        .map(|mut m| {
+            m.end_ms = bounded_seek(m.end_ms, duration);
+            m
+        })
+        .filter(|m| m.start_ms >= 0 && m.end_ms > m.start_ms)
         .collect();
     let server_kinds: Vec<_> = result.iter().map(|m| m.kind).collect();
     for (i, c) in chapters.iter().enumerate() {
@@ -22,8 +33,12 @@ pub fn skip_markers(
         } else {
             chapters.get(i + 1).map(|c| c.start_ms).unwrap_or(runtime)
         };
+        let end = end.min(runtime);
+        if end <= c.start_ms {
+            continue;
+        }
         let length = end - c.start_ms;
-        if c.start_ms < 0 || length < 5_000 {
+        if length < 5_000 {
             continue;
         }
         let title = c.title.trim().to_lowercase();
@@ -48,7 +63,7 @@ pub fn skip_markers(
                 .strip_prefix("ed ")
                 .is_some_and(|s| s.parse::<u32>().is_ok())
         {
-            (c.start_ms >= runtime * 3 / 4).then_some(MarkerKind::Credits)
+            (i128::from(c.start_ms) >= i128::from(runtime) * 3 / 4).then_some(MarkerKind::Credits)
         } else {
             None
         };
@@ -58,7 +73,7 @@ pub fn skip_markers(
             result.push(MediaMarker {
                 kind,
                 start_ms: c.start_ms,
-                end_ms: end.min(runtime),
+                end_ms: end,
             });
         }
     }
@@ -205,6 +220,28 @@ mod tests {
         assert_eq!(markers[0].kind, MarkerKind::Intro);
         assert_eq!(markers[1].kind, MarkerKind::Credits);
         assert_eq!(markers[1].end_ms, 3_064_096);
+    }
+    #[test]
+    fn skip_intervals_respect_duration_and_extreme_chapter_offsets() {
+        let marker = MediaMarker {
+            kind: MarkerKind::Intro,
+            start_ms: 10_000,
+            end_ms: 40_000,
+        };
+        let markers = std::slice::from_ref(&marker);
+        assert_eq!(skip_markers(&[], markers, 30_000, false)[0].end_ms, 30_000);
+        assert!(skip_markers(&[], markers, 10_000, false).is_empty());
+        assert_eq!(skip_markers(&[], markers, 0, false)[0].end_ms, 40_000);
+        let chapters = [
+            chapter("Intro", i64::MIN, 5_000),
+            chapter("Opening", 10_000, 1_000),
+            chapter("Credits", 20_000, i64::MAX),
+        ];
+        assert!(skip_markers(&chapters, &[], 0, false).is_empty());
+        assert_eq!(
+            skip_markers(&[chapter("Credits", 25_000, i64::MAX)], &[], 30_000, false)[0].end_ms,
+            30_000
+        );
     }
     #[test]
     fn seek_never_goes_past_the_end() {

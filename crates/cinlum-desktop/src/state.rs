@@ -520,26 +520,18 @@ impl DetailViewState {
                 })
                 .map(|(_, choice)| choice.clone());
         } else if let Some(selected) = &self.selected_playback {
-            // Replace an unresolved copy with its preferred file, without changing a manual library choice.
-            if selected.version_id.is_none() {
-                self.selected_playback = self
-                    .playback_choices
-                    .iter()
-                    .filter(|c| {
-                        c.copy.server_id == selected.copy.server_id
-                            && c.copy.item_id == selected.copy.item_id
-                    })
-                    .max_by_key(|c| {
-                        cinlum_core::services::versions::resolution_rank(c.resolution.as_deref())
-                    })
-                    .cloned();
-            } else if let Some(refreshed) = self
+            // Keep the manual copy, preferring its exact file while it still exists.
+            self.selected_playback = self
                 .playback_choices
                 .iter()
                 .find(|c| c.same_choice(selected))
-            {
-                self.selected_playback = Some(refreshed.clone());
-            }
+                .or_else(|| {
+                    self.playback_choices.iter().find(|c| {
+                        c.copy.server_id == selected.copy.server_id
+                            && c.copy.item_id == selected.copy.item_id
+                    })
+                })
+                .cloned();
         }
     }
 }
@@ -1031,6 +1023,17 @@ mod tests {
         let selected = view.selected_playback.as_ref().unwrap();
         assert_eq!(selected.copy.item_id, "hd");
         assert_eq!(selected.version_id.as_deref(), Some("hd-file"));
+        let mut replacement = hd_versions;
+        replacement[0].id = "replacement".into();
+        view.set_copy_versions(copy("hd", "1080"), &replacement);
+        assert_eq!(
+            view.selected_playback
+                .as_ref()
+                .unwrap()
+                .version_id
+                .as_deref(),
+            Some("replacement")
+        );
         assert_eq!(
             (view.server_id.as_str(), view.item_id.as_str()),
             ("plex", "hd")

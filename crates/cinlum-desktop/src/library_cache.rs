@@ -117,6 +117,8 @@ pub struct Position {
     pub within_row: f32,
 }
 
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+
 struct Entry {
     scope: LibraryCacheScope,
     snapshot: Snapshot,
@@ -136,6 +138,10 @@ impl LibraryCache {
         Some(entry.snapshot.clone())
     }
     pub fn insert(&mut self, scope: &LibraryCacheScope, snapshot: Snapshot) {
+        if snapshot.bytes > MAX_BYTES {
+            self.entries.remove(&scope.key);
+            return;
+        }
         let position = self.position(scope);
         self.clock += 1;
         self.entries.insert(
@@ -153,7 +159,7 @@ impl LibraryCache {
                 .values()
                 .map(|e| e.snapshot.bytes)
                 .sum::<usize>()
-                > 256 * 1024 * 1024
+                > MAX_BYTES
         {
             let oldest = self
                 .entries
@@ -294,5 +300,6 @@ mod tests {
         oversized.bytes = 257 * 1024 * 1024;
         cache.insert(&scope("big"), oversized);
         assert!(cache.get(&scope("big")).is_none());
+        assert!(cache.get(&scope("a")).is_some());
     }
 }
