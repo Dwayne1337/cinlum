@@ -3493,16 +3493,20 @@ impl CinlumApp {
     }
 
     pub fn open_catalog(&mut self, mut item: cinlum_core::CatalogItem, cx: &mut Context<Self>) {
-        if item.source == cinlum_core::CatalogSource::PlexDiscover && self.secondary.explore_loaded
-        {
-            item.in_watchlist = self
+        let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
+        if item.source == cinlum_core::CatalogSource::PlexDiscover {
+            let saved = self
                 .secondary
                 .explore_rows
                 .iter()
                 .filter(|r| r.id == "plex-watchlist")
                 .any(|r| r.items.iter().any(|entry| entry.id == item.id));
+            if self.secondary.explore_loaded || saved {
+                item.in_watchlist = saved;
+            } else if let Some(view) = self.catalog_views.get(&key) {
+                item.in_watchlist = view.detail.item.in_watchlist;
+            }
         }
-        let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
         if let Some(view) = self
             .catalog_views
             .get_mut(&key)
@@ -3685,17 +3689,7 @@ impl CinlumApp {
                         }) {
                             view.detail.item.in_watchlist = add;
                         }
-                        if let Some(row) = app
-                            .secondary
-                            .explore_rows
-                            .iter_mut()
-                            .find(|r| r.id == "plex-watchlist")
-                        {
-                            row.items.retain(|i| i.id != item.id);
-                            if add {
-                                row.items.push(item);
-                            }
-                        }
+                        app.secondary.update_watchlist(item);
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
@@ -3746,33 +3740,38 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
+        let generation = self.profile_generation;
+        let revision = self.secondary.watchlist_revision;
         cx.spawn(async move |weak, cx| {
             let response = tk
-                .spawn(async move { engine.get_explore_rows().await })
+                .spawn(async move { engine.get_explore_result().await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.active_profile.as_ref().map(|p| p.id.clone()) != profile {
+                if app.profile_generation != generation
+                    || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
+                {
                     return;
                 }
                 app.secondary.explore_loading = false;
-                app.secondary.explore_loaded = true;
                 match response {
-                    Ok(Ok(rows)) => {
-                        let ids: HashSet<_> = rows
-                            .iter()
-                            .filter(|r| r.id == "plex-watchlist")
-                            .flat_map(|r| r.items.iter().map(|i| i.id.clone()))
-                            .collect();
-                        for view in app.catalog_views.values_mut().filter(|v| {
-                            v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
-                                && !v.watchlist_busy
-                        }) {
-                            view.detail.item.in_watchlist = ids.contains(&view.detail.item.id);
+                    Ok(Ok(result)) => {
+                        if let Some(ids) = app.secondary.accept_explore(result, revision) {
+                            for view in app.catalog_views.values_mut().filter(|v| {
+                                v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
+                                    && !v.watchlist_busy
+                            }) {
+                                view.detail.item.in_watchlist = ids.contains(&view.detail.item.id);
+                            }
                         }
-                        app.secondary.explore_rows = rows;
                     }
-                    Ok(Err(e)) => app.secondary.explore_error = Some(e.to_string()),
-                    Err(e) => app.secondary.explore_error = Some(e.to_string()),
+                    Ok(Err(e)) => {
+                        app.secondary.explore_error =
+                            Some(format!("Could not refresh Watchlist: {e}"))
+                    }
+                    Err(e) => {
+                        app.secondary.explore_error =
+                            Some(format!("Could not refresh Watchlist: {e}"))
+                    }
                 }
                 cx.notify();
             });

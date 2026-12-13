@@ -898,6 +898,7 @@ pub struct SecondaryData {
     pub live_refresh: Refresh,
     pub playlists: Vec<MediaItem>,
     pub explore_rows: Vec<CatalogRow>,
+    pub watchlist_revision: u64,
     pub catalog_search: Vec<CatalogItem>,
     pub catalog_search_loading: bool,
     pub catalog_search_error: Option<String>,
@@ -920,6 +921,92 @@ pub struct SecondaryData {
     pub admin_busy_action: Option<String>,
     pub admin_status: Option<String>,
     pub admin_error: Option<String>,
+}
+
+const WATCHLIST: &str = "plex-watchlist";
+
+impl SecondaryData {
+    pub fn update_watchlist(&mut self, item: CatalogItem) {
+        self.watchlist_revision = self.watchlist_revision.wrapping_add(1);
+        if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
+            row.items.retain(|entry| entry.id != item.id);
+            if item.in_watchlist {
+                row.items.push(item);
+            }
+        } else if item.in_watchlist {
+            self.explore_rows.push(CatalogRow {
+                id: WATCHLIST.into(),
+                title: "Plex Watchlist".into(),
+                source: item.source,
+                items: vec![item],
+            });
+        }
+    }
+
+    /// Only authoritative Watchlist results can replace the saved indicators.
+    pub fn accept_explore(
+        &mut self,
+        result: cinlum_core::ExploreResult,
+        revision: u64,
+    ) -> Option<HashSet<String>> {
+        let failed = result.failed_row_ids.iter().any(|id| id == WATCHLIST);
+        self.explore_error =
+            failed.then(|| "Could not refresh your Plex Watchlist. Try again.".into());
+        let stale = revision != self.watchlist_revision;
+        let retain = |row: &CatalogRow| {
+            result.failed_row_ids.contains(&row.id) || (stale && row.id == WATCHLIST)
+        };
+        let mut rows = result.rows;
+        rows.retain(|row| !retain(row));
+        rows.extend(self.explore_rows.drain(..).filter(retain));
+        self.explore_rows = rows;
+        if failed || stale {
+            return None;
+        }
+        self.explore_loaded = true;
+        Some(
+            self.explore_rows
+                .iter()
+                .filter(|row| row.id == WATCHLIST)
+                .flat_map(|row| row.items.iter().map(|item| item.id.clone()))
+                .collect(),
+        )
+    }
+}
+
+#[test]
+fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
+    let mut data = SecondaryData::default();
+    let item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let failed = cinlum_core::ExploreResult {
+        failed_row_ids: vec![WATCHLIST.into()],
+        configured: true,
+        rows: vec![],
+    };
+    assert!(data.accept_explore(failed.clone(), 0).is_none());
+    assert!(!data.explore_loaded && data.explore_error.is_some());
+    data.update_watchlist(item);
+    let loaded = cinlum_core::ExploreResult {
+        rows: data.explore_rows.clone(),
+        configured: true,
+        failed_row_ids: vec![],
+    };
+    assert!(data.accept_explore(loaded, 1).unwrap().contains("a"));
+    assert!(data.accept_explore(failed, 1).is_none());
+    assert!(data.explore_rows[0].items[0].in_watchlist);
+    assert!(data.explore_error.is_some());
+    let empty = cinlum_core::ExploreResult {
+        configured: true,
+        ..Default::default()
+    };
+    assert!(data.accept_explore(empty.clone(), 0).is_none());
+    assert_eq!(data.explore_rows[0].items.len(), 1);
+    assert!(data.accept_explore(empty, 1).unwrap().is_empty());
+    assert!(data.explore_error.is_none() && data.explore_rows.is_empty());
 }
 
 #[derive(Clone, Debug)]

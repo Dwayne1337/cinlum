@@ -309,40 +309,46 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
         .filter(|row| row.id == "plex-watchlist")
         .flat_map(|row| row.items.iter())
         .collect::<Vec<_>>();
-    let mut page =
-        div()
-            .id("watchlist-scroll")
-            .size_full()
-            .overflow_y_scroll()
-            .p(px(super::PAGE_INSET))
-            .pt(px(super::PAGE_TOP_PADDING))
-            .flex()
-            .flex_col()
-            .gap(px(24.0))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(super::page_title("Watchlist", p))
-                            .child(div().text_size(px(13.0)).text_color(p.text_muted).child(
-                                SharedString::from(format!("{} saved titles", items.len())),
-                            )),
-                    )
-                    .child(icon_only_button(
-                        "refresh-watchlist",
-                        "icons/refresh-cw.svg",
-                        p,
-                        |app, _, cx| app.load_explore(cx),
-                        cx,
-                    )),
-            );
+    let mut page = div()
+        .id("watchlist-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .p(px(super::PAGE_INSET))
+        .pt(px(super::PAGE_TOP_PADDING))
+        .flex()
+        .flex_col()
+        .gap(px(24.0))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(super::page_title("Watchlist", p))
+                        .when(
+                            this.secondary.explore_error.is_none() || !items.is_empty(),
+                            |header| {
+                                header.child(
+                                    div().text_size(px(13.0)).text_color(p.text_muted).child(
+                                        SharedString::from(format!("{} saved titles", items.len())),
+                                    ),
+                                )
+                            },
+                        ),
+                )
+                .child(icon_only_button(
+                    "refresh-watchlist",
+                    "icons/refresh-cw.svg",
+                    p,
+                    |app, _, cx| app.load_explore(cx),
+                    cx,
+                )),
+        );
     if let Some(error) = &this.secondary.explore_error {
         page = page.child(
             div()
@@ -350,11 +356,11 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 .child(SharedString::from(error.clone())),
         );
     }
-    if items.is_empty() {
+    if items.is_empty() && this.secondary.explore_error.is_none() {
         page = page.child(div().py(px(48.0)).text_color(p.text_muted)
             .child(if this.secondary.explore_loading { "Loading your watchlist…" }
                 else if !this.servers.iter().any(|s| s.server_type == cinlum_core::ServerType::Plex) { "Connect a Plex server to use Watchlist." } else { "Your watchlist is empty. Save titles from Search or a title’s details to find them here." }));
-    } else {
+    } else if !items.is_empty() {
         page = page.child(
             div()
                 .flex_none()
