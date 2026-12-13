@@ -1,6 +1,8 @@
 # Policy changes go through a PR. Repository rules determine required approvals.
 # GitHub does not request a code-owner review from a PR's own author.
 /.github/ @Dwayne1337
+/.coderabbit.yaml @Dwayne1337
+/docs/CODERABBIT.md @Dwayne1337
 /scripts/pr_metadata.py @Dwayne1337
 /scripts/github_triage.py @Dwayne1337
 /scripts/ci/ @Dwayne1337

@@ -1,0 +1,236 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Independently written for Cinlum; docs/CODERABBIT.md records the T3 Code
+# inspiration, review boundaries, generated-file exclusions, and service limits.
+language: en-US
+early_access: false
+enable_free_tier: true
+tone_instructions: >-
+  Be direct and specific. Prioritize reproducible correctness, security, lifecycle,
+  and release defects. Explain the affected behavior and a focused fix. Respect
+  documented compatibility choices; avoid speculative findings and style churn.
+
+reviews:
+  profile: assertive
+  high_level_summary: false
+  review_status: false
+  review_info: true
+  review_details: true
+  review_progress: true
+  commit_status: true
+  fail_commit_status: true
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: true
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: true
+  related_prs: true
+  poem: false
+  in_progress_fortune: false
+  abort_on_close: true
+  auto_approvals:
+    enabled: false
+    allow_author_approval: false
+    approve_on_skipped_review: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: true
+  auto_assign_reviewers: false
+  auto_assign_reviewers_on_drafts: false
+  slop_detection:
+    enabled: true
+    include_all_authors: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+    drafts: false
+    base_branches: [".*"]
+    labels: []
+    ignore_title_keywords: []
+    ignore_usernames: []
+
+  # Verbatim dependency attribution copies and binary artwork/font assets only.
+  # Keep all source, tests, shaders, scripts, locks, inventories, source URLs and
+  # hashes, license policy, credits-header.md, and generated CREDITS.md in review.
+  # scripts/credits.py and scripts/android-credits.py still verify copied notices.
+  path_filters:
+    - "!licenses/rust/**"
+    - "!licenses/upstream/**"
+    - "!licenses/android/{notices,poms}/**"
+    - "!licenses/assets/**"
+    - "!assets/*.{png,ico}"
+    - "!assets/typography/res/font/*.ttf"
+    - "!apps/apple/**/Assets.xcassets/**/*.png"
+
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: >-
+        Review Rust ownership, error propagation, cancellation, lock scope across
+        await, profile isolation, and SQLite migrations. Check UniFFI and libmpv
+        boundaries for lifetime/thread-safety mistakes and release of native
+        handles. Preserve the pinned toolchain and dependency locks. Follow
+        SECURITY.md: user-configured HTTP media servers and VPN hostnames are
+        supported deliberately. Check that authentication tokens stay scoped to
+        the intended server and out of logs, and that redirects, artwork and
+        playback URLs respect the documented trust model. Ask for focused
+        regression coverage for behavior changes; do not require live accounts.
+    - path: "apps/apple/**/*.swift"
+      instructions: >-
+        Check SwiftUI state ownership, main-actor UI updates, cancellation when a
+        screen or playback session ends, retain cycles, and observer cleanup.
+        Verify UniFFI/libmpv callback and buffer lifetimes and consistency with
+        the shared Rust models. Preserve iOS/tvOS availability and device versus
+        simulator behavior. Pay particular attention to playback transitions,
+        interruptions, remote-control focus, accessibility, and credentials in
+        URLs/logs. Use XCTest/XCUITest or isolated fixtures for regressions.
+    - path: "apps/android/**/*.{kt,kts}"
+      instructions: >-
+        Review Compose state, lifecycle-scoped coroutines, cancellation, main
+        thread work, and Media3 resource cleanup. Check UniFFI/JNA ownership,
+        concurrent access, supported ABIs, and the declared minimum Android API.
+        Preserve locked Gradle dependencies and offline fixture-based unit and
+        instrumented tests. Avoid exposing server credentials through logs,
+        intents, saved state or playback URLs. Build changes must keep native
+        libraries covered by the Android source and license inventories.
+    - path: ".github/workflows/*.{yml,yaml}"
+      instructions: >-
+        Treat PR content, comments, labels and workflow inputs as untrusted data.
+        Privileged metadata jobs must execute trusted default-branch policy and
+        helpers, never PR code or a PR-proposed VOUCHED.td. Passive git diff reads
+        must not enable hooks, textconv, external diffs or submodules. Check token
+        scopes, immutable action pins, expression-to-shell injection, cache and
+        artifact trust, and stale-run label writes. PR CI has no signing secrets.
+        Release jobs must preserve the tested commit, platform selection, full
+        stable-release checks, source provenance and publication gates described
+        in docs/RELEASING.md and docs/CI.md. Labels cannot authorize releases.
+    - path: "scripts/**"
+      instructions: >-
+        Review argument parsing, subprocess boundaries, untrusted archive/path
+        handling, checksums and fail-closed error paths. A stable promotion uses
+        the exact tested nightly commit and verified manifest/assets; selective
+        nightly platforms must not silently reduce stable validation. Keep
+        contributor release notes and deterministic source/notice packaging.
+        Metadata automation must read trusted default policy, preserve unrelated
+        labels, and recompute after PR or policy changes. Tests should exercise
+        real invariants and error paths with local fixtures, without credentials,
+        signing material or destructive/network reproduction.
+    - path: "licenses/**"
+      instructions: >-
+        Review source URLs, immutable revisions, archive hashes, native component
+        coverage and license choices against dependency changes. Preserve original
+        copyright and license terms. Copied upstream notices are verified by the
+        inventory scripts; changes to their mapping/provenance remain reviewable.
+        Root CREDITS.md is generated from licenses/credits-header.md and locked
+        inventories. Do not treat including a license text as sufficient source
+        availability, or enable public Apple binary publication before the
+        corresponding-source/relink requirements have been verified.
+    - path: "{Cargo.toml,Cargo.lock,apps/apple/project.yml,apps/android/**/gradle.lockfile}"
+      instructions: >-
+        Check version/toolchain compatibility, exact pins, target-specific
+        dependency behavior and security advisories. A dependency or native
+        binary change must update the matching credits, source provenance and
+        distribution obligations. Do not hide advisory-query errors or replace
+        a mandatory dependency check with an advisory score.
+
+  pre_merge_checks:
+    override_requested_reviewers_only: true
+    title:
+      mode: warning
+      requirements: Describe the concrete change and its purpose; keep the title useful in release notes.
+    description:
+      mode: warning
+    issue_assessment:
+      mode: warning
+  # Reviews provide findings; agents must not edit, approve, merge, or run
+  # post-merge jobs. Account-level plans and spending controls are separate.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+    custom: []
+  post_merge_actions: []
+  tools:
+    clippy:
+      enabled: true
+    swiftlint:
+      enabled: true
+    detekt:
+      enabled: true
+    ruff:
+      enabled: true
+    shellcheck:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    semgrep:
+      enabled: true
+    gitleaks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    github-checks:
+      enabled: true
+
+chat:
+  auto_reply: true
+  art: false
+  integrations:
+    jira:
+      usage: disabled
+    linear:
+      usage: disabled
+
+knowledge_base:
+  web_search:
+    enabled: true
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local
+  automatic_linking_mode: disabled
+  linked_repositories: []
+  jira:
+    usage: disabled
+  linear:
+    usage: disabled
+  mcp:
+    usage: disabled
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - files: "CONTRIBUTING.md,SECURITY.md"
+        applyTo: "**/*"
+      - files: "docs/BUILDING.md"
+        applyTo: "Cargo.*,rust-toolchain.toml,crates/**,apps/**,scripts/build-*,scripts/ci/**"
+      - files: "docs/RELEASING.md,docs/CI.md"
+        applyTo: ".github/workflows/*,scripts/**,VERSION"
+      - files: "docs/TRIAGE.md"
+        applyTo: ".github/**,scripts/pr_metadata.py,scripts/github_triage.py"
+      - files: "licenses/README.md,THIRD_PARTY_NOTICES.md"
+        applyTo: "licenses/**,scripts/credits.py,scripts/android-credits.py,scripts/android-source.py,Cargo.*,apps/android/**,apps/apple/project.yml"
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
+    auto_planning:
+      enabled: false
+  labeling:
+    auto_apply_labels: false

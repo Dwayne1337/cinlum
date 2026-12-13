@@ -85,6 +85,13 @@ The exact action revisions are listed below. These are build services and tools;
 they are not shipped as application code. Windows resource generation uses the
 locked `winresource` package credited in the Rust inventory.
 
+[CodeRabbit](https://www.coderabbit.ai/oss) provides hosted pull-request review
+and explicitly requested source-security analysis. It is a development service,
+not redistributed application code. Cinlum's independently written review
+configuration follows T3 Code's use of automatic reviews and path-specific
+project guidance; the [review guide](docs/CODERABBIT.md) records the source
+reference and service limits.
+
 ### Contributor workflow references
 
 Cinlum's independently implemented Python automation follows the public T3 Code

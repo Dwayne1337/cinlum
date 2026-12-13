@@ -47,4 +47,8 @@ while preserving its author's credit, and `needs-dwayne` to route a decision to
 Dwayne. The [triage guide](docs/TRIAGE.md) explains the exact size rules, trust
 list, label transitions, and Dependabot update process.
 
+CodeRabbit adds automated review alongside the required platform checks. Its
+[review guide](docs/CODERABBIT.md) explains the reviewed paths, manual review
+commands, free OSS limits, and how the protected review policy is configured.
+
 The [release guide](docs/RELEASING.md) documents automatic/manual nightlies from main, promotion of a tested nightly to stable, version changes, source information, and signing. Clear PR titles and feature/fix/documentation labels become release notes, with authors credited automatically. A pull request should not create a release tag or publish artifacts.
