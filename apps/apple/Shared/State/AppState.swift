@@ -175,9 +175,6 @@ final class AppState: ObservableObject {
             guard let self else { return }
             if self.activeVideoSession != nil {
                 self.retireVideo()
-                if self.watchTogetherState?.isConnected == true {
-                    self.engine.wtReportStatus(playerState: "idle", matchState: nil)
-                }
             } else {
                 self.launchID = UUID()
             }
@@ -826,7 +823,7 @@ final class AppState: ObservableObject {
                 guard room.matches(resolvedItem, version: session.versionId, allowTitle: true) else {
                     if item == nil {
                         await searchRoomCopy(room, request: request, scene: scene)
-                    } else { reportMismatch() }
+                    } else { reportMismatch(roomEpoch) }
                     return
                 }
             }
@@ -858,7 +855,7 @@ final class AppState: ObservableObject {
                     matchedEpoch = RoomEpoch(wt)
                     reconcileRoomPlayer()
                 } else {
-                    engine.wtReportStatus(playerState: "idle", matchState: "mismatched")
+                    reportRoomPhase(.failed, epoch: RoomEpoch(wt))
                 }
             }
 
@@ -895,8 +892,17 @@ final class AppState: ObservableObject {
         )
     }
 
+    private func reportIdleVideo() {
+        guard let room = engine.wtState(), room.isConnected else { return }
+        let available = roomPlayerPhase != .failed && isCurrentMedia(room)
+        reportRoomPhase(available ? .opening : .failed, epoch: RoomEpoch(room))
+    }
+
     private func retireVideo() {
-        if activeVideoSession != nil { retiringVideo.send(videoID) }
+        if activeVideoSession != nil {
+            reportIdleVideo()
+            retiringVideo.send(videoID)
+        }
         playbackScenes.present(in: nil)
         musicPlayer.releaseVideoTransport()
         launchID = UUID()
@@ -914,9 +920,6 @@ final class AppState: ObservableObject {
         if let video, video != videoID { return }
         linkTask?.cancel()
         retireVideo()
-        if watchTogetherState?.isConnected == true {
-            engine.wtReportStatus(playerState: "idle", matchState: nil)
-        }
     }
 
     func finishVideo(_ reporter: PlaybackReporter) async {
@@ -942,7 +945,8 @@ final class AppState: ObservableObject {
     }
 
     private func reconcileRoomPlayer(polling: Bool = false) {
-        let phase: RoomPlayerPhase = remoteForeground ? roomPlayerPhase : .opening
+        guard remoteForeground else { reportIdleVideo(); return }
+        let phase = roomPlayerPhase
         if var pending = pendingPublication {
             guard let room = engine.wtState(), room.isHost, pending.epoch.isCurrent(room), pending.video == videoID,
                   let item = activeVideoItem, let session = activeVideoSession else {
@@ -990,8 +994,8 @@ final class AppState: ObservableObject {
         return room.matches(item, version: session.versionId, allowTitle: matchedEpoch == RoomEpoch(room))
     }
 
-    private func reportMismatch() {
-        engine.wtReportStatus(playerState: "idle", matchState: "unavailable")
+    private func reportMismatch(_ epoch: RoomEpoch) {
+        reportRoomPhase(.failed, epoch: epoch)
         let message = "No matching copy for this room. Open Watch Together to choose your copy."
         if activeVideoSession == nil { errorBanner = message } else { playerMessages.send(message) }
     }
@@ -1016,7 +1020,7 @@ final class AppState: ObservableObject {
         let epoch = RoomEpoch(room)
         guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
-        guard !query.isEmpty else { reportMismatch(); return }
+        guard !query.isEmpty else { reportMismatch(epoch); return }
         let results: SearchResults?
         if let server = room.cinlumServerId, let item = room.cinlumItemId {
             results = try? await engine.searchRoomCopies(query: query, failedServer: server, failedItem: item)
@@ -1026,7 +1030,7 @@ final class AppState: ObservableObject {
         guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
         let alternatives = results.map { $0.movies + $0.episodes } ?? []
         guard let match = room.bestCopy(in: alternatives) else {
-            reportMismatch()
+            reportMismatch(epoch)
             return
         }
         await launchPlayback(serverId: match.serverId, itemId: match.id, item: match, roomEpoch: epoch, scene: scene)
@@ -1166,7 +1170,7 @@ final class AppState: ObservableObject {
                     }
                     self.roomUpdates.send(room)
                 } else if previous != epoch && !room.isHost && room.currentTitle != nil {
-                    self.reportMismatch()
+                    self.reportMismatch(epoch)
                 }
             }
         }

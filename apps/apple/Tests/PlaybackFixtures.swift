@@ -482,7 +482,24 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         var tuned: LiveTvChannel?
         var homeCalls = 0
         var attempted = [String]()
-        func record(_ id: String) { attempted.append(id) }
+        var failSubstitute = false
+        var searches = 0
+
+        func beginFailedFallback() {
+            failSubstitute = true
+            searches = 0
+            attempted = []
+        }
+
+        func record(_ id: String) {
+            attempted.append(id)
+            precondition(!failSubstitute || attempted.count <= 2, "Repeated a failed room substitute")
+        }
+
+        func recordSearch() {
+            searches += 1
+            precondition(searches == 1, "Repeated room search")
+        }
         var explore: ExploreResult?
         var playback: PreparedPlayback?
 
@@ -541,6 +558,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func preparePlayback(serverId: String, itemId: String, versionId: String?,
                                   quality: TranscodeQuality) async throws -> PreparedPlayback {
         await responses.record(serverId)
+        if await responses.failSubstitute { throw CinlumError.Network(message: "Offline copy") }
         if serverId == "B" { throw CinlumError.Network(message: "Offline room source") }
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
         return result
@@ -557,8 +575,19 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     var room: WatchTogetherRoomState?
     override func wtState() -> WatchTogetherRoomState? { room }
-    override func wtReportStatusForEpoch(roomCode: String, mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool { true }
+    var lastStatus: (player: String, match: String?)?
+    var polls = 0
+    override func wtDrainEvents() -> [WatchTogetherEvent] {
+        polls += 1
+        return []
+    }
+    override func wtReportStatusForEpoch(roomCode: String, mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool {
+        precondition(roomCode == room?.roomCode && mediaEpoch == room?.mediaEpoch && matchState != nil)
+        lastStatus = (playerState, matchState)
+        return true
+    }
     override func searchRoomCopies(query: String, failedServer: String, failedItem: String) async throws -> SearchResults {
+        await responses.recordSearch()
         precondition(failedServer == "B" && failedItem == "remote")
         guard let item = await responses.playback?.detail?.item else { throw CinlumError.Network(message: "Missing copy") }
         return SearchResults(failedServers: [], movies: [item], shows: [], episodes: [], music: [], people: [])
@@ -614,6 +643,28 @@ extension PlaybackFixtures {
         await state.openRoomMedia(room)
         let attempted = await engine.responses.attempted
         precondition(attempted == ["B", "A"] && state.activeVideoItem == movie && state.errorBanner == nil)
+        state.updateRoomPlayer(.ready, duration: 100_000, position: 0, video: state.videoID)
+        state.setRemoteForeground(false)
+        precondition(engine.lastStatus?.player == "idle" && engine.lastStatus?.match == "matched")
+        state.setRemoteForeground(true)
+        precondition(engine.lastStatus?.player == "ready")
+        state.closeVideoPlayer()
+        precondition(engine.lastStatus?.player == "idle" && engine.lastStatus?.match == "matched")
+
+        await engine.responses.beginFailedFallback()
+        engine.lastStatus = nil
+        await state.openRoomMedia(room)
+        state.startWatchTogetherPolling()
+        for _ in 0..<200 {
+            if engine.polls >= 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        state.stopWatchTogetherPolling()
+        let failures = await engine.responses.attempted
+        let searches = await engine.responses.searches
+        precondition(engine.polls >= 2 && failures == ["B", "A"] && searches == 1)
+        precondition(state.activeVideoItem == nil && state.errorBanner?.contains("Offline copy") == true)
+        precondition(engine.lastStatus?.player == "idle" && engine.lastStatus?.match == "unavailable")
     }
 
     @MainActor
