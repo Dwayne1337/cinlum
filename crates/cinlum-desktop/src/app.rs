@@ -32,6 +32,65 @@ struct OpeningVideo {
     restore: Option<crate::player_actions::PlaybackRestore>,
 }
 
+struct Progress {
+    owner: cinlum_core::ProgressOwner,
+    item: String,
+    position: i64,
+    duration: i64,
+    state: &'static str,
+}
+
+impl Progress {
+    fn video(v: &ActiveVideoState, position: i64, state: &'static str) -> Option<Self> {
+        if v.item.media_type == MediaType::Channel || v.duration_ms <= 0 {
+            return None;
+        }
+        Some(Self {
+            owner: v.session.progress_owner.clone()?,
+            item: v.item.id.clone(),
+            position,
+            duration: v.duration_ms,
+            state,
+        })
+    }
+
+    fn audio(a: &ActiveAudioState, state: &'static str) -> Option<Self> {
+        if a.player.is_none() || a.duration_ms <= 0 {
+            return None;
+        }
+        Some(Self {
+            owner: a.progress_owner.clone()?,
+            item: a.current_track()?.id.clone(),
+            position: a.current_time_ms,
+            duration: a.duration_ms,
+            state,
+        })
+    }
+
+    async fn submit(self, engine: &CinlumEngine) {
+        let _ = engine
+            .report_playback_progress(
+                self.owner,
+                self.item,
+                self.position,
+                self.duration,
+                self.state.into(),
+            )
+            .await;
+    }
+}
+
+fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) {
+    let mut item = video.item.clone();
+    item.duration_ms = video.duration_ms;
+    let version = &video.session.version_id;
+    engine.wt_set_media(
+        item,
+        (!version.is_empty() && version != "offline").then(|| version.clone()),
+        video.current_time_ms,
+    );
+}
+
 pub struct CinlumApp {
     pub engine: Arc<CinlumEngine>,
     pub images: Arc<ImageCache>,
@@ -277,65 +336,24 @@ impl CinlumApp {
             app.playback_generation = app.playback_generation.wrapping_add(1);
             app.audio_generation = app.audio_generation.wrapping_add(1);
             let engine = Arc::clone(&app.engine);
-            let profile_id = app
-                .active_profile
-                .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
             let tk = app.tokio.clone();
-            let stop_video = app.active_video.take().and_then(|v| {
-                let dur = v.duration_ms;
-                let pos = v.current_time_ms;
+            let video = app.active_video.take().and_then(|v| {
                 if let Some(player) = &v.player {
                     player.stop_immediately();
                 }
-                drop(v.player);
-                if dur > 0 && v.item.media_type != MediaType::Channel {
-                    Some((v.item.server_id, v.item.id, pos, dur))
-                } else {
-                    None
-                }
+                Progress::video(&v, v.current_time_ms, "stopped")
             });
-            let stop_audio = app.active_audio.take().and_then(|a| {
-                let dur = a.duration_ms;
-                let pos = a.current_time_ms;
-                let track = a
-                    .current_track()
-                    .map(|t| (t.server_id.clone(), t.id.clone()));
+            let audio = app.active_audio.take().and_then(|a| {
                 if let Some(player) = &a.player {
                     player.stop_immediately();
                 }
-                drop(a.player);
-                track
-                    .filter(|_| dur > 0)
-                    .map(|(sid, iid)| (sid, iid, pos, dur))
+                Progress::audio(&a, "stopped")
             });
             async move {
                 let _ = tk
                     .spawn(async move {
-                        if let Some((sid, iid, pos, dur)) = stop_video {
-                            let _ = engine
-                                .report_progress_for_profile(
-                                    profile_id.clone(),
-                                    sid,
-                                    iid,
-                                    pos,
-                                    dur,
-                                    "stopped".into(),
-                                )
-                                .await;
-                        }
-                        if let Some((sid, iid, pos, dur)) = stop_audio {
-                            let _ = engine
-                                .report_progress_for_profile(
-                                    profile_id.clone(),
-                                    sid,
-                                    iid,
-                                    pos,
-                                    dur,
-                                    "stopped".into(),
-                                )
-                                .await;
+                        for report in [video, audio].into_iter().flatten() {
+                            report.submit(&engine).await;
                         }
                     })
                     .await;
@@ -631,9 +649,18 @@ impl CinlumApp {
         false
     }
 
+    fn submit_progress(&self, progress: Option<Progress>) {
+        if let Some(progress) = progress {
+            let engine = self.engine.clone();
+            self.tokio.spawn(async move {
+                progress.submit(&engine).await;
+            });
+        }
+    }
+
     fn poll_video_and_audio_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Video stats
-        let mut report_payload: Option<(String, String, i64, i64, String)> = None;
+        let mut report_payload = None;
         let mut play_next: Option<MediaItem> = None;
 
         let can_control = self.can_control_video();
@@ -668,6 +695,14 @@ impl CinlumApp {
             if st.duration_ms > 0 {
                 v.duration_ms = st.duration_ms;
             }
+            if v.duration_ms > 0
+                && let Some(pending) = v.pending_publication.take()
+            {
+                let room = self.engine.wt_state();
+                if pending.is_current(room.as_ref()) && room.is_some_and(|r| r.can_control) {
+                    publish_room_video(&self.engine, v);
+                }
+            }
             v.is_playing = st.is_playing;
             v.is_buffering = st.is_buffering;
             v.buffered_until_ms = v
@@ -681,13 +716,11 @@ impl CinlumApp {
                     || (v.current_time_ms - v.last_reported_ms).abs() >= 10_000)
             {
                 v.last_reported_ms = v.current_time_ms;
-                report_payload = Some((
-                    v.item.server_id.clone(),
-                    v.item.id.clone(),
+                report_payload = Progress::video(
+                    v,
                     v.current_time_ms,
-                    v.duration_ms,
-                    if v.is_playing { "playing" } else { "paused" }.into(),
-                ));
+                    if v.is_playing { "playing" } else { "paused" },
+                );
             }
 
             // Skip Intro / Recap / Opening / Credits marker & chapter resolver
@@ -732,13 +765,7 @@ impl CinlumApp {
                             {
                                 self.engine.wt_seek(target);
                             }
-                            report_payload = Some((
-                                v.item.server_id.clone(),
-                                v.item.id.clone(),
-                                target,
-                                v.duration_ms,
-                                "playing".into(),
-                            ));
+                            report_payload = Progress::video(v, target, "playing");
                             v.osd_toast = Some(format!("Auto-skipped {}", prompt.label));
                             v.toast_expires_at = Some(Instant::now() + Duration::from_millis(1600));
                             v.active_skip = None;
@@ -761,13 +788,7 @@ impl CinlumApp {
             // End of playback
             if st.eof_reached && st.error.is_none() && !v.ended_notified && v.duration_ms > 0 {
                 v.ended_notified = true;
-                report_payload = Some((
-                    v.item.server_id.clone(),
-                    v.item.id.clone(),
-                    v.duration_ms,
-                    v.duration_ms,
-                    "stopped".into(),
-                ));
+                report_payload = Progress::video(v, v.duration_ms, "stopped");
                 if can_control
                     && self.settings.auto_play_next
                     && !v.sleep_at_end
@@ -813,30 +834,13 @@ impl CinlumApp {
             }
         }
 
-        if let Some((sid, iid, pos, dur, state)) = report_payload
-            && self
-                .active_video
-                .as_ref()
-                .is_some_and(|v| v.item.media_type != MediaType::Channel)
-        {
-            let engine = Arc::clone(&self.engine);
-            let profile_id = self
-                .active_profile
-                .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            self.tokio.spawn(async move {
-                let _ = engine
-                    .report_progress_for_profile(profile_id, sid, iid, pos, dur, state)
-                    .await;
-            });
-        }
+        self.submit_progress(report_payload);
         if let Some(next_item) = play_next {
             self.play_item(next_item, None, window, cx);
         }
 
         // Audio / Audiobook stats
-        let mut audio_report: Option<(String, String, i64, i64, String)> = None;
+        let mut audio_report = None;
         let mut advance_audio = false;
         if let Some(a) = &mut self.active_audio
             && let Some(player) = &a.player
@@ -862,21 +866,12 @@ impl CinlumApp {
                 a.duration_ms = st.duration_ms;
             }
             a.is_playing = st.is_playing;
-            if let Some((sid, iid)) = a
-                .current_track()
-                .map(|t| (t.server_id.clone(), t.id.clone()))
-                && a.duration_ms > 0
+            if a.duration_ms > 0
                 && (a.last_reported_ms < 0
-                    || (a.current_time_ms - a.last_reported_ms).abs() >= 15_000)
+                    || a.current_time_ms.abs_diff(a.last_reported_ms) >= 15_000)
             {
                 a.last_reported_ms = a.current_time_ms;
-                audio_report = Some((
-                    sid,
-                    iid,
-                    a.current_time_ms,
-                    a.duration_ms,
-                    if a.is_playing { "playing" } else { "paused" }.into(),
-                ));
+                audio_report = Progress::audio(a, if a.is_playing { "playing" } else { "paused" });
             }
             if st.eof_reached && a.duration_ms > 0 {
                 advance_audio = true;
@@ -885,19 +880,7 @@ impl CinlumApp {
                 cx.notify();
             }
         }
-        if let Some((sid, iid, pos, dur, state)) = audio_report {
-            let engine = Arc::clone(&self.engine);
-            let profile_id = self
-                .active_profile
-                .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            self.tokio.spawn(async move {
-                let _ = engine
-                    .report_progress_for_profile(profile_id, sid, iid, pos, dur, state)
-                    .await;
-            });
-        }
+        self.submit_progress(audio_report);
         if advance_audio {
             self.audio_next(cx);
         }
@@ -2424,6 +2407,7 @@ impl CinlumApp {
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let video = ActiveVideoState {
+                            pending_publication: None,
                             room_media,
                             quality,
                             transitioning: false,
@@ -2618,34 +2602,11 @@ impl CinlumApp {
             .active_video
             .as_mut()
             .and_then(|v| v.current_frame.take());
-        if let Some(v) = &self.active_video
-            && v.item.media_type != MediaType::Channel
-        {
-            let engine = self.engine.clone();
-            let profile = self
-                .active_profile
+        self.submit_progress(
+            self.active_video
                 .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            let (server, id, pos, duration) = (
-                v.item.server_id.clone(),
-                v.item.id.clone(),
-                v.current_time_ms,
-                v.duration_ms,
-            );
-            self.tokio.spawn(async move {
-                let _ = engine
-                    .report_progress_for_profile(
-                        profile,
-                        server,
-                        id,
-                        pos,
-                        duration,
-                        "stopped".into(),
-                    )
-                    .await;
-            });
-        }
+                .and_then(|v| Progress::video(v, v.current_time_ms, "stopped")),
+        );
 
         self.secondary.wt_state = self.engine.wt_state();
         if let Some(wt) = &self.secondary.wt_state
@@ -2655,11 +2616,11 @@ impl CinlumApp {
                 && wt.can_control
                 && video.item.media_type != MediaType::Channel
             {
-                self.engine.wt_set_media(
-                    video.item.clone(),
-                    (!video.session.is_offline).then(|| video.session.version_id.clone()),
-                    video.session.resume_position_ms,
-                );
+                if video.duration_ms > 0 {
+                    publish_room_video(&self.engine, &video);
+                } else {
+                    video.pending_publication = Some(RoomMedia::from_room(wt));
+                }
             } else if video.room_media.is_some() {
                 self.engine
                     .wt_report_status("ready".into(), Some("matched".into()));
@@ -2726,30 +2687,7 @@ impl CinlumApp {
             if let Some(old_frame) = v.current_frame.take() {
                 let _ = window.drop_image(old_frame);
             }
-            if v.duration_ms > 0 && v.item.media_type != MediaType::Channel {
-                let engine = Arc::clone(&self.engine);
-                let sid = v.item.server_id.clone();
-                let iid = v.item.id.clone();
-                let pos = v.current_time_ms;
-                let dur = v.duration_ms;
-                let profile_id = self
-                    .active_profile
-                    .as_ref()
-                    .map(|p| p.id.clone())
-                    .unwrap_or_default();
-                self.tokio.spawn(async move {
-                    let _ = engine
-                        .report_progress_for_profile(
-                            profile_id,
-                            sid,
-                            iid,
-                            pos,
-                            dur,
-                            "stopped".into(),
-                        )
-                        .await;
-                });
-            }
+            self.submit_progress(Progress::video(&v, v.current_time_ms, "stopped"));
             self.library_cache.expire_server(&v.item.server_id);
             if let Some(player) = &v.player {
                 player.stop_immediately();
@@ -2806,15 +2744,11 @@ impl CinlumApp {
             v.toast_expires_at = None;
             v.show_controls = true;
             v.last_interaction = Instant::now();
-            if v.duration_ms > 0 && v.item.media_type != MediaType::Channel {
-                report = Some((
-                    v.item.server_id.clone(),
-                    v.item.id.clone(),
-                    v.current_time_ms,
-                    v.duration_ms,
-                    if v.is_playing { "playing" } else { "paused" }.to_string(),
-                ));
-            }
+            report = Progress::video(
+                v,
+                v.current_time_ms,
+                if v.is_playing { "playing" } else { "paused" },
+            );
             if self
                 .secondary
                 .wt_state
@@ -2828,19 +2762,7 @@ impl CinlumApp {
                 }
             }
         }
-        if let Some((sid, iid, pos, dur, st)) = report {
-            let engine = Arc::clone(&self.engine);
-            let profile_id = self
-                .active_profile
-                .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            self.tokio.spawn(async move {
-                let _ = engine
-                    .report_progress_for_profile(profile_id, sid, iid, pos, dur, st)
-                    .await;
-            });
-        }
+        self.submit_progress(report);
         cx.notify();
     }
 
@@ -3053,6 +2975,7 @@ impl CinlumApp {
         }
         let idx = start_index.min(tracks.len() - 1);
         self.active_audio = Some(ActiveAudioState {
+            progress_owner: None,
             queue: tracks,
             current_index: idx,
             player: None,
@@ -3124,6 +3047,7 @@ impl CinlumApp {
                             a.lyrics = lyrics;
                             match MpvPlayer::start_audio(&session, &settings) {
                                 Ok(p) => {
+                                    a.progress_owner = session.progress_owner;
                                     a.duration_ms = track.duration_ms;
                                     a.current_time_ms = session.resume_position_ms;
                                     a.last_reported_ms = -1;
@@ -3191,34 +3115,9 @@ impl CinlumApp {
     fn finish_audio_track(&mut self, cx: &mut Context<Self>) -> Option<ActiveAudioState> {
         self.audio_generation = self.audio_generation.wrapping_add(1);
         let mut a = self.active_audio.take()?;
+        self.submit_progress(Progress::audio(&a, "stopped"));
         if let Some(player) = a.player.take() {
             player.stop_immediately();
-            if let Some(track) = a.current_track()
-                && a.duration_ms > 0
-            {
-                let engine = Arc::clone(&self.engine);
-                let sid = track.server_id.clone();
-                let iid = track.id.clone();
-                let pos = a.current_time_ms;
-                let dur = a.duration_ms;
-                let profile_id = self
-                    .active_profile
-                    .as_ref()
-                    .map(|p| p.id.clone())
-                    .unwrap_or_default();
-                self.tokio.spawn(async move {
-                    let _ = engine
-                        .report_progress_for_profile(
-                            profile_id,
-                            sid,
-                            iid,
-                            pos,
-                            dur,
-                            "stopped".into(),
-                        )
-                        .await;
-                });
-            }
         }
         cx.notify();
         Some(a)
@@ -4983,30 +4882,7 @@ impl CinlumApp {
         self.video_return_from_pip(cx);
         self.mini_player = None;
         if let Some(video) = self.active_video.take() {
-            let profile_id = self
-                .active_profile
-                .as_ref()
-                .map(|p| p.id.clone())
-                .unwrap_or_default();
-            if video.duration_ms > 0 && video.item.media_type != MediaType::Channel {
-                let engine = Arc::clone(&self.engine);
-                let sid = video.item.server_id.clone();
-                let iid = video.item.id.clone();
-                let position = video.current_time_ms;
-                let duration = video.duration_ms;
-                self.tokio.spawn(async move {
-                    let _ = engine
-                        .report_progress_for_profile(
-                            profile_id,
-                            sid,
-                            iid,
-                            position,
-                            duration,
-                            "stopped".into(),
-                        )
-                        .await;
-                });
-            }
+            self.submit_progress(Progress::video(&video, video.current_time_ms, "stopped"));
             if let Some(frame) = video.current_frame {
                 let handle = self.main_window;
                 cx.defer(move |cx| {

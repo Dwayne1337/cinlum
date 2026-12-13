@@ -47,6 +47,7 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
             .success()
     );
     let session = PlaybackSessionInfo {
+        progress_owner: None,
         stream_url: clip.to_string_lossy().into_owned(),
         hls_stream_url: None,
         container: Some("mp4".into()),
@@ -192,6 +193,7 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
     )
     .unwrap();
     let session = PlaybackSessionInfo {
+        progress_owner: None,
         stream_url: clip.to_string_lossy().into_owned(),
         hls_stream_url: None,
         container: Some("mp4".into()),

@@ -1325,6 +1325,7 @@ mod transition_tests {
                 .success()
         );
         let session = PlaybackSessionInfo {
+            progress_owner: None,
             stream_url: path.to_string_lossy().into_owned(),
             hls_stream_url: None,
             container: None,
@@ -1404,6 +1405,7 @@ mod transition_tests {
             path.to_string_lossy().into_owned()
         };
         let session = |url| PlaybackSessionInfo {
+            progress_owner: None,
             stream_url: url,
             hls_stream_url: None,
             container: Some("mp4".into()),

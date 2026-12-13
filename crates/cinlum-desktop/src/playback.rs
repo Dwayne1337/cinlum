@@ -33,7 +33,7 @@ pub fn download_session(
         media_type: row.media_type,
         library_title: None,
         sort_title: None,
-        duration_ms: 0,
+        duration_ms: row.duration_ms.max(0),
         view_offset_ms: 0,
         is_watched: false,
         is_favorite: false,
@@ -80,7 +80,8 @@ pub fn download_session(
         is_direct_play: true,
         is_offline: true,
         headers: vec![],
-        version_id: row.id,
+        version_id: row.version_id.unwrap_or_else(|| "offline".into()),
+        progress_owner: row.progress_owner,
         audio_streams: vec![],
         subtitle_streams: vec![],
         chapters: vec![],
@@ -338,7 +339,14 @@ mod tests {
     fn completed_row_uses_exact_local_file_and_track_queue_resets_timeline() {
         let path = std::env::current_exe().unwrap();
         let mut row = cinlum_core::DownloadItem {
-            id: "edition-b".into(),
+            id: "private-download-id".into(),
+            version_id: Some("edition-b".into()),
+            duration_ms: 5000,
+            progress_owner: Some(cinlum_core::ProgressOwner {
+                profile_id: "p".into(),
+                server_id: "s".into(),
+                account: "first".into(),
+            }),
             item_id: "track".into(),
             server_id: "s".into(),
             profile_id: "p".into(),
@@ -355,7 +363,16 @@ mod tests {
         };
         assert!(download_session(row.clone(), None).is_none());
         row.status = cinlum_core::DownloadStatus::Completed;
-        let (song, session) = download_session(row, None).unwrap();
+        let (song, session) = download_session(row.clone(), None).unwrap();
+        assert_eq!(song.duration_ms, 5000);
+        assert_eq!(session.progress_owner, row.progress_owner);
+        row.version_id = None;
+        row.progress_owner = None;
+        row.duration_ms = 0;
+        let (legacy, old) = download_session(row, None).unwrap();
+        assert_eq!(legacy.duration_ms, 0);
+        assert_eq!(old.version_id, "offline");
+        assert!(old.progress_owner.is_none());
         assert_eq!(
             std::path::Path::new(&session.stream_url),
             path.canonicalize().unwrap()
@@ -367,6 +384,7 @@ mod tests {
         let mut other = song.clone();
         other.id = "next".into();
         let mut audio = crate::state::ActiveAudioState {
+            progress_owner: session.progress_owner,
             queue: album_tracks(&[song, album, other]),
             current_index: 0,
             player: None,
@@ -380,6 +398,7 @@ mod tests {
         };
         assert_eq!(audio.current_track().unwrap().id, "track");
         audio.select_track(1);
+        assert!(audio.progress_owner.is_none());
         assert_eq!(audio.current_track().unwrap().id, "next");
         assert_eq!(
             (

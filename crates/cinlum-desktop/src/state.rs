@@ -371,6 +371,7 @@ pub struct ActiveSkipPrompt {
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
+    pub pending_publication: Option<RoomMedia>,
     pub quality: cinlum_core::TranscodeQuality,
     pub room_media: Option<RoomMedia>,
     pub transitioning: bool,
@@ -442,6 +443,7 @@ pub struct PlaybackFeedback {
 
 #[allow(dead_code)]
 pub struct ActiveAudioState {
+    pub progress_owner: Option<cinlum_core::ProgressOwner>,
     pub queue: Vec<MediaItem>,
     pub current_index: usize,
     pub player: Option<Arc<MpvPlayer>>,
@@ -456,6 +458,7 @@ pub struct ActiveAudioState {
 
 impl ActiveAudioState {
     pub fn select_track(&mut self, index: usize) {
+        self.progress_owner = None;
         self.current_index = index;
         self.current_time_ms = 0;
         self.duration_ms = 0;

@@ -488,12 +488,13 @@ fn attach_debug_bridge(cx: &mut App) {
                         app.close_video_player(window, cx);
                         app.stop_audio(cx);
                         let session = cinlum_core::PlaybackSessionInfo {
+            progress_owner: None,
                             stream_url:path.into(),hls_stream_url:None,container:None,is_direct_play:true,is_offline:true,
                             headers:vec![],version_id:"audio-qa".into(),audio_streams:vec![],subtitle_streams:vec![],
                             chapters:vec![],markers:vec![],resume_position_ms:0,next_item:None,scrub_bif_url:None,
                         };
                         let player = crate::mpv::MpvPlayer::start_audio(&session,&app.settings).map_err(|e|e.to_string())?;
-                        app.active_audio = Some(crate::state::ActiveAudioState {
+                        app.active_audio = Some(crate::state::ActiveAudioState {progress_owner:None,
                             queue:vec![],current_index:0,player:Some(player),current_time_ms:0,duration_ms:0,is_playing:true,
                             lyrics:vec![],show_lyrics:false,last_reported_ms:0,error:None,
                         });
