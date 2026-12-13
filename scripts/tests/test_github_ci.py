@@ -22,16 +22,18 @@ SIMULATOR = load("github-simulator")
 ANDROID_AUDIT = load("github-android-audit")
 
 
-class ReleaseQueues(unittest.TestCase):
-    def test_release_and_publication_locks_queue_without_cancelling(self):
+class WorkflowQueues(unittest.TestCase):
+    def test_publication_and_triage_locks_queue_without_cancelling(self):
         # Corresponds to the narrowly scoped actionlint 1.7.12 exception.
         workflows = ROOT / ".github/workflows"
         release = (workflows / "release.yml").read_text(encoding="utf-8")
         finalizer = (workflows / "finalize-release.yml").read_text(encoding="utf-8")
+        triage = (workflows / "triage.yml").read_text(encoding="utf-8")
         channel = "release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}"
         publication = "cinlum-release-publication"
         for text, job, groups in ((release, "publish", [channel, publication]),
-                                  (finalizer, "finalize", [publication])):
+                                  (finalizer, "finalize", [publication]),
+                                  (triage, "triage", ["cinlum-maintainer-triage"])):
             with self.subTest(job=job):
                 # Match the entire mapping, including indentation, so an extra
                 # key or a changed cancellation policy also fails the gate.

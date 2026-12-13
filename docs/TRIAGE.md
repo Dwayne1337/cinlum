@@ -108,7 +108,11 @@ are independent, so resolving one does not erase another outstanding question.
 
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
-changes to the catalog. Existing unrelated labels are never deleted.
+changes to the catalog. Reopening an item reconciles its current labels and
+assignees. Catalog and single-item runs share a queue. After each label change,
+the workflow reads the current decision again. If cleanup removed a newly
+reapplied status, the next pass restores it unless a later decision supersedes
+it. Existing unrelated labels are never deleted.
 
 ### Continuing a contribution
 

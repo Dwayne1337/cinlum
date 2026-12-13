@@ -1,6 +1,6 @@
 # GitHub supports concurrency.queue. Remove this exact diagnostic exception
-# when actionlint learns it. test_github_ci checks each release lock and queue.
+# when actionlint learns it. test_github_ci checks each lock and queue.
 paths:
-  .github/workflows/{release,finalize-release}.yml:
+  .github/workflows/{release,finalize-release,triage}.yml:
     ignore:
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

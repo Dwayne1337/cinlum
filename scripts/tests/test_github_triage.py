@@ -181,6 +181,47 @@ class TriageTests(unittest.TestCase):
     def test_no_route_label_means_no_assignment(self):
         self.assertFalse(triage.plan(item(["bug"], assignees=["Contributor"]), [])["assign"])
 
+    def test_reapplied_status_between_final_read_and_delete_is_restored(self):
+        class DuringDeleteAPI(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "DELETE" and path.endswith("blocked"):
+                    self.events.extend([event(3, "unlabeled", "takeover:blocked"),
+                                        event(4, "labeled", "takeover:blocked"),
+                                        dict(event(5, "unlabeled", "takeover:blocked"),
+                                             actor={"login": "github-actions[bot]"})])
+                return super().request(method, path, payload)
+
+        api = DuringDeleteAPI(item(["bug", "takeover", "takeover:blocked", "takeover:needs-dwayne"]),
+                              [event(1, "labeled", "takeover:blocked"), event(2, "labeled", "takeover:needs-dwayne")])
+        triage.reconcile(api, 7)
+        self.assertEqual({label["name"] for label in api.item["labels"]}, {"bug", "takeover", "takeover:blocked"})
+        self.assertEqual(api.item["assignees"], [])
+
+    def test_delayed_bot_removal_can_recover_but_never_overrides_newer_decisions(self):
+        history = [event(1, "labeled", "takeover:ready"), event(2, "labeled", "takeover:blocked"),
+                   dict(event(3, "unlabeled", "takeover:blocked"), actor={"login": "github-actions[bot]"})]
+        api = MemoryAPI(item(["takeover"]), history)
+        triage.reconcile(api, 7)
+        self.assertEqual({label["name"] for label in api.item["labels"]}, {"takeover", "takeover:blocked"})
+        for later in (event(4, "unlabeled", "takeover"), event(4, "unlabeled", "takeover:blocked"),
+                      event(4, "labeled", "takeover:ready")):
+            with self.subTest(later=later):
+                self.assertEqual(triage.plan(item(["takeover", "takeover:ready"]), history + [later])["add"], [])
+
+    def test_reopen_routes_using_live_labels_without_an_event_label(self):
+        workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("types: [labeled, unlabeled, reopened]"), 2)
+        self.assertIn("github.event.action == 'reopened'", workflow)
+        for trigger, key in (("issues", "issue"), ("pull_request_target", "pull_request")):
+            payload = {"action": "reopened", key: {"number": 7, "labels": []}}
+            pr = key == "pull_request"
+            label = "takeover:needs-dwayne" if pr else "needs-dwayne"
+            api = MemoryAPI(item([label], pr=pr), [event(1, "labeled", label)])
+            for target in triage.event_targets(trigger, payload):
+                triage.reconcile(api, target)
+            self.assertEqual(api.item["assignees"], [{"login": "Dwayne1337"}])
+            self.assertEqual("takeover" in {entry["name"] for entry in api.item["labels"]}, pr)
+
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}
         self.assertEqual(triage.event_targets("issues", payload), [])

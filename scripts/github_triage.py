@@ -102,6 +102,7 @@ def latest_state(labels, events):
     active = STATES.intersection(labels)
     ranks = {}
     cleared = {}
+    workflow_deletes = {}
     removed = -1
     for event in events:
         action = event.get("event")
@@ -112,20 +113,26 @@ def latest_state(labels, events):
         if action == "labeled" and name in STATES:
             ranks[name] = max(event_id, ranks.get(name, -1))
         if action == "unlabeled" and name in STATES:
-            cleared[name] = max(event_id, cleared.get(name, -1))
+            # A DELETE has no compare-and-swap. An Actions cleanup that races
+            # a reapplication must not count as a maintainer clearing the state.
+            actor = (event.get("actor") or {}).get("login")
+            removals = workflow_deletes if actor == "github-actions[bot]" else cleared
+            removals[name] = max(event_id, removals.get(name, -1))
         if action == "unlabeled" and name == "takeover":
             removed = max(removed, event_id)
-    if not active:
-        return None
     if len(active) > 1 and not active.issubset(ranks):
         raise ValueError("Cannot order takeover states without their label history")
-    winner = max(active, key=lambda name: ranks.get(name, -1))
-    # Clearing the newest assignment returns to the queue. Removing an
-    # obsolete status during reconciliation leaves a newer assignment intact.
     if ranks:
         latest = max(ranks, key=ranks.get)
         if cleared.get(latest, -1) > ranks[latest]:
             return None
+        # Recover only the newest decision, even on a later pass if GitHub
+        # delivered the workflow's removal event after our post-delete read.
+        if workflow_deletes.get(latest, -1) > ranks[latest]:
+            active = active | {latest}
+    if not active:
+        return None
+    winner = max(active, key=lambda name: ranks.get(name, -1))
     # Removing the umbrella label explicitly cancels a takeover, unless a newer
     # state was subsequently added. Use live history, not delivery order.
     # Re-adding just the umbrella queues fresh work without reviving an old state.
@@ -140,7 +147,7 @@ def plan(item, events):
         return {"add": [], "remove": [], "assign": False}
     is_pr = "pull_request" in item
     state = latest_state(labels, events) if is_pr else None
-    additions = {"takeover"} - labels if state else set()
+    additions = {"takeover", state} - labels if state else set()
     removals = STATES.intersection(labels) - ({state} if state else set())
     # Takeovers apply to PRs. Issues can still route directly to Dwayne.
     if not is_pr:
@@ -154,9 +161,7 @@ def plan(item, events):
     }
 
 
-def reconcile(api, item_number):
-    item_number = number(item_number)
-    path = f"/issues/{item_number}"
+def fresh_plan(api, item_number, path):
     item = api.request("GET", path)
     events = list(api.pages(path + "/events")) if "pull_request" in item else []
     result = plan(item, events)
@@ -172,23 +177,41 @@ def reconcile(api, item_number):
             or ("pull_request" in item and any(result.values())
                 and result != plan(fresh, api.pages(path + "/events")))):
         raise RuntimeError(f"#{item_number} changed during reconciliation; rerun the workflow")
-    if result["add"]:
-        api.request("POST", path + "/labels", {"labels": result["add"]})
-    for label in result["remove"]:
-        api.request("DELETE", path + "/labels/" + quote(label, safe=""))
-    if result["assign"]:
-        updated = api.request("POST", path + "/assignees", {"assignees": [MAINTAINER]})
-        if MAINTAINER.casefold() not in {user["login"].casefold() for user in updated.get("assignees", [])}:
-            raise RuntimeError(f"Could not assign #{item_number} to {MAINTAINER}")
     return result
+
+
+def reconcile(api, item_number):
+    item_number = number(item_number)
+    path = f"/issues/{item_number}"
+    changes = {"add": [], "remove": [], "assign": False}
+    # Replan after each label mutation, including the final DELETE. Never
+    # continue deleting or assigning from the previous decision after a race.
+    for _ in range(2 * len(STATES) + 4):
+        result = fresh_plan(api, item_number, path)
+        if result["add"]:
+            api.request("POST", path + "/labels", {"labels": result["add"]})
+            changes["add"].extend(result["add"])
+            continue
+        if result["remove"]:
+            label = result["remove"][0]
+            api.request("DELETE", path + "/labels/" + quote(label, safe=""))
+            changes["remove"].append(label)
+            continue
+        if result["assign"]:
+            updated = api.request("POST", path + "/assignees", {"assignees": [MAINTAINER]})
+            if MAINTAINER.casefold() not in {user["login"].casefold() for user in updated.get("assignees", [])}:
+                raise RuntimeError(f"Could not assign #{item_number} to {MAINTAINER}")
+            changes["assign"] = True
+        return changes
+    raise RuntimeError(f"#{item_number} kept changing during reconciliation; rerun the workflow")
 
 
 def event_targets(event_name, event, selected=""):
     if event_name in {"issues", "pull_request_target"}:
-        if event.get("action") not in {"labeled", "unlabeled"}:
+        if event.get("action") not in {"labeled", "unlabeled", "reopened"}:
             return []
-        label = event.get("label", {}).get("name")
-        if label not in STATES | ROUTES | {"takeover"}:
+        label = (event.get("label") or {}).get("name")
+        if event["action"] != "reopened" and label not in STATES | ROUTES | {"takeover"}:
             return []
         item = event.get("issue") or event.get("pull_request") or {}
         return [number(item.get("number"))]
