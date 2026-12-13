@@ -356,10 +356,20 @@ struct LibraryView: View {
     private var shuffleButton: some View {
         Button {
             guard let intent = appState.reservePlayback(in: scene) else { return }
+            let folder = folderStack.last?.id
             Task {
-                if let shuffled = try? await appState.engine.shuffleLibrary(serverId: section.serverId, libraryId: section.id),
-                   let first = shuffled.first, appState.isCurrent(intent) {
+                do {
+                    let shuffled: [MediaItem]
+                    if let folder {
+                        shuffled = try await appState.engine.shuffleLibraryFolder(serverId: section.serverId,
+                            libraryId: section.id, folderId: folder)
+                    } else {
+                        shuffled = try await appState.engine.shuffleLibrary(serverId: section.serverId, libraryId: section.id)
+                    }
+                    guard let first = shuffled.first, appState.isCurrent(intent), folder == folderStack.last?.id else { return }
                     await appState.playMedia(first, scene: scene)
+                } catch {
+                    if appState.isCurrent(intent), folder == folderStack.last?.id { appState.errorBanner = error.userFacingMessage }
                 }
             }
         } label: {
