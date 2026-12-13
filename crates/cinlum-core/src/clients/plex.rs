@@ -1570,6 +1570,7 @@ impl PlexClient {
         let mut failed_keys = Vec::new();
         let mut failed_ids = Vec::new();
         let mut lineups = std::collections::HashMap::new();
+        let mut tuners = std::collections::HashSet::new();
         for dvr in dvr_json["MediaContainer"]["Dvr"]
             .as_array()
             .into_iter()
@@ -1579,7 +1580,9 @@ impl PlexClient {
             let dvr_key = dvr["key"]
                 .as_u64()
                 .or_else(|| dvr["key"].as_str()?.parse().ok());
-            if lineup.is_empty() {
+            // A missing or nonnumeric key cannot distinguish two tuners
+            // on the same lineup. Emit that guide only once in this case.
+            if lineup.is_empty() || !tuners.insert((lineup, dvr_key)) {
                 continue;
             }
             // The request is scoped to the lineup, not the tuner. All DVRs
@@ -3139,7 +3142,7 @@ mod detail_loading_tests {
 
     #[tokio::test]
     async fn shared_dvr_lineup_has_one_refresh_result_for_all_tuners() {
-        let dvrs = r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2,"lineup":"A"},{"key":3,"lineup":"B"}]}}"#;
+        let dvrs = r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2,"lineup":"A"},{"lineup":"A"},{"key":"unknown","lineup":"A"},{"key":3,"lineup":"B"}]}}"#;
         let old = r#"{"MediaContainer":{"Channel":[{"key":"same"}]}}"#;
         let empty = r#"{"MediaContainer":{"Channel":[]}}"#;
         let list = ("GET /livetv/dvrs ", "200 OK", dvrs);
@@ -3167,7 +3170,7 @@ mod detail_loading_tests {
             cached = next.channels;
             assert_eq!(
                 cached.iter().map(|row| row.dvr_key).collect::<Vec<_>>(),
-                [Some(1), Some(2)]
+                [Some(1), Some(2), None]
             );
         }
         let mut cleared = client.live_tv_lineup(&server).await.unwrap();
