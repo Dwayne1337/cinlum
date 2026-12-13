@@ -35,6 +35,25 @@ class CreditsSourceLayoutTests(unittest.TestCase):
                 with self.assertRaises((FileNotFoundError, ValueError)):
                     CREDITS.verify_static_inputs()
 
+    @unittest.skipUnless((CREDITS.ROOT / ".git").exists(), "Source archives have no Git index")
+    def test_catalog_notices_are_tracked_and_match_hashes(self):
+        tracked = set(subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "licenses"], cwd=CREDITS.ROOT,
+        ).decode("utf-8").split("\0"))
+        for package, record in CREDITS.read_overrides().items():
+            for notice in record["files"]:
+                with self.subTest(package=package, path=notice["path"]):
+                    self.assertIn(notice["path"], tracked)
+
+    def test_freetype_pcf_notice_is_part_of_generated_inventory(self):
+        inventory = json.loads((CREDITS.LICENSES / "rust-dependencies.json").read_bytes())
+        package = next(item for item in inventory["packages"] if item["name"] == "freetype-sys")
+        notice = next(item for item in package["notices"] if item["path"].endswith("freetype2/src/pcf/README"))
+        content = (CREDITS.ROOT / notice["path"]).read_bytes()
+        self.assertIn(b"Copyright (C) 2000 by Francesco Zappa Nardelli", content)
+        self.assertIn(b"Permission is hereby granted", content)
+        self.assertEqual(CREDITS.sha256(content), notice["sha256"])
+
     def test_notice_order_matches_on_posix_and_windows_paths(self):
         notices = {
             "LICENSE": b"Root license\r\n",

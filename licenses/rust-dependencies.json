@@ -4070,6 +4070,11 @@
         {
           "path": "licenses/rust/freetype-sys-0.20.1/freetype2/LICENSE.TXT",
           "sha256": "2e3bbb7d7c5c396368dd0853a790ec29ce5b8647163dde42a0493fb0d6556b2b"
+        },
+        {
+          "path": "licenses/upstream/freetype-sys-0.20.1/freetype2/src/pcf/README",
+          "sha256": "18d9782898d9eac04476e2f744678137b2a889689ed3e923e052fc396a86f86b",
+          "source": "https://static.crates.io/crates/freetype-sys/freetype-sys-0.20.1.crate"
         }
       ],
       "repository": "https://github.com/PistonDevelopers/freetype-sys.git",

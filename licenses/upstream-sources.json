@@ -207,6 +207,18 @@
     ]
   },
   {
+    "package": "freetype-sys-0.20.1",
+    "notice_origin": "FreeType PCF driver notice in the locked crate at freetype2/src/pcf/README.",
+    "revision": "59b294ddb339e59bb07f4625771a237fa9bd8999",
+    "files": [
+      {
+        "path": "licenses/upstream/freetype-sys-0.20.1/freetype2/src/pcf/README",
+        "source": "https://static.crates.io/crates/freetype-sys/freetype-sys-0.20.1.crate",
+        "sha256": "18d9782898d9eac04476e2f744678137b2a889689ed3e923e052fc396a86f86b"
+      }
+    ]
+  },
+  {
     "package": "gl_generator-0.14.0",
     "revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
     "files": [
