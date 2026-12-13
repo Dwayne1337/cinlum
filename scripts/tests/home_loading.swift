@@ -182,6 +182,20 @@ struct HomeLoadingCheck {
         precondition(state.canManageServer("test-server"))
         precondition(!state.canManageServer("second") && !state.canManageServer("missing"))
         precondition(state.activeProfile?.name == "Default" && state.profiles.count == 1)
+        // Both fixtures publish channel 001. The Play action and a deep link
+        // must each tune the chosen server without writing library progress.
+        await state.tune(channels[0])
+        precondition(state.activeVideoItem?.mediaType == .channel)
+        precondition(state.activeVideoSession?.streamUrl.hasPrefix(address + "/livetv/") == true)
+        state.handleDeepLink(URL(string: "cinlum://live?channel=001&server=second")!)
+        for _ in 0..<100 {
+            if state.activeVideoItem?.serverId == "second" { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(state.activeVideoItem?.serverId == "second")
+        precondition(state.activeVideoSession?.streamUrl.hasPrefix(second + "/livetv/") == true)
+        state.videoReporter?.report(1_000, 10_000, "playing")
+        await state.videoReporter?.pending?.value
         let guest = try engine.createProfile(name: "Guest", avatarUrl: nil, plexHomeUuid: nil, pin: nil)
         await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
         guard let reporter = state.videoReporter, state.activeVideoSession != nil else {
