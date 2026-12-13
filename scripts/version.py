@@ -139,7 +139,7 @@ def check(root: Path = ROOT) -> None:
 def describe(channel: str, build: int, sha: str, date: str | None = None, root: Path = ROOT,
              *, base: str | None = None, source_nightly: str = "", previous_tag: str = "",
              workflow_sha: str | None = None, platforms: list[str] | None = None,
-             nightly_platforms: list[str] | None = None) -> dict:
+             nightly_platforms: list[str] | None = None, nightly_identity: dict | None = None) -> dict:
     if channel not in {"stable", "nightly"}:
         raise ValueError("channel must be stable or nightly")
     if not 1 <= build <= 2_100_000_000:
@@ -164,6 +164,9 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     if previous_tag and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-nightly\.20[0-9]{6}\.[1-9][0-9]*)?", previous_tag):
         raise ValueError("Previous release must be a Cinlum version tag")
     version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
+    if nightly_identity is not None and (not isinstance(nightly_identity, dict)
+                                         or bool(nightly_identity) != bool(source_nightly)):
+        raise ValueError("Source nightly identity must match the selected nightly")
     scope = {"channel": channel, "source_nightly": source_nightly,
              "platforms": list(ALL_OS) if platforms is None else platforms}
     if nightly_platforms is not None:
@@ -172,6 +175,7 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
         "name": "Cinlum", "version": version, "base_version": base,
         "platforms": release_platforms(scope),
         "source_nightly_platforms": source_nightly_platforms(scope),
+        "source_nightly_identity": nightly_identity or {},
         "build": build, "channel": channel, "commit": sha,
         "date": date, "tag": f"v{version}", "website": "https://cinlum.com",
         "source_version": source_version, "source_nightly": source_nightly,
@@ -208,6 +212,7 @@ def main() -> None:
         sub.add_argument("--workflow-sha", help="Reviewed release tooling commit; may be newer than the app source")
         sub.add_argument("--platforms", default=json.dumps(list(ALL_OS)))
         sub.add_argument("--source-nightly-platforms", help="JSON OS list of the promoted nightly")
+        sub.add_argument("--source-nightly-identity", help="Frozen release ID and GitHub asset digests/IDs")
         sub.add_argument("--github-output", action="store_true")
     args = parser.parse_args()
     args.root = args.root.resolve()
@@ -222,6 +227,8 @@ def main() -> None:
                             base=args.base_version, source_nightly=args.source_nightly,
                             previous_tag=args.previous_tag, workflow_sha=args.workflow_sha,
                             platforms=validate_platforms(json.loads(args.platforms)),
+                            nightly_identity=json.loads(args.source_nightly_identity)
+                            if args.source_nightly_identity is not None else None,
                             nightly_platforms=json.loads(args.source_nightly_platforms)
                             if args.source_nightly_platforms is not None else None)
         output = os.environ.get("GITHUB_OUTPUT")

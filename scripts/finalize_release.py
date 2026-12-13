@@ -17,14 +17,12 @@ import sys
 import tempfile
 
 from android_signing import validate_manifest_signer
-from release_channel import (GitHubRepository, ROOT, SHA, SHA256, numeric_version,
-                             parsed_tag, validate_publication)
+from release_channel import (CHECKSUMS, MANIFEST, GitHubRepository, ROOT, SHA, SHA256,
+                             asset_map, numeric_version, parsed_tag, validate_publication)
 from release_platforms import expected_kinds
 
 PREDICATE = "https://cinlum.com/attestations/release/v1"
 PROVENANCE = "https://slsa.dev/provenance/v1"
-MANIFEST = "release-manifest.json"
-CHECKSUMS = "SHA256SUMS"
 
 
 def sha256_file(path: Path) -> str:
@@ -46,33 +44,6 @@ def unique_object(pairs: list[tuple]) -> dict:
 
 def parse_json(value: str):
     return json.loads(value, object_pairs_hook=unique_object)
-
-
-def asset_map(release: dict) -> dict[str, dict]:
-    assets = release.get("assets")
-    if not isinstance(assets, list) or not 4 <= len(assets) <= 9:
-        raise ValueError("Draft must contain exactly the selected packages and integrity files")
-    result, identifiers = {}, set()
-    for asset in assets:
-        if not isinstance(asset, dict):
-            raise ValueError("Invalid draft asset record")
-        name, identifier, size = asset.get("name"), asset.get("id"), asset.get("size")
-        digest = asset.get("digest")
-        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
-                or name in result or type(identifier) is not int or identifier <= 0 or identifier in identifiers
-                or type(size) is not int or not 0 < size < 2 * 1024**3
-                or asset.get("state") != "uploaded" or not isinstance(digest, str)
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
-            raise ValueError("Draft has duplicate, incomplete, unsafe, or unhashed assets")
-        if name == MANIFEST and size > 2 * 1024**2:
-            raise ValueError("Draft manifest is too large")
-        if name == CHECKSUMS and size > 64 * 1024:
-            raise ValueError("Draft checksum file is too large")
-        result[name] = asset
-        identifiers.add(identifier)
-    if MANIFEST not in result or CHECKSUMS not in result:
-        raise ValueError("Draft is missing its manifest or checksums")
-    return result
 
 
 def draft_snapshot(release: dict, tag: str) -> dict:

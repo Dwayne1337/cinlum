@@ -33,6 +33,9 @@ def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=
         "source_nightly": "v3.0.0-nightly.20261213.101" if channel == "stable" else "",
         "source_nightly_platforms": ["macos"] if channel == "stable" else [],
     }
+    if channel == "stable":
+        source, _, _ = release_fixture(build=101, identifier=8, published=True)
+        manifest["source_nightly_identity"] = CHANNEL.nightly_identity(source)
     if "android" in platforms:
         manifest["android_signing_certificate_sha256"] = "e" * 64
     contents, entries = {}, []
@@ -253,6 +256,15 @@ class FinalizeTests(unittest.TestCase):
             source = repository.data[1]
             repository.tags[source["tag_name"]] = C
             repository.manifests[source["id"]]["commit"] = C
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            self.finish(repository, verify=change)
+        self.assertEqual(repository.published, [])
+
+    def test_replaced_source_manifest_blocks_stable_draft_after_inspection(self):
+        repository = Repository(channel="stable")
+        def change(*_):
+            assets = repository.data[1]["assets"]
+            next(asset for asset in assets if asset["name"] == FINALIZE.MANIFEST)["id"] = 999
         with self.assertRaisesRegex(ValueError, "changed after selection"):
             self.finish(repository, verify=change)
         self.assertEqual(repository.published, [])

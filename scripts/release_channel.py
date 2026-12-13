@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,8 @@ STABLE_TAG = re.compile(r"v" + VERSION)
 NIGHTLY_TAG = re.compile(r"v" + VERSION + r"-nightly\.(20[0-9]{6})\.([1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+MANIFEST = "release-manifest.json"
+CHECKSUMS = "SHA256SUMS"
 KINDS = ALL_KINDS
 SIX_HOURS = dt.timedelta(hours=6)
 
@@ -70,6 +73,43 @@ def published(releases: list[dict], channel: str) -> list[dict]:
     return sorted(result, key=lambda release: parsed_tag(release["tag_name"], channel), reverse=True)
 
 
+def asset_map(release: dict) -> dict[str, dict]:
+    assets = release.get("assets")
+    if not isinstance(assets, list) or not 4 <= len(assets) <= 9:
+        raise ValueError("Release must contain exactly the selected packages and integrity files")
+    result, identifiers = {}, set()
+    for asset in assets:
+        if not isinstance(asset, dict):
+            raise ValueError("Invalid release asset record")
+        name, identifier, size = asset.get("name"), asset.get("id"), asset.get("size")
+        digest = asset.get("digest")
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
+                or name in result or type(identifier) is not int or identifier <= 0 or identifier in identifiers
+                or type(size) is not int or not 0 < size < 2 * 1024**3
+                or asset.get("state") != "uploaded" or not isinstance(digest, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
+            raise ValueError("Release has duplicate, incomplete, unsafe, or unhashed assets")
+        if name == MANIFEST and size > 2 * 1024**2:
+            raise ValueError("Release manifest is too large")
+        if name == CHECKSUMS and size > 64 * 1024:
+            raise ValueError("Release checksum file is too large")
+        result[name] = asset
+        identifiers.add(identifier)
+    if MANIFEST not in result or CHECKSUMS not in result:
+        raise ValueError("Release is missing its manifest or checksums")
+    return result
+
+
+def nightly_identity(release: dict) -> dict:
+    """Freeze uploaded identity, excluding mutable download counts and timestamps."""
+    if type(release.get("id")) is not int or release["id"] <= 0:
+        raise ValueError("Invalid source nightly release ID")
+    return {"release_id": release["id"], "assets": {
+        name: {key: asset[key] for key in ("id", "size", "digest")}
+        for name, asset in sorted(asset_map(release).items())
+    }}
+
+
 class GitHubRepository:
     def __init__(self, repository: str, root: Path = ROOT):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -78,9 +118,8 @@ class GitHubRepository:
         self.root = root
         self._tags: dict[str, str] = {}
 
-    def api(self, path: str, *, missing_ok: bool = False, paginate: bool = False,
-            accept: str = "application/vnd.github+json"):
-        args = ["gh", "api", "-H", "Accept: " + accept, path]
+    def api(self, path: str, *, missing_ok: bool = False, paginate: bool = False):
+        args = ["gh", "api", "-H", "Accept: application/vnd.github+json", path]
         if paginate:
             args += ["--paginate", "--slurp"]
         result = subprocess.run(args, cwd=self.root, text=True, encoding="utf-8", capture_output=True)
@@ -142,7 +181,15 @@ class GitHubRepository:
         identifier = assets[0].get("id")
         if not isinstance(identifier, int) or isinstance(identifier, bool) or identifier <= 0:
             raise ValueError("Invalid nightly manifest asset ID")
-        return self.api(f"repos/{self.repository}/releases/assets/{identifier}", accept="application/octet-stream")
+        # Hash the original bytes before any newline or JSON normalization.
+        raw = subprocess.check_output(
+            ["gh", "api", "-H", "Accept: application/octet-stream",
+             f"repos/{self.repository}/releases/assets/{identifier}"], cwd=self.root, timeout=120,
+        )
+        digest = assets[0].get("digest")
+        if len(raw) != assets[0]["size"] or (digest is not None and digest != "sha256:" + hashlib.sha256(raw).hexdigest()):
+            raise ValueError("Downloaded release manifest differs from GitHub asset metadata")
+        return json.loads(raw)
 
 
 def verify_nightly(release: dict, repository, main_sha: str) -> dict:
@@ -154,6 +201,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
     sha = repository.tag_sha(tag)
     if not repository.is_ancestor(sha, main_sha):
         raise ValueError("Selected nightly source is not an ancestor of main")
+    assets = asset_map(release)
     data = repository.manifest(release)
     if not isinstance(data, dict):
         raise ValueError("Invalid nightly release manifest")
@@ -168,12 +216,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         raise ValueError("Invalid nightly build number")
     if numeric_version(repository.source_version(sha)) > numeric_version(data["base_version"]):
         raise ValueError("Nightly version is older than its source VERSION")
-    assets = release.get("assets", [])
-    names = [asset.get("name") for asset in assets]
-    if len(names) != len(set(names)):
-        raise ValueError("Duplicate published nightly assets")
-    actual = {asset["name"]: asset.get("size") for asset in assets}
-    expected_names = {"release-manifest.json", "SHA256SUMS"}
+    expected_names = {MANIFEST, CHECKSUMS}
     entries = data.get("artifacts")
     required = expected_kinds(data)
     source_nightly_platforms(data)
@@ -189,11 +232,12 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         size = entry.get("bytes")
         if (entry.get("file") != filename or type(size) is not int or not 0 < size < 2 * 1024**3
                 or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
-                or actual.get(filename) != size):
+                or filename not in assets or assets[filename]["size"] != size
+                or assets[filename]["digest"] != "sha256:" + entry["sha256"]):
             raise ValueError("Nightly asset identity, checksum or uploaded size is invalid")
         kinds.add(kind)
         expected_names.add(filename)
-    if kinds != required or set(names) != expected_names or not actual.get("SHA256SUMS", 0):
+    if kinds != required or set(assets) != expected_names:
         raise ValueError("Published nightly assets are incomplete or unexpected")
     return data
 
@@ -269,7 +313,7 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
     candidate = {
         "name": "Cinlum", "channel": channel, "commit": sha, "build": build,
         "date": date, "website": "https://cinlum.com", "workflow_commit": sha,
-        "platforms": selected_platforms, "source_nightly_platforms": [],
+        "platforms": selected_platforms, "source_nightly_platforms": [], "source_nightly_identity": {},
         "base_version": "", "version": "", "tag": "",
         "source_nightly": "", "previous_tag": "", "should_release": False, "reason": "",
     }
@@ -288,7 +332,8 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
             raise ValueError("Stable version must be newer than every published stable release; choose a newer nightly")
         candidate.update(commit=source, source_nightly=chosen["tag_name"],
-                         source_nightly_platforms=release_platforms(selected))
+                         source_nightly_platforms=release_platforms(selected),
+                         source_nightly_identity=nightly_identity(chosen))
     else:
         base = repository.source_version(sha)
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
@@ -369,9 +414,10 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
             raise ValueError("The tested nightly is no longer a published prerelease")
         verified = verify_nightly(selected, repository, workflow_commit)
         if (verified["commit"] != commit or verified["base_version"] != base
-                or release_platforms(verified) != selected_nightly_platforms):
+                or release_platforms(verified) != selected_nightly_platforms
+                or candidate.get("source_nightly_identity") != nightly_identity(selected)):
             raise ValueError("The tested nightly changed after selection; start a fresh release run")
-    elif candidate.get("source_nightly"):
+    elif candidate.get("source_nightly") or candidate.get("source_nightly_identity"):
         raise ValueError("A nightly build cannot claim a stable promotion source")
 
     for previous in releases:

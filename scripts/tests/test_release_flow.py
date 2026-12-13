@@ -73,11 +73,12 @@ class PublishedRepository:
 
     def publish(self, metadata, directory):
         item = {
-            "tag_name": metadata["tag"], "draft": False,
+            "id": metadata["build"], "tag_name": metadata["tag"], "draft": False,
             "prerelease": metadata["channel"] == "nightly",
             "published_at": NOW.isoformat(),
             "assets": [
-                {"id": index, "name": path.name, "size": path.stat().st_size}
+                {"id": index, "name": path.name, "size": path.stat().st_size,
+                 "state": "uploaded", "digest": "sha256:" + release.digest(path)}
                 for index, path in enumerate(sorted(directory.iterdir()), start=1)
             ],
             "_manifest_path": directory / "release-manifest.json",
@@ -115,6 +116,7 @@ class ReleaseFlowTests(unittest.TestCase):
             ("source-nightly", "source_nightly"), ("previous-tag", "previous_tag"),
             ("workflow-sha", "workflow_commit"), ("platforms", "platforms"),
             ("source-nightly-platforms", "source_nightly_platforms"),
+            ("source-nightly-identity", "source_nightly_identity"),
         ):
             command += ["--" + option, outputs[field]]
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
@@ -122,6 +124,7 @@ class ReleaseFlowTests(unittest.TestCase):
         stamped = json.loads((root / "release-version.json").read_text(encoding="utf-8"))
         self.assertEqual(stamped["platforms"], json.loads(outputs["platforms"]))
         self.assertEqual(stamped["source_nightly_platforms"], json.loads(outputs["source_nightly_platforms"]))
+        self.assertEqual(stamped["source_nightly_identity"], json.loads(outputs["source_nightly_identity"]))
         self.assertEqual(stamped["commit"], outputs["commit"])
         self.assertEqual(stamped["workflow_commit"], outputs["workflow_commit"])
         return stamped

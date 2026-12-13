@@ -70,6 +70,7 @@ jobs:
       should_release: ${{ steps.version.outputs.should_release }}
       platforms: ${{ steps.version.outputs.platforms }}
       source_nightly_platforms: ${{ steps.version.outputs.source_nightly_platforms }}
+      source_nightly_identity: ${{ steps.version.outputs.source_nightly_identity }}
       desktop_matrix: ${{ steps.version.outputs.desktop_matrix }}
       has_desktop: ${{ steps.version.outputs.has_desktop }}
       has_android: ${{ steps.version.outputs.has_android }}
@@ -149,6 +150,7 @@ jobs:
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
       RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
       SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -180,7 +182,7 @@ jobs:
           key: release-${{ matrix.runner }}
       - name: Stamp this release only
         shell: bash
-        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
@@ -215,6 +217,7 @@ jobs:
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
       RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
       SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
     steps:
@@ -242,7 +245,7 @@ jobs:
         with:
           key: release-android
       - name: Stamp this release only
-        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
       - name: Decode private signing material
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -309,6 +312,7 @@ jobs:
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
       RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
       SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
     steps:
@@ -329,7 +333,7 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Stamp and package matching source
         run: |
-          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
           python3 .release-tools/scripts/release.py --root . source
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -369,6 +373,7 @@ jobs:
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
       RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
       SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -404,7 +409,7 @@ jobs:
           path: ${{ runner.temp }}/android-signing
       - name: Verify exactly the selected platform/source artifacts and write checksums
         run: |
-          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
           if [ "$HAS_ANDROID" = true ]; then
             python3 .release-tools/scripts/release.py --root . finalize --android-signing-identity "$RUNNER_TEMP/android-signing/android-signing.json"
           else

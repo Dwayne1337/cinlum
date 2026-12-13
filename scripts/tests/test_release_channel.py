@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -38,7 +39,9 @@ def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-
         manifest["platforms"] = platforms
     assets = [{"name": entry["file"], "size": entry["bytes"], "id": index + 1} for index, entry in enumerate(entries)]
     assets += [{"name": "release-manifest.json", "size": 2000, "id": 8}, {"name": "SHA256SUMS", "size": 1000, "id": 9}]
-    return {"tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
+    for asset in assets:
+        asset.update(state="uploaded", digest="sha256:" + "a" * 64)
+    return {"id": build, "tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
             "assets": assets, "_manifest": manifest, "_sha": sha}
 
 
@@ -213,6 +216,25 @@ class CandidateTests(unittest.TestCase):
         repo.tags["v3.0.0"] = A
         with self.assertRaisesRegex(ValueError, "already exists"):
             self.select(repo)
+
+    def test_promotion_requires_matching_digests_and_unique_uploaded_ids(self):
+        for change in ({"digest": "sha256:" + "b" * 64}, {"digest": None}, {"id": 8},
+                       {"state": "starter"}, {"id": False}):
+            item = nightly(platforms=["macos"])
+            item["assets"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.select(Repository([item]))
+
+    def test_manifest_digest_covers_original_bytes(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        raw = b'{"build":101}\r\n'
+        asset = {"id": 1, "name": CHANNEL.MANIFEST, "size": len(raw),
+                 "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        with mock.patch.object(CHANNEL.subprocess, "check_output", return_value=raw):
+            self.assertEqual(repository.manifest({"assets": [asset]}), {"build": 101})
+        with mock.patch.object(CHANNEL.subprocess, "check_output", return_value=raw.replace(b"101", b"102")):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                repository.manifest({"assets": [asset]})
 
     def test_incomplete_or_changed_published_assets_cannot_be_promoted(self):
         for mutation in ("missing", "wrong_size", "duplicate", "extra", "no_checksums", "wrong_name", "invalid_hash", "missing_manifest_entry"):
@@ -461,6 +483,22 @@ class PublicationTests(unittest.TestCase):
 
     def test_unchanged_tested_candidate_passes_publication(self):
         CHANNEL.validate_publication(self.repository, self.candidate)
+
+    def test_promotion_retains_release_and_every_uploaded_identity(self):
+        for index, field in ((0, "id"), (-1, "id"), (-2, "id"), (-1, "digest"), (-2, "digest")):
+            repository = copy.deepcopy(self.repository)
+            asset = repository.data[0]["assets"][index]
+            asset[field] = 100 if field == "id" else "sha256:" + "b" * 64
+            with self.subTest(index=index, field=field), self.assertRaisesRegex(ValueError, "changed after selection"):
+                CHANNEL.validate_publication(repository, self.candidate)
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            CHANNEL.validate_publication(self.repository, dict(self.candidate, source_nightly_identity={}))
+        self.repository.data[0]["assets"].reverse()
+        self.repository.data[0]["assets"][0]["download_count"] = 100
+        CHANNEL.validate_publication(self.repository, self.candidate)
+        self.repository.data[0]["id"] += 1
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            CHANNEL.validate_publication(self.repository, self.candidate)
 
     def test_nightly_tag_cannot_move_after_selection(self):
         tag = self.candidate["source_nightly"]
