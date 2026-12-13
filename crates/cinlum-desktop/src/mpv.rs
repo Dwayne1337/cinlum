@@ -427,6 +427,27 @@ fn subtitle_replies_are_single_use_and_scoped_to_the_latest_selection() {
     assert_eq!(commands.result, None);
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn frame_target(target: Option<i32>, dirty: &AtomicBool, redraw: &AtomicBool) -> Option<i32> {
+    if target.is_none() {
+        // A paused player may never receive another mpv update after a resize.
+        redraw.store(true, Ordering::Release);
+        dirty.store(true, Ordering::Release);
+    }
+    target
+}
+
+#[test]
+fn failed_frame_target_rearms_paused_redraw_until_success() {
+    let dirty = AtomicBool::new(false);
+    let redraw = AtomicBool::new(false);
+    assert_eq!(frame_target(None, &dirty, &redraw), None);
+    assert!(dirty.swap(false, Ordering::AcqRel));
+    assert!(redraw.swap(false, Ordering::AcqRel));
+    assert_eq!(frame_target(Some(7), &dirty, &redraw), Some(7));
+    assert!(!dirty.load(Ordering::Acquire) && !redraw.load(Ordering::Acquire));
+}
+
 pub struct MpvPlayer {
     api: &'static LibMpvApi,
     handle: *mut c_void,
@@ -951,7 +972,11 @@ impl MpvPlayer {
             }
             let mut target = gpu.lock().ok()?;
             let mut fbo = Fbo {
-                id: target.target(w, h)?,
+                id: frame_target(
+                    target.target(w, h),
+                    &self.frame_dirty,
+                    &self.redraw_requested,
+                )?,
                 width: w as i32,
                 height: h as i32,
                 format: 0,

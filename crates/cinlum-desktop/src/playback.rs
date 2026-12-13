@@ -119,6 +119,9 @@ pub fn order_chapters(chapters: &mut [Chapter]) {
 
 pub fn chapter_target(chapters: &[Chapter], position: i64, delta: isize) -> Option<i64> {
     let insertion = chapters.partition_point(|c| c.start_ms <= position);
+    if delta < 0 && insertion == 0 {
+        return None;
+    }
     let current = insertion.saturating_sub(1);
     let target = if delta > 0 {
         insertion.saturating_add(delta as usize - 1)
@@ -346,6 +349,8 @@ mod tests {
         ];
         order_chapters(&mut chapters);
         assert!(skip_markers(&chapters, &[], 900000, true).is_empty());
+        assert_eq!(chapter_target(&chapters, 0, -1), None);
+        assert_eq!(chapter_target(&chapters, 4999, -1), None);
         assert_eq!(chapter_target(&chapters, 0, 1), Some(5000));
         assert_eq!(chapter_target(&chapters, 5000, 1), Some(35000));
         assert_eq!(chapter_target(&chapters, 37000, -1), Some(5000));

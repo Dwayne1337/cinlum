@@ -419,9 +419,12 @@ impl CinlumApp {
                 {
                     queue = season.children;
                     if let Some(show) = show
-                        && let Ok(series) = engine.get_media_overview(sid.clone(), show).await
-                        && let Some(idx) = series.children.iter().position(|s| s.id == parent)
+                        && let Ok(mut series) = engine.get_media_overview(sid.clone(), show).await
                     {
+                        series.children.sort_by_key(|s| s.index_number);
+                        let Some(idx) = series.children.iter().position(|s| s.id == parent) else {
+                            return queue;
+                        };
                         if idx > 0
                             && let Ok(previous) = engine
                                 .get_media_overview(
@@ -443,15 +446,17 @@ impl CinlumApp {
                 }
                 queue
             });
-            if let Ok(queue) = task.await {
+            if let Ok(mut queue) = task.await {
                 let _ = weak.update(cx, |app, cx| {
                     if app.playback_generation != generation {
                         return;
                     }
                     if let Some(v) = &mut app.active_video {
-                        if let Some(idx) = queue.iter().position(|i| i.id == iid) {
-                            v.session.next_item = queue.get(idx + 1).cloned();
-                        }
+                        crate::state::order_episode_queue(
+                            &mut queue,
+                            &iid,
+                            &mut v.session.next_item,
+                        );
                         v.queue = queue;
                     }
                     cx.notify();

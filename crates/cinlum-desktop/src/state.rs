@@ -673,6 +673,13 @@ fn retrying_an_accepted_subtitle_refresh_preserves_newer_choices() {
     assert!(!downloads.needs_refresh("second"));
 }
 
+pub fn order_episode_queue(queue: &mut [MediaItem], playing: &str, next: &mut Option<MediaItem>) {
+    queue.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
+    if let Some(pair) = queue.windows(2).find(|pair| pair[0].id == playing) {
+        *next = Some(pair[1].clone());
+    }
+}
+
 impl ActiveVideoState {
     pub fn supports_subtitle_search(&self) -> bool {
         self.item.server_type == cinlum_core::ServerType::Plex
@@ -1570,6 +1577,25 @@ mod tests {
             "external_ids":{},"alternate_copies":[]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn queue_orders_seasons_and_preserves_known_successors_for_partial_results() {
+        let episode = |season, number| {
+            let mut item = search_item(&format!("{season}-{number}"));
+            item.media_type = cinlum_core::MediaType::Episode;
+            item.parent_index_number = Some(season);
+            item.index_number = Some(number);
+            item
+        };
+        let mut next = None;
+        let mut queue = [episode(2, 1), episode(1, 2), episode(1, 1)];
+        order_episode_queue(&mut queue, "1-1", &mut next);
+        assert_eq!(next.as_ref().unwrap().id, "1-2");
+        order_episode_queue(&mut queue[..1], "1-1", &mut next);
+        assert_eq!(next.as_ref().unwrap().id, "1-2");
+        order_episode_queue(&mut queue, "1-2", &mut next);
+        assert_eq!(next.unwrap().id, "2-1");
     }
 
     #[test]
