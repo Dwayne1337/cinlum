@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      platforms:
+        description: JSON OS selection for release CI; omitted means the complete matrix
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -37,14 +42,33 @@ jobs:
     name: Source, versions, notices and workflow checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
+      media_matrix: ${{ steps.scope.outputs.media_matrix }}
+      has_desktop: ${{ steps.scope.outputs.has_desktop }}
+      has_media: ${{ steps.scope.outputs.has_media }}
+      has_android: ${{ steps.scope.outputs.has_android }}
+      full: ${{ steps.scope.outputs.full }}
     steps:
+      # Plan using reviewed workflow tooling, even when promoting an older source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
+      - name: Resolve required platform checks
+        id: scope
+        env:
+          SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
+        run: python3 scripts/release_platforms.py plan --platforms "$SELECTED_OS" --github-output
+      - name: Check out the selected application source
+        if: inputs.ref != '' && inputs.ref != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
       - name: Install pinned Rust tools
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -64,20 +88,10 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     needs: quality
+    if: needs.quality.outputs.has_desktop == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Linux x64
-            runner: ubuntu-24.04
-          - name: Linux ARM64
-            runner: ubuntu-24.04-arm
-          - name: Windows x64
-            runner: windows-2025
-          - name: macOS Apple silicon
-            runner: macos-26
-          - name: macOS Intel
-            runner: macos-15-intel
+      matrix: ${{ fromJSON(needs.quality.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
@@ -124,10 +138,10 @@ jobs:
   media-integration:
     name: Native playback and audio lifecycle (${{ matrix.runner }})
     needs: quality
+    if: needs.quality.outputs.has_media == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        runner: [macos-26, ubuntu-24.04]
+      matrix: ${{ fromJSON(needs.quality.outputs.media_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -162,6 +176,7 @@ jobs:
   apple-simulator:
     name: ${{ matrix.platform }} (${{ matrix.family }} Simulator)
     needs: quality
+    if: needs.quality.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -206,6 +221,7 @@ jobs:
   apple-device:
     name: ${{ matrix.platform }} device compile
     needs: quality
+    if: needs.quality.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -238,6 +254,7 @@ jobs:
   android:
     name: Android unit tests, lint and all release ABIs
     needs: quality
+    if: needs.quality.outputs.has_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -276,6 +293,7 @@ jobs:
   android-emulator:
     name: Android instrumented tests (API ${{ matrix.api }})
     needs: quality
+    if: needs.quality.outputs.has_android == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -332,15 +350,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require every test and build job
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require every selected test and build job
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          jobs = json.loads(os.environ['RESULTS'])
-          failures = [name for name, result in jobs.items() if result['result'] != 'success']
-          if failures:
-              raise SystemExit('Required jobs did not pass: ' + ', '.join(failures))
-          print('Every supported platform check passed.')
-          PY
+          SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
+        run: python3 scripts/release_platforms.py verify-ci --platforms "$SELECTED_OS" --results "$RESULTS"

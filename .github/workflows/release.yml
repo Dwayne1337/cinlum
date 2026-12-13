@@ -21,6 +21,22 @@ on:
         required: true
         type: boolean
         default: false
+      macos:
+        description: Nightly — macOS (Apple silicon and Intel)
+        type: boolean
+        default: true
+      windows:
+        description: Nightly — Windows x64
+        type: boolean
+        default: true
+      linux:
+        description: Nightly — Linux (x64 and ARM64)
+        type: boolean
+        default: true
+      android:
+        description: Nightly — signed Android APK
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -51,6 +67,11 @@ jobs:
       source_nightly: ${{ steps.version.outputs.source_nightly }}
       previous_tag: ${{ steps.version.outputs.previous_tag }}
       should_release: ${{ steps.version.outputs.should_release }}
+      platforms: ${{ steps.version.outputs.platforms }}
+      source_nightly_platforms: ${{ steps.version.outputs.source_nightly_platforms }}
+      desktop_matrix: ${{ steps.version.outputs.desktop_matrix }}
+      has_desktop: ${{ steps.version.outputs.has_desktop }}
+      has_android: ${{ steps.version.outputs.has_android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -69,12 +90,30 @@ jobs:
           CHANNEL: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
           TESTED_NIGHTLY: ${{ inputs.nightly_tag }}
           PAUSE_NIGHTLY: ${{ vars.PAUSE_NIGHTLY }}
+          SELECT_MACOS: ${{ inputs.macos }}
+          SELECT_WINDOWS: ${{ inputs.windows }}
+          SELECT_LINUX: ${{ inputs.linux }}
+          SELECT_ANDROID: ${{ inputs.android }}
         run: |
           if [ "$GITHUB_RUN_ATTEMPT" -ge 100 ]; then echo "::error::Start a new release run after 99 attempts."; exit 1; fi
           BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          PLATFORMS=$(python3 - <<'PY'
+          import json, os
+          names = ("macos", "windows", "linux", "android")
+          if os.environ["CHANNEL"] == "stable" or os.environ["GITHUB_EVENT_NAME"] == "schedule":
+              selected = list(names)
+          else:
+              flags = {name: os.environ["SELECT_" + name.upper()] for name in names}
+              if any(value not in {"true", "false"} for value in flags.values()):
+                  raise SystemExit("Invalid nightly checkbox value")
+              selected = [name for name, enabled in flags.items() if enabled == "true"]
+          print(json.dumps(selected))
+          PY
+          )
           python3 scripts/release_channel.py resolve \
             --channel "$CHANNEL" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
             --sha "$GITHUB_SHA" --build "$BUILD_NUMBER" --nightly-tag "$TESTED_NIGHTLY" \
+            --platforms "$PLATFORMS" \
             --output "$RUNNER_TEMP/release-candidate.json" --github-output
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -84,30 +123,21 @@ jobs:
           retention-days: 7
 
   checks:
-    name: Full release gate
+    name: Release platform gate
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
+      platforms: ${{ needs.prepare.outputs.platforms }}
 
   desktop:
     name: Package ${{ matrix.platform }}
     needs: [prepare, checks]
+    if: needs.prepare.outputs.has_desktop == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-          - platform: windows-x64
-            runner: windows-2025
-          - platform: macos-arm64
-            runner: macos-26
-          - platform: macos-x64
-            runner: macos-15-intel
+      matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     env:
@@ -116,6 +146,8 @@ jobs:
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       RELEASE_DATE: ${{ needs.prepare.outputs.date }}
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -147,7 +179,7 @@ jobs:
           key: release-${{ matrix.runner }}
       - name: Stamp this release only
         shell: bash
-        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA"
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
@@ -171,6 +203,7 @@ jobs:
   android:
     name: Signed Android APK
     needs: [prepare, checks]
+    if: needs.prepare.outputs.has_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -179,6 +212,8 @@ jobs:
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       RELEASE_DATE: ${{ needs.prepare.outputs.date }}
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
     steps:
@@ -206,7 +241,7 @@ jobs:
         with:
           key: release-android
       - name: Stamp this release only
-        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA"
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
       - name: Decode private signing material
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -258,6 +293,8 @@ jobs:
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       RELEASE_DATE: ${{ needs.prepare.outputs.date }}
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
     steps:
@@ -278,7 +315,7 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Stamp and package matching source
         run: |
-          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA"
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
           python3 .release-tools/scripts/release.py --root . source
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -293,6 +330,15 @@ jobs:
       group: cinlum-release-publication
       cancel-in-progress: false
     needs: [prepare, checks, desktop, android, source]
+    # A deselected packaging group must be skipped, never failed or cancelled.
+    if: >-
+      ${{ always() && !cancelled() &&
+      needs.prepare.result == 'success' && needs.prepare.outputs.should_release == 'true' &&
+      needs.checks.result == 'success' && needs.source.result == 'success' &&
+      ((needs.prepare.outputs.has_desktop == 'true' && needs.desktop.result == 'success') ||
+       (needs.prepare.outputs.has_desktop == 'false' && needs.desktop.result == 'skipped')) &&
+      ((needs.prepare.outputs.has_android == 'true' && needs.android.result == 'success') ||
+       (needs.prepare.outputs.has_android == 'false' && needs.android.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -306,6 +352,8 @@ jobs:
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       RELEASE_DATE: ${{ needs.prepare.outputs.date }}
       RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
       SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -332,9 +380,9 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Verify all seven platform/source artifacts and write checksums
+      - name: Verify exactly the selected platform/source artifacts and write checksums
         run: |
-          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA"
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS"
           python3 .release-tools/scripts/release.py --root . finalize
           cd dist
           sha256sum --check SHA256SUMS

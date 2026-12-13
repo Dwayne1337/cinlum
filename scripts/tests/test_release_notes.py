@@ -5,10 +5,12 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 spec = importlib.util.spec_from_file_location("release_notes", ROOT / "scripts/release_notes.py")
 notes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notes)
@@ -114,6 +116,20 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("/releases/tag/" + NIGHTLY["tag"], rendered)
         self.assertIn("/blob/" + SHA + "/CREDITS.md", rendered)
         self.assertIn("<summary>Downloads and build details</summary>", rendered)
+
+    def test_partial_nightly_notes_and_stable_promotion_scope_are_accurate(self):
+        partial = dict(NIGHTLY, platforms=["windows"])
+        rendered = notes.render(partial, REPO, "## What's Changed")
+        self.assertIn("**Selected platforms:** Windows", rendered)
+        self.assertIn("- Downloads: Windows x64, and the matching source archive.", rendered)
+        self.assertNotIn("- Downloads: macOS", rendered)
+        self.assertIn("were not run for this partial nightly", rendered)
+        promoted = dict(STABLE, source_nightly=NIGHTLY["tag"],
+                        source_nightly_platforms=["windows"])
+        result = notes.render(promoted, REPO, "## What's Changed", NIGHTLY["tag"])
+        self.assertIn("The selected nightly included only Windows", result)
+        self.assertIn("rebuilt all release packages", result)
+        self.assertIn("- Downloads: macOS Apple silicon/Intel, Windows x64, Linux x64/ARM64", result)
 
     def test_long_changelog_has_bounded_highlights_and_preserves_every_entry(self):
         body = "\n".join(f"* Change {n} by @alice in https://github.com/{REPO}/pull/{n}" for n in range(1, 21))

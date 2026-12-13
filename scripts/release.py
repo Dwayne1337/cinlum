@@ -16,9 +16,11 @@ import tarfile
 import tempfile
 import zipfile
 
+from release_platforms import ALL_KINDS, DESKTOP, expected_kinds, source_nightly_platforms
+
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64")
-REQUIRED_KINDS = {*PLATFORMS, "android", "source"}
+PLATFORMS = tuple(item["platform"] for item in DESKTOP)
+REQUIRED_KINDS = ALL_KINDS
 
 
 def run(args: list[str], cwd: Path = ROOT, **kwargs):
@@ -29,6 +31,8 @@ def metadata(root: Path = ROOT) -> dict:
     data = json.loads((root / "release-version.json").read_text(encoding="utf-8"))
     if data["name"] != "Cinlum" or data["channel"] not in {"stable", "nightly"}:
         raise ValueError("Invalid release metadata")
+    expected_kinds(data)
+    source_nightly_platforms(data)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, encoding="utf-8").strip()
     if data["commit"] != head:
         raise ValueError("Release stamp does not match the checked-out commit")
@@ -128,6 +132,8 @@ def start_here(platform: str) -> str:
 
 def package(platform: str, root: Path = ROOT) -> Path:
     data = metadata(root)
+    if platform not in expected_kinds(data) - {"source"}:
+        raise ValueError(f"Platform was not selected for this release: {platform}")
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     name = f"Cinlum-{data['version']}-{platform}"
@@ -266,12 +272,14 @@ def classify(filename: str, version: str) -> str | None:
 
 
 def finalize(directory: Path, data: dict) -> dict:
+    required = expected_kinds(data)
+    source_nightly_platforms(data)
     files = sorted(path for path in directory.iterdir() if path.is_file())
     artifacts = []
     kinds = set()
     for path in files:
         kind = classify(path.name, data["version"])
-        if kind is None:
+        if kind is None or kind not in required:
             raise ValueError(f"Unexpected release asset: {path.name}")
         if kind in kinds:
             raise ValueError(f"Duplicate release platform: {kind}")
@@ -279,8 +287,8 @@ def finalize(directory: Path, data: dict) -> dict:
             raise ValueError(f"Empty or oversized release asset: {path.name}")
         kinds.add(kind)
         artifacts.append({"file": path.name, "kind": kind, "bytes": path.stat().st_size, "sha256": digest(path)})
-    if kinds != REQUIRED_KINDS:
-        raise ValueError("Missing release assets: " + ", ".join(sorted(REQUIRED_KINDS - kinds)))
+    if kinds != required:
+        raise ValueError("Missing release assets: " + ", ".join(sorted(required - kinds)))
     manifest = {**data, "artifacts": artifacts}
     manifest_path = directory / "release-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -306,7 +314,7 @@ def main() -> None:
     else:
         data = metadata(args.root)
         finalize(args.root / "dist", data)
-        print("Verified complete release set, manifest and checksums")
+        print("Verified selected release set, manifest and checksums")
 
 
 if __name__ == "__main__":

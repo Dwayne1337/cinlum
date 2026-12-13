@@ -16,6 +16,8 @@ import re
 import subprocess
 import sys
 
+from release_platforms import ALL_OS, DOWNLOAD_NAMES, OS_NAMES, release_platforms, source_nightly_platforms
+
 ROOT = Path(__file__).resolve().parents[1]
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -62,6 +64,8 @@ def validate(metadata: dict, repository: str, previous_tag: str, source_nightly:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("GITHUB_REPOSITORY must be owner/repository")
     channel = metadata.get("channel")
+    release_platforms(metadata)
+    source_nightly_platforms(metadata)
     matcher = STABLE if channel == "stable" else NIGHTLY if channel == "nightly" else None
     if matcher is None or not matcher.fullmatch(metadata.get("tag", "")):
         raise ValueError("Release tag does not match its channel")
@@ -179,10 +183,18 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
     if count:
         title += f" · {count} {'change' if count == 1 else 'changes'} from {len(contributors)} {'contributor' if len(contributors) == 1 else 'contributors'}"
     lines = [title, ""]
+    platforms = release_platforms(metadata)
     if source_nightly:
         lines += [f"Promoted from tested nightly [{source_nightly}](https://github.com/{repository}/releases/tag/{source_nightly}), using the same source commit.", ""]
+        tested_platforms = source_nightly_platforms({**metadata, "source_nightly": source_nightly})
+        if tested_platforms != list(ALL_OS):
+            lines += ["The selected nightly included only " + ", ".join(OS_NAMES[item] for item in tested_platforms)
+                      + ". Stable passed the full platform gate and rebuilt all release packages.", ""]
     elif metadata["channel"] == "nightly":
         lines += ["Nightly build for testing. Stable releases remain available separately.", ""]
+        if platforms != list(ALL_OS):
+            lines += ["**Selected platforms:** " + ", ".join(OS_NAMES[item] for item in platforms)
+                      + ". Unselected OS-specific build and test jobs were skipped.", ""]
     if count > 8:
         lines += ["## Highlights", "", *changes[:6], "", "<details>", "<summary>All changes and new contributors</summary>", "", body, "", "</details>"]
     else:
@@ -203,10 +215,12 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
         ]
     lines += [
         f"- Channel: `{metadata['channel']}` · Build: `{metadata['build']}`",
-        "- Downloads: macOS Apple silicon/Intel, Windows x64, Linux x64/ARM64, a signed Android APK, and the matching source archive.",
+        "- Downloads: " + ", ".join(DOWNLOAD_NAMES[item] for item in platforms) + ", and the matching source archive.",
         "- Verify the included `SHA256SUMS` and GitHub build attestation before installing.",
         "- Desktop playback requires a separately installed libmpv. macOS downloads are ad-hoc signed, not notarized. Windows downloads are not Authenticode signed.",
-        "- iPhone, iPad and Apple TV remain source builds; CI runs simulator tests and unsigned device builds.",
+        "- iPhone, iPad and Apple TV remain source builds; " +
+        ("CI runs simulator tests and unsigned device builds." if platforms == list(ALL_OS) else
+         "their simulator and unsigned device-build checks were not run for this partial nightly."),
         f"- [Installation]({source}/docs/INSTALLING.md) · [Credits]({source}/CREDITS.md) · [Third-party notices]({source}/THIRD_PARTY_NOTICES.md)",
         "", "</details>", "",
     ]

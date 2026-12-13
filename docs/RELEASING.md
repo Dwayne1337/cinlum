@@ -37,9 +37,12 @@ To start one manually:
 1. Open **Actions → Release → Run workflow**.
 2. Select branch **main** and channel **nightly**.
 3. Leave **nightly_tag** empty.
-4. Leave **Publish** off to inspect a draft, or enable it to publish after all checks succeed.
+4. Check only the operating systems you want: **macos** (Apple silicon and Intel), **windows** (x64), **linux** (x64 and ARM64), and/or **android** (signed APK). All four are checked by default. At least one must remain selected.
+5. Leave **Publish** off to inspect a draft, or enable it to publish after the selected checks succeed.
 
-Scheduled nightlies publish automatically. Manual dispatch defaults to nightly with Publish off.
+A partial nightly runs only the selected OS-specific CI and packaging jobs, plus shared source, version, dependency and security checks. macOS/Linux playback jobs run only for the corresponding selected OS. The Apple mobile simulator/device checks run with the full selection only; iOS, iPadOS and tvOS are source-build targets, not downloadable release options. The matching complete source archive, manifest, checksums and attestations are always included. Release notes and the signed manifest explicitly record which platforms were built.
+
+Scheduled nightlies publish automatically with all platforms. Manual dispatch defaults to nightly, all platforms selected and Publish off.
 
 ## Promote a tested nightly to stable
 
@@ -49,14 +52,16 @@ Scheduled nightlies publish automatically. Manual dispatch defaults to nightly w
 4. Enter the exact **nightly_tag** you tested, for example **v3.0.0-nightly.20261212.101**. If left blank, the highest-version published nightly is selected; an explicit tag avoids accidentally selecting a newer nightly than the one you tested.
 5. Leave **Publish** off for a draft, or enable it to publish after the full release gate succeeds.
 
-The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, and previous release. Promotion requires a published nightly from main history with a matching manifest and all nine uploaded assets. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
+The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, and previous release. Promotion requires a published nightly from main history with a matching manifest and the exact declared asset set (selected OS packages plus source, manifest and checksums). Older manifests without a platform selection still require all nine assets. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
 
-Stable is rebuilt from the same application source with stable version/build metadata and a new Android upgrade code. It is not a relabeling of nightly binary files. The reviewed release tooling comes from the dispatch commit on main, which can be newer than the application commit; both identities are recorded in the manifest.
+Stable always runs the full CI gate and rebuilds all five desktop packages, the signed Android APK and the source archive from the same application source, regardless of the OS checkboxes or the selected nightly's scope. A partial published nightly can be promoted, but the omitted platforms must pass the full stable gate; the release notes record the tested nightly's narrower scope. Stable uses stable version/build metadata and a new Android upgrade code. It is not a relabeling of nightly binary files. The reviewed release tooling comes from the dispatch commit on main, which can be newer than the application commit; both identities are recorded in the manifest.
 
 Equivalent commands:
 
 ~~~bash
 gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F publish=false
+# Android-only nightly draft:
+gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F macos=false -F windows=false -F linux=false -F android=true -F publish=false
 gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v3.0.0-nightly.20261212.101 -F publish=false
 ~~~
 
@@ -72,9 +77,9 @@ Stable notes link the tested nightly. Download requirements, application and wor
 
 ## What must pass
 
-The release workflow calls the same complete CI workflow as a pull request, including all desktop platforms, native Apple simulator tests, unsigned Apple device builds, Android unit/lint/emulator tests, dependency review where applicable, and Rust vulnerability checks.
+The release workflow calls the same reusable CI workflow as a pull request. Ordinary PR/push CI, scheduled nightlies and stable releases retain the complete gate, including all desktop platforms, native Apple simulator tests, unsigned Apple device builds, Android unit/lint/emulator tests, dependency review where applicable, and Rust vulnerability checks. Partial manual nightlies require every selected platform job and all shared checks to succeed, and require unselected jobs to be skipped.
 
-Only after the gate succeeds does it build release artifacts from the frozen source. The final job requires all seven outputs:
+Only after the gate succeeds does it build release artifacts from the frozen source. A full release requires all seven outputs; a partial nightly requires exactly the selected OS packages and the source archive:
 
 - macOS Apple silicon and Intel app archives.
 - Windows x64 portable archive.

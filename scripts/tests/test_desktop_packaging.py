@@ -142,7 +142,7 @@ class DesktopPackagingTests(unittest.TestCase):
         return subprocess.run(["/bin/bash", str(project / "scripts/build-desktop.sh")], env=env, text=True, capture_output=True)
 
     def stamp_project(self, project):
-        for relative in ("scripts/version.py", "VERSION", "Cargo.toml", "Cargo.lock", "apps/apple/project.yml", "apps/android/app/build.gradle.kts"):
+        for relative in ("scripts/version.py", "scripts/release_platforms.py", "VERSION", "Cargo.toml", "Cargo.lock", "apps/apple/project.yml", "apps/android/app/build.gradle.kts"):
             destination = project / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)

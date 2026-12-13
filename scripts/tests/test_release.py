@@ -8,11 +8,13 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import tarfile
 import tempfile
+import sys
 import unittest
 from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def module(name: str):
@@ -63,6 +65,23 @@ class VersionGateTests(unittest.TestCase):
         self.assertIn('MARKETING_VERSION: "3.0.0"', (self.root / "apps/apple/project.yml").read_text())
         self.assertIn('CURRENT_PROJECT_VERSION: "12301"', (self.root / "apps/apple/project.yml").read_text())
         self.assertEqual(version.base_version(self.root), "3.0.0")
+
+    def test_scope_is_stamped_and_invalid_stable_scope_fails_before_mutation(self):
+        data = version.describe("nightly", 12301, "a" * 40, "20261212", self.root,
+                                platforms=["android"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            version.stamp(data, self.root)
+        saved = json.loads((self.root / "release-version.json").read_text())
+        self.assertEqual(saved["platforms"], ["android"])
+        self.assertEqual(saved["source_nightly_platforms"], [])
+        original = (self.root / "release-version.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "Stable releases"):
+            version.stamp(dict(data, channel="stable"), self.root)
+        self.assertEqual((self.root / "release-version.json").read_bytes(), original)
+        stable_data = version.describe("stable", 12401, "a" * 40, "20261212", self.root,
+                                       source_nightly=data["tag"], nightly_platforms=["android"])
+        self.assertEqual(stable_data["platforms"], list(version.ALL_OS))
+        self.assertEqual(stable_data["source_nightly_platforms"], ["android"])
 
     def test_stable_tag_has_no_prerelease_suffix(self):
         data = version.describe("stable", 100, "b" * 40, "20261212", self.root)

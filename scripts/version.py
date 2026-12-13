@@ -15,6 +15,9 @@ import re
 import sys
 import tomllib
 
+from release_platforms import (ALL_OS, output_value, release_platforms,
+                               source_nightly_platforms, validate_platforms)
+
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -90,6 +93,9 @@ def check(root: Path = ROOT) -> None:
     base = base_version(root)
     stamp_path = root / "release-version.json"
     stamp = json.loads(stamp_path.read_text(encoding="utf-8")) if stamp_path.exists() else None
+    if stamp is not None:
+        release_platforms(stamp)
+        source_nightly_platforms(stamp)
     version = stamp["version"] if stamp else base
     build = stamp["build"] if stamp else 1
     if stamp and stamp["base_version"] != base:
@@ -122,7 +128,8 @@ def check(root: Path = ROOT) -> None:
 
 def describe(channel: str, build: int, sha: str, date: str | None = None, root: Path = ROOT,
              *, base: str | None = None, source_nightly: str = "", previous_tag: str = "",
-             workflow_sha: str | None = None) -> dict:
+             workflow_sha: str | None = None, platforms: list[str] | None = None,
+             nightly_platforms: list[str] | None = None) -> dict:
     if channel not in {"stable", "nightly"}:
         raise ValueError("channel must be stable or nightly")
     if not 1 <= build <= 2_100_000_000:
@@ -147,8 +154,14 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     if previous_tag and not re.fullmatch(r"v\d+\.\d+\.\d+(?:-nightly\.20\d{6}\.[1-9]\d*)?", previous_tag):
         raise ValueError("Previous release must be a Cinlum version tag")
     version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
+    scope = {"channel": channel, "source_nightly": source_nightly,
+             "platforms": list(ALL_OS) if platforms is None else platforms}
+    if nightly_platforms is not None:
+        scope["source_nightly_platforms"] = nightly_platforms
     return {
         "name": "Cinlum", "version": version, "base_version": base,
+        "platforms": release_platforms(scope),
+        "source_nightly_platforms": source_nightly_platforms(scope),
         "build": build, "channel": channel, "commit": sha,
         "date": date, "tag": f"v{version}", "website": "https://cinlum.com",
         "source_version": source_version, "source_nightly": source_nightly,
@@ -157,6 +170,9 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
 
 
 def stamp(metadata: dict, root: Path = ROOT) -> None:
+    # Reject invalid scope before mutating any files.
+    release_platforms(metadata)
+    source_nightly_platforms(metadata)
     # Release versions are stamped only in the build checkout, never pushed to main.
     (root / "VERSION").write_text(metadata["base_version"] + "\n", encoding="utf-8")
     sync(metadata["version"], metadata["build"], metadata["base_version"], root)
@@ -181,6 +197,8 @@ def main() -> None:
         sub.add_argument("--source-nightly", default="", help="Published nightly promoted to stable")
         sub.add_argument("--previous-tag", default="", help="Previous release used for the change list")
         sub.add_argument("--workflow-sha", help="Reviewed release tooling commit; may be newer than the app source")
+        sub.add_argument("--platforms", default=json.dumps(list(ALL_OS)))
+        sub.add_argument("--source-nightly-platforms", help="JSON OS list of the promoted nightly")
         sub.add_argument("--github-output", action="store_true")
     args = parser.parse_args()
     args.root = args.root.resolve()
@@ -197,7 +215,10 @@ def main() -> None:
     else:
         metadata = describe(args.channel, args.build, args.sha, args.date, args.root,
                             base=args.base_version, source_nightly=args.source_nightly,
-                            previous_tag=args.previous_tag, workflow_sha=args.workflow_sha)
+                            previous_tag=args.previous_tag, workflow_sha=args.workflow_sha,
+                            platforms=validate_platforms(json.loads(args.platforms)),
+                            nightly_platforms=json.loads(args.source_nightly_platforms)
+                            if args.source_nightly_platforms is not None else None)
         if args.command == "stamp":
             stamp(metadata, args.root)
         if args.github_output:
@@ -206,7 +227,7 @@ def main() -> None:
                 raise ValueError("GITHUB_OUTPUT is required")
             with open(output, "a", encoding="utf-8") as handle:
                 for key, value in metadata.items():
-                    handle.write(f"{key}={value}\n")
+                    handle.write(f"{key}={output_value(value)}\n")
         else:
             print(json.dumps(metadata, indent=2))
 

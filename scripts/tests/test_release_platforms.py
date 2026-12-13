@@ -1,0 +1,134 @@
+"""Platform selection contracts: every nonempty subset, exact gates and payloads."""
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import release_platforms as platforms
+import release
+
+
+class SelectionTests(unittest.TestCase):
+    def selections(self):
+        for count in range(1, len(platforms.ALL_OS) + 1):
+            yield from map(list, itertools.combinations(platforms.ALL_OS, count))
+
+    def test_every_nonempty_os_subset_has_exact_matrices_and_gate(self):
+        for selection in self.selections():
+            with self.subTest(selection=selection):
+                expected = {"source"}
+                if "macos" in selection:
+                    expected.update(("macos-arm64", "macos-x64"))
+                if "linux" in selection:
+                    expected.update(("linux-arm64", "linux-x64"))
+                if "windows" in selection:
+                    expected.add("windows-x64")
+                if "android" in selection:
+                    expected.add("android")
+                data = {"channel": "nightly", "platforms": selection}
+                self.assertEqual(platforms.expected_kinds(data), expected)
+                plan = platforms.plan(selection)
+                actual_desktop = {entry["platform"] for entry in plan["desktop_matrix"]["include"]}
+                self.assertEqual(actual_desktop, expected - {"android", "source"})
+                self.assertEqual(plan["has_desktop"], bool(actual_desktop))
+                expected_media = (["macos-26"] if "macos" in selection else []) + (
+                    ["ubuntu-24.04"] if "linux" in selection else [])
+                self.assertEqual(plan["media_matrix"]["runner"], expected_media)
+                self.assertEqual(plan["has_media"], bool(expected_media))
+                self.assertEqual(plan["has_android"], "android" in selection)
+                self.assertEqual(plan["full"], len(selection) == 4)
+                jobs = platforms.required_ci_jobs(selection)
+                self.assertIn("quality", jobs)
+                self.assertIn("dependency-audit", jobs)
+                self.assertEqual("desktop" in jobs, bool(actual_desktop))
+                self.assertEqual("media-integration" in jobs, bool(expected_media))
+                self.assertEqual("android" in jobs, "android" in selection)
+                self.assertEqual("android-emulator" in jobs, "android" in selection)
+                self.assertEqual("apple-simulator" in jobs, len(selection) == 4)
+                self.assertEqual("apple-device" in jobs, len(selection) == 4)
+                result = {job: {"result": "success" if job in jobs else "skipped"}
+                          for job in platforms.CI_JOBS}
+                platforms.verify_ci_results(selection, result)
+                for job in platforms.CI_JOBS:
+                    for invalid in ("failure", "cancelled", "skipped" if job in jobs else "success"):
+                        broken = {**result, job: {"result": invalid}}
+                        with self.assertRaises(ValueError):
+                            platforms.verify_ci_results(selection, broken)
+                with self.assertRaises(ValueError):
+                    platforms.verify_ci_results(selection, {k: v for k, v in result.items() if k != "quality"})
+
+    def test_invalid_or_empty_selection_rejected_and_old_manifest_means_all(self):
+        for invalid in ([], ["source"], ["ios"], ["android", "android"], ["Windows"],
+                        ["linux", None], "android", None, {}, [True]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                platforms.validate_platforms(invalid)
+        self.assertEqual(platforms.validate_platforms(["android", "macos"]), ["macos", "android"])
+        self.assertEqual(platforms.expected_kinds({"channel": "nightly"}), platforms.ALL_KINDS)
+        self.assertEqual(platforms.expected_kinds({"channel": "stable"}), platforms.ALL_KINDS)
+        with self.assertRaisesRegex(ValueError, "Stable releases"):
+            platforms.expected_kinds({"channel": "stable", "platforms": ["android"]})
+
+    def test_every_selected_payload_set_is_finalized_and_mandatory_source_is_checked(self):
+        for selection in self.selections():
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                data = {"channel": "nightly", "platforms": selection,
+                        "version": "3.0.0-nightly.20261213.101"}
+                expected = platforms.expected_kinds(data)
+                filenames = {}
+                for kind in expected:
+                    suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {
+                        "source", "linux-x64", "linux-arm64"} else ".zip"
+                    path = root / f"Cinlum-{data['version']}-{kind}{suffix}"
+                    path.write_bytes(kind.encode())
+                    filenames[kind] = path
+                manifest = release.finalize(root, data)
+                self.assertEqual(set(item["kind"] for item in manifest["artifacts"]), expected)
+                self.assertEqual(manifest["platforms"], selection)
+                checksums = (root / "SHA256SUMS").read_text().splitlines()
+                self.assertEqual(len(checksums), len(expected) + 1)
+                for line in checksums:
+                    sha, filename = line.split("  ", 1)
+                    self.assertEqual(sha, release.digest(root / filename))
+                (root / "SHA256SUMS").unlink()
+                (root / "release-manifest.json").unlink()
+                for kind, path in filenames.items():
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "Missing release assets"):
+                        release.finalize(root, data)
+                    path.write_bytes(kind.encode())
+                extra = platforms.ALL_KINDS - expected
+                if extra:
+                    kind = sorted(extra)[0]
+                    suffix = ".apk" if kind == "android" else ".tar.gz" if kind.startswith("linux") else ".zip"
+                    path = root / f"Cinlum-{data['version']}-{kind}{suffix}"
+                    path.write_bytes(b"unexpected unselected binary")
+                    with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+                        release.finalize(root, data)
+
+    def test_matrix_cli_outputs_valid_json_and_booleans(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "output"
+            import os
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/release_platforms.py"), "plan",
+                 "--platforms", '["android"]', "--github-output"],
+                env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True, text=True, capture_output=True,
+            )
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(json.loads(fields["desktop_matrix"]), {"include": []})
+            self.assertEqual(fields["has_android"], "true")
+            self.assertEqual(fields["has_desktop"], "false")
+            self.assertEqual(json.loads(result.stdout)["platforms"], ["android"])
+
+
+if __name__ == "__main__":
+    unittest.main()

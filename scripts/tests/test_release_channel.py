@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("release_channel", ROOT / "scripts/release_channel.py")
 CHANNEL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHANNEL)
@@ -20,17 +22,20 @@ A, B, C, D, UNRELATED = (character * 40 for character in "abcd9")
 NOW = dt.datetime(2026, 12, 12, 20, tzinfo=dt.timezone.utc)
 
 
-def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-12T10:00:00Z"):
+def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-12T10:00:00Z", platforms=None):
     version = f"{base}-nightly.{date}.{build}"
     tag = "v" + version
     entries = []
-    for kind in sorted(CHANNEL.KINDS):
+    scope = {"channel": "nightly"} if platforms is None else {"channel": "nightly", "platforms": platforms}
+    for kind in sorted(CHANNEL.expected_kinds(scope)):
         suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
         entries.append({"file": f"Cinlum-{version}-{kind}{suffix}", "kind": kind, "bytes": 123, "sha256": "a" * 64})
     manifest = {
         "name": "Cinlum", "channel": "nightly", "tag": tag, "version": version,
         "base_version": base, "date": date, "build": build, "commit": sha, "artifacts": entries,
     }
+    if platforms is not None:
+        manifest["platforms"] = platforms
     assets = [{"name": entry["file"], "size": entry["bytes"], "id": index + 1} for index, entry in enumerate(entries)]
     assets += [{"name": "release-manifest.json", "size": 2000, "id": 8}, {"name": "SHA256SUMS", "size": 1000, "id": 9}]
     return {"tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
@@ -88,6 +93,47 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(actual["previous_tag"], "v2.9.9")
         self.assertEqual(actual["build"], 999)
         self.assertTrue(actual["should_release"])
+
+    def test_partial_nightly_promotes_its_exact_source_but_stable_rebuilds_every_platform(self):
+        item = nightly(sha=B, platforms=["android"])
+        repo = Repository([item])
+        selected = self.select(repo, nightly_tag=item["tag_name"])
+        self.assertEqual(selected["commit"], B)
+        self.assertEqual(selected["workflow_commit"], D)
+        self.assertEqual(selected["platforms"], list(CHANNEL.ALL_OS))
+        self.assertEqual(selected["source_nightly_platforms"], ["android"])
+        CHANNEL.validate_publication(repo, selected)
+        changed = nightly(sha=B, platforms=["windows"])
+        changed_repo = Repository([changed])
+        with self.assertRaisesRegex(ValueError, "changed after selection"):
+            CHANNEL.validate_publication(changed_repo, selected)
+
+    def test_partial_manifest_cannot_omit_selected_package_or_source_or_add_unselected_package(self):
+        for mutation in ("missing_binary", "missing_source", "legacy", "changed_selection", "extra"):
+            item = nightly(platforms=["macos"])
+            if mutation == "legacy":
+                item["_manifest"].pop("platforms")
+            elif mutation == "changed_selection":
+                item["_manifest"]["platforms"] = ["linux"]
+            elif mutation == "extra":
+                item["assets"].append({"name": "unselected.apk", "size": 1})
+            else:
+                kind = "source" if mutation == "missing_source" else "macos-x64"
+                entry = next(e for e in item["_manifest"]["artifacts"] if e["kind"] == kind)
+                item["_manifest"]["artifacts"].remove(entry)
+                item["assets"] = [asset for asset in item["assets"] if asset["name"] != entry["file"]]
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.select(Repository([item]))
+
+    def test_manual_selection_empty_and_partial_stable_or_scheduled_are_rejected(self):
+        chosen = self.select(Repository(), channel="nightly", platforms=["windows", "linux"])
+        self.assertEqual(chosen["platforms"], ["windows", "linux"])
+        for overrides in ({"channel": "nightly", "platforms": []},
+                          {"channel": "nightly", "platforms": ["ios"]},
+                          {"platforms": ["windows"]},
+                          {"channel": "nightly", "event": "schedule", "platforms": ["android"]}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                self.select(Repository([nightly()]), **overrides)
 
     def test_explicit_tag_can_choose_an_older_tested_nightly(self):
         earlier, later = nightly(sha=B), nightly(sha=C, build=201)

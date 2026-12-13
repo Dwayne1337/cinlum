@@ -15,13 +15,16 @@ import re
 import subprocess
 import sys
 
+from release_platforms import (ALL_KINDS, ALL_OS, expected_kinds, output_value, plan,
+                               release_platforms, source_nightly_platforms, validate_platforms)
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
 STABLE_TAG = re.compile(r"v" + VERSION)
 NIGHTLY_TAG = re.compile(r"v" + VERSION + r"-nightly\.(20\d{6})\.([1-9]\d*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-KINDS = {"macos-arm64", "macos-x64", "linux-x64", "linux-arm64", "windows-x64", "android", "source"}
+KINDS = ALL_KINDS
 SIX_HOURS = dt.timedelta(hours=6)
 
 
@@ -143,7 +146,7 @@ class GitHubRepository:
 
 
 def verify_nightly(release: dict, repository, main_sha: str) -> dict:
-    """Trust published content only when tag, manifest and complete asset set agree."""
+    """Trust published content only when tag, manifest and selected asset set agree."""
     tag = release["tag_name"]
     parts = parsed_tag(tag, "nightly")
     if parts is None:
@@ -172,12 +175,14 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
     actual = {asset["name"]: asset.get("size") for asset in assets}
     expected_names = {"release-manifest.json", "SHA256SUMS"}
     entries = data.get("artifacts")
-    if not isinstance(entries, list) or len(entries) != len(KINDS):
-        raise ValueError("Nightly manifest must cover all seven platform/source artifacts")
+    required = expected_kinds(data)
+    source_nightly_platforms(data)
+    if not isinstance(entries, list) or len(entries) != len(required):
+        raise ValueError("Nightly manifest must cover exactly the selected platform/source artifacts")
     kinds = set()
     for entry in entries:
         kind = entry.get("kind")
-        if kind not in KINDS or kind in kinds:
+        if kind not in required or kind in kinds:
             raise ValueError("Missing or duplicate nightly platform/source artifact")
         suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
         filename = f"Cinlum-{data['version']}-{kind}{suffix}"
@@ -188,7 +193,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
             raise ValueError("Nightly asset identity, checksum or uploaded size is invalid")
         kinds.add(kind)
         expected_names.add(filename)
-    if set(names) != expected_names or not actual.get("SHA256SUMS", 0):
+    if kinds != required or set(names) != expected_names or not actual.get("SHA256SUMS", 0):
         raise ValueError("Published nightly assets are incomplete or unexpected")
     return data
 
@@ -211,7 +216,7 @@ def previous_tag(releases: list[dict], channel: str, commit: str, repository,
 
 def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: int,
             nightly_tag: str = "", pause_nightly: bool = False,
-            now: dt.datetime | None = None) -> dict:
+            now: dt.datetime | None = None, platforms: list[str] | None = None) -> dict:
     if ref != "refs/heads/main" or event not in {"workflow_dispatch", "schedule"}:
         raise ValueError("Releases must be manually dispatched or scheduled from main")
     if channel not in {"nightly", "stable"} or (event == "schedule" and channel != "nightly"):
@@ -222,6 +227,9 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         raise ValueError("A source nightly tag is only valid for stable promotion")
     if nightly_tag and parsed_tag(nightly_tag, "nightly") is None:
         raise ValueError("Stable source must be a complete Cinlum nightly tag")
+    selected_platforms = validate_platforms(list(ALL_OS) if platforms is None else platforms)
+    if (channel == "stable" or event == "schedule") and selected_platforms != list(ALL_OS):
+        raise ValueError("Stable releases and scheduled nightlies must include all platforms")
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         raise ValueError("Release time must include a timezone")
@@ -230,6 +238,7 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
     candidate = {
         "name": "Cinlum", "channel": channel, "commit": sha, "build": build,
         "date": date, "website": "https://cinlum.com", "workflow_commit": sha,
+        "platforms": selected_platforms, "source_nightly_platforms": [],
         "base_version": "", "version": "", "tag": "",
         "source_nightly": "", "previous_tag": "", "should_release": False, "reason": "",
     }
@@ -247,7 +256,8 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         source, base = selected["commit"], selected["base_version"]
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
             raise ValueError("Stable version must be newer than every published stable release; choose a newer nightly")
-        candidate.update(commit=source, source_nightly=chosen["tag_name"])
+        candidate.update(commit=source, source_nightly=chosen["tag_name"],
+                         source_nightly_platforms=release_platforms(selected))
     else:
         base = repository.source_version(sha)
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
@@ -287,6 +297,8 @@ def validate_publication(repository, candidate: dict) -> None:
             or type(build) is not int or not 1 <= build <= 2_100_000_000
             or not re.fullmatch(r"20\d{6}", date)):
         raise ValueError("Invalid candidate release identity")
+    release_platforms(candidate)
+    selected_nightly_platforms = source_nightly_platforms(candidate)
     numeric_version(base)
     dt.datetime.strptime(date, "%Y%m%d")
     expected_version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
@@ -310,7 +322,8 @@ def validate_publication(repository, candidate: dict) -> None:
         if selected is None:
             raise ValueError("The tested nightly is no longer a published prerelease")
         verified = verify_nightly(selected, repository, workflow_commit)
-        if verified["commit"] != commit or verified["base_version"] != base:
+        if (verified["commit"] != commit or verified["base_version"] != base
+                or release_platforms(verified) != selected_nightly_platforms):
             raise ValueError("The tested nightly changed after selection; start a fresh release run")
     elif candidate.get("source_nightly"):
         raise ValueError("A nightly build cannot claim a stable promotion source")
@@ -336,10 +349,8 @@ def write_result(candidate: dict, output: Path, github_output: bool = False) -> 
         if not path:
             raise ValueError("GITHUB_OUTPUT is required")
         with open(path, "a", encoding="utf-8") as handle:
-            for key, value in candidate.items():
-                if isinstance(value, bool):
-                    value = str(value).lower()
-                handle.write(f"{key}={value}\n")
+            for key, value in {**candidate, **plan(release_platforms(candidate))}.items():
+                handle.write(f"{key}={output_value(value)}\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
@@ -348,6 +359,7 @@ def write_result(candidate: dict, output: Path, github_output: bool = False) -> 
                 for label, key in (("Channel", "channel"), ("Version", "version"), ("Source commit", "commit"),
                                    ("Tested nightly", "source_nightly"), ("Changes since", "previous_tag")):
                     handle.write(f"- {label}: `{candidate[key] or 'first release'}`\n")
+                handle.write("- Platforms: " + ", ".join(release_platforms(candidate)) + "\n")
 
 
 def main() -> None:
@@ -361,6 +373,7 @@ def main() -> None:
     command.add_argument("--sha", required=True)
     command.add_argument("--build", required=True, type=int)
     command.add_argument("--nightly-tag", default="")
+    command.add_argument("--platforms", default=json.dumps(list(ALL_OS)))
     command.add_argument("--output", type=Path, required=True)
     command.add_argument("--github-output", action="store_true")
     validate = commands.add_parser("validate-publication")
@@ -377,7 +390,8 @@ def main() -> None:
         return
     candidate = resolve(repository, channel=args.channel, event=args.event, ref=args.ref,
                         sha=args.sha, build=args.build, nightly_tag=args.nightly_tag,
-                        pause_nightly=os.environ.get("PAUSE_NIGHTLY", "").lower() == "true")
+                        pause_nightly=os.environ.get("PAUSE_NIGHTLY", "").lower() == "true",
+                        platforms=validate_platforms(json.loads(args.platforms)))
     write_result(candidate, args.output, args.github_output)
     print(json.dumps(candidate, indent=2))
 
