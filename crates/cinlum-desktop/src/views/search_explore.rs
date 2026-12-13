@@ -147,6 +147,14 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                 cx,
             )));
     } else if let Some(results) = &this.secondary.search_results {
+        if !results.failed_servers.is_empty() {
+            content = content.child(div().text_size(px(13.0)).text_color(p.warning).child(
+                SharedString::from(format!(
+                    "Partial results. Could not search {}.",
+                    results.failed_servers.join(", ")
+                )),
+            ));
+        }
         let total = results.movies.len()
             + results.shows.len()
             + results.episodes.len()

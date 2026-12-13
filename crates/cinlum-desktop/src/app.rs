@@ -132,6 +132,9 @@ pub struct CinlumApp {
     pub admin_filter_music_input: Entity<TextInput>,
     pub settings_seerr_url_input: Entity<TextInput>,
     pub settings_seerr_key_input: Entity<TextInput>,
+    pub remote_pairing: Option<String>,
+    pub show_pairing: bool,
+    pub settings_trakt_input: Entity<TextInput>,
     pub settings_relay_input: Entity<TextInput>,
 
     last_admin_poll: Instant,
@@ -150,9 +153,7 @@ impl CinlumApp {
         cx: &mut Context<Self>,
     ) -> Self {
         velorra::stabilize_window_resize(window);
-        let mut settings = engine.get_settings().unwrap_or_default();
-        settings.companion_remote_enabled = false;
-        engine.set_companion_remote_enabled(false, settings.companion_remote_port);
+        let settings = engine.get_settings().unwrap_or_default();
         set_palette(cx, palette_for_window(&settings, window));
         let theme_owner = cx.entity().downgrade();
         let appearance_sub = observe_system_theme(window, move |window, cx| {
@@ -256,6 +257,10 @@ impl CinlumApp {
                 .password()
                 .with_value(settings.seerr_api_key.clone().unwrap_or_default())
         });
+        let settings_trakt_input = cx.new(|cx| {
+            TextInput::new("Trakt client ID (optional)", cx)
+                .with_value(settings.trakt_client_id.clone().unwrap_or_default())
+        });
         let settings_relay_input = cx.new(|cx| {
             TextInput::new("Custom Watch Together Relay (optional)", cx)
                 .with_icon("icons/users.svg")
@@ -263,6 +268,7 @@ impl CinlumApp {
         });
 
         let quit_sub = cx.on_app_quit(|app, _| {
+            app.stop_remote();
             app.opening_video = None;
             app.search_task = None;
             app.playback_generation = app.playback_generation.wrapping_add(1);
@@ -434,6 +440,9 @@ impl CinlumApp {
             admin_filter_music_input,
             settings_seerr_url_input,
             settings_seerr_key_input,
+            remote_pairing: None,
+            show_pairing: false,
+            settings_trakt_input,
             settings_relay_input,
             last_admin_poll: Instant::now(),
             last_wt_poll: Instant::now(),
@@ -444,6 +453,7 @@ impl CinlumApp {
 
         // Load cached home immediately so startup feels instantaneous
         app.refresh_all(cx);
+        app.restore_remote(cx);
         app.hydrate_cached_home();
         app.refresh_profile_avatars(cx);
         app.secondary.downloads = app.engine.list_downloads().unwrap_or_default();
@@ -491,6 +501,7 @@ impl CinlumApp {
         self.images.release_evicted(cx);
         self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
+        self.poll_remote(cx);
         if matches!(self.selection, Destination::Library { .. }) {
             let y = f32::from(self.library_scroll.offset().y);
             if (y - self.library_previous_scroll_y).abs() > 0.1 {
@@ -951,10 +962,6 @@ impl CinlumApp {
         self.servers = self.engine.list_servers().unwrap_or_default();
         self.profiles = self.engine.list_profiles().unwrap_or_default();
         self.active_profile = self.engine.active_profile().ok();
-        self.settings = self.engine.get_settings().unwrap_or_default();
-        self.settings.companion_remote_enabled = false;
-        self.engine
-            .set_companion_remote_enabled(false, self.settings.companion_remote_port);
 
         if self.servers.is_empty() {
             self.libraries.clear();
@@ -1026,6 +1033,7 @@ impl CinlumApp {
     // ---- Navigation ----
 
     pub fn navigate(&mut self, dest: Destination, cx: &mut Context<Self>) {
+        self.show_pairing = false;
         if let Destination::ServerControls { server_id } = &dest {
             if !self.can_manage_server(server_id) {
                 return;
@@ -3138,7 +3146,11 @@ impl CinlumApp {
         }
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let servers: Vec<_> = self.servers.iter().map(|s| s.id.clone()).collect();
+        let servers: Vec<_> = self
+            .servers
+            .iter()
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect();
         self.search_task = Some(cx.spawn(async move |weak, cx| {
             if debounce {
                 cx.background_executor()
@@ -3152,18 +3164,29 @@ impl CinlumApp {
                 return;
             }
             let mut requests = tokio::task::JoinSet::new();
-            for id in &servers {
+            for (id, name) in &servers {
                 let engine = Arc::clone(&engine);
                 let query = query.clone();
                 let id = id.clone();
-                requests.spawn_on(async move { engine.search_server(id, query).await }, &tk);
+                let name = name.clone();
+                requests.spawn_on(
+                    async move { (name, engine.search_server(id, query).await) },
+                    &tk,
+                );
             }
             let mut received = 0;
             let mut succeeded = 0;
+            let mut failed = Vec::new();
             while let Some(response) = requests.join_next().await {
                 let response = match response {
-                    Ok(result) => result.map_err(|error| error.to_string()),
-                    Err(error) => Err(format!("Search task failed: {error}")),
+                    Ok((name, result)) => result.map_err(|error| {
+                        failed.push(name);
+                        error.to_string()
+                    }),
+                    Err(error) => {
+                        failed.push("Unknown server".into());
+                        Err(format!("Search task failed: {error}"))
+                    }
                 };
                 received += 1;
                 let current = weak
@@ -3177,6 +3200,7 @@ impl CinlumApp {
                                 succeeded += 1;
                                 let all = app.secondary.search_results.get_or_insert_with(|| {
                                     cinlum_core::SearchResults {
+                                        failed_servers: vec![],
                                         movies: vec![],
                                         shows: vec![],
                                         episodes: vec![],
@@ -3184,6 +3208,7 @@ impl CinlumApp {
                                         people: vec![],
                                     }
                                 });
+                                failed.append(&mut result.failed_servers);
                                 all.movies.append(&mut result.movies);
                                 all.shows.append(&mut result.shows);
                                 all.episodes.append(&mut result.episodes);
@@ -3215,6 +3240,9 @@ impl CinlumApp {
                                 }
                             }
                         }
+                        if let Some(results) = &mut app.secondary.search_results {
+                            results.failed_servers.clone_from(&failed);
+                        }
                         cx.notify();
                         true
                     })
@@ -3228,6 +3256,7 @@ impl CinlumApp {
                     if app.search_generation == generation {
                         app.secondary.search_loading = false;
                         app.secondary.search_results = Some(cinlum_core::SearchResults {
+                            failed_servers: vec![],
                             movies: vec![],
                             shows: vec![],
                             episodes: vec![],
@@ -4530,7 +4559,15 @@ impl CinlumApp {
         if self.active_profile.is_none() && !self.profiles.is_empty() {
             self.modal = Some(ActiveModal::ProfileSwitcher);
         }
+        self.settings = self.engine.get_settings().unwrap_or_default();
         self.refresh_all(cx);
+        self.restore_remote(cx);
+        self.settings_trakt_input.update(cx, |i, cx| {
+            i.set_value(
+                self.settings.trakt_client_id.clone().unwrap_or_default(),
+                cx,
+            )
+        });
         self.settings_seerr_url_input.update(cx, |i, cx| {
             i.set_value(self.settings.seerr_url.clone().unwrap_or_default(), cx)
         });
@@ -4546,6 +4583,7 @@ impl CinlumApp {
     }
 
     pub fn open_profile_chooser(&mut self, cx: &mut Context<Self>) {
+        self.show_pairing = false;
         self.close_modal(cx);
         self.profile_error = None;
         self.modal = Some(ActiveModal::ProfileSwitcher);
@@ -4766,9 +4804,6 @@ impl CinlumApp {
     }
 
     pub fn persist_settings(&mut self, cx: &mut Context<Self>) -> bool {
-        self.settings.companion_remote_enabled = false;
-        self.engine
-            .set_companion_remote_enabled(false, self.settings.companion_remote_port);
         let result = self.engine.save_settings(self.settings.clone());
         cx.notify();
         if let Err(error) = result {
@@ -4802,6 +4837,8 @@ impl CinlumApp {
         } else {
             Some(seerr_key)
         };
+        let client_id = self.settings_trakt_input.read(cx).text().trim().to_string();
+        self.settings.trakt_client_id = (!client_id.is_empty()).then_some(client_id);
         self.settings.watch_together_relay_url = relay;
         self.toast = self
             .persist_settings(cx)

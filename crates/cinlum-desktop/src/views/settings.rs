@@ -39,6 +39,7 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
         .on_change(move |&tab, _, cx| {
             let _ = owner.update(cx, |app, cx| {
                 app.settings_tab = tab;
+                app.show_pairing = false;
                 app.settings_scroll
                     .set_offset(gpui::point(px(0.0), px(0.0)));
                 app.settings_menu = None;
@@ -1146,18 +1147,22 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 ),
                 setting_row(
                     "Companion Remote Server",
-                    "Unavailable in this build",
-                    div()
-                        .text_sm()
-                        .text_color(p.text)
-                        .child("Unavailable")
-                        .into_any_element(),
+                    "Paired playback controls over unencrypted WebSocket. Use only on a trusted network.",
+                    toggle_button("set-companion", this.remote_pairing.is_some(), p, |app, _, cx| app.toggle_remote(cx), cx),
                     p,
                 ),
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
+                    .when_some(this.remote_pairing.as_ref(), |el, code| {
+                        el.child(div().flex().gap_2().items_center()
+                            .child(SharedString::from(format!("Port {}", this.settings.companion_remote_port)))
+                            .child(secondary_button("show-pairing", if this.show_pairing {"Hide pairing code"} else {"Show pairing code"}, p,
+                                |app,_,cx| {app.show_pairing = !app.show_pairing; cx.notify();}, cx))
+                            .when(this.show_pairing, |row| row.child(SharedString::from(code.clone()))))
+                    })
+                    .child(this.settings_trakt_input.clone())
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -1264,7 +1269,7 @@ fn render_data(_this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                 ),
                 setting_row(
                     "Export Settings JSON",
-                    "Copy full Cinlum configuration to clipboard",
+                    "Copy preferences without API keys or access tokens",
                     secondary_icon_button(
                         "set-export-json",
                         Some("icons/copy.svg"),
@@ -1273,7 +1278,9 @@ fn render_data(_this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                         |app, _, cx| {
                             if let Ok(json) = app.engine.export_settings_json() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(json));
-                                app.toast = Some("Copied settings JSON to clipboard".into());
+                                app.toast = Some(
+                                    "Copied settings without API keys or access tokens".into(),
+                                );
                                 cx.notify();
                             }
                         },

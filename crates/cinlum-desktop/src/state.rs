@@ -862,6 +862,7 @@ mod tests {
             "current_duration_ms":1000,"is_playing":true,"position_ms":0
         })).unwrap();
         let mut results = SearchResults {
+            failed_servers: vec![],
             music: vec![],
             people: vec![],
             movies: vec![],

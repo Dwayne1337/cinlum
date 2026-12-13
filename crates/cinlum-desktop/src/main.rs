@@ -3,6 +3,7 @@
 mod app;
 mod assets;
 mod build_info;
+mod companion;
 mod library_artwork;
 mod library_cache;
 mod lifecycle;
