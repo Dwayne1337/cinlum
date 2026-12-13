@@ -720,6 +720,13 @@ impl ExploreClient {
                     return Ok(detail);
                 }
             };
+            // Plex GUIDs may use leading zeros. Seerr returns a numeric
+            // identifier, so compare against the same canonical decimal ID.
+            let Some(id) = id.parse::<i64>().ok().filter(|id| *id > 0) else {
+                detail.metadata_error = Some("The title has an invalid TMDB ID.".into());
+                return Ok(detail);
+            };
+            detail.item.external_ids.tmdb = Some(id.to_string());
             let kind = if seed.media_type == MediaType::Show {
                 "tv"
             } else {
@@ -728,11 +735,7 @@ impl ExploreClient {
             let response: Result<Value> = async {
                 Ok(self
                     .http
-                    .get(format!(
-                        "{}/api/v1/{kind}/{}",
-                        base.trim_end_matches('/'),
-                        urlencoding(id)
-                    ))
+                    .get(format!("{}/api/v1/{kind}/{id}", base.trim_end_matches('/')))
                     .header("X-Api-Key", key)
                     .send()
                     .await?
@@ -1013,7 +1016,7 @@ fn parse_plex_catalog(m: &Value, token: &str, in_watchlist: bool) -> CatalogItem
         .filter_map(|g| g["id"].as_str())
     {
         if let Some(id) = guid.strip_prefix("tmdb://") {
-            ids.tmdb = Some(id.into());
+            ids.tmdb = Some(ExternalIds::canonical_tmdb(id));
         }
         if let Some(id) = guid.strip_prefix("imdb://") {
             ids.imdb = Some(id.into());
@@ -1200,13 +1203,16 @@ mod browse_tests {
 
     #[tokio::test]
     async fn seerr_enrichment_is_optional_and_validates_response_shape() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let client = ExploreClient::new();
-        let seed = parse_plex_catalog(
-            &json!({"title":"Movie","thumb":"/poster","art":"/art","Guid":[{"id":"tmdb://42"}]}),
+        let mut seed = parse_plex_catalog(
+            &json!({"title":"Movie","thumb":"/poster","art":"/art","Guid":[{"id":"tmdb://042"}]}),
             "fixture",
             false,
         );
+        assert_eq!(seed.external_ids.tmdb.as_deref(), Some("42"));
+        // A persisted seed can predate normalization at provider ingestion.
+        seed.external_ids.tmdb = Some("042".into());
         for (status, body, failed) in [
             (503, "{}", true),
             (200, "[]", true),
@@ -1243,8 +1249,8 @@ mod browse_tests {
             };
             let task = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buf = [0; 4096];
-                let _ = socket.read(&mut buf).await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("GET /api/v1/movie/42 "));
                 socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             });
             let detail = client.catalog_detail(&seed, &settings, None).await.unwrap();

@@ -90,6 +90,17 @@ pub struct ExternalIds {
     pub plex_guid: Option<String>,
 }
 
+impl ExternalIds {
+    // Providers sometimes pad decimal IDs. Preserve unrecognized values as
+    // conflicting evidence rather than dropping them into title-only matching.
+    pub(crate) fn canonical_tmdb(value: &str) -> String {
+        match value.parse::<i64>() {
+            Ok(id) if id > 0 => id.to_string(),
+            _ => value.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct MediaBadges {
     pub resolution: Option<String>,

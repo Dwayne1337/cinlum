@@ -2428,7 +2428,7 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
         for g in guids {
             if let Some(id_str) = g["id"].as_str() {
                 if let Some(val) = id_str.strip_prefix("tmdb://") {
-                    external_ids.tmdb = Some(val.to_string());
+                    external_ids.tmdb = Some(ExternalIds::canonical_tmdb(val));
                 } else if let Some(val) = id_str.strip_prefix("tvdb://") {
                     external_ids.tvdb = Some(val.to_string());
                 } else if let Some(val) = id_str.strip_prefix("imdb://") {

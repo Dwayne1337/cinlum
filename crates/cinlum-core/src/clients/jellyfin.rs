@@ -1359,7 +1359,7 @@ fn parse_jf_item(server: &ServerConnection, v: &Value) -> MediaItem {
 
     let pids = &v["ProviderIds"];
     let external_ids = ExternalIds {
-        tmdb: pids["Tmdb"].as_str().map(|s| s.to_string()),
+        tmdb: pids["Tmdb"].as_str().map(ExternalIds::canonical_tmdb),
         tvdb: pids["Tvdb"].as_str().map(|s| s.to_string()),
         imdb: pids["Imdb"].as_str().map(|s| s.to_string()),
         plex_guid: None,
@@ -1694,7 +1694,7 @@ mod authentication_tests {
             ("GET /Users/user/Items?SearchTerm=Alien", 200,
              r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien (Director's Cut)"}],"TotalRecordCount":1}"#),
             ("GET /Users/user/Items?Recursive=true&", 200,
-             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien (Director's Cut)","ProviderIds":{"Tmdb":"348"}}],"TotalRecordCount":1}"#),
+             r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Alien (Director's Cut)","ProviderIds":{"Tmdb":"0348"}}],"TotalRecordCount":1}"#),
         ]).await;
         server.server_type = ServerType::Emby;
         let client = JellyfinClient::new("test".into());
