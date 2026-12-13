@@ -154,6 +154,7 @@ pub struct CinlumApp {
     pub detail_copy_groups: HashMap<(String, String), Vec<cinlum_core::ServerCopyRef>>,
 
     pub settings: AppSettings,
+    pub settings_unsaved: bool,
     pub profiles: Vec<UserProfile>,
     pub active_profile: Option<UserProfile>,
     pub servers: Vec<ServerConnection>,
@@ -424,6 +425,7 @@ impl CinlumApp {
             catalog_views: HashMap::new(),
             detail_copy_groups: HashMap::new(),
             settings,
+            settings_unsaved: false,
             profiles,
             active_profile,
             servers,
@@ -4893,6 +4895,7 @@ impl CinlumApp {
             self.modal = Some(ActiveModal::ProfileSwitcher);
         }
         self.settings = self.engine.get_settings().unwrap_or_default();
+        self.settings_unsaved = false;
         self.refresh_all(cx);
         self.restore_remote(cx);
         self.settings_trakt_input.update(cx, |i, cx| {
@@ -5110,10 +5113,18 @@ impl CinlumApp {
 
     pub fn persist_settings(&mut self, cx: &mut Context<Self>) -> bool {
         let result = self.engine.save_settings(self.settings.clone());
+        self.settings_unsaved = result.is_err();
         cx.notify();
         if let Err(error) = result {
             self.error_banner = Some(format!("Could not save settings: {error}"));
             return false;
+        }
+        if self
+            .error_banner
+            .as_ref()
+            .is_some_and(|e| e.starts_with("Could not save settings:"))
+        {
+            self.error_banner = None;
         }
         true
     }

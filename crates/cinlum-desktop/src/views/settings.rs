@@ -80,6 +80,28 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                 .flex_col()
                 .gap(px(7.0))
                 .child(super::page_title("Settings", p))
+                .when(this.settings_unsaved, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_color(p.warning)
+                                    .child("Changes are active but have not been saved."),
+                            )
+                            .child(secondary_button(
+                                "retry-settings",
+                                "Retry Save",
+                                p,
+                                |app, _, cx| {
+                                    app.persist_settings(cx);
+                                },
+                                cx,
+                            )),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -515,7 +537,6 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
     let intro_mode = effective_skip_intro(s);
     let recap_mode = effective_skip_recap(s);
     let credits_mode = effective_skip_credits(s);
-    let delay_secs = s.auto_skip_delay_seconds.unwrap_or(5);
 
     div()
         .flex()
@@ -717,12 +738,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                     setting_select(
                         this,
                         "skip-delay",
-                        match delay_secs {
-                            0 => "Immediately",
-                            3 => "3 seconds",
-                            8 => "8 seconds",
-                            _ => "5 seconds",
-                        },
+                        countdown_label(s.auto_skip_delay_seconds),
                         vec![
                             ("Immediately", SettingValue::Delay(0)),
                             ("3 seconds", SettingValue::Delay(3)),
@@ -1121,6 +1137,49 @@ fn setting_number(
     )
 }
 
+fn discord_setting(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+    let unavailable = if !cfg!(target_os = "macos") {
+        Some("Rich Presence is currently supported on macOS only.")
+    } else if !std::env::var("CINLUM_DISCORD_APP_ID")
+        .is_ok_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        Some(
+            "Set CINLUM_DISCORD_APP_ID to a numeric Discord application ID before starting Cinlum.",
+        )
+    } else {
+        None
+    };
+    if let Some(reason) = unavailable {
+        return setting_row(
+            "Discord Rich Presence",
+            reason,
+            div()
+                .text_color(p.text_muted)
+                .child("Unavailable")
+                .into_any_element(),
+            p,
+        );
+    }
+    setting_row(
+        "Discord Rich Presence",
+        "Show what you are watching on Discord",
+        toggle_button(
+            "set-discord",
+            this.settings.discord_rpc_enabled,
+            p,
+            |app, _, cx| {
+                app.settings.discord_rpc_enabled = !app.settings.discord_rpc_enabled;
+                if !app.settings.discord_rpc_enabled {
+                    app.engine.clear_discord_presence();
+                }
+                app.persist_settings(cx);
+            },
+            cx,
+        ),
+        p,
+    )
+}
+
 fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     div()
         .flex()
@@ -1130,21 +1189,7 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
         .child(settings_card(
             p,
             vec![
-                setting_row(
-                    "Discord Rich Presence",
-                    "Show what you are watching on Discord",
-                    toggle_button(
-                        "set-discord",
-                        this.settings.discord_rpc_enabled,
-                        p,
-                        |app, _, cx| {
-                            app.settings.discord_rpc_enabled = !app.settings.discord_rpc_enabled;
-                            app.persist_settings(cx);
-                        },
-                        cx,
-                    ),
-                    p,
-                ),
+                discord_setting(this, p, cx),
                 setting_row(
                     "Companion Remote Server",
                     "Paired playback controls over unencrypted WebSocket. Use only on a trusted network.",
@@ -2486,10 +2531,26 @@ fn quality_label(quality: TranscodeQuality) -> &'static str {
     }
 }
 
+fn countdown_label(delay: Option<u16>) -> String {
+    match delay.unwrap_or(5) {
+        0 => "Immediately".into(),
+        1 => "1 second".into(),
+        n => format!("{n} seconds"),
+    }
+}
+
+#[test]
+fn countdown_preserves_nonpreset_delays_and_default() {
+    assert_eq!(countdown_label(None), "5 seconds");
+    assert_eq!(countdown_label(Some(0)), "Immediately");
+    assert_eq!(countdown_label(Some(1)), "1 second");
+    assert_eq!(countdown_label(Some(14)), "14 seconds");
+}
+
 fn setting_select(
     this: &CinlumApp,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     options: Vec<(&'static str, SettingValue)>,
     p: Palette,
     cx: &mut Context<CinlumApp>,
