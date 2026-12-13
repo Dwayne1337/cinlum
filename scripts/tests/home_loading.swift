@@ -17,8 +17,10 @@ struct HomeLoadingCheck {
     @MainActor
     static func main() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let (directory, address, second) = configuration(environment) else {
-            fatalError("An isolated data directory and two test servers are required")
+        guard let (directory, address, second) = configuration(environment),
+              let busyPort = UInt16(environment["CINLUM_TEST_BUSY_PORT"] ?? ""), busyPort > 0,
+              let remotePort = UInt16(environment["CINLUM_TEST_REMOTE_PORT"] ?? ""), remotePort > 0 else {
+            fatalError("Run scripts/check-home-loading.sh to configure isolated fixtures")
         }
         for key in ["CINLUM_DATA_DIR", "CINLUM_TEST_SERVER", "CINLUM_SECOND_SERVER"] {
             var invalid = environment
@@ -197,6 +199,22 @@ struct HomeLoadingCheck {
         state.videoReporter?.report(1_000, 10_000, "playing")
         await state.videoReporter?.pending?.value
         let guest = try engine.createProfile(name: "Guest", avatarUrl: nil, plexHomeUuid: nil, pin: nil)
+        // A failed bind must not persist a misleading enabled preference.
+        state.settings.companionRemotePort = busyPort
+        state.settings.companionRemoteEnabled = true
+        state.saveSettings()
+        let failedStart = try state.engine.getSettings()
+        precondition(state.pairingCode == nil && !failedStart.companionRemoteEnabled)
+        state.settings.companionRemotePort = remotePort
+        state.settings.companionRemoteEnabled = true
+        state.saveSettings()
+        let firstPairing = state.pairingCode
+        precondition(firstPairing != nil)
+        state.setRemoteForeground(false)
+        precondition(state.pairingCode == nil)
+        state.setRemoteForeground(true)
+        let foregroundPairing = state.pairingCode
+        precondition(foregroundPairing != nil && foregroundPairing != firstPairing)
         await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
         guard let reporter = state.videoReporter, state.activeVideoSession != nil else {
             fatalError("The original profile did not start playback")
@@ -214,6 +232,7 @@ struct HomeLoadingCheck {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         precondition(state.activeProfile?.id == guest.id)
+        precondition(state.pairingCode == nil && !state.settings.companionRemoteEnabled)
         precondition(state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.servers.isEmpty && state.libraries.isEmpty && state.discoverHubs.isEmpty)
         precondition(!state.canManageServer("test-server"))
@@ -230,6 +249,10 @@ struct HomeLoadingCheck {
         await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
         precondition(state.videoReporter?.owner.profileID == guest.id && state.activeVideoSession != nil)
         try await state.switchProfile(identifier: "default", pin: nil)
+        precondition(state.pairingCode != nil && state.pairingCode != foregroundPairing)
+        state.settings.companionRemoteEnabled = false
+        state.saveSettings()
+        precondition(state.pairingCode == nil)
         precondition(state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.servers.count == 2 && state.libraries.count == 2)
         precondition(state.canManageServer("test-server") && !state.canManageServer("second"))

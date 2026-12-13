@@ -31,7 +31,13 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 
 Features vary by platform. Android currently covers profiles, server selection, Home, libraries, search, details, administration, and Media3 playback. Downloads and Watch Together are not yet part of the Android app.
 
-Companion Remote is unavailable in this build. Its core service is retained for development, but playback command integration is unfinished and the apps do not start its listener.
+### Companion Remote
+
+On desktop, iPhone, iPad and Apple TV, turn on **Companion Remote** in Settings to control the current video or music player. Use it only on a trusted network. The listener accepts unencrypted WebSocket connections on all IPv4 interfaces. Keep the port private and share the pairing code only with your controller.
+
+A compatible controller connects to `ws://<player-address>:<port>` using the port shown in Settings (default `48632`). After the player sends its welcome message, send `{"pair":"<code>"}` as a text message within 30 seconds. Keep any leading zeros. Send one command per message, for example `{"command":"pause"}`. The available commands are `play`, `pause`, `toggle`, `seek_forward` and `seek_backward`. Each seek moves ten seconds.
+
+Turning the remote off or switching profiles ends the session. Apple apps also end the session when they leave the foreground. Reconnect with the new code when the listener restarts.
 
 ## Install
 

@@ -24,6 +24,7 @@ python3 - <<'PY'
 import http.server
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import threading
@@ -87,9 +88,17 @@ class Server(http.server.BaseHTTPRequestHandler):
         pass
 
 with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
+     socket.socket() as busy, \
      http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as primary, \
      http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as secondary:
     env = dict(os.environ, CINLUM_DATA_DIR=directory)
+    # Reserve the listener's actual wildcard address. A loopback-only HTTP
+    # fixture may coexist with a wildcard listener on macOS.
+    busy.bind(('0.0.0.0', 0))
+    env['CINLUM_TEST_BUSY_PORT'] = str(busy.getsockname()[1])
+    with socket.socket() as available:
+        available.bind(('0.0.0.0', 0))
+        env['CINLUM_TEST_REMOTE_PORT'] = str(available.getsockname()[1])
     for server, machine, key in [(primary, 'fixture', 'CINLUM_TEST_SERVER'),
                                  (secondary, 'fixture2', 'CINLUM_SECOND_SERVER')]:
         server.machine_id = machine
