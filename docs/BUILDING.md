@@ -13,12 +13,15 @@
 | scripts | Builds, CI checks, versioning, credits, and release packaging |
 | licenses | Preserved dependency notices and locked inventories |
 
-Clone the repository and use the exact Rust toolchain from rust-toolchain.toml. Cargo.lock is committed and every build should use locked dependencies. Python 3.11+ is required for repository tooling. Version changes go through scripts/version.py; do not edit individual platform version numbers.
+Clone the repository and use the exact Rust toolchain from rust-toolchain.toml. Cargo.lock is committed and every build should use locked dependencies. Use scripts/version.py for version changes so all platform versions stay synchronized.
+
+Repository tools require Python 3.11 or later with `tarfile` extraction filters. Stock CPython 3.11 gained this support in 3.11.4. The preflight also accepts builds with the filter backport. Run it before using the tools or running the helper tests.
 
 ~~~bash
 git clone https://github.com/Dwayne1337/cinlum.git
 cd cinlum
 rustup show
+python3 scripts/check_python.py
 python3 scripts/version.py check
 cargo test --workspace --locked
 ~~~
@@ -38,7 +41,7 @@ bash scripts/build-desktop.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
 cargo test --workspace --locked
-python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+python3 scripts/check_python.py && python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 ~~~
 
 The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS additionally produces target/release/Cinlum.app. Include the packaged notices when distributing any binary. Native playback uses a separately installed libmpv; [installation instructions](INSTALLING.md) cover each platform.

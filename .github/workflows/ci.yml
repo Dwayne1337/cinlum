@@ -60,6 +60,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
+      - name: Check Python tooling prerequisites
+        run: python3 scripts/check_python.py
       - name: Resolve required platform checks
         id: scope
         env:

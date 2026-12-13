@@ -99,11 +99,12 @@ class ReleaseNotesTests(unittest.TestCase):
 
     def test_first_release_credits_once_and_escapes_titles(self):
         first = pull(1)
-        first["title"] = "Fix <details>\nwith *markup*"
+        first["title"] = "Fix <details>\nwith *markup* and ~~experimental~~ ~literal~"
         api = mock.Mock(return_value=[first, pull(2), first])
         body = notes.first_release_body(REPO, SHA, api=api, run_git=history)
         self.assertEqual(body.count("made their first contribution"), 1)
         self.assertEqual(body.count("Fix &lt;details&gt; with \\*markup\\*"), 1)
+        self.assertEqual(body.count(r"\~\~experimental\~\~ \~literal\~"), 1)
 
     def test_new_contributor_uses_first_merged_pr_not_lowest_number(self):
         long_lived = pull(1)

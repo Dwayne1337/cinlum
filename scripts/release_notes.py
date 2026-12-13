@@ -102,7 +102,7 @@ def plain(text: str) -> str:
     """Keep remote titles/names on one Markdown line without introducing markup."""
     value = " ".join(str(text).split())
     value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return re.sub(r"([\\`*_\[\]])", r"\\\1", value)
+    return re.sub(r"([\\`*_~\[\]])", r"\\\1", value)
 
 
 def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) -> str:

@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
+from check_python import require_python
 from release_notes import notes_digest
 from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
 
@@ -214,6 +215,7 @@ def source_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def source_archive(root: Path = ROOT) -> Path:
+    require_python()
     data = metadata(root)
     run([sys.executable, "scripts/credits.py", "--check"], root)
     dist = root / "dist"

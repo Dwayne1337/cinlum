@@ -103,6 +103,14 @@ class VersionGateTests(unittest.TestCase):
         self.assertEqual(data["workflow_commit"], "b" * 40)
         self.assertEqual(data["source_nightly"], "v3.0.1-nightly.20261212.801")
 
+    def test_missing_tar_filter_stops_before_source_packaging(self):
+        with mock.patch.object(tarfile, "data_filter", None, create=True), \
+                mock.patch.object(release, "metadata") as metadata, \
+                self.assertRaisesRegex(ValueError, "tarfile extraction filters"):
+            release.source_archive(self.root)
+        metadata.assert_not_called()
+        self.assertFalse((self.root / "dist").exists())
+
     def test_source_bundle_preserves_the_candidate_version_overlay(self):
         data = version.describe("stable", 902, "a" * 40, "20261212", self.root,
                                 base="3.0.1", source_nightly="v3.0.1-nightly.20261212.801")
