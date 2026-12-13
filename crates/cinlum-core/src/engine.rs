@@ -1356,6 +1356,7 @@ impl CinlumEngine {
         let mut channels = Vec::new();
         let mut failed_server_ids = Vec::new();
         let mut failed_dvr_keys = std::collections::HashMap::new();
+        let mut failed_tuners = Vec::new();
         let mut failed_lineup_ids = std::collections::HashMap::new();
         for server in self.list_servers()? {
             let id = server.id.clone();
@@ -1365,6 +1366,7 @@ impl CinlumEngine {
                         failed_server_ids.extend(lineup.failed_server_ids);
                         failed_dvr_keys.extend(lineup.failed_dvr_keys);
                         failed_lineup_ids.extend(lineup.failed_lineup_ids);
+                        failed_tuners.extend(lineup.failed_tuners);
                         lineup.channels
                     })
                 }
@@ -1381,6 +1383,7 @@ impl CinlumEngine {
             failed_server_ids,
             failed_dvr_keys,
             failed_lineup_ids,
+            failed_tuners,
         })
     }
 

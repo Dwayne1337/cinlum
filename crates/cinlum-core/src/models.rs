@@ -460,6 +460,13 @@ pub struct LyricsLine {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct LiveTvTuner {
+    pub server_id: String,
+    pub lineup_id: String,
+    pub dvr_key: Option<u64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct LiveTvLineup {
     pub channels: Vec<LiveTvChannel>,
     pub failed_server_ids: Vec<String>,
@@ -468,6 +475,8 @@ pub struct LiveTvLineup {
     pub failed_dvr_keys: std::collections::HashMap<String, Vec<u64>>,
     /// Plex lineup identifiers remain available even for DVRs without numeric keys.
     pub failed_lineup_ids: std::collections::HashMap<String, Vec<String>>,
+    /// Current tuners whose guide failed during a partial refresh.
+    pub failed_tuners: Vec<LiveTvTuner>,
 }
 
 impl LiveTvLineup {
@@ -476,10 +485,12 @@ impl LiveTvLineup {
             self.failed_dvr_keys.get(&row.server_id).map_or_else(
                 || self.failed_server_ids.contains(&row.server_id),
                 |keys| match &row.lineup_id {
-                    Some(id) => self
-                        .failed_lineup_ids
-                        .get(&row.server_id)
-                        .is_some_and(|ids| ids.contains(id)),
+                    Some(id) => self.failed_tuners.iter().any(|tuner| {
+                        tuner.server_id == row.server_id
+                            && tuner.lineup_id == *id
+                            && tuner.dvr_key == row.dvr_key
+                    }),
+                    // Cached channels from before lineup IDs were recorded.
                     None => row.dvr_key.is_some_and(|key| keys.contains(&key)),
                 },
             )
