@@ -11,8 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem as PlayerItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -36,6 +37,64 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import uniffi.cinlum_core.*
+
+// A late session response may attach this observer after ON_STOP. Lifecycle only
+// delivers onStart once the owner is started, including when already visible.
+internal class PlaybackSources(
+    private val initial: String,
+    private val resumePosition: Long,
+    private var fallback: String?,
+    private val prepare: (String, Long) -> Unit,
+    private val play: () -> Unit,
+    private val pause: () -> Unit
+) : DefaultLifecycleObserver {
+    private var pending = true
+
+    override fun onStart(owner: LifecycleOwner) {
+        if (!pending) return
+        pending = false
+        play()
+        prepare(initial, resumePosition)
+    }
+
+    override fun onStop(owner: LifecycleOwner) = pause()
+
+    fun recover(position: Long): Boolean {
+        val alternate = fallback ?: return false
+        fallback = null
+        // Changing the source leaves the user's or lifecycle's pause intact.
+        prepare(alternate, position)
+        return true
+    }
+}
+
+internal class PlaybackProgress(private val send: (String) -> Unit) : Player.Listener {
+    // A failed prepare can still expose the initial resume offset.
+    private var started = false
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying) started = true
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED) stop()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady && started) send("paused")
+    }
+
+    fun tick() {
+        if (started) send("playing")
+    }
+
+    fun stop() {
+        // End and disposal can both ask for a final report. Replay re-arms it.
+        if (!started) return
+        started = false
+        send("stopped")
+    }
+}
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -65,7 +124,8 @@ private fun PlayerScreen(
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
             var panel by remember { mutableStateOf(false) }
-            val player = remember(session) {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val player = remember(session, lifecycle) {
                 val http = DefaultHttpDataSource.Factory()
                     .setDefaultRequestProperties(session.headers.associate { it.key to it.value })
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
@@ -73,40 +133,37 @@ private fun PlayerScreen(
                     .setHandleAudioBecomingNoisy(true)
                     .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))).build()
             }
-            var started by remember(player) { mutableStateOf(false) }
-            fun report(status: String) {
-                // A failed prepare can still expose the initial resume offset.
-                if (!started) return
-                val duration = player.duration.takeIf { it > 0 } ?: item.durationMs
-                if (duration > 0 && player.currentPosition > 0) {
-                    model.progress(profile, item, player.currentPosition, duration, status)
+            val progress = remember(player) {
+                PlaybackProgress { status ->
+                    val duration = player.duration.takeIf { it > 0 } ?: item.durationMs
+                    val position = player.currentPosition
+                    if (duration > 0 && position > 0) {
+                        model.progress(profile, item, position, duration, status)
+                    }
                 }
             }
             DisposableEffect(player) {
                 val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }
-                var fallback = alternate?.let { url ->
+                val fallback = alternate?.let { url ->
                     // Plex can otherwise remux the same unsupported track into HLS.
                     if (item.serverType == ServerType.PLEX) {
                         url.replace("&directStream=1&", "&directStream=0&")
                             .replace("&directStreamAudio=1&", "&directStreamAudio=0&")
                     } else url
                 }
-                fun start(url: String, position: Long) {
+                fun prepare(url: String, position: Long) {
                     val source = PlayerItem.Builder().setUri(url)
                     if (url != session.streamUrl || url == session.hlsStreamUrl) source.setMimeType(MimeTypes.APPLICATION_M3U8)
                     player.setMediaItem(source.build(), position)
                     player.prepare()
-                    player.playWhenReady = true
                 }
+                val sources = PlaybackSources(session.streamUrl, session.resumePositionMs, fallback,
+                    ::prepare, player::play, player::pause)
                 fun recover() {
-                    val hls = fallback
-                    if (hls == null) {
+                    if (!sources.recover(player.currentPosition)) {
                         failed = true
                         showBack = true
                         player.pause()
-                    } else {
-                        fallback = null
-                        start(hls, player.currentPosition)
                     }
                 }
                 val listener = object : Player.Listener {
@@ -124,31 +181,26 @@ private fun PlayerScreen(
                         if (unsupported) recover()
                     }
 
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (isPlaying) started = true
-                    }
-
                     override fun onPlayerError(error: PlaybackException) {
                         recover()
                     }
-                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                        if (!playWhenReady) report("paused")
-                    }
                 }
                 player.addListener(listener)
+                player.addListener(progress)
                 player.setPlaybackSpeed(speed.toFloat().coerceIn(0.25f, 3f))
-                start(session.streamUrl, session.resumePositionMs)
+                lifecycle.addObserver(sources)
                 onDispose {
-                    report("stopped")
+                    lifecycle.removeObserver(sources)
+                    progress.stop()
+                    player.removeListener(progress)
                     player.removeListener(listener)
                     player.release()
                 }
             }
-            LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause() }
             LaunchedEffect(player) {
                 while (true) {
                     delay(10000)
-                    if (player.isPlaying) report("playing")
+                    if (player.isPlaying) progress.tick()
                 }
             }
             if (failed) {
