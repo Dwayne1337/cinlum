@@ -113,6 +113,18 @@ class DesktopPackagingTests(unittest.TestCase):
         (project / "licenses").mkdir()
         (project / "licenses/credits-header.md").write_text("# Fixture credits\n")
         (project / "licenses/upstream-sources.json").write_text("[]\n")
+        for relative in ("asset-sources.json", "standard/sources.json", "rust-std/source.json", "tooling/sources.json"):
+            manifest = project / "licenses" / relative
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps({"files": [], "rust_version": "fixture"}))
+        (project / "rust-toolchain.toml").write_text('channel = "fixture"')
+        (project / "licenses/android-dependencies.json").write_text('{"packages": []}')
+        (project / "licenses/apple").mkdir()
+        apple = json.loads((ROOT / "licenses/apple/dependencies.json").read_text(encoding="utf-8"))
+        (project / "licenses/apple/dependencies.json").write_text(json.dumps({**apple, "frameworks": []}))
+        (project / "apps/apple").mkdir(parents=True)
+        (project / "apps/apple/project.yml").write_text(apple["mpvkit_revision"])
+        (project / "scripts/apple-codecs.py").write_text(apple["ffmpeg_revision"])
         for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md"):
             (project / name).write_text(f"Project notice fixture: {name}\n")
         (project / "assets/typography/licenses").mkdir(parents=True)

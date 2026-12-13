@@ -19,6 +19,22 @@ SPEC.loader.exec_module(CREDITS)
 
 
 class CreditsSourceLayoutTests(unittest.TestCase):
+    def test_missing_provenance_manifest_stops_verification(self):
+        for relative in ("asset-sources.json", "standard/sources.json", "rust-std/source.json",
+                         "tooling/sources.json", "apple/dependencies.json", "android-dependencies.json"):
+            missing = CREDITS.LICENSES / relative
+            read_text, is_file = Path.read_text, Path.is_file
+
+            def read(path, *args, **kwargs):
+                if path == missing:
+                    raise FileNotFoundError(path)
+                return read_text(path, *args, **kwargs)
+
+            with self.subTest(relative=relative), mock.patch.object(Path, "read_text", read), \
+                    mock.patch.object(Path, "is_file", lambda path: path != missing and is_file(path)):
+                with self.assertRaises((FileNotFoundError, ValueError)):
+                    CREDITS.verify_static_inputs()
+
     def test_notice_order_matches_on_posix_and_windows_paths(self):
         notices = {
             "LICENSE": b"Root license\r\n",

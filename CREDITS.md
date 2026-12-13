@@ -51,7 +51,8 @@ replace a distributor's obligation to provide the corresponding sources.
 | Component | Creator / source | License |
 | --- | --- | --- |
 | Inter regular, medium, semibold, and bold | [The Inter Project Authors](https://github.com/rsms/inter); static instances from Google Fonts, optical size 14 | SIL Open Font License 1.1; [verbatim notice](licenses/assets/Inter-OFL.txt) |
-| Anime4K shaders | [bloc97](https://github.com/bloc97/Anime4K), copyright 2019–2021 | MIT; original copyright and permission headers retained |
+| Anime4K AutoDownscalePre x2 | [Anime4K](https://github.com/bloc97/Anime4K) | [The Unlicense](licenses/assets/Anime4K_AutoDownscalePre_x2-NOTICE.txt) (public domain) |
+| Anime4K statistics, clamp, restore and upscale shaders | [bloc97](https://github.com/bloc97/Anime4K), copyright 2019–2021 | MIT; original copyright and permission headers retained |
 | ArtCNN shaders | [Joao Chrisostomo and Kacper Michajłow](https://github.com/Artoriuz/ArtCNN), copyright 2024 | MIT; original copyright and permission headers retained |
 | NVIDIA Image Scaling / NVScaler v1.0.2 | NVIDIA Corporation & Affiliates, copyright 2022; mpv port by [agyild](https://github.com/agyild) | MIT; original shader notice retained |
 | Lucide and Feather icons embedded by Velorra | Lucide Icons and Contributors; Cole Bemis | ISC / MIT; notices shipped with the pinned Velorra dependency |

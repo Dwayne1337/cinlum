@@ -144,12 +144,8 @@ def generate():
 
 
 def verify_static_inputs():
-    # Real checkouts contain these manifests; isolated packaging fixtures can
-    # intentionally supply only a minimal Rust inventory.
     for manifest_name in ("asset-sources.json", "standard/sources.json", "rust-std/source.json", "tooling/sources.json"):
         path = LICENSES / manifest_name
-        if not path.exists():
-            continue
         manifest = json.loads(path.read_text(encoding="utf-8"))
         for item in manifest["files"]:
             source = ROOT / item["path"]
@@ -157,17 +153,18 @@ def verify_static_inputs():
                 raise ValueError(f"Invalid notice input: {item['path']}")
             if sha256(source.read_bytes()) != item["sha256"]:
                 raise ValueError(f"Changed notice/source input: {item['path']}; update its provenance manifest")
-        if "rust_version" in manifest:
+        if manifest_name == "rust-std/source.json":
             toolchain = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
             if f'channel = "{manifest["rust_version"]}"' not in toolchain:
                 raise ValueError("Refresh the Rust standard-library notices for the pinned toolchain")
+    if not (LICENSES / "android-dependencies.json").is_file():
+        raise ValueError("Missing Android dependency inventory")
     path = LICENSES / "apple/dependencies.json"
-    if path.exists():
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        if manifest["mpvkit_revision"] not in (ROOT / "apps/apple/project.yml").read_text(encoding="utf-8"):
-            raise ValueError("MPVKit pin changed; refresh Apple provenance and notices")
-        if manifest["ffmpeg_revision"] not in (ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8"):
-            raise ValueError("FFmpeg pin changed; refresh Apple provenance and notices")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest["mpvkit_revision"] not in (ROOT / "apps/apple/project.yml").read_text(encoding="utf-8"):
+        raise ValueError("MPVKit pin changed; refresh Apple provenance and notices")
+    if manifest["ffmpeg_revision"] not in (ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8"):
+        raise ValueError("FFmpeg pin changed; refresh Apple provenance and notices")
 
 
 def append_platform_credits(rows):
