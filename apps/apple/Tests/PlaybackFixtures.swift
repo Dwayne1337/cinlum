@@ -14,11 +14,18 @@ enum PlaybackFixtures {
         music.repeatMode = .one
         music.nextTrack()
         precondition(music.isPlaying && music.currentTimeMs == 0)
+        var resumed = edition
+        resumed.resumePositionMs = 5_000
+        var replay = edition
+        replay.resumePositionMs = 0
+        await music.playTracks([track], offline: resumed)
+        precondition(music.offlineSession == resumed && music.currentTimeMs >= 5_000)
         music.repeatMode = .all
         music.nextTrack()
-        precondition(music.offlineSession == edition)
+        precondition(music.offlineSession == replay)
+        await music.playTracks([track], offline: resumed)
         music.selectQueueEntry(0)
-        precondition(music.offlineSession == edition)
+        precondition(music.offlineSession == replay)
         music.addToQueue(track)
         music.selectQueueEntry(1)
         precondition(music.offlineSession == nil)

@@ -96,6 +96,9 @@ final class MusicPlayerEngine: ObservableObject {
     func selectQueueEntry(_ index: Int) {
         guard queue.indices.contains(index) else { return }
         let sameEntry = index == currentIndex
+        // Reselect and Repeat All replay the same file from the beginning.
+        // A failed load uses retry() instead and retains its requested offset.
+        if sameEntry { offlineSession?.resumePositionMs = 0 }
         currentIndex = index
         scheduleLoad(keepOffline: sameEntry)
     }
@@ -310,6 +313,7 @@ final class MusicPlayerEngine: ObservableObject {
         if repeatMode == .one {
             if resumeRequiresLoad || playbackError != nil { retry(); return }
             willPlay?()
+            offlineSession?.resumePositionMs = 0
             seek(toMs: 0)
             #if os(iOS)
             if !audio.isPlaying { audio.togglePlayPause() }
