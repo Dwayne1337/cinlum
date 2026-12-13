@@ -452,7 +452,7 @@ struct LibraryView: View {
             var seen = Set(items.map(\.scopedID))
             let fresh = page.items.filter { seen.insert($0.scopedID).inserted }
             items.append(contentsOf: fresh)
-            nextOffset = page.nextOffset(after: offset, limit: query.limit)
+            nextOffset = page.nextOffset(after: offset)
         } catch { if token == loadToken { loadError = error.userFacingMessage } }
     }
 }

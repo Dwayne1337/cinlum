@@ -115,9 +115,10 @@ extension DvrRecording {
 
 extension LibraryPage {
     /// Offset belongs to the provider's page, including duplicate rows.
-    func nextOffset(after offset: Int32, limit: Int32) -> Int32? {
+    func nextOffset(after offset: Int32) -> Int32? {
         guard !items.isEmpty, let end = Int32(exactly: Int(offset) + items.count), end > offset else { return nil }
-        let more = totalCount.map { end < $0 } ?? (items.count >= Int(limit))
+        // Some providers cap every page below the requested size.
+        let more = totalCount.map { end < $0 } ?? true
         return more ? end : nil
     }
 }

@@ -270,11 +270,15 @@ enum PlaybackFixtures {
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
                 audioChannels: nil, isAtmos: false), externalIds: external, addedAt: nil, alternateCopies: [])
+        let cappedPage = LibraryPage(items: Array(repeating: movie, count: 30), totalCount: nil)
+        precondition(cappedPage.nextOffset(after: 0) == 30)
+        precondition(cappedPage.nextOffset(after: 30) == 60)
+        precondition(LibraryPage(items: [], totalCount: nil).nextOffset(after: 60) == nil)
         let duplicatePage = LibraryPage(items: [movie, movie], totalCount: 6)
-        precondition(duplicatePage.nextOffset(after: 2, limit: 2) == 4)
-        precondition(duplicatePage.nextOffset(after: 4, limit: 2) == nil)
-        precondition(duplicatePage.nextOffset(after: .max, limit: 2) == nil)
-        precondition(LibraryPage(items: [], totalCount: 6).nextOffset(after: 2, limit: 2) == nil)
+        precondition(duplicatePage.nextOffset(after: 2) == 4)
+        precondition(duplicatePage.nextOffset(after: 4) == nil)
+        precondition(duplicatePage.nextOffset(after: .max) == nil)
+        precondition(LibraryPage(items: [], totalCount: 6).nextOffset(after: 2) == nil)
         let visible = ["A", "C", "D", "E"]
         let saved = ["A", "B", "C", "D"]
         precondition(saved.swapping("D", with: "C", visible: visible) == ["A", "B", "D", "C", "E"])
