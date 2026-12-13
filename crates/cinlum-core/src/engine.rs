@@ -1731,22 +1731,12 @@ impl CinlumEngine {
         user_id: String,
         library_section_ids: Vec<i64>,
     ) -> Result<()> {
-        let _guard = self.profile_switch.lock().await;
-        let mut server = self.admin_server(&server_id).await?;
-        let (token, _) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
-            message: "Sign in to Plex first.".into(),
-        })?;
-        server.access_token = token;
-        let id = user_id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Select a Plex Home user.".into(),
-            })?;
-        self.plex
-            .create_user_share(&server, id, &library_section_ids)
-            .await
+        self.admin_create_user_share_with_access(
+            server_id,
+            user_id,
+            AdminUserAccessUpdate::initial_share(library_section_ids),
+        )
+        .await
     }
 
     pub async fn admin_delete_managed_user(
@@ -1947,6 +1937,30 @@ impl CinlumEngine {
             .await
     }
 
+    pub async fn admin_create_user_share_with_access(
+        &self,
+        server_id: String,
+        user_id: String,
+        update: AdminUserAccessUpdate,
+    ) -> Result<()> {
+        let _guard = self.profile_switch.lock().await;
+        let mut server = self.admin_server(&server_id).await?;
+        let (token, _) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
+            message: "Sign in to Plex first.".into(),
+        })?;
+        server.access_token = token;
+        let id = user_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Select a Plex Home user.".into(),
+            })?;
+        self.plex
+            .create_user_share_with_access(&server, id, &update)
+            .await
+    }
+
     /// Allocate a loopback-only listener for desktop integration fixtures.
     pub fn start_ephemeral_companion_remote(&self) -> Result<(u16, String)> {
         let _session = self.profile_session.lock().unwrap();
@@ -2103,6 +2117,7 @@ impl CinlumEngine {
         let server = self.storage.get_server(&query.server_id)?;
         self.get_library_snapshot_for_server(server, query, false, preview)
             .await
+            .map(|(_, page)| page)
     }
 
     /// Capture authentication before awaiting: switching profiles cannot retarget an in-flight load.
@@ -2112,7 +2127,10 @@ impl CinlumEngine {
         query: LibraryQuery,
         collections: bool,
         preview: impl FnOnce(&[MediaItem]) + Send,
-    ) -> Result<LibraryPage> {
+    ) -> Result<(
+        crate::services::library_cache::LibraryCacheScope,
+        LibraryPage,
+    )> {
         let server = self.ensure_reachable_server(server).await;
         if server.server_type == ServerType::Plex && !server.is_online {
             return Err(CinlumError::Network {
@@ -2122,6 +2140,8 @@ impl CinlumEngine {
                 ),
             });
         }
+        let scope =
+            crate::services::library_cache::LibraryCacheScope::new(&server, &query, collections);
         if collections {
             let items = match server.server_type {
                 ServerType::Plex => {
@@ -2136,12 +2156,15 @@ impl CinlumEngine {
                 }
             };
             preview(&items);
-            return Ok(LibraryPage {
-                total_count: Some(items.len() as i32),
-                items,
-            });
+            return Ok((
+                scope,
+                LibraryPage {
+                    total_count: Some(items.len() as i32),
+                    items,
+                },
+            ));
         }
-        crate::services::library::collect_all_pages_with_preview(
+        let page = crate::services::library::collect_all_pages_with_preview(
             2000,
             |offset, limit| {
                 let mut query = query.clone();
@@ -2159,7 +2182,8 @@ impl CinlumEngine {
             },
             preview,
         )
-        .await
+        .await?;
+        Ok((scope, page))
     }
 
     pub async fn prepare_video_playback(

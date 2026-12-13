@@ -1852,20 +1852,7 @@ impl PlexClient {
             "{}/api/v2/shared_servers/{}",
             self.account_base, update.shared_server_id
         );
-        let body = serde_json::json!({
-            "machineIdentifier": server.machine_id,
-            "librarySectionIds": update.library_section_ids,
-            "settings": {
-                "allowSync": update.allow_sync,
-                "allowChannels": update.allow_channels,
-                "allowTuners": update.allow_tuners,
-                "allowCameraUpload": update.allow_camera_upload,
-                "allowSubtitleAdmin": update.allow_subtitle_admin,
-                "filterMovies": update.filter_movies,
-                "filterTelevision": update.filter_television,
-                "filterMusic": update.filter_music,
-            }
-        });
+        let body = update.share_body(&server.machine_id);
         self.http
             .post(&url)
             .headers(self.base_headers(Some(&server.access_token)))
@@ -1925,20 +1912,23 @@ impl PlexClient {
         new_user_id: i64,
         library_section_ids: &[i64],
     ) -> Result<()> {
-        validate_share_sections(library_section_ids)?;
+        self.create_user_share_with_access(
+            server,
+            new_user_id,
+            &AdminUserAccessUpdate::initial_share(library_section_ids.to_vec()),
+        )
+        .await
+    }
 
-        let share_body = serde_json::json!({
-            "invitedId": new_user_id,
-            "machineIdentifier": server.machine_id,
-            "librarySectionIds": library_section_ids,
-            "settings": {
-                "allowSync": true,
-                "allowChannels": false,
-                "allowTuners": false,
-                "allowCameraUpload": false,
-                "allowSubtitleAdmin": false,
-            }
-        });
+    pub(crate) async fn create_user_share_with_access(
+        &self,
+        server: &ServerConnection,
+        new_user_id: i64,
+        update: &AdminUserAccessUpdate,
+    ) -> Result<()> {
+        validate_share_sections(&update.library_section_ids)?;
+        let mut share_body = update.share_body(&server.machine_id);
+        share_body["invitedId"] = new_user_id.into();
         self.http
             .post(format!("{}/api/v2/shared_servers", self.account_base))
             .headers(self.base_headers(Some(&server.access_token)))
@@ -2052,6 +2042,58 @@ fn extract_attr(xml: &str, name: &str) -> Option<String> {
         .1
         .split_once('"')
         .map(|(value, _)| value.to_string())
+}
+
+impl AdminUserAccessUpdate {
+    pub(crate) fn initial_share(library_section_ids: Vec<i64>) -> Self {
+        Self {
+            library_section_ids,
+            shared_server_id: String::new(),
+            allow_sync: true,
+            allow_channels: false,
+            allow_tuners: false,
+            allow_camera_upload: false,
+            allow_subtitle_admin: false,
+            filter_movies: String::new(),
+            filter_television: String::new(),
+            filter_music: String::new(),
+        }
+    }
+
+    fn share_body(&self, machine_id: &str) -> Value {
+        serde_json::json!({
+            "machineIdentifier": machine_id,
+            "librarySectionIds": self.library_section_ids,
+            "settings": {
+                "allowSync": self.allow_sync,
+                "allowChannels": self.allow_channels,
+                "allowTuners": self.allow_tuners,
+                "allowCameraUpload": self.allow_camera_upload,
+                "allowSubtitleAdmin": self.allow_subtitle_admin,
+                "filterMovies": self.filter_movies,
+                "filterTelevision": self.filter_television,
+                "filterMusic": self.filter_music,
+            }
+        })
+    }
+}
+
+#[test]
+fn first_share_serializes_the_selected_permissions_and_content_filters() {
+    let mut access = AdminUserAccessUpdate::initial_share(vec![2, 6]);
+    access.allow_sync = false;
+    access.allow_tuners = true;
+    access.filter_movies = "contentRating=G".into();
+    access.filter_television = "contentRating=TV-G".into();
+    access.filter_music = "label=kids".into();
+    let payload = access.share_body("machine");
+    assert_eq!(payload["librarySectionIds"], serde_json::json!([2, 6]));
+    let permissions = &payload["settings"];
+    assert_eq!(permissions["allowSync"], false);
+    assert_eq!(permissions["allowTuners"], true);
+    assert_eq!(permissions["filterMovies"], "contentRating=G");
+    assert_eq!(permissions["filterTelevision"], "contentRating=TV-G");
+    assert_eq!(permissions["filterMusic"], "label=kids");
 }
 
 fn validate_share_sections(ids: &[i64]) -> Result<()> {

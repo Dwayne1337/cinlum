@@ -116,6 +116,53 @@ mod tests {
             total_count: Some(0),
         }
     }
+    #[tokio::test]
+    async fn library_snapshot_tracks_the_promoted_plex_route() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = crate::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut original = server();
+        original.base_url = "http://127.0.0.1:1".into();
+        let alternate = format!("http://{}", listener.local_addr().unwrap());
+        original.alternate_urls = vec![alternate.clone()];
+        engine.add_manual_server(original.clone()).unwrap();
+        let replies = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let identity = request.starts_with("GET /identity");
+                let body = if identity {
+                    r#"{"MediaContainer":{"machineIdentifier":"machine"}}"#
+                } else {
+                    assert!(request.starts_with("GET /library/sections/movies/collections"));
+                    r#"{"MediaContainer":{"Metadata":[]}}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                if !identity {
+                    break;
+                }
+            }
+        });
+        let (scope, page) = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            engine.get_library_snapshot_for_server(original.clone(), query(), true, |_| {}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        replies.await.unwrap();
+        assert_eq!(page.total_count, Some(0));
+        let promoted = &engine.list_servers().unwrap()[0];
+        assert_eq!(promoted.base_url, alternate);
+        assert_ne!(scope, LibraryCacheScope::new(&original, &query(), true));
+        assert_eq!(scope, LibraryCacheScope::new(promoted, &query(), true));
+    }
+
     #[test]
     fn cache_identity_covers_authentication_profile_and_every_view_option() {
         let server = server();
