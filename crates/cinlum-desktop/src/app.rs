@@ -83,9 +83,9 @@ fn observe_timeline(confirmed: &mut Option<i64>, stats: &crate::mpv::MpvPlayback
     if stats.error.is_some() || (first && !stats.running && !stats.eof_reached) {
         return false;
     }
-    let Some(position) = stats
-        .timeline_ms
-        .or_else(|| stats.eof_reached.then_some(stats.duration_ms))
+    let Some(position) = (stats.eof_reached && stats.duration_ms > 0)
+        .then_some(stats.duration_ms)
+        .or(stats.timeline_ms)
     else {
         return false;
     };
@@ -111,9 +111,13 @@ impl Progress {
         if a.player.is_none() || (a.duration_ms <= 0 && state != "started") {
             return None;
         }
+        let track = a.current_track()?;
+        if track.media_type == MediaType::Channel {
+            return None;
+        }
         Some(Self {
             owner: a.progress_owner.clone()?,
-            item: a.current_track()?.id.clone(),
+            item: track.id.clone(),
             position: a.confirmed_ms?,
             duration: a.duration_ms,
             state,
@@ -3511,10 +3515,17 @@ impl CinlumApp {
             let next_pause = a.is_playing;
             p.set_flag("pause", next_pause);
             a.is_playing = !next_pause;
-            let report = Progress::audio(a, if next_pause { "paused" } else { "playing" });
-            self.submit_progress(report);
+            self.report_audio_transport();
             cx.notify();
         }
+    }
+
+    pub(crate) fn report_audio_transport(&self) {
+        self.submit_progress(
+            self.active_audio
+                .as_ref()
+                .and_then(|a| Progress::audio(a, if a.is_playing { "playing" } else { "paused" })),
+        );
     }
 
     pub fn audio_next(&mut self, cx: &mut Context<Self>) {
@@ -4454,6 +4465,9 @@ impl CinlumApp {
             if video.is_playing != room.is_playing {
                 video.is_playing = room.is_playing;
                 player.set_flag("pause", !room.is_playing);
+                let report =
+                    Progress::video(video, if room.is_playing { "playing" } else { "paused" });
+                self.submit_progress(report);
             }
         }
         if view_changed || !events.is_empty() {
@@ -6532,6 +6546,50 @@ mod progress_tests {
         stats.timeline_ms = Some(0);
         assert!(!super::observe_timeline(&mut confirmed, &stats));
         assert_eq!(confirmed, Some(56_000));
+        stats.error = None;
+        stats.eof_reached = true;
+        stats.running = false;
+        stats.duration_ms = 60_000;
+        assert!(!super::observe_timeline(&mut confirmed, &stats));
+        assert_eq!(confirmed, Some(60_000));
+    }
+
+    #[tokio::test]
+    async fn a_start_alone_is_never_an_offline_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile_id = engine.active_profile().unwrap().id;
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
+            assert!(id.is_none());
+            sent.send(report).unwrap();
+            async {}
+        });
+        queue.enqueue(
+            &engine,
+            Progress {
+                owner: ProgressOwner {
+                    profile_id: profile_id.clone(),
+                    server_id: "server".into(),
+                    account: "listener".into(),
+                },
+                item: "track".into(),
+                position: 55_000,
+                duration: 60_000,
+                state: "started",
+            },
+        );
+        drop(queue);
+        assert_eq!(received.recv().await.unwrap().state, "started");
+        let storage =
+            cinlum_core::storage::Storage::open(cinlum_core::storage::database_path(dir.path()))
+                .unwrap();
+        assert!(
+            storage
+                .take_offline_watch_queue(&profile_id)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {

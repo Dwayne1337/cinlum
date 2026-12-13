@@ -147,15 +147,20 @@ impl CinlumApp {
             } else if let Some(a) = &mut self.active_audio
                 && let Some(p) = &a.player
                 && !p.is_loading()
-                && apply_audio_command(
+            {
+                let was_playing = a.is_playing;
+                if apply_audio_command(
                     p,
                     &command,
                     &mut a.is_playing,
                     &mut a.current_time_ms,
                     a.duration_ms,
-                )
-            {
-                cx.notify();
+                ) {
+                    if a.is_playing != was_playing {
+                        self.report_audio_transport();
+                    }
+                    cx.notify();
+                }
             }
         }
     }
