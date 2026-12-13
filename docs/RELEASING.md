@@ -32,6 +32,8 @@ The workflow must first be merged into main. Scheduled checks run at minutes 17 
 
 To pause automatic nightlies, set the Actions repository variable **PAUSE_NIGHTLY** to **true** under **Settings → Secrets and variables → Actions → Variables**. Removing it or setting it to false resumes the schedule. Manual nightlies bypass the pause, interval and unchanged-source checks.
 
+Before enabling scheduled publication, configure the Actions secret `NIGHTLY_VARIABLES_READ_TOKEN` with **Variables: read** for this repository only. The built-in workflow token cannot request that permission. The scheduled job reads the current repository variables under the publication lock just before tagging and again immediately before publishing. A missing reader, an unreadable or incomplete response, or an invalid pause value stops publication. A pause during upload leaves a draft for inspection. Cancel outstanding runs as well for an immediate stop. Changing the variable cannot interrupt a publication request already in flight or retract a public release.
+
 To start one manually:
 
 1. Open **Actions → Release → Run workflow**.
@@ -131,7 +133,7 @@ The source archive starts from Git-tracked files at the frozen commit. It never 
 
 Source packaging validates the copied Rust dependency notices with an empty Cargo cache in offline mode. It also collects the Android runtime sources described by licenses/android-source.json, verifies their exact hashes and sizes, and fails if a required source is missing or changed. The android-source/ directory contains Java/Kotlin source archives plus native source and build provenance for the libraries present in the APK.
 
-The publication job creates release-manifest.json and SHA256SUMS, verifies them, creates attestations, creates a version tag without overwriting an existing tag, and uploads a draft. The standard GitHub build attestation identifies the workflow revision. An additional signed predicate of type https://cinlum.com/attestations/release/v1 covers the same assets and records the application's selected commit, source nightly and its scope, workflow commit, release platforms, and artifact digests through the release manifest. The job verifies the complete selected asset set and sizes before making the release public when requested. Nightlies are always prereleases and never change Latest.
+The publication job creates release-manifest.json and SHA256SUMS, verifies them, creates attestations, creates a version tag without overwriting an existing tag, and uploads a draft. The standard GitHub build attestation identifies the workflow revision. An additional signed predicate of type https://cinlum.com/attestations/release/v1 covers the same assets and records the application's selected commit, source nightly and its scope, workflow commit, release platforms, and artifact digests through the release manifest. The job verifies the exact file names, completed upload states, sizes and SHA-256 digests of all files, including the manifest and SHA256SUMS, before making the release public when requested. Nightlies are always prereleases and never change Latest.
 
 ## Signing and distribution scope
 

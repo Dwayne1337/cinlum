@@ -441,46 +441,5 @@ jobs:
       - name: Draft, attach, verify and optionally publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import json, os, subprocess, sys
-          from pathlib import Path
-          sys.path.insert(0, ".release-tools/scripts")
-          from release_notes import verify_notes
-          def gh(*args, capture=False):
-              return subprocess.run(["gh", *args], check=True, text=True, encoding="utf-8", capture_output=capture)
-          repo, tag, sha = (os.environ[key] for key in ("GITHUB_REPOSITORY", "RELEASE_TAG", "RELEASE_SHA"))
-          nightly = os.environ["RELEASE_CHANNEL"] == "nightly"
-          manifest = json.loads(Path("dist/release-manifest.json").read_text(encoding="utf-8"))
-          # The publication lock is held: recheck nightly identity, current stable,
-          # immutable tags, platform coverage, and build ordering before tagging.
-          validation = subprocess.run([
-              sys.executable, ".release-tools/scripts/release_channel.py", "--root", ".",
-              "validate-publication", "--metadata", "release-version.json", "--event", os.environ["GITHUB_EVENT_NAME"],
-          ])
-          if validation.returncode == 3 and os.environ["GITHUB_EVENT_NAME"] == "schedule":
-              sys.exit(0)  # Another nightly fulfilled this schedule while our build ran.
-          validation.check_returncode()
-          subprocess.run([sys.executable, ".release-tools/scripts/android_signing.py", "verify-history",
-                          "--manifest", "dist/release-manifest.json"], check=True)
-          gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
-          args = ["release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
-                  "--target", sha, "--title", f"Cinlum {manifest['version']}", "--notes-file", "release-notes.md"]
-          if nightly:
-              args += ["--prerelease", "--latest=false"]
-          gh(*args)
-          assets = sorted(str(path) for path in Path("dist").iterdir() if path.is_file())
-          gh("release", "upload", tag, *assets, "--repo", repo)
-          draft = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "assets,body,isDraft", capture=True).stdout)
-          if draft.get("isDraft") is not True:
-              raise SystemExit("Expected an unpublished release draft")
-          verify_notes(manifest, draft.get("body"))
-          expected = {Path(path).name: Path(path).stat().st_size for path in assets}
-          received = {item["name"]: item["size"] for item in draft["assets"]}
-          if received != expected:
-              raise SystemExit("Uploaded asset set/size mismatch; release remains a draft.")
-          if os.environ["PUBLISH_RELEASE"] == "true":
-              gh("release", "edit", tag, "--repo", repo, "--draft=false",
-                 "--latest=false" if nightly else "--latest=true")
-          gh("release", "view", tag, "--repo", repo)
-          PY
+          NIGHTLY_VARIABLES_READ_TOKEN: ${{ github.event_name == 'schedule' && secrets.NIGHTLY_VARIABLES_READ_TOKEN || '' }}
+        run: python3 .release-tools/scripts/publish_release.py

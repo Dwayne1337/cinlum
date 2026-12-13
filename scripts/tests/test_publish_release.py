@@ -1,0 +1,155 @@
+"""Offline publication checks using local files and REST-shaped release records."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import publish_release as publish
+from test_finalize_release import Repository
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.repo = Repository()
+        self.write_files()
+        self.gh = self.enterContext(mock.patch.object(publish, "gh"))
+        self.paused = self.enterContext(mock.patch.object(publish, "nightly_paused", return_value=False))
+
+    def write_files(self):
+        for asset in self.repo.item["assets"]:
+            (self.directory / asset["name"]).write_bytes(self.repo.contents[asset["id"]])
+
+    def run_release(self, *, event="workflow_dispatch", public=True):
+        publish.create_release(self.repo, self.repo.candidate, self.directory, event=event, publish=public)
+
+    def test_exact_upload_required_for_every_file_including_integrity_files(self):
+        for asset in self.repo.item["assets"]:
+            with self.subTest(name=asset["name"]), mock.patch.dict(asset, {"digest": "sha256:" + "0" * 64}):
+                with self.assertRaises(ValueError):
+                    self.run_release()
+                self.assertEqual(self.repo.published, [])
+
+    def test_missing_extra_duplicate_renamed_incomplete_or_resized_upload_cannot_publish(self):
+        for case in ("missing", "extra", "duplicate", "renamed", "incomplete", "resized", "unhashed"):
+            self.repo = Repository()
+            assets = self.repo.item["assets"]
+            if case == "missing":
+                assets.pop()
+            elif case == "extra":
+                assets.append(dict(assets[0], id=999, name="extra.zip"))
+            elif case == "duplicate":
+                assets.append(dict(assets[0], id=999))
+            elif case == "renamed":
+                assets[0]["name"] = "other.zip"
+            elif case == "incomplete":
+                assets[-1]["state"] = "starter"
+            elif case == "resized":
+                assets[-2]["size"] += 1
+            else:
+                assets[-1].pop("digest")
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.run_release()
+            self.assertEqual(self.repo.published, [])
+
+    def test_verified_draft_only_publishes_when_requested(self):
+        self.run_release(public=False)
+        self.assertEqual(self.repo.published, [])
+        self.run_release()
+        self.assertEqual(self.repo.published, [self.repo.item])
+        self.paused.assert_not_called()
+
+    def test_changed_draft_or_notes_fail_before_publication(self):
+        for update in ({"body": "edited"}, {"draft": False}, {"prerelease": False}):
+            with self.subTest(update=update), mock.patch.dict(self.repo.item, update), self.assertRaises(ValueError):
+                self.run_release()
+            self.assertEqual(self.repo.published, [])
+
+    def test_schedule_rechecks_live_hold_before_tag_and_after_upload(self):
+        self.paused.return_value = True
+        with self.assertRaisesRegex(publish.ScheduledNightlySkipped, "no tag"):
+            self.run_release(event="schedule")
+        self.gh.assert_not_called()
+        self.paused.side_effect = [False, True]
+        with self.assertRaisesRegex(publish.ScheduledNightlySkipped, "remains a draft"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.gh.call_args.args[:2], ("release", "upload"))
+        self.assertEqual(self.repo.published, [])
+
+    def test_schedule_stops_if_final_read_fails(self):
+        self.paused.side_effect = [False, ValueError("unavailable")]
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.run_release(event="schedule")
+        self.assertEqual(self.repo.published, [])
+
+    def test_unpaused_schedule_publishes(self):
+        self.run_release(event="schedule")
+        self.assertEqual(self.paused.call_count, 2)
+        self.assertEqual(self.repo.published, [self.repo.item])
+
+    def test_workflow_entry_checks_frozen_source_and_signer_before_writing(self):
+        for channel in ("stable", "nightly"):
+            self.repo = Repository(channel=channel, platforms=["macos", "windows", "linux", "android"])
+            manifest = self.repo.candidate
+            self.repo.data.remove(self.repo.item)
+            del self.repo.tags[manifest["tag"]]
+            self.repo.draft = mock.Mock(return_value=self.repo.item)
+            env = {"GITHUB_EVENT_NAME": "schedule" if channel == "nightly" else "workflow_dispatch",
+                   "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": self.repo.repository,
+                   "GITHUB_SHA": manifest["workflow_commit"], "RELEASE_SHA": manifest["commit"],
+                   "RELEASE_CHANNEL": channel, "RELEASE_TAG": manifest["tag"], "PUBLISH_RELEASE": "true"}
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as root, contextlib.chdir(root), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(publish, "FinalizationRepository", return_value=self.repo), \
+                    mock.patch.object(publish.subprocess, "check_output", return_value=manifest["commit"]):
+                self.directory = Path("dist")
+                self.directory.mkdir()
+                self.write_files()
+                candidate = {key: value for key, value in manifest.items()
+                             if key not in {"artifacts", "release_notes_sha256", "android_signing_certificate_sha256"}}
+                Path("release-version.json").write_text(json.dumps(candidate), encoding="utf-8")
+                self.gh.reset_mock()
+                with mock.patch.object(publish, "validate_manifest_signer", side_effect=ValueError("signer")), \
+                        self.assertRaisesRegex(ValueError, "signer"):
+                    publish.main()
+                self.gh.assert_not_called()
+                publish.main()
+                self.assertEqual(self.repo.published, [self.repo.item])
+
+
+class LivePauseTests(unittest.TestCase):
+    def read(self, pages, code=0):
+        response = mock.Mock(returncode=code, stdout=json.dumps(pages))
+        with mock.patch.object(publish.subprocess, "run", return_value=response) as run:
+            result = publish.nightly_paused("owner/repo", "fixture")
+            self.assertIn("--paginate", run.call_args.args[0])
+            self.assertIn("repos/owner/repo/actions/variables?", run.call_args.args[0][-1])
+            return result
+
+    def test_current_repository_variable_across_pages_and_removal(self):
+        first = {"total_count": 2, "variables": [{"name": "OTHER", "value": "true"}]}
+        for value, expected in (("TrUe", True), ("false", False)):
+            last = {"total_count": 2, "variables": [{"name": "PAUSE_NIGHTLY", "value": value}]}
+            self.assertIs(self.read([first, last]), expected)
+        self.assertFalse(self.read([{"total_count": 0, "variables": []}]))
+
+    def test_read_failure_is_distinct_from_absence(self):
+        with self.assertRaises(ValueError):
+            publish.nightly_paused("owner/repo", "")
+        for pages, code in (([], 1), ([], 0), ([{"total_count": 1, "variables": []}], 0),
+                            ([{"total_count": 1, "variables": [{"name": "PAUSE_NIGHTLY", "value": "unknown"}]}], 0)):
+            with self.subTest(pages=pages, code=code), self.assertRaises(ValueError):
+                self.read(pages, code)
+
+
+if __name__ == "__main__":
+    unittest.main()
