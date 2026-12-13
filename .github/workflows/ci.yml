@@ -275,7 +275,7 @@ jobs:
           cache-on-failure: true
       - name: Test JNI host bindings, lint and build release
         working-directory: apps/android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
+        run: ./gradlew --no-daemon --info --stacktrace :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
       - name: Verify that unit tests executed
         run: python3 scripts/ci/github-test-results.py junit apps/android/app/build/test-results
       - name: Verify Android dependency credits and locks
@@ -321,6 +321,9 @@ jobs:
           sudo chmod a+rw /dev/kvm
           test -r /dev/kvm
           test -w /dev/kvm
+      - name: Resolve Android build configuration before emulator startup
+        working-directory: apps/android
+        run: ./gradlew --no-daemon --info --stacktrace -PcinlumAbis=x86_64 :app:help
       - name: Run installed app and native core tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
@@ -330,7 +333,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: cd apps/android && ./gradlew --no-daemon -PcinlumAbis=x86_64 :app:connectedDebugAndroidTest
+          script: cd apps/android && ./gradlew --no-daemon --info --stacktrace -PcinlumAbis=x86_64 :app:connectedDebugAndroidTest
       - name: Verify that instrumented tests executed
         run: python3 scripts/ci/github-test-results.py junit apps/android/app/build/outputs/androidTest-results
       - name: Preserve instrumented test reports
