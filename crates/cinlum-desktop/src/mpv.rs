@@ -479,6 +479,45 @@ pub struct MpvPlayer {
 unsafe impl Send for MpvPlayer {}
 unsafe impl Sync for MpvPlayer {}
 
+// time-pos can temporarily reflect the requested target during a seek.
+// Read it only between two settled observations, including on paused guests
+// that have never run the progress-reporting clock.
+#[cfg(any(test, feature = "debug-bridge"))]
+fn settled_position_ms(
+    mut seeking: impl FnMut() -> Option<bool>,
+    position: impl FnOnce() -> Option<f64>,
+) -> Option<i64> {
+    if seeking()? {
+        return None;
+    }
+    let seconds = position().filter(|value| value.is_finite())?;
+    if seeking()? {
+        return None;
+    }
+    Some((seconds * 1000.0).max(0.0) as i64)
+}
+
+#[test]
+fn diagnostic_position_waits_for_a_settled_native_clock() {
+    // An ignored command leaves mpv at its original position, regardless
+    // of the UI immediately showing a target ten seconds ahead.
+    let paused = || Some(1.25);
+    assert_eq!(settled_position_ms(|| Some(false), paused), Some(1250));
+    assert_eq!(settled_position_ms(|| Some(true), || Some(11.25)), None);
+    let mut during_read = [false, true].into_iter();
+    assert_eq!(
+        settled_position_ms(|| during_read.next(), || Some(11.25)),
+        None
+    );
+    assert_eq!(settled_position_ms(|| None, paused), None);
+    assert_eq!(settled_position_ms(|| Some(false), || None), None);
+    assert_eq!(settled_position_ms(|| Some(false), paused), Some(1250));
+    assert_eq!(
+        settled_position_ms(|| Some(false), || Some(11.25)),
+        Some(11250)
+    );
+}
+
 impl MpvPlayer {
     pub fn start_video(
         session: &PlaybackSessionInfo,
@@ -733,6 +772,14 @@ impl MpvPlayer {
                     .unwrap_or_else(|| "no".into()),
             )
         }
+    }
+
+    #[cfg(feature = "debug-bridge")]
+    pub fn confirmed_position_ms(&self) -> Option<i64> {
+        if self.is_loading() || self.playback_error.lock().ok()?.is_some() {
+            return None;
+        }
+        settled_position_ms(|| self.get_flag("seeking"), || self.get_double("time-pos"))
     }
 
     pub fn is_loading(&self) -> bool {

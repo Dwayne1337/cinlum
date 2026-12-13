@@ -239,6 +239,9 @@ fn attach_debug_bridge(cx: &mut App) {
                         "menu_trigger": video.menu_trigger,
                         "menu_open": video.panel.is_some() || video.show_audio_menu || video.show_sub_menu || video.show_chapters_menu,
                         "position_ms": video.current_time_ms,
+                        "confirmed_position_ms": video.player.as_ref()
+                            .filter(|_| !video.transitioning && video.error.is_none())
+                            .and_then(|player| player.confirmed_position_ms()),
                         "is_playing": video.is_playing, "is_buffering": video.is_buffering,
                         "zoom": video.zoom, "fit": format!("{:?}", video.fit_mode),
                         "speed": video.speed, "volume": video.volume,
