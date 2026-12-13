@@ -2286,17 +2286,27 @@ impl CinlumEngine {
         item_id: String,
         version_id: Option<String>,
         quality: TranscodeQuality,
-        allow_legacy_playback: bool,
+        for_playback: bool,
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
         let profile = self.storage.active_profile()?;
-        // A pre-upgrade file remains playable without attributing its history.
-        // It cannot satisfy a new download request for a known provider user.
-        if let Some(dl) = self.storage.find_completed_download(
+        // A local copy is optional for streaming. Enqueue must confirm its
+        // absence before creating a transfer, even if a row is unreadable.
+        let local = match self.storage.find_completed_download(
             &profile.id,
             &server_id,
             &item_id,
             version_id.as_deref(),
-        )? && (allow_legacy_playback || dl.progress_owner.is_some())
+        ) {
+            Ok(row) => row,
+            Err(_) if for_playback => {
+                tracing::warn!("Could not read downloaded copies, trying online playback");
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        // Pre-upgrade files remain playable without attributing their history.
+        if let Some(dl) = local
+            && (for_playback || dl.progress_owner.is_some())
             && let Some(local_path) = dl.local_path
         {
             return Ok((
@@ -3448,6 +3458,38 @@ mod home_tests {
         wait_for_copy(&engine, &resumed.id).await;
         assert_eq!(engine.list_downloads().unwrap().len(), 3);
         assert_eq!(std::fs::read(&path).unwrap(), b"movie");
+        // Both the room's initial lookup and the second one during preparation
+        // encounter the same unreadable row in the disposable fixture database.
+        rusqlite::Connection::open(crate::storage::database_path(dir.path()))
+            .unwrap()
+            .execute(
+                "UPDATE downloads SET duration_ms='invalid' WHERE id=?1",
+                [&resumed.id],
+            )
+            .unwrap();
+        assert!(
+            engine
+                .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                .is_err()
+        );
+        let (online, streamed) = engine
+            .prepare_video_playback(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(!streamed.is_offline);
+        assert!(streamed.stream_url.contains("/parts/uhd/"));
+        assert_eq!(streamed.progress_owner, resumed.progress_owner);
+        assert!(
+            engine
+                .enqueue_download_version(online.unwrap().item, Some("2".into()))
+                .await
+                .is_err()
+        );
         task.abort();
     }
 
