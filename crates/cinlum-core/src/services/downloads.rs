@@ -865,12 +865,19 @@ impl DownloadManager {
 
                 let final_length = async {
                     file.flush().await?;
-                    file.metadata()
-                        .await
-                        .map(|metadata| (metadata.len(), metadata.modified().ok()))
+                    let written = file.metadata().await?.len();
+                    // Windows can defer the final modification time until the
+                    // writer closes. Capture the retry stamp only afterwards.
+                    drop(file.into_std().await);
+                    let metadata = tokio::fs::metadata(&path).await?;
+                    if !metadata.is_file() || metadata.len() != written {
+                        return Err(std::io::Error::other(
+                            "Download changed while closing the file.",
+                        ));
+                    }
+                    Ok((written, metadata.modified().ok()))
                 }
                 .await;
-                drop(file);
                 match final_length {
                     Ok((file_length, modified))
                         if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
