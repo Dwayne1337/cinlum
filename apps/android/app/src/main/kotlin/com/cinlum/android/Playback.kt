@@ -103,7 +103,10 @@ internal class PlaybackSources(
 
 internal class PlaybackProgress(
     private val owner: ProgressOwner?,
-    private val send: (ProgressOwner, String) -> Unit
+    private val itemId: String,
+    private val position: () -> Long,
+    private val duration: () -> Long,
+    private val send: (ProgressUpdate) -> Unit
 ) : Player.Listener {
     // A failed prepare can still expose the initial resume offset.
     private var started = false
@@ -121,7 +124,10 @@ internal class PlaybackProgress(
     }
 
     private fun report(status: String) {
-        if (started && owner != null) send(owner, status)
+        if (!started || owner == null) return
+        val current = position()
+        val length = duration()
+        if (current >= 0 && length > 0) send(ProgressUpdate(owner, itemId, current, length, status))
     }
 
     fun tick() = report("playing")
@@ -176,13 +182,10 @@ private fun PlayerScreen(
                     .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
             }
             val progress = remember(player) {
-                PlaybackProgress(session.progressOwner) { owner, status ->
-                    val duration = player.duration.takeIf { it > 0 } ?: item.durationMs
-                    val position = player.currentPosition
-                    if (duration > 0 && position > 0) {
-                        model.progress(owner, item.id, position, duration, status)
-                    }
-                }
+                PlaybackProgress(session.progressOwner, item.id,
+                    position = { player.currentPosition },
+                    duration = { player.duration.takeIf { it > 0 } ?: item.durationMs },
+                    send = model::progress)
             }
             DisposableEffect(player) {
                 val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }

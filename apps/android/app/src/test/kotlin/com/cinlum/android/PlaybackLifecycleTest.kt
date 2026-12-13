@@ -66,8 +66,8 @@ class PlaybackLifecycleTest {
 
     @Test fun reportsStayWithTheirStartingAccountAndSkipOwnerlessSessions() {
         val reports = mutableListOf<Pair<ProgressOwner, String>>()
-        fun listener(owner: ProgressOwner?) = PlaybackProgress(owner) { captured, status ->
-            reports.add(captured to status)
+        fun listener(owner: ProgressOwner?) = PlaybackProgress(owner, "movie", { 1L }, { 10L }) {
+            reports.add(it.owner to it.status)
         }
         val original = ProgressOwner("profile", "server", "first")
         val first = listener(original)
@@ -108,9 +108,7 @@ class PlaybackLifecycleTest {
         try {
             withTimeout(5_000) {
                 var position = 1_000L
-                val player = PlaybackProgress(original) { owner, status ->
-                    writer.submit(ProgressUpdate(owner, "movie", position, 8_000L, status))
-                }
+                val player = PlaybackProgress(original, "movie", { position }, { 8_000L }, writer::submit)
                 player.onIsPlayingChanged(true)
                 player.tick()
                 started.await()
@@ -183,10 +181,34 @@ class PlaybackLifecycleTest {
         }
     }
 
+    @Test fun exitAfterPausedSeekToZeroReplacesTheEarlierCheckpoint() {
+        val owner = ProgressOwner("profile", "server", "viewer")
+        val reports = mutableListOf<ProgressUpdate>()
+        var position = 0L
+        var duration = 8_000L
+        val progress = PlaybackProgress(owner, "movie", { position }, { duration }, reports::add)
+        progress.stop() // never started
+        progress.onIsPlayingChanged(true)
+        position = -1L
+        progress.tick()
+        position = 2_000L
+        duration = 0L
+        progress.tick()
+        duration = 8_000L
+        progress.onIsPlayingChanged(false)
+        progress.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        position = 0L
+        progress.stop()
+        assertEquals(listOf(
+            ProgressUpdate(owner, "movie", 2_000L, 8_000L, "paused"),
+            ProgressUpdate(owner, "movie", 0L, 8_000L, "stopped")
+        ), reports)
+    }
+
     @Test fun shortClipEndsBeforeTimerAndDisposalDoesNotReportTwice() {
         val reports = mutableListOf<String>()
         val owner = ProgressOwner("profile", "server", "viewer")
-        val progress = PlaybackProgress(owner) { _, status -> reports.add(status) }
+        val progress = PlaybackProgress(owner, "movie", { 1L }, { 10L }) { reports.add(it.status) }
         progress.stop() // failed prepare
         assertTrue(reports.isEmpty())
         progress.onIsPlayingChanged(true)

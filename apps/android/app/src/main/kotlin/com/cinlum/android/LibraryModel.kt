@@ -149,7 +149,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun progress(owner: ProgressOwner, itemId: String, position: Long, duration: Long, status: String) {
-        getApplication<CinlumApplication>().progress.submit(ProgressUpdate(owner, itemId, position, duration, status))
+    internal fun progress(update: ProgressUpdate) {
+        getApplication<CinlumApplication>().progress.submit(update)
     }
 }
