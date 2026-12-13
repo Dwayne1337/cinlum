@@ -1569,6 +1569,7 @@ impl PlexClient {
         let mut refreshed = false;
         let mut failed_keys = Vec::new();
         let mut failed_ids = Vec::new();
+        let mut lineups = std::collections::HashMap::new();
         for dvr in dvr_json["MediaContainer"]["Dvr"]
             .as_array()
             .into_iter()
@@ -1581,15 +1582,22 @@ impl PlexClient {
             if lineup.is_empty() {
                 continue;
             }
-            let path = format!("/livetv/epg/channels?lineup={}", urlencoding(lineup));
-            let json = match self.get_json(server, &path).await {
-                Ok(json) => json,
-                Err(error) => {
-                    failure = Some(error);
-                    failed_keys.extend(dvr_key);
-                    failed_ids.push(lineup.to_owned());
-                    continue;
-                }
+            // The request is scoped to the lineup, not the tuner. All DVRs
+            // sharing it must see the same refresh result, including errors.
+            if let std::collections::hash_map::Entry::Vacant(slot) = lineups.entry(lineup) {
+                let path = format!("/livetv/epg/channels?lineup={}", urlencoding(lineup));
+                slot.insert(match self.get_json(server, &path).await {
+                    Ok(json) => Some(json),
+                    Err(error) => {
+                        failure = Some(error);
+                        failed_ids.push(lineup.to_owned());
+                        None
+                    }
+                });
+            }
+            let Some(json) = &lineups[lineup] else {
+                failed_keys.extend(dvr_key);
+                continue;
             };
             refreshed = true;
             if let Some(arr) = json["MediaContainer"]["Channel"].as_array() {
@@ -3126,6 +3134,45 @@ mod detail_loading_tests {
         assert_eq!(next.channels[0].id, "new");
         assert_eq!(next.channels[1].lineup_id.as_deref(), Some("B"));
         assert_eq!(next.channels[1].dvr_key, None);
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shared_dvr_lineup_has_one_refresh_result_for_all_tuners() {
+        let dvrs = r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2,"lineup":"A"},{"key":3,"lineup":"B"}]}}"#;
+        let old = r#"{"MediaContainer":{"Channel":[{"key":"same"}]}}"#;
+        let empty = r#"{"MediaContainer":{"Channel":[]}}"#;
+        let list = ("GET /livetv/dvrs ", "200 OK", dvrs);
+        let a = "GET /livetv/epg/channels?lineup=A ";
+        let b = "GET /livetv/epg/channels?lineup=B ";
+        let (server, fixture) = plex_responses(vec![
+            list,
+            (a, "200 OK", old),
+            (b, "200 OK", empty),
+            list,
+            (a, "503 Unavailable", ""),
+            (b, "200 OK", empty),
+            list,
+            (a, "200 OK", empty),
+            (b, "503 Unavailable", ""),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let mut cached = client.live_tv_lineup(&server).await.unwrap().channels;
+        let failed = client.live_tv_lineup(&server).await.unwrap();
+        assert_eq!(failed.failed_dvr_keys[&server.id], [1, 2]);
+        for _ in 0..2 {
+            let mut next = failed.clone();
+            next.retain_failed_channels(cached);
+            cached = next.channels;
+            assert_eq!(
+                cached.iter().map(|row| row.dvr_key).collect::<Vec<_>>(),
+                [Some(1), Some(2)]
+            );
+        }
+        let mut cleared = client.live_tv_lineup(&server).await.unwrap();
+        cleared.retain_failed_channels(cached);
+        assert!(cleared.channels.is_empty());
         fixture.await.unwrap();
     }
 

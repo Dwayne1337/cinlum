@@ -226,6 +226,18 @@ enum PlaybackFixtures {
         empty.failedLineupIds = ["A": ["failed"]]
         precondition(keyless.scopedID != replaced.scopedID)
         precondition(empty.retainingFailedChannels(from: [keyless, replaced, channels[1]]) == [keyless, channels[1]])
+        firstTuner.lineupId = "shared"
+        secondTuner.lineupId = "shared"
+        let shared = [firstTuner, secondTuner]
+        empty.failedDvrKeys = ["A": [17, 18]]
+        empty.failedLineupIds = ["A": ["shared"]]
+        let retained = empty.retainingFailedChannels(from: shared)
+        precondition(retained == shared && empty.retainingFailedChannels(from: retained) == shared)
+        empty.failedDvrKeys = ["A": [19]]
+        empty.failedLineupIds = ["A": ["other"]]
+        precondition(empty.retainingFailedChannels(from: retained).isEmpty)
+        empty.channels = shared
+        precondition(empty.retainingFailedChannels(from: retained) == shared)
         let provider = ProgressOwner(profileId: "A", serverId: "A", account: "fixture")
         let downloads = ["HD", "UHD"].map {
             DownloadItem(id: $0, serverId: "A", itemId: "1", title: "Movie", subtitle: nil, mediaType: .movie,
