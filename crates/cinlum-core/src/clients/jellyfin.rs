@@ -537,15 +537,7 @@ impl JellyfinClient {
                 format!("{path}&StartIndex={offset}&Limit={limit}")
             };
             let json = self.get_json(server, &path).await?;
-            if json
-                .get("StartIndex")
-                .is_some_and(|v| v.as_i64() != Some(i64::from(offset)))
-            {
-                return Err(CinlumError::Protocol {
-                    message: "The server returned a different page than requested.".into(),
-                });
-            }
-            jf_library_page(server, &json)
+            jf_library_page(server, &json, offset)
         })
         .await
     }
@@ -599,7 +591,7 @@ impl JellyfinClient {
 
         let path = format!("/Users/{}/Items?{}", uid, params.join("&"));
         let json = self.get_json(server, &path).await?;
-        jf_library_page(server, &json)
+        jf_library_page(server, &json, query.offset)
     }
 
     pub async fn get_detail(
@@ -893,6 +885,9 @@ impl JellyfinClient {
             else {
                 break;
             };
+            if !matches_start_index(&response, seen.len() as i64) {
+                break;
+            }
             let Some(page) = response["Items"].as_array() else {
                 break;
             };
@@ -1349,7 +1344,17 @@ fn authentication_credentials(response: &Value) -> Result<(String, String)> {
     }
 }
 
-fn jf_library_page(server: &ServerConnection, json: &Value) -> Result<LibraryPage> {
+fn matches_start_index(json: &Value, requested: i64) -> bool {
+    json.get("StartIndex")
+        .is_none_or(|value| value.as_i64() == Some(requested))
+}
+
+fn jf_library_page(server: &ServerConnection, json: &Value, offset: i32) -> Result<LibraryPage> {
+    if !matches_start_index(json, i64::from(offset)) {
+        return Err(CinlumError::Protocol {
+            message: "The server returned a different page than requested.".into(),
+        });
+    }
     // A missing list on any page must not terminate an uncounted
     // traversal or replace a previously complete cached library.
     let invalid = || CinlumError::Protocol {
@@ -1665,6 +1670,35 @@ mod authentication_tests {
             }
         });
         (server, task)
+    }
+
+    #[tokio::test]
+    async fn wrong_start_index_rejects_browse_and_keeps_only_valid_catalog_pages() {
+        let path = "GET /Users/user/Items?SearchTerm=Title";
+        let wrong = r#"{"StartIndex":0,"TotalRecordCount":2,"Items":[{"Id":"2","Type":"Movie","Name":"Title"}]}"#;
+        let (server, task) = responses(vec![
+            (
+                path,
+                200,
+                r#"{"TotalRecordCount":2,"Items":[{"Id":"1","Type":"Movie","Name":"Title"}]}"#,
+            ),
+            (path, 200, wrong),
+        ])
+        .await;
+        let mut page: Value = serde_json::from_str(wrong).unwrap();
+        assert!(jf_library_page(&server, &page, 1).is_err());
+        page["StartIndex"] = 1.into();
+        assert!(jf_library_page(&server, &page, 1).is_ok());
+        page.as_object_mut().unwrap().remove("StartIndex");
+        assert!(jf_library_page(&server, &page, 1).is_ok());
+
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(!complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "1");
+        task.await.unwrap();
     }
 
     #[tokio::test]

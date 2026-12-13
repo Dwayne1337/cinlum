@@ -34,7 +34,7 @@ where
         for item in page.items {
             if matches!(
                 item.media_type,
-                Movie | Show | Season | Episode | Clip | Track | Album | Artist
+                Movie | Show | Season | Episode | Clip | Track | Album
             ) {
                 playable += 1;
                 if draw(playable) == 0 {
@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folder_shuffle_counts_directories_for_paging_but_never_selects_them() {
+    async fn folder_shuffle_counts_directories_and_artists_but_never_selects_them() {
         for playable in [true, false] {
             let mut offsets = Vec::new();
             let result = shuffle_folder(
@@ -314,7 +314,9 @@ mod tests {
                     async move {
                         let mut page = page(offset as usize, offset as usize + 2, Some(4));
                         for row in &mut page.items {
-                            if !playable || row.id != "3" {
+                            if row.id == "1" {
+                                row.media_type = crate::MediaType::Artist;
+                            } else if !playable || row.id != "3" {
                                 row.media_type = crate::MediaType::Folder;
                             }
                         }

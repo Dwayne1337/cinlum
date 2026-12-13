@@ -888,14 +888,6 @@ impl PlexClient {
                 format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
             };
             let (json, base_url) = self.get_json_with_route(server, &path).await?;
-            if json["MediaContainer"]
-                .get("offset")
-                .is_some_and(|v| v.as_i64() != Some(i64::from(offset)))
-            {
-                return Err(CinlumError::Protocol {
-                    message: "Plex returned a different page than requested.".into(),
-                });
-            }
             let resolved = ServerConnection {
                 base_url,
                 ..server.clone()
@@ -2673,8 +2665,9 @@ fn plex_library_page(
     let directories = rows("Directory")?;
     let metadata = rows("Metadata")?;
     let returned = (directories.len() + metadata.len()) as u64;
-    let offset = count("offset")?.unwrap_or(requested_offset.max(0) as u64);
-    if size.is_some_and(|size| size != returned)
+    let offset = u64::try_from(requested_offset).map_err(|_| invalid())?;
+    if count("offset")?.is_some_and(|start| start != offset)
+        || size.is_some_and(|size| size != returned)
         || total.is_some_and(|total| total.saturating_sub(offset) < returned)
         || (returned == 0 && total.unwrap_or(0) > offset)
     {
@@ -3479,6 +3472,19 @@ mod detail_loading_tests {
             assert_eq!(page.items[0].id, "1");
             assert_eq!(page.total_count, None);
         }
+    }
+
+    #[test]
+    fn library_rejects_wrong_offset_but_accepts_omitted_offsets() {
+        let server = fixture_server("http://fixture".into());
+        let mut body = serde_json::json!({"MediaContainer":{
+            "size":1, "totalSize":2, "Metadata":[{"ratingKey":"1"}]
+        }});
+        assert!(plex_library_page(&server, &body, 1).is_ok());
+        body["MediaContainer"]["offset"] = 0.into();
+        assert!(plex_library_page(&server, &body, 1).is_err());
+        body["MediaContainer"]["offset"] = 1.into();
+        assert!(plex_library_page(&server, &body, 1).is_ok());
     }
 
     #[test]
