@@ -437,6 +437,8 @@ pub struct LiveTvLineup {
     /// Present only for partially refreshed servers. A missing entry for a
     /// failed server means none of its lineups could be refreshed.
     pub failed_dvr_keys: std::collections::HashMap<String, Vec<u64>>,
+    /// Plex lineup identifiers remain available even for DVRs without numeric keys.
+    pub failed_lineup_ids: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl LiveTvLineup {
@@ -444,7 +446,13 @@ impl LiveTvLineup {
         self.channels.extend(cached.into_iter().filter(|row| {
             self.failed_dvr_keys.get(&row.server_id).map_or_else(
                 || self.failed_server_ids.contains(&row.server_id),
-                |keys| row.dvr_key.is_some_and(|key| keys.contains(&key)),
+                |keys| match &row.lineup_id {
+                    Some(id) => self
+                        .failed_lineup_ids
+                        .get(&row.server_id)
+                        .is_some_and(|ids| ids.contains(id)),
+                    None => row.dvr_key.is_some_and(|key| keys.contains(&key)),
+                },
             )
         }));
     }
@@ -464,6 +472,8 @@ pub struct LiveTvChannel {
     /// Plex DVR that supplied this lineup. Guide IDs are not tuner IDs.
     #[serde(default)]
     pub dvr_key: Option<u64>,
+    #[serde(default)]
+    pub lineup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

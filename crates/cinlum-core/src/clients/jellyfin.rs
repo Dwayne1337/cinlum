@@ -1130,6 +1130,7 @@ impl JellyfinClient {
                     is_favorite: ch["UserData"]["IsFavorite"].as_bool().unwrap_or(false),
                     current_program,
                     dvr_key: None,
+                    lineup_id: None,
                 });
             }
         }

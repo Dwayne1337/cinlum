@@ -1530,6 +1530,7 @@ impl PlexClient {
         let mut failure = None;
         let mut refreshed = false;
         let mut failed_keys = Vec::new();
+        let mut failed_ids = Vec::new();
         for dvr in dvr_json["MediaContainer"]["Dvr"]
             .as_array()
             .into_iter()
@@ -1548,6 +1549,7 @@ impl PlexClient {
                 Err(error) => {
                     failure = Some(error);
                     failed_keys.extend(dvr_key);
+                    failed_ids.push(lineup.to_owned());
                     continue;
                 }
             };
@@ -1570,23 +1572,27 @@ impl PlexClient {
                         is_favorite: ch["favorite"].as_bool().unwrap_or(false),
                         current_program: None,
                         dvr_key,
+                        lineup_id: Some(lineup.to_owned()),
                     });
                 }
             }
         }
         let mut failed_server_ids = Vec::new();
         let mut failed_dvr_keys = std::collections::HashMap::new();
+        let mut failed_lineup_ids = std::collections::HashMap::new();
         if let Some(error) = failure {
             if !refreshed {
                 return Err(error);
             }
             failed_server_ids.push(server.id.clone());
             failed_dvr_keys.insert(server.id.clone(), failed_keys);
+            failed_lineup_ids.insert(server.id.clone(), failed_ids);
         }
         Ok(LiveTvLineup {
             channels,
             failed_server_ids,
             failed_dvr_keys,
+            failed_lineup_ids,
         })
     }
 
@@ -2925,6 +2931,40 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn keyless_dvr_failure_retains_only_its_own_channels() {
+        let dvrs = r#"{"MediaContainer":{"Dvr":[{"lineup":"A"},{"key":"unknown","lineup":"B"},{"key":3,"lineup":"C"}]}}"#;
+        let old = r#"{"MediaContainer":{"Channel":[{"key":"same"}]}}"#;
+        let (server, fixture) = plex_responses(vec![
+            ("GET /livetv/dvrs ", "200 OK", dvrs),
+            ("GET /livetv/epg/channels?lineup=A ", "200 OK", old),
+            ("GET /livetv/epg/channels?lineup=B ", "200 OK", old),
+            ("GET /livetv/epg/channels?lineup=C ", "200 OK", old),
+            ("GET /livetv/dvrs ", "200 OK", dvrs),
+            (
+                "GET /livetv/epg/channels?lineup=A ",
+                "200 OK",
+                r#"{"MediaContainer":{"Channel":[]}}"#,
+            ),
+            ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
+            (
+                "GET /livetv/epg/channels?lineup=C ",
+                "200 OK",
+                r#"{"MediaContainer":{"Channel":[{"key":"new"}]}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let cached = client.live_tv_lineup(&server).await.unwrap();
+        let mut next = client.live_tv_lineup(&server).await.unwrap();
+        next.retain_failed_channels(cached.channels);
+        assert_eq!(next.channels.len(), 2);
+        assert_eq!(next.channels[0].id, "new");
+        assert_eq!(next.channels[1].lineup_id.as_deref(), Some("B"));
+        assert_eq!(next.channels[1].dvr_key, None);
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn each_dvr_keeps_its_channels_and_partial_failures_are_reported() {
         let (server, fixture) = plex_responses(vec![
             ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2},{"key":3,"lineup":"B"},{"key":"4","lineup":"C"}]}}"#),
@@ -2951,6 +2991,7 @@ mod detail_loading_tests {
         let mut cached = lineup.channels.clone();
         let mut stale = cached[0].clone();
         stale.dvr_key = Some(3);
+        stale.lineup_id = None; // Legacy cached row.
         cached.push(stale);
         for _ in 0..2 {
             let mut next = lineup.clone();

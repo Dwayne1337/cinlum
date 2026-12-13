@@ -1141,6 +1141,7 @@ impl CinlumEngine {
         let mut channels = Vec::new();
         let mut failed_server_ids = Vec::new();
         let mut failed_dvr_keys = std::collections::HashMap::new();
+        let mut failed_lineup_ids = std::collections::HashMap::new();
         for server in self.list_servers()? {
             let id = server.id.clone();
             let result = match self.reachable_media_server(server).await {
@@ -1148,6 +1149,7 @@ impl CinlumEngine {
                     self.plex.live_tv_lineup(&s).await.map(|lineup| {
                         failed_server_ids.extend(lineup.failed_server_ids);
                         failed_dvr_keys.extend(lineup.failed_dvr_keys);
+                        failed_lineup_ids.extend(lineup.failed_lineup_ids);
                         lineup.channels
                     })
                 }
@@ -1163,6 +1165,7 @@ impl CinlumEngine {
             channels,
             failed_server_ids,
             failed_dvr_keys,
+            failed_lineup_ids,
         })
     }
 
