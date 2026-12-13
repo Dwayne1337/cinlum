@@ -13,6 +13,34 @@ struct HomeLoadingCheck {
     }
 
     @MainActor
+    private static func checkStagedReports(_ engine: CinlumEngine) async throws {
+        let server = try engine.listServers().first { $0.id == "test-server" }!
+        let provider = engine.mediaActionOwner(server: server)
+        let owner = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId,
+                                  itemID: "queued", provider: provider)
+        var release: CheckedContinuation<Void, Never>?
+        let busy = PlaybackReporter(owner: owner) { _, _, _, _ in
+            await withCheckedContinuation { release = $0 }
+        }
+        busy.report(100, 1000, "playing")
+        try await waitFor("blocked delivery") { release != nil }
+        let reporter = PlaybackReporter(owner: owner, engine: engine)
+        reporter.report(200, 1000, "paused")
+        reporter.report(300, 1000, "stopped")
+        try await waitFor("durable stop before delivery") {
+            engine.downloadResumePosition(owner: provider, itemId: owner.itemID) == 300
+        }
+        let replay = PlaybackReporter(owner: owner, engine: engine)
+        replay.report(50, 1000, "playing")
+        try await waitFor("durable new session before delivery") {
+            engine.downloadResumePosition(owner: provider, itemId: owner.itemID) == 50
+        }
+        release?.resume()
+        await replay.finish()
+        precondition(engine.downloadResumePosition(owner: provider, itemId: owner.itemID) == 0)
+    }
+
+    @MainActor
     private static func checkRemote(_ state: AppState, port: UInt16, directory: String) async throws {
         guard let code = state.pairingCode, var track = state.activeVideoItem,
               var session = state.activeVideoSession else { fatalError("Missing video fixture") }
@@ -133,6 +161,7 @@ struct HomeLoadingCheck {
             alternateUrls: [], accessToken: "fixture", userId: nil, machineId: "fixture",
             isOwned: true, isOnline: true, profileId: "default"
         ))
+        try await checkStagedReports(engine)
         let channels = try await engine.getLiveTvChannels()
         precondition(channels.count == 1 && channels[0].id == "001")
         precondition(channels[0].dvrKey == 28)

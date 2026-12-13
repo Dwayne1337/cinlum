@@ -38,6 +38,7 @@ final class PlaybackReporter {
     }
     private static var sessions: [Session] = []
     private static var tail: Task<Void, Never>?
+    private static var staging: Task<Void, Never>?
     // A Stop can still be waiting behind another provider call when a new
     // session opens. Keep its position through any overlapping preparation,
     // even if the write finishes before the resolved episode is known.
@@ -72,22 +73,26 @@ final class PlaybackReporter {
     private(set) var hasStarted = false
     typealias Writer = (PlaybackOwner, Int64, Int64, String) async -> Void
     let owner: PlaybackOwner
-    private let write: Writer
+    private enum Destination {
+        case engine(CinlumEngine)
+        case writer(Writer)
+    }
+    private let destination: Destination
     private(set) var pending: Task<Void, Never>?
 
-    init(owner: PlaybackOwner, write: @escaping Writer) {
+    private init(owner: PlaybackOwner, destination: Destination) {
         self.owner = owner
-        self.write = write
+        self.destination = destination
         Self.sessions.removeAll { $0.reporter == nil }
         Self.sessions.append(Session(reporter: self))
     }
 
+    convenience init(owner: PlaybackOwner, write: @escaping Writer) {
+        self.init(owner: owner, destination: .writer(write))
+    }
+
     convenience init(owner: PlaybackOwner, engine: CinlumEngine) {
-        self.init(owner: owner) { owner, position, duration, state in
-            guard let provider = owner.verifiedProvider else { return }
-            try? await engine.reportPlaybackProgress(owner: provider, itemId: owner.itemID,
-                positionMs: position, durationMs: duration, state: state)
-        }
+        self.init(owner: owner, destination: .engine(engine))
     }
 
     // Reserve the button press in the same order as player callbacks. A
@@ -99,6 +104,9 @@ final class PlaybackReporter {
             return await change()
         }
         tail = Task { _ = await result.value }
+        // A manual change owns the preceding checkpoint. Do not let it
+        // capture and delete a later session's newly staged position.
+        staging = tail
         return result
     }
 
@@ -116,7 +124,7 @@ final class PlaybackReporter {
         } else if duration <= 0 {
             return
         }
-        guard owner.verifiedProvider != nil else { return }
+        guard let provider = owner.verifiedProvider else { return }
         if pending == nil {
             // A disappearing overlay can still call Stop after its replacement
             // has already reported. Only retire earlier sessions for this owner.
@@ -132,10 +140,33 @@ final class PlaybackReporter {
             Self.queued[owner] = (id, resume)
             for read in Self.reads.allObjects { read.positions[owner] = resume }
         }
+        // Serialize local writes independently of provider latency. SQLite
+        // runs off the main actor and each delivery owns its exact report.
+        let report: Task<PlaybackReport?, Never>?
+        if case .engine(let engine) = destination {
+            let prior = Self.staging
+            let item = owner.itemID
+            let staged = Task.detached {
+                await prior?.value
+                return try? engine.stagePlaybackReport(owner: provider, itemId: item,
+                    positionMs: position, durationMs: duration, state: state)
+            }
+            Self.staging = Task { _ = await staged.value }
+            report = staged
+        } else {
+            report = nil
+        }
         let previous = Self.tail
-        let task = Task { [owner, write] in
+        let task = Task { [owner, destination] in
             await previous?.value
-            await write(owner, position, duration, state)
+            switch destination {
+            case .writer(let write):
+                await write(owner, position, duration, state)
+            case .engine(let engine):
+                if let staged = await report?.value {
+                    try? await engine.deliverPlaybackReport(report: staged)
+                }
+            }
             if Self.queued[owner]?.id == id { Self.queued[owner] = nil }
         }
         Self.tail = task

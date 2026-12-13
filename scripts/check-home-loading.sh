@@ -115,7 +115,9 @@ with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         subprocess.run(['target/home-loading-check'], env=env, check=True, timeout=30)
-        if primary.progress != [('1', 'playing', '12000'), ('1', 'stopped', '15000')] or secondary.progress:
+        expected = [('queued', 'paused', '200'), ('queued', 'stopped', '300'), ('queued', 'playing', '50'),
+                    ('1', 'playing', '12000'), ('1', 'stopped', '15000')]
+        if primary.progress != expected or secondary.progress:
             raise RuntimeError(f'Unexpected profile progress: {primary.progress}, {secondary.progress}')
     finally:
         primary.shutdown()

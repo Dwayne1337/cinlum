@@ -2259,10 +2259,9 @@ impl CinlumEngine {
         let current = self.storage.item_watch_update_id(&server, &item_id)?;
         if current != Some(id) {
             // A newer live checkpoint supersedes the stored position. Keep
-            // pause/stop boundaries in the Jellyfin and Emby session FIFO
+            // pause/stop boundaries in the live provider session FIFO
             // without acknowledging or replaying the replacement here.
             if matches!(state.as_str(), "paused" | "stopped")
-                && server.server_type != ServerType::Plex
                 && current.is_some_and(|next| {
                     next > id && self.live_watch_rows.lock().unwrap().contains(&next)
                 })
