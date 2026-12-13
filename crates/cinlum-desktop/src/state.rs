@@ -45,12 +45,77 @@ pub enum Destination {
     },
 }
 
+/// The same room code can be reused on another relay or after reconnecting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomMedia {
+    relay: String,
+    code: String,
+    peer: String,
+    epoch: i64,
+    server: Option<String>,
+    item: Option<String>,
+    version: Option<String>,
+    title: Option<String>,
+}
+
+impl RoomMedia {
+    pub fn from_room(room: &WatchTogetherRoomState) -> Self {
+        Self {
+            relay: room.relay_url.clone(),
+            code: room.room_code.clone(),
+            peer: room.self_peer_id.clone(),
+            epoch: room.media_epoch,
+            server: room.cinlum_server_id.clone(),
+            item: room.cinlum_item_id.clone(),
+            version: room.cinlum_version_id.clone(),
+            title: room.current_title.clone(),
+        }
+    }
+
+    pub fn is_current(&self, room: Option<&WatchTogetherRoomState>) -> bool {
+        room.is_some_and(|room| room.is_connected && *self == Self::from_room(room))
+    }
+
+    pub fn matches_session(&self, item: &MediaItem, session: &PlaybackSessionInfo) -> bool {
+        self.server.as_ref() == Some(&item.server_id)
+            && self.item.as_ref() == Some(&item.id)
+            && self
+                .version
+                .as_ref()
+                .is_none_or(|id| id == &session.version_id)
+    }
+}
+
+fn episode_context_matches(room: &WatchTogetherRoomState, item: &MediaItem) -> bool {
+    room.current_series_title
+        .as_deref()
+        .zip(item.grandparent_title.as_deref())
+        .is_some_and(|(series, local)| {
+            !series.trim().is_empty() && series.trim().eq_ignore_ascii_case(local.trim())
+        })
+        && room
+            .current_season
+            .is_some_and(|n| n >= 0 && Some(n) == item.parent_index_number)
+        && room
+            .current_episode
+            .is_some_and(|n| n >= 0 && Some(n) == item.index_number)
+}
+
 /// Search fallback must not start an unrelated first result or a series instead of its episode.
 pub fn matching_room_item(
     room: &WatchTogetherRoomState,
     results: &SearchResults,
 ) -> Option<MediaItem> {
-    let candidates: Vec<_> = results.movies.iter().chain(&results.episodes).collect();
+    let candidates: Vec<_> = results
+        .movies
+        .iter()
+        .chain(&results.episodes)
+        .filter(|item| match room.current_kind.as_deref() {
+            Some("episode") => item.media_type == cinlum_core::MediaType::Episode,
+            Some("movie") => item.media_type == cinlum_core::MediaType::Movie,
+            _ => true,
+        })
+        .collect();
     if let Some(ids) = &room.current_external_ids {
         let matches: Vec<_> = candidates
             .iter()
@@ -61,22 +126,27 @@ pub fn matching_room_item(
                     (&ids.tmdb, &item.external_ids.tmdb),
                     (&ids.tvdb, &item.external_ids.tvdb),
                 ];
-                pairs.iter().any(|(a, b)| a.is_some() && a == b)
+                pairs
+                    .iter()
+                    .any(|(a, b)| a.as_ref().is_some_and(|id| !id.trim().is_empty()) && a == b)
                     && !pairs
                         .iter()
                         .any(|(a, b)| a.is_some() && b.is_some() && a != b)
             })
             .collect();
-        if let Some(item) = matches.first() {
-            return Some((*item).clone());
+        if matches.len() == 1 {
+            return Some(matches[0].clone());
         }
     }
     let matches: Vec<_> = candidates
         .into_iter()
         .filter(|item| {
-            room.current_title
-                .as_deref()
-                .is_some_and(|title| item.title.eq_ignore_ascii_case(title))
+            (item.media_type != cinlum_core::MediaType::Episode
+                || episode_context_matches(room, item))
+                && room
+                    .current_title
+                    .as_deref()
+                    .is_some_and(|title| item.title.eq_ignore_ascii_case(title))
                 && room.current_year.is_none_or(|year| item.year == Some(year))
                 && room.current_external_ids.as_ref().is_none_or(|ids| {
                     ![
@@ -245,6 +315,7 @@ pub struct ActiveSkipPrompt {
 #[allow(dead_code)]
 pub struct ActiveVideoState {
     pub quality: cinlum_core::TranscodeQuality,
+    pub room_media: Option<RoomMedia>,
     pub transitioning: bool,
     pub menu_trigger: Option<&'static str>,
     pub menu_anchor: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
@@ -849,6 +920,7 @@ mod tests {
         let item = |id: &str, title: &str| {
             serde_json::from_value::<MediaItem>(serde_json::json!({
             "id":id,"server_id":"s","server_name":"s","server_type":"Plex","media_type":"Episode",
+            "grandparent_title":"Series","parent_index_number":1,"index_number":1,
             "title":title,"year":2011,"duration_ms":1000,"view_offset_ms":0,"is_watched":false,
             "is_favorite":false,"genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
             "external_ids":{},"alternate_copies":[]
@@ -869,7 +941,29 @@ mod tests {
             episodes: vec![item("wrong", "Different"), item("right", "Pilot")],
             shows: vec![item("show", "Pilot")],
         };
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_kind = Some("episode".into());
+        room.current_series_title = Some("Other".into());
+        room.current_season = Some(1);
+        room.current_episode = Some(1);
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_series_title = Some("Series".into());
         assert_eq!(matching_room_item(&room, &results).unwrap().id, "right");
+        room.current_episode = Some(2);
+        assert!(matching_room_item(&room, &results).is_none());
+        room.current_episode = Some(1);
+        let launch = RoomMedia::from_room(&room);
+        assert!(launch.is_current(Some(&room)));
+        assert!(!launch.is_current(None));
+        let mut changed = room.clone();
+        changed.media_epoch += 1;
+        assert!(!launch.is_current(Some(&changed)));
+        changed = room.clone();
+        changed.relay_url = "ws://different".into();
+        assert!(!launch.is_current(Some(&changed)));
+        changed = room.clone();
+        changed.cinlum_version_id = Some("other-cut".into());
+        assert!(!launch.is_current(Some(&changed)));
         results.episodes.push(item("ambiguous", "Pilot"));
         assert!(matching_room_item(&room, &results).is_none());
         let ids = cinlum_core::ExternalIds {

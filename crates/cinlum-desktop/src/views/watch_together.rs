@@ -368,6 +368,7 @@ pub fn render_watch_together(
                 .iter()
                 .map(|r| {
                     let code = r.code.clone();
+                    let relay = r.relay_url.clone();
                     let code_del = r.code.clone();
                     div()
                         .p(px(12.0))
@@ -404,10 +405,19 @@ pub fn render_watch_together(
                                 .gap_2()
                                 .child(secondary_button(
                                     SharedString::from(format!("wt-rejoin-{}", r.code)),
-                                    "Rejoin",
+                                    if relay.is_some() {
+                                        "Rejoin"
+                                    } else {
+                                        "Rejoin on current relay"
+                                    },
                                     p,
                                     move |app, window, cx| {
-                                        app.wt_join_room(Some(code.clone()), window, cx)
+                                        app.join_on_relay(
+                                            Some(code.clone()),
+                                            relay.clone(),
+                                            window,
+                                            cx,
+                                        )
                                     },
                                     cx,
                                 ))

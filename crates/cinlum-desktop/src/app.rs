@@ -16,7 +16,7 @@ use crate::mpv::MpvPlayer;
 use crate::state::{
     ActiveAudioState, ActiveModal, ActiveVideoState, AdminTab, Destination, DetailViewState,
     LibraryViewState, MAIN_SIDEBAR_SHORTCUTS, MORE_SIDEBAR_SHORTCUTS, PLAYLISTS_SIDEBAR_SHORTCUT,
-    PlexAuthFlow, SecondaryData, ServerConnectKind, ServerStatus, SettingsTab,
+    PlexAuthFlow, RoomMedia, SecondaryData, ServerConnectKind, ServerStatus, SettingsTab,
     is_sidebar_item_visible, ordered_home_hubs, ordered_libraries, resolve_active_skip,
     visible_sidebar_libraries,
 };
@@ -2123,7 +2123,19 @@ impl CinlumApp {
             MediaType::Track => self.play_audio_tracks(vec![item], 0, window, cx),
             MediaType::Album => self.play_album(item, window, cx),
             MediaType::Artist => self.open_detail(item.server_id, item.id, cx),
-            _ => self.play_video(item, version_id, None, window, cx),
+            _ => {
+                let room_media = self
+                    .active_video
+                    .as_ref()
+                    .filter(|v| {
+                        self.playback_restore.is_some()
+                            && v.item.id == item.id
+                            && v.item.server_id == item.server_id
+                    })
+                    .and_then(|v| v.room_media.clone())
+                    .filter(|media| media.is_current(self.engine.wt_state().as_ref()));
+                self.play_video(item, version_id, None, room_media, window, cx);
+            }
         }
     }
 
@@ -2177,6 +2189,7 @@ impl CinlumApp {
         item: MediaItem,
         version_id: Option<String>,
         offline: Option<cinlum_core::PlaybackSessionInfo>,
+        room_media: Option<RoomMedia>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2190,7 +2203,7 @@ impl CinlumApp {
             }
             self.library_view.is_refreshing = false;
         }
-        let item = if version_id.is_none() {
+        let item = if version_id.is_none() && room_media.is_none() {
             let mut selected = crate::state::media_copy_ref(&item);
             for copy in &item.alternate_copies {
                 if cinlum_core::services::versions::resolution_rank(copy.resolution.as_deref())
@@ -2277,16 +2290,35 @@ impl CinlumApp {
                 if app.playback_generation != generation {
                     return;
                 }
+                let current = app.engine.wt_state();
+                if room_media
+                    .as_ref()
+                    .is_some_and(|media| !media.is_current(current.as_ref()))
+                {
+                    app.resume_after_failed_transition(was_playing);
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok((resolved_item, detail, mut session, restore))) => {
-                        if let Some(room) = app
-                            .secondary
-                            .wt_state
-                            .as_ref()
-                            .filter(|r| r.is_connected && !r.is_host)
-                        {
+                        if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
+                            if room.cinlum_server_id.as_ref() == Some(&resolved_item.server_id)
+                                && !session.is_offline
+                                && room
+                                    .cinlum_version_id
+                                    .as_ref()
+                                    .is_some_and(|id| id != &session.version_id)
+                            {
+                                app.resume_after_failed_transition(was_playing);
+                                app.error_banner =
+                                    Some("The room’s selected version is unavailable.".into());
+                                app.engine
+                                    .wt_report_status("idle".into(), Some("unmatched".into()));
+                                cx.notify();
+                                return;
+                            }
                             session.resume_position_ms =
-                                (room.position_ms + room.local_offset_ms).max(0);
+                                room.position_ms.saturating_add(room.local_offset_ms).max(0);
                         }
                         if resolved_item.media_type == MediaType::Track {
                             app.play_audio_tracks(vec![resolved_item], 0, window, cx);
@@ -2337,7 +2369,7 @@ impl CinlumApp {
                         } else {
                             MpvPlayer::start_video(&session, &settings, audio_ord, sub_ord, ext_sub)
                         };
-                        if app.active_video.is_some()
+                        if (app.active_video.is_some() || room_media.is_some())
                             && let Err(error) = &loaded
                         {
                             app.resume_after_failed_transition(was_playing);
@@ -2350,6 +2382,7 @@ impl CinlumApp {
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let video = ActiveVideoState {
+                            room_media,
                             quality,
                             transitioning: false,
                             menu_trigger: None,
@@ -2412,7 +2445,7 @@ impl CinlumApp {
                             auto_skip_started_epoch_ms: None,
                         };
                         let opening = OpeningVideo { video, restore };
-                        if app.active_video.is_some() {
+                        if app.active_video.is_some() || opening.video.room_media.is_some() {
                             if let Some(player) = &opening.video.player {
                                 player.set_flag("pause", true);
                             }
@@ -2441,6 +2474,16 @@ impl CinlumApp {
         let Some(opening) = &self.opening_video else {
             return;
         };
+        if opening
+            .video
+            .room_media
+            .as_ref()
+            .is_some_and(|media| !media.is_current(self.engine.wt_state().as_ref()))
+        {
+            self.cancel_opening_video();
+            cx.notify();
+            return;
+        }
         let Some(player) = &opening.video.player else {
             return;
         };
@@ -2552,16 +2595,17 @@ impl CinlumApp {
             });
         }
 
+        self.secondary.wt_state = self.engine.wt_state();
         if let Some(wt) = &self.secondary.wt_state
             && wt.is_connected
         {
-            if wt.is_host {
+            if video.room_media.is_none() && wt.can_control {
                 self.engine.wt_set_media(
                     video.item.clone(),
-                    Some(video.session.version_id.clone()),
+                    (!video.session.is_offline).then(|| video.session.version_id.clone()),
                     video.session.resume_position_ms,
                 );
-            } else {
+            } else if video.room_media.is_some() {
                 self.engine
                     .wt_report_status("ready".into(), Some("matched".into()));
             }
@@ -2581,12 +2625,9 @@ impl CinlumApp {
         video.current_frame = previous_frame;
         self.active_video = Some(video);
         self.initialize_player_controls(restore, window, cx);
-        if let Some(room) = self
-            .secondary
-            .wt_state
-            .as_ref()
-            .filter(|r| r.is_connected && !r.is_host)
+        if let Some(room) = self.secondary.wt_state.as_ref().filter(|r| r.is_connected)
             && let Some(video) = &mut self.active_video
+            && video.room_media.is_some()
         {
             video.speed = room.playback_rate;
             video.is_playing = room.is_playing;
@@ -2595,7 +2636,8 @@ impl CinlumApp {
                     "seek",
                     &format!(
                         "{:.3}",
-                        (room.position_ms + room.local_offset_ms).max(0) as f64 / 1000.0
+                        room.position_ms.saturating_add(room.local_offset_ms).max(0) as f64
+                            / 1000.0
                     ),
                     "absolute",
                 ]);
@@ -3713,7 +3755,7 @@ impl CinlumApp {
         if item.media_type == MediaType::Track {
             self.start_audio_queue(vec![item], 0, Some(session), window, cx);
         } else {
-            self.play_video(item, None, Some(session), window, cx);
+            self.play_video(item, None, Some(session), None, window, cx);
         }
     }
 
@@ -3737,35 +3779,36 @@ impl CinlumApp {
     fn poll_watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.secondary.wt_state = self.engine.wt_state();
         let events = self.engine.wt_drain_events();
-        if events.iter().any(|e| e.kind == "media_changed") {
-            // setMedia advances the relay epoch. The host's initial ready report
-            // can still carry the previous epoch, so acknowledge the new one.
-            if self
-                .secondary
-                .wt_state
-                .as_ref()
-                .is_some_and(|room| room.is_host)
-                && self
-                    .active_video
-                    .as_ref()
-                    .is_some_and(|video| video.player.is_some())
-            {
-                self.engine
-                    .wt_report_status("ready".into(), Some("matched".into()));
+        for event in &events {
+            match event.kind.as_str() {
+                "warning" | "error" | "closed" => {
+                    self.error_banner = Some(
+                        event
+                            .message
+                            .clone()
+                            .unwrap_or_else(|| "Watch Together disconnected.".into()),
+                    );
+                }
+                _ => {}
             }
-            if let Some(room) = self
+        }
+        if events.iter().any(|e| e.kind == "media_changed")
+            && let Some(room) = self
                 .secondary
                 .wt_state
                 .clone()
-                .filter(|r| !r.is_host && r.current_title.is_some())
+                .filter(|r| r.is_connected && r.current_title.is_some())
+        {
+            let media = RoomMedia::from_room(&room);
+            if let Some(video) = &mut self.active_video
+                && media.matches_session(&video.item, &video.session)
+                && video.player.is_some()
             {
-                let same = self.active_video.as_ref().is_some_and(|v| {
-                    room.cinlum_server_id.as_deref() == Some(&v.item.server_id)
-                        && room.cinlum_item_id.as_deref() == Some(&v.item.id)
-                });
-                if !same {
-                    self.open_wt_room_media(room, window, cx);
-                }
+                video.room_media = Some(media);
+                self.engine
+                    .wt_report_status("ready".into(), Some("matched".into()));
+            } else if !room.is_host {
+                self.open_wt_room_media(room, window, cx);
             }
         }
         // Follow the current timeline, including actionless barrier releases and
@@ -3775,10 +3818,15 @@ impl CinlumApp {
             && room.is_connected
             && room.current_title.is_some()
             && !video.transitioning
+            && video
+                .room_media
+                .as_ref()
+                .is_some_and(|media| media.is_current(Some(room)))
             && let Some(player) = &video.player
+            && !player.is_loading()
         {
-            let target = (room.position_ms + room.local_offset_ms).max(0);
-            let drift = (target - video.current_time_ms).abs();
+            let target = room.position_ms.saturating_add(room.local_offset_ms).max(0);
+            let drift = target.abs_diff(video.current_time_ms);
             if drift > 1500 || (!room.is_playing && drift > 200) {
                 player.command(&[
                     "seek",
@@ -3821,7 +3869,11 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok(room)) => app.secondary.wt_state = Some(room),
+                    Ok(Ok(room)) => {
+                        app.secondary.wt_state = Some(room);
+                        app.secondary.wt_recent =
+                            app.engine.wt_list_recent_rooms().unwrap_or_default();
+                    }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
                 }
@@ -3834,6 +3886,16 @@ impl CinlumApp {
     pub fn wt_join_room(
         &mut self,
         code_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.join_on_relay(code_override, None, window, cx);
+    }
+
+    pub fn join_on_relay(
+        &mut self,
+        code_override: Option<String>,
+        relay: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3858,7 +3920,13 @@ impl CinlumApp {
         let profile_generation = self.profile_generation;
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
-                .spawn(async move { engine.wt_join_room(code, display, false).await })
+                .spawn(async move {
+                    if let Some(relay) = relay {
+                        engine.wt_rejoin_room(code, relay, display).await
+                    } else {
+                        engine.wt_join_room(code, display, false).await
+                    }
+                })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
                 if app.profile_generation != profile_generation {
@@ -3867,6 +3935,8 @@ impl CinlumApp {
                 match res {
                     Ok(Ok(room)) => {
                         app.secondary.wt_state = Some(room.clone());
+                        app.secondary.wt_recent =
+                            app.engine.wt_list_recent_rooms().unwrap_or_default();
                         if room.current_title.is_some() {
                             app.open_wt_room_media(room, window, cx);
                         }
@@ -3886,55 +3956,61 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(sid), Some(iid)) = (room.cinlum_server_id.clone(), room.cinlum_item_id.clone())
-            && self.servers.iter().any(|s| s.id == sid)
-        {
-            self.play_by_id(
-                sid,
-                iid,
-                room.current_title.unwrap_or_else(|| "Room Media".into()),
-                window,
-                cx,
-            );
+        let media = RoomMedia::from_room(&room);
+        if !media.is_current(self.engine.wt_state().as_ref()) {
             return;
         }
-        if let Some(q) = room.current_title.clone() {
-            let engine = Arc::clone(&self.engine);
-            let tk = self.tokio.clone();
-            cx.spawn_in(window, async move |weak, cx| {
-                let res = tk
-                    .spawn(async move { engine.search_all_servers(q).await })
-                    .await;
-                let _ = weak.update_in(cx, |app, window, cx| {
-                    let current = app.engine.wt_state();
-                    if !current.as_ref().is_some_and(|r| {
-                        r.room_code == room.room_code
-                            && r.current_title == room.current_title
-                            && r.cinlum_item_id == room.cinlum_item_id
-                    }) {
-                        return;
+        let direct = room
+            .cinlum_server_id
+            .clone()
+            .zip(room.cinlum_item_id.clone())
+            .filter(|(sid, _)| self.servers.iter().any(|s| s.id == *sid));
+        let engine = self.engine.clone();
+        let tk = self.tokio.clone();
+        let generation = self.playback_generation;
+        let profile = self.profile_generation;
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = tk
+                .spawn(async move {
+                    if let Some((sid, iid)) = direct {
+                        let detail = engine.get_media_playback_detail(sid, iid).await?;
+                        return Ok::<_, cinlum_core::CinlumError>(Some((
+                            detail.item,
+                            room.cinlum_version_id,
+                        )));
                     }
-                    match res {
-                        Ok(Ok(results)) => {
-                            if let Some(item) = crate::state::matching_room_item(&room, &results) {
-                                app.play_item(item, None, window, cx);
-                            } else {
-                                app.engine
-                                    .wt_report_status("idle".into(), Some("unmatched".into()));
-                                app.error_banner = Some(
-                                    "Room media could not be matched uniquely in your libraries."
-                                        .into(),
-                                );
-                            }
-                        }
-                        Ok(Err(error)) => app.error_banner = Some(error.to_string()),
-                        Err(error) => app.error_banner = Some(error.to_string()),
+                    let Some(title) = room.current_title.clone() else {
+                        return Ok(None);
+                    };
+                    let results = engine.search_all_servers(title).await?;
+                    Ok(crate::state::matching_room_item(&room, &results).map(|item| (item, None)))
+                })
+                .await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                if generation != app.playback_generation
+                    || profile != app.profile_generation
+                    || !media.is_current(app.engine.wt_state().as_ref())
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some((item, version)))) => {
+                        app.play_video(item, version, None, Some(media), window, cx)
                     }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+                    Ok(Ok(None)) => {
+                        app.engine
+                            .wt_report_status("idle".into(), Some("unmatched".into()));
+                        app.error_banner = Some(
+                            "Room media could not be matched uniquely in your libraries.".into(),
+                        );
+                    }
+                    Ok(Err(error)) => app.error_banner = Some(error.to_string()),
+                    Err(error) => app.error_banner = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ---- Plex Server Admin ----
