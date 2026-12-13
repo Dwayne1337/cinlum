@@ -1275,7 +1275,35 @@ impl CinlumEngine {
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
         let profile = self.storage.active_profile()?;
-        self.storage.list_downloads(&profile.id)
+        let servers = self.storage.list_servers(&profile.id)?;
+        let mut rows = self.storage.list_downloads(&profile.id)?;
+        for row in &mut rows {
+            // Explicit file playback remains available after an account switch,
+            // but a new session must not write either account's history.
+            if let Some(owner) = &row.progress_owner
+                && let Some(server) = servers.iter().find(|s| s.id == row.server_id)
+                && ProgressOwner::from(server) != *owner
+            {
+                row.progress_owner = None;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Resolve a room's provider edition before asking a potentially offline server for metadata.
+    pub fn completed_download(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+    ) -> Result<Option<DownloadItem>> {
+        let profile = self.storage.active_profile()?;
+        self.storage.find_completed_download(
+            &profile.id,
+            &server_id,
+            &item_id,
+            version_id.as_deref(),
+        )
     }
 
     pub fn pause_download(&self, download_id: String) {
@@ -1396,6 +1424,20 @@ impl CinlumEngine {
     pub fn wt_report_status(&self, player_state: String, match_state: Option<String>) {
         self.watch_together
             .report_player_status(&player_state, match_state.as_deref());
+    }
+
+    pub fn wt_report_status_for_epoch(
+        &self,
+        room_code: String,
+        media_epoch: i64,
+        player_state: String,
+        match_state: Option<String>,
+    ) -> bool {
+        self.watch_together.report_status_if_current(
+            Some((&room_code, media_epoch)),
+            &player_state,
+            match_state.as_deref(),
+        )
     }
 
     pub fn wt_play(&self) {
@@ -1751,20 +1793,6 @@ impl CinlumEngine {
             }
         }
         Ok((items, failed))
-    }
-
-    pub fn wt_report_status_for_epoch(
-        &self,
-        room_code: &str,
-        media_epoch: i64,
-        player_state: &str,
-        match_state: Option<&str>,
-    ) -> bool {
-        self.watch_together.report_status_if_current(
-            Some((room_code, media_epoch)),
-            player_state,
-            match_state,
-        )
     }
 
     pub async fn request_on_seerr_for_profile(
@@ -2722,6 +2750,22 @@ mod home_tests {
                 .unwrap(),
             path
         );
+        let mut replacement = engine.storage.get_server("plex").unwrap();
+        replacement.user_id = Some("new-library-user".into());
+        engine.add_manual_server(replacement.clone()).unwrap();
+        let fresh = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(!fresh.is_offline);
+        assert_eq!(fresh.progress_owner, Some((&replacement).into()));
+        assert_ne!(fresh.progress_owner, session.progress_owner);
+        assert!(engine.list_downloads().unwrap()[0].progress_owner.is_none());
         task.abort();
     }
 

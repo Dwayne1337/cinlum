@@ -1149,14 +1149,20 @@ impl Storage {
     ) -> Result<Option<DownloadItem>> {
         let selected =
             version_id.map(|version| scoped_download_id(profile_id, server_id, item_id, version));
+        let current = match self.get_server_for_profile(server_id, profile_id) {
+            Ok(server) => Some(ProgressOwner::from(&server)),
+            Err(CinlumError::NotFound { .. }) => None,
+            Err(error) => return Err(error),
+        };
         Ok(self.list_downloads(profile_id)?.into_iter().find(|d| {
             d.server_id == server_id
                 && d.item_id == item_id
+                && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now)
                 && selected.as_ref().is_none_or(|id| &d.id == id)
                 && d.status == DownloadStatus::Completed
                 && d.local_path
                     .as_ref()
-                    .map(|p| Path::new(p).exists())
+                    .map(|p| Path::new(p).is_file())
                     .unwrap_or(false)
         }))
     }

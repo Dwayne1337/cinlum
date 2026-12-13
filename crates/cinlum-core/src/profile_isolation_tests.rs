@@ -719,3 +719,83 @@ async fn plex_replay_preserves_original_duration_and_update_time_across_restart(
     );
     endpoint.await.unwrap();
 }
+
+#[tokio::test]
+async fn room_download_resolves_exact_edition_without_a_connected_server() {
+    let (data, engine) = engine();
+    let profile = engine.active_profile().unwrap().id;
+    let path = data.path().join("episode.mkv");
+    std::fs::write(&path, b"fixture").unwrap();
+    let row = DownloadItem {
+        id: crate::storage::scoped_download_id(&profile, "s", "ep", "hd"),
+        profile_id: profile,
+        server_id: "s".into(),
+        item_id: "ep".into(),
+        version_id: Some("hd".into()),
+        duration_ms: 90_000,
+        media_type: MediaType::Episode,
+        title: "Pilot".into(),
+        subtitle: None,
+        thumb_url: None,
+        status: DownloadStatus::Completed,
+        progress: 1.0,
+        downloaded_bytes: 7,
+        total_bytes: 7,
+        local_path: Some(path.to_string_lossy().into_owned()),
+        error_message: None,
+        progress_owner: None,
+    };
+    engine.storage.upsert_download(&row).unwrap();
+    let lookup = |version: &str| {
+        engine
+            .completed_download("s".into(), "ep".into(), Some(version.into()))
+            .unwrap()
+    };
+    assert!(lookup("sd").is_none());
+    assert_eq!(lookup("hd").unwrap().duration_ms, 90_000);
+    let (detail, session) = engine
+        .prepare_video_playback(
+            "s".into(),
+            "ep".into(),
+            Some("hd".into()),
+            TranscodeQuality::Original,
+        )
+        .await
+        .unwrap();
+    assert!(detail.is_none() && session.is_offline);
+    assert_eq!(session.version_id, "hd");
+    let other = engine
+        .create_profile("Guest".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(other.id, None).unwrap();
+    assert!(lookup("hd").is_none());
+    engine.switch_profile(row.profile_id, None).unwrap();
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        let mut original = server("default", "A", kind);
+        original.id = "s".into();
+        let mut owned = engine.storage.list_downloads("default").unwrap().remove(0);
+        owned.progress_owner = Some((&original).into());
+        engine.storage.upsert_download(&owned).unwrap();
+        let mut replacement = original.clone();
+        replacement.user_id = Some("B".into());
+        engine.add_manual_server(replacement).unwrap();
+        assert!(lookup("hd").is_none());
+        assert!(
+            engine
+                .completed_download("s".into(), "ep".into(), None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(engine.list_downloads().unwrap()[0].progress_owner.is_none());
+        original.access_token = "refreshed".into();
+        engine.add_manual_server(original).unwrap();
+        assert_eq!(lookup("hd").unwrap().progress_owner, owned.progress_owner);
+        assert_eq!(
+            engine.list_downloads().unwrap()[0].progress_owner,
+            owned.progress_owner
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(lookup("hd").is_none());
+}

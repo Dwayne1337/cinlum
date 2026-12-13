@@ -85,7 +85,12 @@ pub fn room_view_changed(
 impl RoomMedia {
     pub fn report(&self, engine: &cinlum_core::CinlumEngine, player: &str, matched: Option<&str>) {
         if self.is_current(engine.wt_state().as_ref()) {
-            engine.wt_report_status_for_epoch(&self.code, self.epoch, player, matched);
+            engine.wt_report_status_for_epoch(
+                self.code.clone(),
+                self.epoch,
+                player.into(),
+                matched.map(str::to_owned),
+            );
         }
     }
 

@@ -4129,8 +4129,10 @@ impl CinlumApp {
         let direct = room
             .cinlum_server_id
             .clone()
-            .zip(room.cinlum_item_id.clone())
-            .filter(|(sid, _)| self.servers.iter().any(|s| s.id == *sid));
+            .zip(room.cinlum_item_id.clone());
+        let server = direct
+            .as_ref()
+            .and_then(|(sid, _)| self.servers.iter().find(|s| s.id == *sid).cloned());
         let engine = self.engine.clone();
         let tk = self.tokio.clone();
         let generation = self.playback_generation;
@@ -4139,17 +4141,33 @@ impl CinlumApp {
             let result = tk
                 .spawn(async move {
                     if let Some((sid, iid)) = direct {
-                        let detail = engine.get_media_playback_detail(sid, iid).await?;
-                        return Ok::<_, cinlum_core::CinlumError>(Some((
-                            detail.item,
-                            room.cinlum_version_id,
-                        )));
+                        let version = room.cinlum_version_id.clone();
+                        if let Some(row) =
+                            engine.completed_download(sid.clone(), iid.clone(), version.clone())?
+                            && let Some((item, mut session)) =
+                                crate::playback::download_session(row, server.as_ref())
+                        {
+                            // A legacy row can have the edition encoded only in its scoped ID.
+                            if let Some(id) = &version {
+                                session.version_id.clone_from(id);
+                            }
+                            return Ok::<_, cinlum_core::CinlumError>(Some((
+                                item,
+                                version,
+                                Some(session),
+                            )));
+                        }
+                        if server.is_some() {
+                            let detail = engine.get_media_playback_detail(sid, iid).await?;
+                            return Ok(Some((detail.item, version, None)));
+                        }
                     }
                     let Some(title) = room.current_title.clone() else {
                         return Ok(None);
                     };
                     let results = engine.search_all_servers(title).await?;
-                    Ok(crate::state::matching_room_item(&room, &results).map(|item| (item, None)))
+                    Ok(crate::state::matching_room_item(&room, &results)
+                        .map(|item| (item, None, None)))
                 })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
@@ -4160,8 +4178,8 @@ impl CinlumApp {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some((item, version)))) => {
-                        app.play_video(item, version, None, Some(media), window, cx)
+                    Ok(Ok(Some((item, version, session)))) => {
+                        app.play_video(item, version, session, Some(media), window, cx)
                     }
                     Ok(Ok(None)) => {
                         media.report(&app.engine, "idle", Some("unmatched"));
