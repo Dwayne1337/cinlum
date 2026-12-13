@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -104,7 +105,9 @@ def zip_directory(source: Path, destination: Path) -> None:
     # for a 20-character account name in Downloads, without requiring long-path
     # support in the extractor. Windows counts UTF-16 units, including the NUL.
     extraction_root = PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / destination.stem
-    files = [(path, path.relative_to(source.parent)) for path in sorted(source.rglob("*")) if path.is_file()]
+    # Keep the release version in the outer name only.
+    files = [(path, Path("Cinlum") / path.relative_to(source))
+             for path in sorted(source.rglob("*")) if path.is_file()]
     for _, relative in files:
         extracted = str(extraction_root / PureWindowsPath(relative.as_posix()))
         if len(extracted.encode("utf-16-le")) // 2 + 1 > 260:
@@ -201,6 +204,16 @@ def package(platform: str, root: Path = ROOT) -> Path:
         return output
 
 
+def source_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    # Preserve executable files and symlink targets, independent of host user,
+    # umask and the times at which generated files and vendor inputs arrived.
+    member.uid = member.gid = member.mtime = 0
+    member.uname = member.gname = ""
+    if member.isdir() or member.isfile():
+        member.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
+    return member
+
+
 def source_archive(root: Path = ROOT) -> Path:
     data = metadata(root)
     run([sys.executable, "scripts/credits.py", "--check"], root)
@@ -255,8 +268,10 @@ def source_archive(root: Path = ROOT) -> Path:
             "No Apple mobile binaries are distributed by this release workflow.\n",
             encoding="utf-8",
         )
-        with tarfile.open(output, "w:gz") as archive:
-            archive.add(source, arcname=name)
+        with output.open("wb") as raw, gzip.GzipFile(
+            filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=9,
+        ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
+            archive.add(source, arcname=name, filter=source_member)
     return output
 
 

@@ -35,7 +35,7 @@ Known vulnerable dependencies fail the Rust or Android advisory audit. The Andro
 
 Archived upstream POMs are stored as SHA-256-named `.txt` provenance documents under `licenses/android/poms/`, with their original bytes and filenames recorded in the inventory. They are not independent build manifests; the resolved Gradle inventory supplies the versions checked for Android vulnerabilities.
 
-Windows packaging checks archive paths against extraction into Downloads with a 20-character account name and the usual outer directory named after the ZIP. A regression test packages the complete notice bundle with the maximum supported build number. Deeper custom destinations may still require an extractor with long-path support.
+Windows packaging checks archive paths against extraction into Downloads with a 20-character account name and the usual outer directory named after the ZIP. The ZIP contains a fixed `Cinlum/` directory. A regression test packages the complete notice bundle at the maximum supported version and build number. Deeper custom destinations may still require an extractor with long-path support.
 
 Unmaintained Rust-package advisories remain visible separately from vulnerability failures. Changes should be reviewed upstream and tracked without silently suppressing the advisory. The security workflow also runs weekly so new advisories are checked against the existing locked dependencies.
 

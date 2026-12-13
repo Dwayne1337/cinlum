@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -126,7 +127,15 @@ class VersionGateTests(unittest.TestCase):
              mock.patch.object(release, "run", side_effect=fake_run), \
              mock.patch.object(release.subprocess, "check_output", return_value="[source.vendored-sources]\ndirectory = 'vendor'\n"):
             archive_path = release.source_archive(self.root)
+            first_digest = hashlib.sha256(archive_path.read_bytes()).digest()
+            for name in ("VERSION", "scripts/build-desktop.sh"):
+                os.utime(self.root / name, (123456789, 123456789))
+            release.source_archive(self.root)
+            self.assertEqual(hashlib.sha256(archive_path.read_bytes()).digest(), first_digest)
         with tarfile.open(archive_path) as archive:
+            for member in archive:
+                self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                self.assertEqual((member.uname, member.gname), ("", ""))
             prefix = "Cinlum-3.0.1-source/"
             self.assertEqual(archive.extractfile(prefix + "VERSION").read(), b"3.0.1\n")
             bundled = json.load(archive.extractfile(prefix + "release-version.json"))
@@ -230,12 +239,13 @@ class WindowsArchiveTests(unittest.TestCase):
         # a new upstream license path cannot silently break normal extraction.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            stage = root / "Cinlum-3.0.0-nightly.20261212.2100000000-windows-x64"
+            stage = root / "Cinlum-65535.65535.65535-nightly.20261212.2100000000-windows-x64"
             stage.mkdir()
             module("credits").bundle(stage / "licenses")
             output = root / (stage.name + ".zip")
             release.zip_directory(stage, output)
-            expected = {path.relative_to(root).as_posix() for path in stage.rglob("*") if path.is_file()}
+            expected = {"Cinlum/" + path.relative_to(stage).as_posix()
+                        for path in stage.rglob("*") if path.is_file()}
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(set(archive.namelist()), expected)
                 for member in archive.namelist():
@@ -246,7 +256,7 @@ class WindowsArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             stage = root / "Cinlum-3.0.0-nightly.20261212.401-windows-x64"
-            notice = stage / "licenses/licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/lifecycle-viewmodel-savedstate-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt"
+            notice = stage / ("nested" * 10) / "licenses/licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/lifecycle-viewmodel-savedstate-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt"
             notice.parent.mkdir(parents=True)
             notice.write_bytes(b"Upstream copyright and license must remain intact.\n")
             output = root / (stage.name + ".zip")
