@@ -33,7 +33,7 @@ release = module("release")
 class VersionGateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         for relative in (
             "VERSION", "Cargo.toml", "Cargo.lock", "apps/apple/project.yml",
             "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh",
@@ -187,8 +187,105 @@ class VersionGateTests(unittest.TestCase):
 
     def test_empty_object_is_not_an_unstamped_checkout(self):
         (self.root / "release-version.json").write_text("{}")
-        with self.assertRaises(KeyError):
+        with self.assertRaisesRegex(ValueError, "commit"):
             self.check()
+
+    def mirror_state(self):
+        return {p.relative_to(self.root): (p.read_bytes(), p.stat().st_mode)
+                for p in self.root.rglob("*") if p.is_file()}
+
+    def test_repeated_stamp_cannot_replace_the_original_source_version(self):
+        args = ("stamp", "--channel", "stable", "--sha", "a" * 40,
+                "--build", "101", "--base-version", "3.0.1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.run_cli(*args)
+        before = self.mirror_state()
+        with self.assertRaisesRegex(ValueError, "already stamped"):
+            self.run_cli(*args)
+        self.assertEqual(self.mirror_state(), before)
+        self.assertEqual(json.loads((self.root / "release-version.json").read_text())["source_version"], "3.0.0")
+
+    def test_stamp_identity_is_required_before_platform_validation(self):
+        data = version.describe("stable", 1, "a" * 40, "20261212", self.root)
+        for key, invalid in (("commit", ["abc", "A" * 40, 4, None]), ("channel", ["", "dev", [], None])):
+            for value in invalid:
+                item = dict(data, platforms=[])
+                if value is None:
+                    del item[key]
+                else:
+                    item[key] = value
+                (self.root / "release-version.json").write_text(json.dumps(item))
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    self.check()
+
+    def test_android_version_code_must_be_a_complete_integer(self):
+        gradle = self.root / "apps/android/app/build.gradle.kts"
+        original = gradle.read_text(encoding="utf-8")
+        for expression in ("1 + 1", "1L", "1_000", "1.toInt()"):
+            gradle.write_text(original.replace("versionCode = 1", "versionCode = " + expression), encoding="utf-8")
+            before = self.mirror_state()
+            with self.subTest(expression=expression):
+                with self.assertRaisesRegex(ValueError, "versionCode"):
+                    self.check()
+                with self.assertRaisesRegex(ValueError, "version markers"):
+                    self.run_cli("set", "3.1.0")
+                self.assertEqual(self.mirror_state(), before)
+
+    def test_set_prepares_all_replacements_and_restores_every_installed_mirror(self):
+        data = version.describe("nightly", 123, "a" * 40, "20261212", self.root)
+        with contextlib.redirect_stdout(io.StringIO()):
+            version.stamp(data, self.root)
+        before = self.mirror_state()
+        replace = os.replace
+
+        def fail_last(source, target):
+            if target == self.root / "VERSION":
+                self.assertNotEqual((self.root / "Cargo.toml").read_bytes(), before[Path("Cargo.toml")][0])
+                raise OSError("installation failed")
+            replace(source, target)
+
+        with mock.patch.object(version.os, "replace", side_effect=fail_last), self.assertRaisesRegex(OSError, "installation"):
+            self.run_cli("set", "3.1.0")
+        self.assertEqual(self.mirror_state(), before)
+        with mock.patch.object(version, "check", side_effect=ValueError("validation")), self.assertRaisesRegex(ValueError, "validation"):
+            self.run_cli("set", "3.1.0")
+        self.assertEqual(self.mirror_state(), before)
+
+    def test_staging_failure_never_starts_installation(self):
+        before = self.mirror_state()
+        create = tempfile.NamedTemporaryFile
+
+        def fail_late(**kwargs):
+            if kwargs["dir"] == self.root / "scripts":
+                raise OSError("staging failed")
+            return create(**kwargs)
+
+        with mock.patch.object(version.tempfile, "NamedTemporaryFile", side_effect=fail_late), \
+                mock.patch.object(version.os, "replace") as install, self.assertRaisesRegex(OSError, "staging"):
+            self.run_cli("set", "3.1.0")
+        install.assert_not_called()
+        self.assertEqual(self.mirror_state(), before)
+
+    def test_output_write_and_close_failures_restore_checkout(self):
+        before = self.mirror_state()
+        args = ("stamp", "--channel", "stable", "--sha", "a" * 40,
+                "--build", "101", "--base-version", "3.0.1", "--github-output")
+        for operation in ("write", "close"):
+            destination = mock.MagicMock()
+            if operation == "write":
+                destination.__enter__.return_value.write.side_effect = OSError("write")
+            else:
+                destination.__exit__.side_effect = OSError("close")
+            with self.subTest(operation=operation), mock.patch.dict(os.environ, GITHUB_OUTPUT="fixture"), \
+                    mock.patch.object(version, "open", return_value=destination, create=True), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, operation):
+                self.run_cli(*args)
+            self.assertEqual(self.mirror_state(), before)
+        output = self.root / "outputs"
+        with mock.patch.dict(os.environ, GITHUB_OUTPUT=str(output)), contextlib.redirect_stdout(io.StringIO()):
+            self.run_cli(*args)
+        self.assertIn("source_version=3.0.0", output.read_text(encoding="utf-8"))
+        self.check()
 
     def test_stamp_checks_output_before_modifying_sources(self):
         for output in ("", str(self.root)):

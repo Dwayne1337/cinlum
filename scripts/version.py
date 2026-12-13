@@ -13,7 +13,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import tempfile
 import tomllib
 
 from release_platforms import (ALL_OS, output_value, release_platforms,
@@ -22,6 +24,7 @@ from release_platforms import (ALL_OS, output_value, release_platforms,
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
+VERSION_CODE = r"^        versionCode = ([0-9]+)[ \t]*$"
 WORKSPACE_PACKAGES = {"cinlum-core", "cinlum-desktop", "uniffi-bindgen"}
 
 
@@ -37,7 +40,7 @@ def validate_base(version: str) -> str:
     return version
 
 
-def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROOT) -> None:
+def mirror_edits(version: str, build: int, base: str | None, root: Path) -> dict[Path, str]:
     base = base or version
     # Stage all edits in memory so a missing or ambiguous marker leaves the
     # checkout intact, including files with multiple independent markers.
@@ -75,7 +78,7 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
     )
     replace_exact(
         root / "apps/android/app/build.gradle.kts",
-        r"        versionCode = [0-9]+", f"        versionCode = {build}", 1,
+        VERSION_CODE, f"        versionCode = {build}", 1,
     )
     replace_exact(
         root / "apps/android/app/build.gradle.kts",
@@ -92,8 +95,58 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
         f"    <key>CFBundleVersion</key>\n    <string>{build}</string>", 1,
     )
     edits[root / "VERSION"] = base + "\n"
-    for path, content in edits.items():
-        path.write_text(content, encoding="utf-8")
+    return edits
+
+
+@contextlib.contextmanager
+def install_edits(edits: dict[Path, str | None], *, output: str | None = None):
+    # Stage only new contents beside their destinations so each rename is
+    # atomic. Keep original bytes in memory until all checks and outputs finish.
+    originals = {}
+    staged = {}
+    installed = []
+    try:
+        for path, content in edits.items():
+            if path.exists():
+                originals[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
+            if content is None:
+                continue
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             delete=False) as handle:
+                staged[path] = Path(handle.name)
+                handle.write(content)
+            if path in originals:
+                staged[path].chmod(originals[path][1])
+
+        destination = open(output, "a", encoding="utf-8") if output else contextlib.nullcontext()
+        with destination as handle:
+            for path, content in edits.items():
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    os.replace(staged[path], path)
+                installed.append(path)
+            yield handle
+    except BaseException as error:
+        for path in reversed(installed):
+            try:
+                if path in originals:
+                    original, mode = originals[path]
+                    path.write_bytes(original)
+                    path.chmod(mode)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError as restore_error:
+                error.add_note(f"Could not restore {path}: {restore_error}")
+        raise
+    finally:
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)
+
+
+def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROOT) -> None:
+    with install_edits(mirror_edits(version, build, base, root)):
+        pass
 
 
 def check(root: Path = ROOT) -> None:
@@ -104,6 +157,10 @@ def check(root: Path = ROOT) -> None:
         stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
         if not isinstance(stamp, dict):
             raise ValueError("Release stamp must be a JSON object")
+        if not isinstance(stamp.get("commit"), str) or not SHA.fullmatch(stamp["commit"]):
+            raise ValueError("Release stamp requires a full lowercase Git commit SHA")
+        if stamp.get("channel") not in ("stable", "nightly"):
+            raise ValueError("Release stamp channel must be stable or nightly")
         release_platforms(stamp)
         source_nightly_platforms(stamp)
     version = stamp["version"] if stamp is not None else base
@@ -126,7 +183,7 @@ def check(root: Path = ROOT) -> None:
     gradle = (root / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
     if re.findall(r'versionName = "([^"]+)"', gradle) != [version]:
         raise ValueError("Android version differs from VERSION/stamp")
-    if re.findall(r'versionCode = ([0-9]+)', gradle) != [str(build)]:
+    if re.findall(VERSION_CODE, gradle, re.MULTILINE) != [str(build)]:
         raise ValueError("Android versionCode differs from expected build")
     desktop = (root / "scripts/build-desktop.sh").read_text(encoding="utf-8")
     for key, expected in (("CFBundleShortVersionString", base), ("CFBundleVersion", str(build))):
@@ -183,14 +240,25 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     }
 
 
-def stamp(metadata: dict, root: Path = ROOT) -> None:
+def write_output(metadata: dict, handle) -> None:
+    for key, value in metadata.items():
+        handle.write(f"{key}={output_value(value)}\n")
+
+
+def stamp(metadata: dict, root: Path = ROOT, *, output: str | None = None) -> None:
     # Reject invalid scope before mutating any files.
     release_platforms(metadata)
     source_nightly_platforms(metadata)
     # Release versions are stamped only in the build checkout, never pushed to main.
-    sync(metadata["version"], metadata["build"], metadata["base_version"], root)
-    (root / "release-version.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    check(root)
+    edits = mirror_edits(metadata["version"], metadata["build"], metadata["base_version"], root)
+    stamp_path = root / "release-version.json"
+    if stamp_path.exists():
+        raise ValueError("Checkout is already stamped. Use a fresh source checkout.")
+    edits[stamp_path] = json.dumps(metadata, indent=2) + "\n"
+    with install_edits(edits, output=output) as handle:
+        check(root)
+        if handle is not None:
+            write_output(metadata, handle)
 
 
 def main() -> None:
@@ -219,9 +287,9 @@ def main() -> None:
     if args.command == "check":
         check(args.root)
     elif args.command == "set":
-        sync(validate_base(args.version), root=args.root)
-        (args.root / "release-version.json").unlink(missing_ok=True)
-        check(args.root)
+        edits = mirror_edits(validate_base(args.version), 1, None, args.root)
+        with install_edits({**edits, args.root / "release-version.json": None}):
+            check(args.root)
     else:
         metadata = describe(args.channel, args.build, args.sha, args.date, args.root,
                             base=args.base_version, source_nightly=args.source_nightly,
@@ -231,23 +299,23 @@ def main() -> None:
                             if args.source_nightly_identity is not None else None,
                             nightly_platforms=json.loads(args.source_nightly_platforms)
                             if args.source_nightly_platforms is not None else None)
-        output = os.environ.get("GITHUB_OUTPUT")
+        output = os.environ.get("GITHUB_OUTPUT") if args.github_output else None
         if args.github_output and not output:
             raise ValueError("GITHUB_OUTPUT is required")
-        destination = open(output, "a", encoding="utf-8") if args.github_output else contextlib.nullcontext()
-        with destination as handle:
-            if args.command == "stamp":
-                stamp(metadata, args.root)
-            if handle is not None:
-                for key, value in metadata.items():
-                    handle.write(f"{key}={output_value(value)}\n")
-            else:
-                print(json.dumps(metadata, indent=2))
+        if args.command == "stamp":
+            stamp(metadata, args.root, output=output)
+        elif output is not None:
+            with open(output, "a", encoding="utf-8") as handle:
+                write_output(metadata, handle)
+        if output is None:
+            print(json.dumps(metadata, indent=2))
 
 
 if __name__ == "__main__":
     try:
         main()
     except (ValueError, KeyError, OSError) as error:
+        for note in getattr(error, "__notes__", ()):
+            print(note, file=sys.stderr)
         sys.exit(f"Version error: {error}")
 
