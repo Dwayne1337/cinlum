@@ -239,6 +239,7 @@ impl CinlumApp {
                     .spawn(async move {
                         let client = reqwest::Client::builder()
                             .referer(false)
+                            .redirect(reqwest::redirect::Policy::none())
                             .timeout(Duration::from_secs(12))
                             .build()
                             .ok()?;
@@ -354,6 +355,9 @@ impl CinlumApp {
         }
     }
     pub fn video_sleep_timer(&mut self, minutes: Option<u64>, end: bool, cx: &mut Context<Self>) {
+        if minutes.is_some() && !self.can_control_video() {
+            return;
+        }
         if let Some(v) = &mut self.active_video {
             v.sleep_deadline = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
             v.sleep_at_end = end;
@@ -504,7 +508,11 @@ impl CinlumApp {
             cx.notify();
             return;
         }
+        if let Some(old) = v.bif_preview.take() {
+            let _ = window.drop_image(old);
+        }
         v.bif_preview_index = Some(index);
+        cx.notify();
         let generation = self.playback_generation;
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {
@@ -588,6 +596,13 @@ impl CinlumApp {
                 video.playback_feedback = None;
             }
             // Animate even when the paused video is not producing frames.
+            cx.notify();
+        }
+        if !self.can_control_video()
+            && let Some(v) = &mut self.active_video
+            && v.sleep_deadline.take().is_some()
+        {
+            Self::set_video_toast(v, "Sleep timer canceled because room control changed");
             cx.notify();
         }
         let expired = self.active_video.as_ref().is_some_and(|v| {
@@ -726,6 +741,7 @@ impl CinlumApp {
             return;
         }
         v.subtitle_search_busy = true;
+        v.subtitle_search_error = None;
         let sid = v.item.server_id.clone();
         let iid = v.item.id.clone();
         let version = v.session.version_id.clone();
@@ -1000,26 +1016,12 @@ impl CinlumApp {
         let Some(player) = &v.player else {
             return;
         };
-        if !player.supports_shaders() {
+        if !player.supports_shader_preset(preset) {
             Self::set_video_toast(v, "GPU shaders are unavailable on this renderer");
             cx.notify();
             return;
         }
-        let files: &[&str] = match preset {
-            "anime4k_fast" => &[
-                "anime4k/Anime4K_Clamp_Highlights.glsl",
-                "anime4k/Anime4K_Restore_CNN_M.glsl",
-                "anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
-            ],
-            "anime4k_hq" => &[
-                "anime4k/Anime4K_Clamp_Highlights.glsl",
-                "anime4k/Anime4K_Restore_CNN_VL.glsl",
-                "anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
-            ],
-            "artcnn" => &["artcnn/ArtCNN_C4F16.glsl"],
-            "nvscaler" => &["nvscaler/NVScaler.glsl"],
-            _ => &[],
-        };
+        let files = shader_files(preset);
         let root = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf()));
@@ -1038,12 +1040,11 @@ impl CinlumApp {
             cx.notify();
             return;
         };
-        let value = files
+        let paths = files
             .iter()
             .map(|f| root.join(f).to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(":");
-        if let Err(error) = player.try_set_string("glsl-shaders", &value) {
+            .collect::<Vec<_>>();
+        if let Err(error) = player.set_shader_paths(&paths) {
             Self::set_video_toast(v, error.to_string());
             cx.notify();
             return;
@@ -1051,5 +1052,37 @@ impl CinlumApp {
         player.invalidate_frame();
         self.settings.shader_preset = preset.to_string();
         self.persist_settings(cx);
+    }
+}
+
+fn shader_files(preset: &str) -> &'static [&'static str] {
+    match preset {
+        "anime4k_fast" => &[
+            "anime4k/Anime4K_Compute_Statistics.glsl",
+            "anime4k/Anime4K_Restore_CNN_M.glsl",
+            "anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
+            "anime4k/Anime4K_Clamp_Highlights.glsl",
+        ],
+        "anime4k_hq" => &[
+            "anime4k/Anime4K_Compute_Statistics.glsl",
+            "anime4k/Anime4K_Restore_CNN_VL.glsl",
+            "anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
+            "anime4k/Anime4K_Clamp_Highlights.glsl",
+        ],
+        "artcnn" => &["artcnn/ArtCNN_C4F16.glsl"],
+        "nvscaler" => &["nvscaler/NVScaler.glsl"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn anime4k_computes_statistics_before_restoration_and_clamps_last() {
+    for preset in ["anime4k_fast", "anime4k_hq"] {
+        let files = shader_files(preset);
+        assert_eq!(files.len(), 4);
+        assert!(files[0].ends_with("Anime4K_Compute_Statistics.glsl"));
+        assert!(files[1].contains("Restore"));
+        assert!(files[2].contains("Upscale"));
+        assert!(files[3].ends_with("Anime4K_Clamp_Highlights.glsl"));
     }
 }

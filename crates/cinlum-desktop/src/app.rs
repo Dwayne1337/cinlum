@@ -725,7 +725,11 @@ impl CinlumApp {
                     v.duration_ms,
                     "stopped".into(),
                 ));
-                if self.settings.auto_play_next && !v.sleep_at_end && !v.next_up_cancelled {
+                if can_control
+                    && self.settings.auto_play_next
+                    && !v.sleep_at_end
+                    && !v.next_up_cancelled
+                {
                     play_next = v.session.next_item.clone();
                 }
             }
@@ -2684,7 +2688,7 @@ impl CinlumApp {
                             }
                         }
                     }
-                    None => p.set_string("sid", "no"),
+                    None => p.select_subtitle_track(None, None),
                 }
             }
             let msg = match stream {

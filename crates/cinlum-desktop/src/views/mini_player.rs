@@ -355,25 +355,60 @@ pub fn render_mini_player(
             )
         })
         .when_some(video.active_skip.as_ref(), |el, skip| {
+            let label = skip.auto_skip_countdown.map_or_else(
+                || skip.label.clone(),
+                |seconds| format!("{} ({seconds}s)", skip.label),
+            );
             el.child(
                 div()
-                    .id("mini-player-skip")
                     .absolute()
                     .right(px(30.0))
-                    .bottom(px(7.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(rgba(0x000000A0))
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(rgb(0xFFFFFF))
-                    .child(SharedString::from(skip.label.clone()))
+                    .bottom(px(
+                        if skip.auto_skip_countdown.is_some() && controls_visible {
+                            36.0
+                        } else {
+                            7.0
+                        },
+                    ))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        cx.stop_propagation();
-                        app.video_skip_active_marker(cx);
-                    })),
+                    .when(skip.auto_skip_countdown.is_some(), |el| {
+                        el.child(
+                            div()
+                                .id("mini-player-cancel-auto-skip")
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(rgba(0x000000C0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(rgb(0xFFFFFF))
+                                .child("Cancel")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.video_cancel_auto_skip(false, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("mini-player-skip")
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(0x000000A0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0xFFFFFF))
+                            .child(SharedString::from(label))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                cx.stop_propagation();
+                                app.video_skip_active_marker(cx);
+                            })),
+                    ),
             )
         })
         .child(

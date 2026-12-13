@@ -870,15 +870,6 @@ pub fn render_video_player(
                                 }
                             }),
                         )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|app, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(v) = &mut app.active_video {
-                                    v.volume_dragging = false;
-                                }
-                            }),
-                        )
                         .child(
                             canvas(
                                 move |bounds, _, _| {
@@ -927,19 +918,6 @@ pub fn render_video_player(
                             v.seek_dragging = true;
                         }
                         app.video_hover_seek(ev.position.x, window, cx);
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|app, _, _, cx| {
-                        cx.stop_propagation();
-                        let target = app.active_video.as_ref().and_then(|v| v.seek_preview_ms);
-                        if let Some(v) = &mut app.active_video {
-                            v.seek_dragging = false;
-                        }
-                        if let Some(target) = target {
-                            app.video_seek_to_ms(target, cx);
-                        }
                     }),
                 )
                 .on_mouse_move(cx.listener(|app, ev: &gpui::MouseMoveEvent, window, cx| {

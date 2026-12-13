@@ -14,6 +14,30 @@ use smallvec::smallvec;
 
 // ---- libmpv C ABI (client.h, render.h) ----
 
+const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_NODE: c_int = 6;
+const MPV_FORMAT_NODE_ARRAY: c_int = 7;
+
+#[repr(C)]
+union MpvNodeValue {
+    string: *const c_char,
+    list: *mut MpvNodeList,
+    // Preserve the ABI's size/alignment on 32-bit platforms too.
+    number: c_double,
+    integer: i64,
+}
+#[repr(C)]
+struct MpvNode {
+    value: MpvNodeValue,
+    format: c_int,
+}
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *mut MpvNode,
+    keys: *mut *mut c_char,
+}
+
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
@@ -915,6 +939,48 @@ impl MpvPlayer {
             false
         }
     }
+    pub fn supports_shader_preset(&self, preset: &str) -> bool {
+        // The only GPU target is CGL (OpenGL 4.1), without compute shaders.
+        self.supports_shaders() && preset != "nvscaler"
+    }
+
+    pub fn set_shader_paths(&self, paths: &[String]) -> anyhow::Result<()> {
+        let strings = paths
+            .iter()
+            .map(|path| CString::new(path.as_str()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut nodes: Vec<_> = strings
+            .iter()
+            .map(|path| MpvNode {
+                format: MPV_FORMAT_STRING,
+                value: MpvNodeValue {
+                    string: path.as_ptr(),
+                },
+            })
+            .collect();
+        let mut list = MpvNodeList {
+            num: nodes.len().try_into()?,
+            values: nodes.as_mut_ptr(),
+            keys: std::ptr::null_mut(),
+        };
+        let mut node = MpvNode {
+            format: MPV_FORMAT_NODE_ARRAY,
+            value: MpvNodeValue { list: &mut list },
+        };
+        // mpv_set_property copies its input synchronously. All nodes and C strings
+        // live through the call, including paths with platform list separators.
+        let error = unsafe {
+            (self.api.mpv_set_property)(
+                self.handle,
+                c"glsl-shaders".as_ptr(),
+                MPV_FORMAT_NODE,
+                (&mut node as *mut MpvNode).cast(),
+            )
+        };
+        anyhow::ensure!(error >= 0, "Could not apply shaders ({error})");
+        Ok(())
+    }
+
     pub fn invalidate_frame(&self) {
         self.redraw_requested.store(true, Ordering::Release);
         self.frame_dirty.store(true, Ordering::Release);
@@ -1346,6 +1412,43 @@ mod transition_tests {
             );
         };
         wait_for_color(false);
+        assert!(!player.supports_shader_preset("nvscaler"));
+        assert_eq!(
+            player.supports_shader_preset("anime4k_fast"),
+            player.supports_shaders()
+        );
+        let shader = directory.join("Video:Tools").join("color.glsl");
+        player
+            .set_shader_paths(&[shader.to_string_lossy().into_owned()])
+            .unwrap();
+        // Read back a node array, since mpv's string representation is delimiter-based.
+        unsafe {
+            let free = player
+                .api
+                ._lib
+                .get::<unsafe extern "C" fn(*mut MpvNode)>(b"mpv_free_node_contents\0")
+                .unwrap();
+            let mut node = std::mem::MaybeUninit::<MpvNode>::uninit();
+            let result = (player.api.mpv_get_property)(
+                player.handle,
+                c"glsl-shaders".as_ptr(),
+                MPV_FORMAT_NODE,
+                node.as_mut_ptr().cast(),
+            );
+            assert!(result >= 0);
+            let mut node = node.assume_init();
+            assert_eq!(node.format, MPV_FORMAT_NODE_ARRAY);
+            let list = &*node.value.list;
+            assert_eq!(list.num, 1);
+            let value = &*list.values;
+            assert_eq!(value.format, MPV_FORMAT_STRING);
+            assert_eq!(
+                CStr::from_ptr(value.value.string).to_string_lossy(),
+                shader.to_string_lossy()
+            );
+            free(&mut node);
+        }
+        player.set_shader_paths(&[]).unwrap();
         let renderer = player.render_ctx;
         player.set_double("volume", 31.0);
         player.set_double("speed", 1.25);

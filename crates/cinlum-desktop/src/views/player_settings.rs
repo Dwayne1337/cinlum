@@ -261,8 +261,8 @@ pub fn render_panel(
                         "audio-delay"
                     },
                     value as f64,
-                    -2000.0,
-                    2000.0,
+                    -10_000.0,
+                    10_000.0,
                     p,
                     move |app, value, cx| {
                         app.video_set_sync(subtitle, (value / 50.0).round() as i32 * 50, cx)
@@ -273,7 +273,13 @@ pub fn render_panel(
             rows.push(note(p, "Positive values play audio or show subtitles later. Offsets and track choices are remembered per title when enabled."));
         }
         PlayerPanel::Sleep => {
+            if !this.can_control_video() {
+                rows.push(note(p, "Timed pause requires room playback control."));
+            }
             for minutes in [None, Some(15), Some(30), Some(45), Some(60), Some(90)] {
+                if minutes.is_some() && !this.can_control_video() {
+                    continue;
+                }
                 rows.push(popover_row(
                     format!("sleep-{minutes:?}"),
                     minutes
@@ -548,7 +554,11 @@ pub fn render_panel(
                     Some(crate::theme::media_subtitle_line(&item)),
                     item.id == v.item.id,
                     p,
-                    move |app, window, cx| app.play_item(item.clone(), None, window, cx),
+                    move |app, window, cx| {
+                        if app.can_control_video() {
+                            app.play_item(item.clone(), None, window, cx);
+                        }
+                    },
                     cx,
                 ));
             }
@@ -563,6 +573,13 @@ pub fn render_panel(
                     ("artcnn", "ArtCNN"),
                     ("nvscaler", "NVIDIA Image Scaling"),
                 ] {
+                    if !v
+                        .player
+                        .as_ref()
+                        .is_some_and(|p| p.supports_shader_preset(id))
+                    {
+                        continue;
+                    }
                     rows.push(popover_row(
                         format!("shader-{id}"),
                         label.into(),
