@@ -153,6 +153,38 @@ impl Progress {
         })
     }
 
+    // Play Offline prepares the replacement before retiring the player.
+    // Preview the Stop that retirement will submit, without staging it early:
+    // a failed video transition must leave the previous session running.
+    fn download_session(
+        engine: &CinlumEngine,
+        row: cinlum_core::DownloadItem,
+        server: Option<&ServerConnection>,
+        audio: Option<Self>,
+        video: Option<Self>,
+    ) -> Option<(MediaItem, cinlum_core::PlaybackSessionInfo)> {
+        let retiring = if row.media_type == MediaType::Track {
+            audio
+        } else {
+            video
+        };
+        crate::playback::download_session(row, server, |owner, item| {
+            if let Some(stop) = retiring
+                && stop.owner == owner
+                && stop.item == item
+                && stop.duration > 0
+                && stop.position >= 0
+            {
+                return if stop.position >= stop.duration {
+                    0
+                } else {
+                    stop.position
+                };
+            }
+            engine.download_resume_position(owner, item)
+        })
+    }
+
     async fn deliver(
         self,
         engine: Arc<CinlumEngine>,
@@ -4406,9 +4438,17 @@ impl CinlumApp {
                 .servers
                 .iter()
                 .find(|server| server.id == row.server_id);
-            crate::playback::download_session(row, server, |owner, item| {
-                self.engine.download_resume_position(owner, item)
-            })
+            Progress::download_session(
+                &self.engine,
+                row,
+                server,
+                self.active_audio
+                    .as_ref()
+                    .and_then(|a| Progress::audio(a, "stopped")),
+                self.active_video
+                    .as_ref()
+                    .and_then(|v| Progress::video(v, "stopped")),
+            )
         });
         let Some((item, session)) = result else {
             self.error_banner = Some("This downloaded file is no longer available.".into());
@@ -6812,6 +6852,108 @@ mod progress_tests {
             .await
             .expect("manual watch and live callbacks must drain in order");
         }
+    }
+
+    #[tokio::test]
+    async fn offline_audio_and_minimized_video_use_the_retiring_clock_before_stop_is_staged() {
+        use cinlum_core::{DownloadItem, DownloadStatus, MediaType};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let owner = ProgressOwner {
+            profile_id: engine.active_profile().unwrap().id,
+            server_id: "server".into(),
+            account: "listener".into(),
+        };
+        let report = |position, state| Progress {
+            owner: owner.clone(),
+            item: "item".into(),
+            position,
+            duration: 30_000,
+            state,
+        };
+        let (started, mut calls) = mpsc::unbounded_channel();
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
+            let (release, wait) = oneshot::channel();
+            started.send((id, report, release)).unwrap();
+            async move { wait.await.unwrap() }
+        });
+        queue.enqueue(&engine, report(5_000, "playing"));
+        let (_id, _, unblock) = calls.recv().await.unwrap();
+        let path = std::env::current_exe().unwrap().canonicalize().unwrap();
+        for media_type in [MediaType::Track, MediaType::Movie] {
+            let row = DownloadItem {
+                id: "selected".into(),
+                version_id: Some("cut".into()),
+                duration_ms: 30_000,
+                progress_owner: Some(owner.clone()),
+                item_id: "item".into(),
+                server_id: owner.server_id.clone(),
+                profile_id: owner.profile_id.clone(),
+                media_type,
+                title: "title".into(),
+                subtitle: None,
+                thumb_url: None,
+                status: DownloadStatus::Completed,
+                progress: 1.0,
+                downloaded_bytes: 10,
+                total_bytes: 10,
+                local_path: Some(path.to_string_lossy().into_owned()),
+                error_message: None,
+            };
+            let prepare = |row, stop| {
+                let (audio, video) = if media_type == MediaType::Track {
+                    (stop, None)
+                } else {
+                    (None, stop)
+                };
+                Progress::download_session(&engine, row, None, audio, video).unwrap()
+            };
+            let (item, session) = prepare(row.clone(), Some(report(9_000, "stopped")));
+            assert_eq!(item.view_offset_ms, 9_000);
+            assert_eq!(session.resume_position_ms, 9_000);
+            assert_eq!(session.version_id, "cut");
+            assert_eq!(std::path::Path::new(&session.stream_url), path);
+            assert_eq!(
+                prepare(row.clone(), Some(report(30_000, "stopped")))
+                    .1
+                    .resume_position_ms,
+                0
+            );
+            let mut other = report(9_000, "stopped");
+            other.owner.account = "other".into();
+            assert_eq!(
+                prepare(row.clone(), Some(other)).1.resume_position_ms,
+                5_000
+            );
+            let mut other = report(9_000, "stopped");
+            other.item = "other".into();
+            assert_eq!(
+                prepare(row.clone(), Some(other)).1.resume_position_ms,
+                5_000
+            );
+            let mut legacy = row.clone();
+            legacy.progress_owner = None;
+            assert_eq!(
+                prepare(legacy, Some(report(9_000, "stopped")))
+                    .1
+                    .resume_position_ms,
+                0
+            );
+            // Preparation alone (including a failed transition) cannot commit a Stop.
+            assert_eq!(prepare(row, None).1.resume_position_ms, 5_000);
+            assert!(calls.is_empty());
+        }
+        queue.enqueue(&engine, report(9_000, "stopped"));
+        assert_eq!(
+            engine.download_resume_position(owner.clone(), "item".into()),
+            9_000
+        );
+        unblock.send(()).unwrap();
+        let (_, stop, release) = calls.recv().await.unwrap();
+        assert_eq!(stop.position, 9_000);
+        release.send(()).unwrap();
+        drop(queue);
+        assert!(calls.recv().await.is_none());
     }
 
     async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {
