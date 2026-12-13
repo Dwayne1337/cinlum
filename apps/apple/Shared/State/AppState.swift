@@ -1148,7 +1148,8 @@ final class AppState: ObservableObject {
         // and distinguish a complete miss from an unavailable server or page.
         let discovery = try? await engine.getLibraryDiscovery()
         guard launchID == request, !Task.isCancelled, playbackScenes.accepts(scene) else { return }
-        var incomplete = results?.failedServers.isEmpty != true || discovery?.complete != true
+        // The metadata scan covers the same servers even when search failed.
+        var incomplete = discovery?.complete != true
         for section in discovery?.sections ?? libraries where section.kind == .mixed || section.kind == (type == .movie ? .movies : .shows) {
             let query = LibraryQuery(serverId: section.serverId, libraryId: section.id, sortBy: "title",
                 sortDescending: false, unwatchedOnly: false, favoritesOnly: false, genre: nil, year: nil,

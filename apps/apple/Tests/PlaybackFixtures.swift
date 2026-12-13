@@ -779,11 +779,13 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
     }
     var linkSearchFailed = false
+    var linkSearchThrows = false
     var linkDiscoveryComplete = true
     var linkPageFailed = false
     var nestedShow: MediaItem?
     override func searchAllServers(query: String) async throws -> SearchResults {
         precondition(query == "42")
+        if linkSearchThrows { throw CinlumError.Network(message: "Search unavailable") }
         return SearchResults(failedServers: linkSearchFailed ? ["A"] : [], movies: [], shows: [],
                              episodes: [], music: [], people: [])
     }
@@ -1166,11 +1168,12 @@ extension PlaybackFixtures {
             fatalError("Timed out waiting for fixture")
         }
 
-        for scenario in ["search", "discovery", "page", "empty", "nested"] {
+        for scenario in ["search", "searchThrows", "discovery", "page", "empty", "nested"] {
             let links = FeedFixtureEngine(noHandle: .init())
             let player = AppState(engine: links, settings: AppState.defaultSettings())
             player.activeProfile = try links.activeProfile()
             links.linkSearchFailed = scenario == "search"
+            links.linkSearchThrows = scenario == "searchThrows" || scenario == "nested"
             links.linkDiscoveryComplete = scenario != "discovery" && scenario != "nested"
             links.linkPageFailed = scenario == "page"
             if scenario == "nested" {
@@ -1185,7 +1188,7 @@ extension PlaybackFixtures {
                 try await wait { await links.responses.attempted == ["A"] }
             } else {
                 try await wait { player.errorBanner != nil }
-                let message = scenario == "empty" ? "No matching title" : "incomplete"
+                let message = ["discovery", "page"].contains(scenario) ? "incomplete" : "No matching title"
                 precondition(player.errorBanner?.contains(message) == true)
             }
         }
