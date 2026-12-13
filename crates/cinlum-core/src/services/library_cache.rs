@@ -183,13 +183,32 @@ mod tests {
         assert!(is_fresh(100, 399));
         assert!(!is_fresh(100, 400));
         assert!(!is_fresh(500, 400));
+        let revision = storage.library_cache_revision(&scope);
         storage.expire_library_cache("server", "another").unwrap();
+        assert_eq!(storage.library_cache_revision(&scope), revision);
         assert_eq!(
             storage.cached_library(&scope).unwrap().unwrap().saved_at,
             100
         );
         storage.expire_library_cache("server", "default").unwrap();
+        assert_eq!(
+            storage
+                .save_library_if_current(&scope, &empty(), 101, revision)
+                .unwrap(),
+            None
+        );
         assert_eq!(storage.cached_library(&scope).unwrap().unwrap().saved_at, 0);
+        let fresh = storage.library_cache_revision(&scope);
+        assert!(
+            storage
+                .save_library_if_current(&scope, &empty(), 102, fresh)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            storage.cached_library(&scope).unwrap().unwrap().saved_at,
+            102
+        );
     }
     #[test]
     fn corrupt_cache_falls_back_to_network_and_disk_entry_count_is_bounded() {

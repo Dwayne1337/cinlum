@@ -81,6 +81,8 @@ pub fn database_path(directory: &Path) -> PathBuf {
 
 pub struct Storage {
     conn: Mutex<Connection>,
+    // Revisions only cover in-flight fetches in this process, across all queries for the server.
+    library_revisions: Mutex<std::collections::HashMap<(String, String), u64>>,
 }
 
 impl Storage {
@@ -298,6 +300,7 @@ impl Storage {
         }
         let storage = Self {
             conn: Mutex::new(conn),
+            library_revisions: Mutex::default(),
         };
         storage.ensure_default_profile()?;
         // Linked Plex server IDs already scope owner, Home member and machine.
@@ -578,6 +581,36 @@ impl Storage {
         }))
     }
 
+    pub fn library_cache_revision(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> u64 {
+        self.library_revisions
+            .lock()
+            .unwrap()
+            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn save_library_if_current(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &crate::LibraryPage,
+        saved_at: i64,
+        revision: u64,
+    ) -> Result<Option<usize>> {
+        let revisions = self.library_revisions.lock().unwrap();
+        let current = revisions
+            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
+            .copied()
+            .unwrap_or_default();
+        if current != revision {
+            return Ok(None);
+        }
+        self.save_library(scope, page, saved_at).map(Some)
+    }
+
     pub fn save_library(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
@@ -617,11 +650,16 @@ impl Storage {
     }
 
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
+        let mut revisions = self.library_revisions.lock().unwrap();
         self.conn.lock().unwrap().execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
+        let current = revisions
+            .entry((profile_id.into(), server_id.into()))
+            .or_default();
+        *current = current.wrapping_add(1);
         Ok(())
     }
 

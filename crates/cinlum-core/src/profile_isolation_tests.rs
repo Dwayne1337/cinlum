@@ -423,3 +423,126 @@ fn managed_plex_refresh_preserves_watch_ownership_but_manual_refresh_does_not() 
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0].1.access_token, "new");
 }
+
+#[tokio::test]
+async fn explicit_seerr_profile_survives_switch_before_submission() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, engine) = engine();
+    let initial = engine.active_profile().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = AppSettings {
+        seerr_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        seerr_api_key: Some("fixture".into()),
+        ..Default::default()
+    };
+    engine.save_settings(settings).unwrap();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(other.id, None).unwrap();
+    let response = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("POST /api/v1/request "));
+        socket
+            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    engine
+        .request_on_seerr_for_profile(
+            initial.id,
+            SeerrRequestPayload {
+                tmdb_id: 1,
+                media_type: MediaType::Movie,
+                is_4k: false,
+                seasons: vec![],
+                server_id: None,
+                profile_id: None,
+                root_folder: None,
+            },
+        )
+        .await
+        .unwrap();
+    response.await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_and_secondary_refreshes_distinguish_empty_from_unavailable() {
+    let (_data, engine) = engine();
+    let seed = CatalogItem {
+        id: "1".into(),
+        source: CatalogSource::Seerr,
+        media_type: MediaType::Movie,
+        title: "Fixture".into(),
+        year: None,
+        summary: None,
+        poster_url: None,
+        backdrop_url: None,
+        rating: None,
+        external_ids: ExternalIds {
+            tmdb: Some("1".into()),
+            tvdb: None,
+            imdb: None,
+            plex_guid: None,
+        },
+        in_watchlist: false,
+        seerr_status: None,
+        matched_local_items: vec![],
+    };
+    assert!(
+        engine
+            .get_catalog_detail_with_lookup(seed.clone())
+            .await
+            .unwrap()
+            .1
+    );
+    assert!(engine.get_playlists().await.unwrap().is_empty());
+    assert!(engine.get_live_tv_channels().await.unwrap().is_empty());
+    let profile = engine.active_profile().unwrap();
+    engine
+        .add_manual_server(server(&profile.id, "fixture", ServerType::Plex))
+        .unwrap();
+    assert!(
+        !engine
+            .get_catalog_detail_with_lookup(seed.clone())
+            .await
+            .unwrap()
+            .1
+    );
+    assert!(engine.get_playlists().await.is_err());
+    assert!(engine.get_live_tv_channels().await.is_err());
+    let db = rusqlite::Connection::open(crate::storage::database_path(_data.path())).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_delete BEFORE DELETE ON servers BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(engine.remove_server("fixture-server".into()).is_err());
+    assert_eq!(engine.list_servers().unwrap().len(), 1);
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut online = server(&profile.id, "online", ServerType::Jellyfin);
+    online.id = "online".into();
+    online.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(online).unwrap();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+        let body =
+            r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Fixture","ProviderIds":{"Tmdb":"1"}}]}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let (detail, complete) = engine.get_catalog_detail_with_lookup(seed).await.unwrap();
+    task.await.unwrap();
+    assert!(!complete);
+    assert_eq!(detail.local_items.len(), 1);
+}

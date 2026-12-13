@@ -304,9 +304,12 @@ impl CinlumEngine {
     }
 
     async fn media_server(&self, id: &str) -> Result<ServerConnection> {
-        let server = self
-            .ensure_reachable_server(self.storage.get_server(id)?)
-            .await;
+        self.reachable_media_server(self.storage.get_server(id)?)
+            .await
+    }
+
+    async fn reachable_media_server(&self, server: ServerConnection) -> Result<ServerConnection> {
+        let server = self.ensure_reachable_server(server).await;
         if server.server_type == ServerType::Plex && !server.is_online {
             return Err(CinlumError::Network {
                 message: format!("Could not verify a route to {}.", server.name),
@@ -566,16 +569,12 @@ impl CinlumEngine {
     pub async fn get_playlists(&self) -> Result<Vec<MediaItem>> {
         let servers = self.list_servers()?;
         let mut all = Vec::new();
-        for server in servers {
-            let server = &self.ensure_reachable_server(server).await;
-            if server.server_type == ServerType::Plex && !server.is_online {
-                continue;
-            }
-            if server.server_type == ServerType::Plex
-                && let Ok(mut list) = self.plex.get_playlists(server).await
-            {
-                all.append(&mut list);
-            }
+        for server in servers
+            .into_iter()
+            .filter(|s| s.server_type == ServerType::Plex)
+        {
+            let server = self.reachable_media_server(server).await?;
+            all.extend(self.plex.get_playlists(&server).await?);
         }
         Ok(all)
     }
@@ -905,19 +904,14 @@ impl CinlumEngine {
         let servers = self.list_servers()?;
         let mut all = Vec::new();
         for server in servers {
-            let server = &self.ensure_reachable_server(server).await;
-            if server.server_type == ServerType::Plex && !server.is_online {
-                continue;
-            }
+            let server = &self.reachable_media_server(server).await?;
             let res = match server.server_type {
                 ServerType::Plex => self.plex.get_live_tv_channels(server).await,
                 ServerType::Jellyfin | ServerType::Emby => {
                     self.jellyfin.get_live_tv_channels(server).await
                 }
             };
-            if let Ok(mut ch) = res {
-                all.append(&mut ch);
-            }
+            all.extend(res?);
         }
         Ok(all)
     }
@@ -971,49 +965,7 @@ impl CinlumEngine {
     }
 
     pub async fn get_catalog_detail(&self, seed: CatalogItem) -> Result<CatalogDetail> {
-        let settings = self.get_settings()?;
-        let servers = self.list_servers()?;
-        let session_token = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .map(|s| self.plex_session(s))
-            .transpose()?
-            .flatten();
-        let token = session_token.as_deref().or_else(|| {
-            servers
-                .iter()
-                .find(|s| s.server_type == ServerType::Plex)
-                .map(|s| s.access_token.as_str())
-        });
-        let metadata = self.explore.catalog_detail(&seed, &settings, token);
-        let search = self.search_all_servers(seed.title.clone());
-        let (metadata, search) = tokio::join!(metadata, search);
-        let mut detail = metadata.unwrap_or_else(|error| CatalogDetail {
-            metadata_error: Some(error.to_string()),
-            item: seed.clone(),
-            genres: vec![],
-            cast: vec![],
-            seasons: vec![],
-            recommendations: vec![],
-            local_items: vec![],
-        });
-        if let Ok(search) = search {
-            detail.local_items = search
-                .movies
-                .into_iter()
-                .chain(search.shows)
-                .filter(|m| {
-                    crate::services::versions::matches_title(
-                        seed.media_type,
-                        &detail.item.external_ids,
-                        &seed.title,
-                        seed.year,
-                        m,
-                    )
-                })
-                .collect();
-        }
-        Ok(detail)
+        Ok(self.get_catalog_detail_with_lookup(seed).await?.0)
     }
 
     pub async fn find_media_copies(&self, item: MediaItem) -> Result<Vec<MediaItem>> {
@@ -1141,18 +1093,8 @@ impl CinlumEngine {
     }
 
     pub async fn request_on_seerr(&self, payload: SeerrRequestPayload) -> Result<()> {
-        let settings = self.get_settings()?;
-        let url = settings
-            .seerr_url
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Seerr URL not configured".into(),
-            })?;
-        let key = settings
-            .seerr_api_key
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Seerr API key not configured".into(),
-            })?;
-        self.explore.seerr_request(&url, &key, &payload).await
+        self.request_on_seerr_for_profile(self.storage.active_profile()?.id, payload)
+            .await
     }
 
     pub async fn toggle_watchlist(&self, rating_key: String, add: bool) -> Result<()> {
@@ -1684,6 +1626,96 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    pub async fn request_on_seerr_for_profile(
+        &self,
+        profile_id: String,
+        payload: SeerrRequestPayload,
+    ) -> Result<()> {
+        let settings = self.storage.get_settings(&profile_id)?;
+        let url = settings
+            .seerr_url
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Seerr URL not configured".into(),
+            })?;
+        let key = settings
+            .seerr_api_key
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Seerr API key not configured".into(),
+            })?;
+        self.explore.seerr_request(&url, &key, &payload).await
+    }
+
+    /// Keep any matches from responding servers, but only a complete lookup can confirm absence.
+    pub async fn get_catalog_detail_with_lookup(
+        &self,
+        seed: CatalogItem,
+    ) -> Result<(CatalogDetail, bool)> {
+        let settings = self.get_settings()?;
+        let servers = self.list_servers()?;
+        let session_token = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .map(|s| self.plex_session(s))
+            .transpose()?
+            .flatten();
+        let token = session_token.as_deref().or_else(|| {
+            servers
+                .iter()
+                .find(|s| s.server_type == ServerType::Plex)
+                .map(|s| s.access_token.as_str())
+        });
+        let metadata = self.explore.catalog_detail(&seed, &settings, token);
+        let search = self.search_all_servers(seed.title.clone());
+        let (metadata, search) = tokio::join!(metadata, search);
+        let mut detail = metadata.unwrap_or_else(|error| CatalogDetail {
+            metadata_error: Some(error.to_string()),
+            item: seed.clone(),
+            genres: vec![],
+            cast: vec![],
+            seasons: vec![],
+            recommendations: vec![],
+            local_items: vec![],
+        });
+        let complete = search
+            .as_ref()
+            .is_ok_and(|results| results.failed_servers.is_empty());
+        if let Ok(search) = search {
+            detail.local_items = search
+                .movies
+                .into_iter()
+                .chain(search.shows)
+                .filter(|m| {
+                    crate::services::versions::matches_title(
+                        seed.media_type,
+                        &detail.item.external_ids,
+                        &seed.title,
+                        seed.year,
+                        m,
+                    )
+                })
+                .collect();
+        }
+        Ok((detail, complete))
+    }
+
+    pub fn library_cache_revision(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> u64 {
+        self.storage.library_cache_revision(scope)
+    }
+
+    pub fn save_cached_library_if_current(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &LibraryPage,
+        saved_at: i64,
+        revision: u64,
+    ) -> Result<Option<usize>> {
+        self.storage
+            .save_library_if_current(scope, page, saved_at, revision)
+    }
+
     pub fn get_cached_library(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
