@@ -324,13 +324,13 @@ struct AddServerSheet: View {
         memberPIN = ""
         let revision = appState.profileRevision
         authTask = Task {
-            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 try await appState.engine.selectPlexMember(link: link, memberId: member.id, pin: pin)
-                guard !Task.isCancelled, revision == appState.profileRevision else { return }
-                appState.didConnectServer()
+                guard appState.didConnectServer(revision: revision) else { return }
                 dismiss()
             } catch {
+                guard revision == appState.profileRevision else { return }
+                appState.refreshLocalState()
                 guard !Task.isCancelled else { return }
                 isConnecting = false
                 errorMessage = error.userFacingMessage
@@ -376,7 +376,6 @@ struct AddServerSheet: View {
         errorMessage = nil
         let revision = appState.profileRevision
         authTask = Task {
-            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 isConnecting = true
                 let srv = try await appState.engine.connectJellyfinOrEmby(
@@ -385,11 +384,12 @@ struct AddServerSheet: View {
                     password: password,
                     serverType: isEmby ? .emby : .jellyfin
                 )
-                guard !Task.isCancelled, revision == appState.profileRevision else { return }
+                guard appState.didConnectServer(revision: revision) else { return }
                 statusMessage = "Connected to \(srv.name)!"
-                appState.didConnectServer()
                 dismiss()
             } catch {
+                guard revision == appState.profileRevision else { return }
+                appState.refreshLocalState()
                 guard !Task.isCancelled else { return }
                 cancelAuth()
                 errorMessage = error.userFacingMessage
@@ -404,7 +404,6 @@ struct AddServerSheet: View {
         isConnecting = true
         let revision = appState.profileRevision
         authTask = Task {
-            defer { if revision == appState.profileRevision { appState.refreshLocalState() } }
             do {
                 let qc = try await appState.engine.jellyfinStartQuickConnect(baseUrl: address)
                 try Task.checkCancellation()
@@ -413,9 +412,8 @@ struct AddServerSheet: View {
                 for _ in 0..<60 {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                     if let srv = try await appState.engine.jellyfinPollQuickConnect(baseUrl: address, secret: qc.secret) {
-                        guard !Task.isCancelled, revision == appState.profileRevision else { return }
+                        guard appState.didConnectServer(revision: revision) else { return }
                         statusMessage = "Connected via Quick Connect to \(srv.name)!"
-                        appState.didConnectServer()
                         dismiss()
                         return
                     }
@@ -423,6 +421,8 @@ struct AddServerSheet: View {
                 cancelAuth()
                 errorMessage = "Code expired. Try again."
             } catch {
+                guard revision == appState.profileRevision else { return }
+                appState.refreshLocalState()
                 guard !Task.isCancelled else { return }
                 cancelAuth()
                 errorMessage = error.userFacingMessage

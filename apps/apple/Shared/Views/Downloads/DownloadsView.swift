@@ -110,15 +110,20 @@ struct DownloadsView: View {
                                         }
                                         .cinlumProminent()
                                         .tint(accentColor)
-                                    } else if dl.status == .paused {
-                                        Button("Resume") {
+                                    } else if dl.status == .paused || dl.status == .failed {
+                                        Button(dl.status == .failed ? "Retry" : "Resume") {
                                             guard resuming.insert(dl.id).inserted else { return }
+                                            let revision = appState.profileRevision
                                             Task {
                                                 defer { resuming.remove(dl.id) }
+                                                guard revision == appState.profileRevision else { return }
                                                 do {
                                                     _ = try await appState.engine.resumeDownload(downloadId: dl.id)
+                                                    guard revision == appState.profileRevision else { return }
                                                     appState.downloads = try appState.engine.listDownloads()
-                                                } catch { appState.errorBanner = error.userFacingMessage }
+                                                } catch {
+                                                    if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
+                                                }
                                             }
                                         }.disabled(resuming.contains(dl.id))
                                     } else if dl.status == .downloading {
@@ -169,8 +174,10 @@ struct DownloadsView: View {
                                     }
                                     Spacer()
                                     Button(role: .destructive) {
-                                        try? appState.engine.removeSyncRule(ruleId: rule.id)
-                                        appState.refreshLocalState()
+                                        do {
+                                            try appState.engine.removeSyncRule(ruleId: rule.id)
+                                            appState.refreshLocalState()
+                                        } catch { appState.errorBanner = error.userFacingMessage }
                                     } label: {
                                         Image(systemName: "trash")
                                             .foregroundStyle(.red.opacity(0.85))

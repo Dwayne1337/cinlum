@@ -84,6 +84,8 @@ final class AppState: ObservableObject {
     private var homeSnapshots: [String: ServerHomeSnapshot] = [:]
     private var homeProfileId: String?
     private var homeRefreshToken = UUID()
+    private var followUpRefresh = false
+    private var replayRevision: UUID?
     private var statusPollTask: Task<Void, Never>?
 
     @Published var isLoadingDiscover = false
@@ -225,14 +227,30 @@ final class AppState: ObservableObject {
             restoreCachedHome()
             await refreshAll()
             // Offline watch sync must not delay the first screen.
-            Task { _ = try? await engine.syncOfflineWatchStates() }
+            retryWatchUpdates()
         }
         statusPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { break }
                 guard let self else { break }
-                if !self.servers.isEmpty { await self.refreshAll() }
+                if !self.servers.isEmpty {
+                    self.retryWatchUpdates()
+                    await self.refreshAll()
+                }
             }
+        }
+    }
+
+    // The core replays only queued rows matching the active provider account.
+    // Avoid stacking timer requests while a provider is still responding.
+    private func retryWatchUpdates() {
+        let revision = profileRevision
+        guard replayRevision != revision, activeProfile != nil else { return }
+        replayRevision = revision
+        Task {
+            defer { if replayRevision == revision { replayRevision = nil } }
+            guard profileRevision == revision, activeProfile?.id == (try? engine.activeProfile().id) else { return }
+            _ = try? await engine.syncOfflineWatchStates()
         }
     }
 
@@ -279,6 +297,7 @@ final class AppState: ObservableObject {
             homeRevision = UUID()
             homeRefreshToken = UUID()
             isLoadingDiscover = false
+            followUpRefresh = false
             checkedServerIds = []
             serverErrors = [:]
             servers = nextServers
@@ -337,10 +356,19 @@ final class AppState: ObservableObject {
         return "Recently Added · \(libraryTitle(library))"
     }
 
-    func didConnectServer() {
+    func didConnectServer(revision: UUID) -> Bool {
+        guard revision == profileRevision else { return false }
+        refreshLocalState()
+        guard revision == profileRevision else { return false }
+        // The connection may already have committed when its sheet closed.
+        Task {
+            guard revision == profileRevision else { return }
+            await refreshAll(afterWrite: true)
+        }
+        guard !Task.isCancelled else { return false }
         showAddServerSheet = false
         selection = .home
-        Task { await refreshAll() }
+        return true
     }
 
     var visibleLibraries: [LibrarySection] {
@@ -425,14 +453,23 @@ final class AppState: ObservableObject {
         discoverHubs = engine.mergeHomeHubs(hubs: snapshots.flatMap(\.hubs))
     }
 
-    func refreshAll() async {
-        // Coalesce refresh-button, playback-close and timer requests.
-        guard !isLoadingDiscover else { return }
+    func refreshAll(afterWrite: Bool = false) async {
+        guard !isLoadingDiscover else {
+            if afterWrite { followUpRefresh = true }
+            return
+        }
         let token = homeRefreshToken
-        let requestedServers = servers
         isLoadingDiscover = true
-        defer { if token == homeRefreshToken { isLoadingDiscover = false } }
-        let refreshes = requestedServers.map { server in
+        repeat {
+            followUpRefresh = false
+            await refreshServers(token: token)
+            guard token == homeRefreshToken else { return }
+        } while followUpRefresh
+        isLoadingDiscover = false
+    }
+
+    private func refreshServers(token: UUID) async {
+        let refreshes = servers.map { server in
             Task { @MainActor in
                 do {
                     let home = try await engine.getServerHome(serverId: server.id)
@@ -450,6 +487,7 @@ final class AppState: ObservableObject {
             }
         }
         for refresh in refreshes { await refresh.value }
+        guard token == homeRefreshToken else { return }
         downloads = (try? engine.listDownloads()) ?? []
     }
 
@@ -751,7 +789,7 @@ final class AppState: ObservableObject {
     func finishVideo(_ reporter: PlaybackReporter) async {
         await reporter.finish()
         guard activeVideoSession == nil, activeProfile?.id == reporter.owner.profileID else { return }
-        await refreshAll()
+        await refreshAll(afterWrite: true)
     }
 
     func updateRoomPlayer(_ phase: RoomPlayerPhase, duration: Int64, position: Int64, video: UUID) {
