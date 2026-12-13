@@ -187,6 +187,7 @@ final class SubtitleDownloads: ObservableObject {
     @Published private(set) var pendingKeys = Set<String>()
     @Published private(set) var message: String?
     private(set) var completedKeys = Set<String>()
+    private var ambiguous = false
 
     func fetch(_ key: String, item: MediaItem, edition: String, existing: [MediaStream], engine: CinlumEngine,
                isCurrent: () -> Bool) async -> [MediaStream]? {
@@ -213,10 +214,12 @@ final class SubtitleDownloads: ObservableObject {
             }
             // Plex stream IDs do not identify their download keys. A delayed
             // track could belong to any outstanding download.
-            if pendingKeys.count == 1 && added.count == 1 {
+            if !ambiguous && pendingKeys.count == 1 && added.count == 1 {
                 pendingKeys.remove(key)
                 completedKeys.insert(key)
             } else {
+                // Later additions cannot identify tracks from a previous batch.
+                ambiguous = true
                 message = "New tracks are available. Choose one in Subtitles or retry if yours is missing."
             }
             return streams

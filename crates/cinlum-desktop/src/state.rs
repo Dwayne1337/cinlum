@@ -753,7 +753,10 @@ pub struct ActiveAudioState {
 }
 
 #[derive(Default)]
-pub struct SubtitleDownloads(HashMap<String, u64>);
+pub struct SubtitleDownloads {
+    pending: HashMap<String, u64>,
+    ambiguous: bool,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SubtitleRefresh {
@@ -765,10 +768,10 @@ pub enum SubtitleRefresh {
 
 impl SubtitleDownloads {
     pub fn accepted(&mut self, key: String, revision: u64) {
-        self.0.insert(key, revision);
+        self.pending.insert(key, revision);
     }
     pub fn needs_refresh(&self, key: &str) -> bool {
-        self.0.contains_key(key)
+        self.pending.contains_key(key)
     }
     pub fn refreshed(
         &mut self,
@@ -780,17 +783,23 @@ impl SubtitleDownloads {
         let mut added = streams
             .iter()
             .enumerate()
-            .filter(|(_, s)| !old.iter().any(|prior| prior.id == s.id));
+            .filter(|(_, s)| !s.id.trim().is_empty() && !old.iter().any(|prior| prior.id == s.id));
         let Some((index, _)) = added.next() else {
             return SubtitleRefresh::Unchanged;
         };
         // Plex does not return the download key on a stream. If multiple
         // downloads are outstanding, an earlier one may have appeared late.
         // Show the tracks but keep every key eligible for read-only retries.
-        if self.0.len() != 1 || !self.needs_refresh(key) || added.next().is_some() {
+        // Updating the visible list cannot disambiguate a prior refresh.
+        if self.ambiguous
+            || self.pending.len() != 1
+            || !self.needs_refresh(key)
+            || added.next().is_some()
+        {
+            self.ambiguous = true;
             return SubtitleRefresh::Ambiguous;
         }
-        if self.0.remove(key) == Some(revision) {
+        if self.pending.remove(key) == Some(revision) {
             SubtitleRefresh::Select(index)
         } else {
             SubtitleRefresh::Manual
@@ -830,8 +839,19 @@ fn delayed_subtitle_cannot_complete_another_pending_download() {
 
     let mut single = SubtitleDownloads::default();
     single.accepted("one".into(), 1);
+    let malformed = ["old", ""].map(subtitle_stream);
+    assert_eq!(
+        single.refreshed("one", 1, &tracks[..1], &malformed),
+        SubtitleRefresh::Unchanged
+    );
+    assert!(single.needs_refresh("one"));
     assert_eq!(
         single.refreshed("one", 1, &tracks[..1], &tracks),
+        SubtitleRefresh::Ambiguous
+    );
+    let later = ["old", "A", "B", "C"].map(subtitle_stream);
+    assert_eq!(
+        single.refreshed("one", 1, &tracks, &later),
         SubtitleRefresh::Ambiguous
     );
     assert!(single.needs_refresh("one"));

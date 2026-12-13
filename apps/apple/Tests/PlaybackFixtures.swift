@@ -984,6 +984,14 @@ extension PlaybackFixtures {
         let single = SubtitleDownloads()
         let several = await single.fetch("third", item: movie, edition: "second", existing: [old], engine: engine) { true }
         precondition(several == updated && single.pendingKeys == ["third"] && single.message != nil)
+        var extra = subtitle
+        extra.id = "45"
+        detail.versions[1].streams.append(extra)
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        let next = await single.fetch("third", item: movie, edition: "second",
+            existing: [subtitle, late, later], engine: engine) { true }
+        precondition(next == [subtitle, late, later, extra] && single.pendingKeys == ["third"])
+        precondition(single.completedKeys.isEmpty && single.message != nil && engine.subtitleWrites == 4)
 
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
