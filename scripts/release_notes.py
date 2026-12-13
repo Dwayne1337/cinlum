@@ -122,13 +122,16 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
     groups = {name: [] for name, _ in CATEGORIES}
     authors = {}
     for number, pull in sorted(selected.items()):
-        login = (pull.get("user") or {}).get("login", "")
-        if not re.fullmatch(LOGIN, login):
-            raise ValueError(f"Pull request #{number} has no valid contributor identity")
+        user = pull.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
         labels = {label["name"] for label in pull.get("labels", [])}
         category = next(name for name, matches in CATEGORIES if not matches or labels & matches)
         url = f"https://github.com/{repository}/pull/{number}"
-        groups[category].append(f"* {plain(pull['title'])} by @{login} in {url}")
+        title = plain(pull["title"])
+        if not isinstance(login, str) or not re.fullmatch(LOGIN, login):
+            groups[category].append(f"* {title} (author unavailable) in {url}")
+            continue
+        groups[category].append(f"* {title} by @{login} in {url}")
         # GitHub's UTC timestamps sort chronologically. PR numbers follow
         # creation order, which can differ from the actual contribution order.
         contribution = (pull["merged_at"], number, url)
@@ -140,9 +143,9 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
     if authors:
         lines += ["## New Contributors", ""]
         lines += [f"* @{login} made their first contribution in {entry[2]}" for login, entry in sorted(authors.items(), key=lambda item: item[0].lower())]
-    elif merged:
+    elif merged and not selected:
         lines += ["No pull requests are included in this changelog; changes marked `skip-changelog` are excluded."]
-    else:
+    elif not merged:
         # A repository can ship before its first merged PR. Keep a useful source
         # history instead of claiming there were no changes or omitting authors.
         commits = api(f"repos/{repository}/commits?sha={sha}&per_page=100", paginate=True)
@@ -185,17 +188,23 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
     changes = []
     contributors = set()
     seen = set()
-    pattern = re.compile(rf"^[*-] (.+?) by @({LOGIN}) in https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*$")
+    unavailable = False
+    pattern = re.compile(rf"^[*-] (.+?) (?:by @({LOGIN})|\(author unavailable\)) in https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*$")
     for line in body.splitlines():
         match = pattern.fullmatch(line)
         if match and match[3] not in seen:
             seen.add(match[3])
             changes.append(line)
-            contributors.add(match[2])
+            if match[2]:
+                contributors.add(match[2])
+            else:
+                unavailable = True
     count = len(changes)
     title = f"**Cinlum {metadata['version']}**"
     if count:
-        title += f" · {count} {'change' if count == 1 else 'changes'} from {len(contributors)} {'contributor' if len(contributors) == 1 else 'contributors'}"
+        title += f" · {count} {'change' if count == 1 else 'changes'}"
+        if not unavailable:
+            title += f" from {len(contributors)} {'contributor' if len(contributors) == 1 else 'contributors'}"
     lines = [title, ""]
     platforms = release_platforms(metadata)
     if source_nightly:

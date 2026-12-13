@@ -32,6 +32,10 @@ class SelectionTests(unittest.TestCase):
             yield from map(list, itertools.combinations(platforms.ALL_OS, count))
 
     def test_every_nonempty_os_subset_has_exact_matrices_and_gate(self):
+        runners = {
+            "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
+            "windows-x64": "windows-2025", "macos-arm64": "macos-26", "macos-x64": "macos-15-intel",
+        }
         for selection in self.selections():
             with self.subTest(selection=selection):
                 expected = {"source"}
@@ -46,8 +50,11 @@ class SelectionTests(unittest.TestCase):
                 data = {"channel": "nightly", "platforms": selection}
                 self.assertEqual(platforms.expected_kinds(data), expected)
                 plan = platforms.plan(selection)
-                actual_desktop = {entry["platform"] for entry in plan["desktop_matrix"]["include"]}
-                self.assertEqual(actual_desktop, expected - {"android", "source"})
+                rows = plan["desktop_matrix"]["include"]
+                actual_desktop = {(row["platform"], row["runner"]) for row in rows}
+                expected_desktop = {(name, runners[name]) for name in expected - {"android", "source"}}
+                self.assertEqual(actual_desktop, expected_desktop)
+                self.assertEqual(len(rows), len(expected_desktop))
                 self.assertEqual(plan["has_desktop"], bool(actual_desktop))
                 expected_media = (["macos-26"] if "macos" in selection else []) + (
                     ["ubuntu-24.04"] if "linux" in selection else [])

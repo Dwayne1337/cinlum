@@ -46,11 +46,19 @@ def parsed_tag(tag: str, channel: str) -> tuple[int, ...] | None:
     match = (NIGHTLY_TAG if channel == "nightly" else STABLE_TAG).fullmatch(tag)
     if not match:
         return None
-    base = numeric_version(".".join(match.groups()[:3]))
-    if channel == "nightly":
-        dt.datetime.strptime(match[4], "%Y%m%d")
-        return (*base, int(match[4]), int(match[5]))
-    return base
+    try:
+        base = numeric_version(".".join(match.groups()[:3]))
+        if channel == "nightly":
+            dt.datetime.strptime(match[4], "%Y%m%d")
+            build = int(match[5])
+            if build > 2_100_000_000:
+                return None
+            return (*base, int(match[4]), build)
+        return base
+    except ValueError:
+        # Invalid history entries are not Cinlum tags. Explicit selections
+        # and candidate validation still reject them.
+        return None
 
 
 def publication_time(release: dict) -> dt.datetime:

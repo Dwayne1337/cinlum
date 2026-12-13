@@ -29,15 +29,23 @@ def set_checksums(asset, raw):
 
 
 def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-12T10:00:00Z", platforms=None):
-    version = f"{base}-nightly.{date}.{build}"
+    return release_fixture("nightly", base, sha, build, date, published, platforms)
+
+
+def stable(version="2.9.9", sha=A, build=1):
+    return release_fixture("stable", version, sha, build, "20261211", "2026-12-11T00:00:00Z", None)
+
+
+def release_fixture(channel, base, sha, build, date, published, platforms):
+    version = base if channel == "stable" else f"{base}-nightly.{date}.{build}"
     tag = "v" + version
     entries = []
-    scope = {"channel": "nightly"} if platforms is None else {"channel": "nightly", "platforms": platforms}
+    scope = {"channel": channel} if platforms is None else {"channel": channel, "platforms": platforms}
     for kind in sorted(CHANNEL.expected_kinds(scope)):
         suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
         entries.append({"file": f"Cinlum-{version}-{kind}{suffix}", "kind": kind, "bytes": 123, "sha256": "a" * 64})
     manifest = {
-        "name": "Cinlum", "channel": "nightly", "tag": tag, "version": version,
+        "name": "Cinlum", "channel": channel, "tag": tag, "version": version,
         "base_version": base, "date": date, "build": build, "commit": sha, "artifacts": entries,
     }
     if platforms is not None:
@@ -51,21 +59,8 @@ def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-
     set_checksums(assets[-1], "".join(
         f"{asset['digest'][7:]}  {asset['name']}\n" for asset in assets[:-1]
     ).encode())
-    return {"id": build, "tag_name": tag, "prerelease": True, "draft": False, "published_at": published,
+    return {"id": build, "tag_name": tag, "prerelease": channel == "nightly", "draft": False, "published_at": published,
             "assets": assets, "_manifest": manifest, "_sha": sha}
-
-
-def stable(version="2.9.9", sha=A):
-    item = nightly(base=version, sha=sha, build=1, date="20261211",
-                   published="2026-12-11T00:00:00Z")
-    previous_version = item["_manifest"]["version"]
-    item.update(tag_name="v" + version, prerelease=False)
-    item["_manifest"].update(channel="stable", tag=item["tag_name"], version=version)
-    for entry in item["_manifest"]["artifacts"]:
-        entry["file"] = entry["file"].replace(previous_version, version)
-    for asset in item["assets"]:
-        asset["name"] = asset["name"].replace(previous_version, version)
-    return item
 
 
 class Repository:
@@ -106,6 +101,29 @@ class CandidateTests(unittest.TestCase):
         if arguments["channel"] == "stable":
             arguments.setdefault("nightly_tag", "highest")
         return CHANNEL.resolve(repository, **arguments)
+
+    def test_history_skips_out_of_bounds_versions_dates_and_builds(self):
+        for item in (stable("65536.0.0"), nightly(base="3.0.65536"),
+                     nightly(date="20260229"), nightly(build=2_100_000_001)):
+            with self.subTest(tag=item["tag_name"]):
+                repo = Repository([item, nightly()])
+                candidate = self.select(repo)
+                self.assertEqual(candidate["source_nightly"], nightly()["tag_name"])
+                CHANNEL.validate_publication(repo, candidate)
+                with self.assertRaises(ValueError):
+                    self.select(repo, nightly_tag=item["tag_name"])
+        self.assertEqual(CHANNEL.parsed_tag("v65535.0.0-nightly.20240229.2100000000", "nightly"),
+                         (65535, 0, 0, 20240229, 2_100_000_000))
+
+    def test_stable_fixture_hashes_final_metadata_and_filenames(self):
+        for item in (stable(), stable(build=1001)):
+            assets = item["assets"]
+            manifest = json.dumps(item["_manifest"]).encode()
+            self.assertEqual(assets[-2]["size"], len(manifest))
+            self.assertEqual(assets[-2]["digest"], "sha256:" + hashlib.sha256(manifest).hexdigest())
+            self.assertEqual([a["name"] for a in assets[:-2]],
+                             [entry["file"] for entry in item["_manifest"]["artifacts"]])
+            CHANNEL.verify_checksums(assets[-1]["_raw"], {a["name"]: a["digest"][7:] for a in assets[:-1]})
 
     def test_promotes_the_tested_commit_without_later_main_changes(self):
         candidate = nightly(sha=B)
@@ -534,6 +552,12 @@ class CandidateTests(unittest.TestCase):
 
 
 class RepositoryAccessTests(unittest.TestCase):
+    def test_lightweight_tag_resolves_without_tag_object_lookup(self):
+        repository = CHANNEL.GitHubRepository("owner/repo")
+        with mock.patch.object(repository, "api", return_value={"object": {"type": "commit", "sha": B}}) as api:
+            self.assertEqual(repository.tag_sha("v3.0.0"), B)
+            api.assert_called_once_with("repos/owner/repo/git/ref/tags/v3.0.0")
+
     def test_annotated_tag_is_peeled_without_using_target_commitish(self):
         repository = CHANNEL.GitHubRepository("owner/repo")
         with mock.patch.object(repository, "api", side_effect=[
@@ -658,8 +682,7 @@ class PublicationTests(unittest.TestCase):
                 CHANNEL.validate_publication(repository, self.candidate)
 
     def test_lower_stable_version_with_newer_build_blocks_publication(self):
-        newer = stable("2.9.9", A)
-        newer["_manifest"]["build"] = 1001
+        newer = stable("2.9.9", A, build=1001)
         self.repository.data.append(newer)
         self.repository.tags[newer["tag_name"]] = A
         with self.assertRaisesRegex(ValueError, "newer release build"):
@@ -696,6 +719,12 @@ class PublicationTests(unittest.TestCase):
     def test_build_history_ignores_unrelated_published_tags(self):
         other = dict(nightly(build=1001), tag_name="unrelated")
         CHANNEL.validate_publication(Repository([other, nightly()]), self.candidate)
+
+    def test_valid_nightly_without_manifest_still_reserves_build(self):
+        other = nightly(build=1001)
+        other["assets"] = []
+        with self.assertRaisesRegex(ValueError, "newer release build"):
+            CHANNEL.validate_publication(Repository([other, nightly()]), self.candidate)
 
     def test_nightly_build_cannot_disagree_with_tag(self):
         other = nightly(build=1001)

@@ -106,6 +106,22 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(body.count("Fix &lt;details&gt; with \\*markup\\*"), 1)
         self.assertEqual(body.count(r"\~\~experimental\~\~ \~literal\~"), 1)
 
+    def test_missing_or_invalid_pr_author_keeps_change_without_a_mention(self):
+        missing = pull(1)
+        del missing["user"]
+        pulls = [missing, dict(pull(2), user=None), pull(3, login=None), pull(4, login="invalid name")]
+        body = notes.first_release_body(REPO, SHA, api=mock.Mock(return_value=pulls), run_git=history)
+        for number in range(1, 5):
+            self.assertIn(f"Change {number} (author unavailable) in https://github.com/{REPO}/pull/{number}", body)
+        self.assertNotIn("New Contributors", body)
+        self.assertNotIn("No pull requests", body)
+        self.assertNotIn("@", body)
+        mixed = notes.first_release_body(REPO, SHA, api=mock.Mock(return_value=pulls + [pull(5)]), run_git=history)
+        rendered = notes.render(STABLE, REPO, mixed)
+        self.assertIn("5 changes", rendered)
+        self.assertIn("Thank you to @alice.", rendered)
+        self.assertIn("@alice made their first contribution", rendered)
+
     def test_new_contributor_uses_first_merged_pr_not_lowest_number(self):
         long_lived = pull(1)
         long_lived["merged_at"] = "2026-12-12T12:00:00Z"
