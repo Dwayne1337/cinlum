@@ -656,8 +656,21 @@ impl SubtitleDownloads {
     pub fn needs_refresh(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
-    pub fn refreshed(&mut self, key: &str, revision: u64) -> bool {
-        self.0.remove(key) == Some(revision)
+    /// Only a new track completes an accepted download. A delayed provider
+    /// response must allow another read without repeating the download.
+    pub fn refreshed(
+        &mut self,
+        key: &str,
+        revision: u64,
+        old: &[cinlum_core::MediaStream],
+        streams: &[cinlum_core::MediaStream],
+    ) -> Option<Option<cinlum_core::MediaStream>> {
+        let mut added = streams
+            .iter()
+            .filter(|s| !old.iter().any(|prior| prior.id == s.id));
+        let first = added.next()?;
+        let auto_select = self.0.remove(key) == Some(revision) && added.next().is_none();
+        Some(auto_select.then(|| first.clone()))
     }
 }
 
@@ -667,9 +680,35 @@ fn retrying_an_accepted_subtitle_refresh_preserves_newer_choices() {
     downloads.accepted("first".into(), 1);
     assert!(downloads.needs_refresh("first"));
     assert!(!downloads.needs_refresh("second"));
-    assert!(!downloads.refreshed("first", 2));
+    let stream = |id| {
+        serde_json::from_value::<cinlum_core::MediaStream>(serde_json::json!({
+            "id":id, "index":1, "kind":"Subtitle", "codec":"srt", "display_title":"English",
+            "is_default":false, "is_selected":false, "is_forced":false, "is_external":true
+        }))
+        .unwrap()
+    };
+    let old = [stream("old")];
+    let updated = [stream("old"), stream("new")];
+    assert!(downloads.refreshed("first", 2, &old, &old).is_none());
+    assert!(downloads.needs_refresh("first"));
+    assert!(
+        downloads
+            .refreshed("first", 2, &old, &updated)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!downloads.needs_refresh("first"));
     downloads.accepted("second".into(), 2);
-    assert!(downloads.refreshed("second", 2));
+    assert!(downloads.refreshed("second", 2, &old, &old).is_none());
+    assert!(downloads.needs_refresh("second"));
+    assert_eq!(
+        downloads
+            .refreshed("second", 2, &old, &updated)
+            .unwrap()
+            .unwrap()
+            .id,
+        "new"
+    );
     assert!(!downloads.needs_refresh("second"));
 }
 

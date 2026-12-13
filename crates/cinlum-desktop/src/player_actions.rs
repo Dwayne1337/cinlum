@@ -173,6 +173,19 @@ fn screenshots_reserve_distinct_files_for_the_same_timestamp() {
     std::fs::remove_dir(dir).unwrap();
 }
 
+fn next_subtitle<'a>(
+    streams: &'a [cinlum_core::MediaStream],
+    confirmed: Option<&str>,
+    pending: Option<&(String, bool)>,
+) -> Option<&'a cinlum_core::MediaStream> {
+    let current = pending.map(|(id, _)| id.as_str()).or(confirmed);
+    let next = streams
+        .iter()
+        .position(|s| Some(s.id.as_str()) == current)
+        .map_or(0, |i| i + 1);
+    streams.get(next)
+}
+
 fn edition_subtitles(
     versions: &[cinlum_core::MediaVersion],
     playing: &str,
@@ -201,7 +214,18 @@ fn subtitles_never_fall_back_to_another_edition() {
     .unwrap();
     assert!(edition_subtitles(&versions, "missing").is_err());
     assert!(edition_subtitles(&versions, "a").unwrap().is_empty());
-    assert_eq!(edition_subtitles(&versions, "b").unwrap()[0].id, "new");
+    let mut tracks = edition_subtitles(&versions, "b").unwrap();
+    assert_eq!(tracks[0].id, "new");
+    let mut second = tracks[0].clone();
+    second.id = "second".into();
+    tracks.push(second);
+    assert_eq!(next_subtitle(&tracks, None, None).unwrap().id, "new");
+    let pending = ("new".into(), true);
+    assert_eq!(
+        next_subtitle(&tracks, None, Some(&pending)).unwrap().id,
+        "second"
+    );
+    assert!(next_subtitle(&tracks, Some("new"), Some(&("second".into(), true))).is_none());
 }
 
 pub struct PlaybackRestore {
@@ -1048,10 +1072,8 @@ impl CinlumApp {
                 if app.playback_generation != generation { return; }
                 let Some(v) = &mut app.active_video else { return; };
                 v.subtitle_search_busy = false;
-                if let Ok(Ok(streams)) = result {
-                    let auto_select = v.subtitle_downloads.refreshed(&key,v.subtitle_revision);
-                    let mut added = streams.iter().filter(|s| !v.session.subtitle_streams.iter().any(|old| old.id == s.id));
-                    let chosen = added.next().cloned().filter(|_|auto_select && added.next().is_none());
+                if let Ok(Ok(streams)) = result
+                    && let Some(chosen) = v.subtitle_downloads.refreshed(&key,v.subtitle_revision,&v.session.subtitle_streams,&streams) {
                     v.session.subtitle_streams = streams;
                     if let Some(chosen) = chosen {
                         app.video_select_subtitle(Some(chosen),cx);
@@ -1270,13 +1292,12 @@ impl CinlumApp {
             }
             "cycle_subtitles" => {
                 if let Some(v) = &self.active_video {
-                    let next =
-                        match v.selected_subtitle_id.as_ref().and_then(|id| {
-                            v.session.subtitle_streams.iter().position(|s| &s.id == id)
-                        }) {
-                            Some(i) => v.session.subtitle_streams.get(i + 1).cloned(),
-                            None => v.session.subtitle_streams.first().cloned(),
-                        };
+                    let next = next_subtitle(
+                        &v.session.subtitle_streams,
+                        v.selected_subtitle_id.as_deref(),
+                        v.pending_subtitle.as_ref(),
+                    )
+                    .cloned();
                     self.video_select_subtitle(next, cx);
                 }
             }
