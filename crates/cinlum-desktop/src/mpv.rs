@@ -1379,6 +1379,7 @@ mod transition_tests {
             player.poll_stats().current_time_ms > 0,
             "fixture must actually start playback"
         );
+        crate::companion::tests::check_paired_audio(&player);
         player.stop_immediately();
         assert_eq!(retained.get_flag("mute"), Some(true));
         assert_eq!(retained.get_flag("pause"), Some(true));

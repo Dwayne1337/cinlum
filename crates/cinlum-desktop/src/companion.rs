@@ -29,6 +29,31 @@ fn action(command: &str, playing: bool, position: i64, duration: i64) -> Option<
     }
 }
 
+fn apply_audio_command(
+    player: &crate::mpv::MpvPlayer,
+    command: &str,
+    playing: &mut bool,
+    position: &mut i64,
+    duration: i64,
+) -> bool {
+    match action(command, *playing, *position, duration) {
+        Some(Action::Toggle) => {
+            player.set_flag("pause", *playing);
+            *playing = !*playing;
+        }
+        Some(Action::Seek(target)) => {
+            player.command(&[
+                "seek",
+                &format!("{:.3}", target as f64 / 1000.0),
+                "absolute",
+            ]);
+            *position = target;
+        }
+        None => return false,
+    }
+    true
+}
+
 impl CinlumApp {
     pub(crate) fn stop_remote(&mut self) {
         let _ = self
@@ -101,28 +126,90 @@ impl CinlumApp {
             } else if let Some(a) = &mut self.active_audio
                 && let Some(p) = &a.player
                 && !p.is_loading()
+                && apply_audio_command(
+                    p,
+                    &command,
+                    &mut a.is_playing,
+                    &mut a.current_time_ms,
+                    a.duration_ms,
+                )
             {
-                match action(&command, a.is_playing, a.current_time_ms, a.duration_ms) {
-                    Some(Action::Toggle) => self.audio_toggle_play_pause(cx),
-                    Some(Action::Seek(target)) => {
-                        p.command(&[
-                            "seek",
-                            &format!("{:.3}", target as f64 / 1000.0),
-                            "absolute",
-                        ]);
-                        a.current_time_ms = target;
-                        cx.notify();
-                    }
-                    None => {}
-                }
+                cx.notify();
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn check_paired_audio(player: &crate::mpv::MpvPlayer) {
+        use futures_util::{SinkExt, StreamExt};
+        use std::time::Duration;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+        let port = std::net::TcpListener::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let code = engine
+            .configure_companion_remote(true, port)
+            .unwrap()
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(4), async {
+                    let (mut client, _) =
+                        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}"))
+                            .await
+                            .unwrap();
+                    client.next().await.unwrap().unwrap();
+                    client
+                        .send(Message::Text(
+                            serde_json::json!({"pair":code}).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                    let mut playing = true;
+                    let mut position = 0;
+                    for (command, paused) in [("pause", true), ("play", false)] {
+                        client
+                            .send(Message::Text(
+                                serde_json::json!({"command":command}).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                        loop {
+                            let batch = engine.drain_remote_commands();
+                            if let [received] = batch.as_slice() {
+                                assert!(apply_audio_command(
+                                    player,
+                                    received,
+                                    &mut playing,
+                                    &mut position,
+                                    8000
+                                ));
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        assert_eq!(playing, !paused);
+                        assert_eq!(player.get_flag("pause"), Some(paused));
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        engine.configure_companion_remote(false, port).unwrap();
+    }
+
     #[test]
     fn companion_commands_are_idempotent_and_seek_within_the_active_item() {
         for playing in [true, false] {
