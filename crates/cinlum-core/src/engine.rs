@@ -1248,6 +1248,17 @@ impl CinlumEngine {
                     && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
             })
             .ok_or_else(missing)?;
+        if let Some(owner) = &row.progress_owner
+            && ProgressOwner::from(
+                &self
+                    .storage
+                    .get_server_for_profile(&row.server_id, &context.id)?,
+            ) != *owner
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Reconnect the original account to resume this download.".into(),
+            });
+        }
         let detail = self
             .get_media_playback_detail(row.server_id.clone(), row.item_id.clone())
             .await?;
@@ -1257,8 +1268,13 @@ impl CinlumEngine {
             .map(|v| &v.id)
             .chain(std::iter::once(&detail.item.id))
             .find(|id| {
-                crate::storage::scoped_download_id(&context.id, &row.server_id, &row.item_id, id)
-                    == download_id
+                let edition = crate::storage::scoped_download_id(
+                    &context.id,
+                    &row.server_id,
+                    &row.item_id,
+                    id,
+                );
+                crate::storage::matches_download_edition(&row, &edition)
             })
             .cloned()
             .ok_or_else(missing)?;
@@ -2138,10 +2154,13 @@ impl CinlumEngine {
         let profile_session = self.profile_session.lock().unwrap();
         self.require_profile_context(&profile_session, &profile)?;
         if let Some(id) = resume_id
-            && (!self.storage.owns_download(id, &profile.id)?
-                || detail
-                    .as_ref()
-                    .is_some_and(|resolved| resolved.item.id != item.id))
+            && (!self.storage.list_downloads(&profile.id)?.iter().any(|row| {
+                row.id == id
+                    && (row.progress_owner.is_none()
+                        || row.progress_owner == session.progress_owner)
+            }) || detail
+                .as_ref()
+                .is_some_and(|resolved| resolved.item.id != item.id))
         {
             return Err(CinlumError::NotFound {
                 message: "The paused download changed.".into(),
@@ -2766,6 +2785,49 @@ mod home_tests {
         assert_eq!(fresh.progress_owner, Some((&replacement).into()));
         assert_ne!(fresh.progress_owner, session.progress_owner);
         assert!(engine.list_downloads().unwrap()[0].progress_owner.is_none());
+        let new_copy = engine
+            .enqueue_download_version(detail.item.clone(), Some("2".into()))
+            .await
+            .unwrap();
+        assert_ne!(new_copy.id, offline.id);
+        assert_ne!(new_copy.local_path, offline.local_path);
+        assert_eq!(new_copy.progress_owner, fresh.progress_owner);
+        assert_eq!(new_copy.status, DownloadStatus::Queued);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(copy) = engine
+                    .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                    .unwrap()
+                {
+                    assert_eq!(copy.id, new_copy.id);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let reopened = Storage::open(crate::storage::database_path(dir.path())).unwrap();
+        assert_eq!(reopened.list_downloads("default").unwrap().len(), 2);
+        assert_eq!(
+            reopened
+                .find_completed_download("default", "plex", "movie", Some("2"))
+                .unwrap()
+                .unwrap()
+                .id,
+            new_copy.id
+        );
+        replacement.user_id = None;
+        engine.add_manual_server(replacement).unwrap();
+        assert_eq!(
+            engine
+                .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                .unwrap()
+                .unwrap()
+                .id,
+            offline.id
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"movie");
         task.abort();
     }
 

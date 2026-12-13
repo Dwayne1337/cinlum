@@ -64,6 +64,24 @@ pub(crate) fn scoped_download_id(
     )
 }
 
+pub(crate) fn account_download_id(edition_id: &str, owner: &ProgressOwner) -> String {
+    let mut hash = Sha256::new();
+    hash.update(edition_id.as_bytes());
+    hash.update(owner.account.as_bytes());
+    format!(
+        "download-v3:{}",
+        crate::encoding::hex_lower(&hash.finalize())
+    )
+}
+
+pub(crate) fn matches_download_edition(row: &DownloadItem, edition_id: &str) -> bool {
+    row.id == edition_id
+        || row
+            .progress_owner
+            .as_ref()
+            .is_some_and(|owner| row.id == account_download_id(edition_id, owner))
+}
+
 /// Apple platforms supply their own accessible Application Support or Caches root.
 pub fn apple_data_directory(root: &Path) -> PathBuf {
     root.join("Cinlum")
@@ -1011,7 +1029,8 @@ impl Storage {
         let tx = conn.transaction()?;
         let legacy = {
             let mut query = tx.prepare(
-                "SELECT id, profile_id, server_id, item_id FROM downloads WHERE id NOT LIKE 'download-v2:%'",
+                "SELECT id, profile_id, server_id, item_id FROM downloads
+                 WHERE id NOT LIKE 'download-v2:%' AND id NOT LIKE 'download-v3:%'",
             )?;
             query
                 .query_map([], |row| {
@@ -1158,7 +1177,7 @@ impl Storage {
             d.server_id == server_id
                 && d.item_id == item_id
                 && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now)
-                && selected.as_ref().is_none_or(|id| &d.id == id)
+                && selected.as_ref().is_none_or(|id| matches_download_edition(d, id))
                 && d.status == DownloadStatus::Completed
                 && d.local_path
                     .as_ref()

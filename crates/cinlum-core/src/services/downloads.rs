@@ -271,12 +271,23 @@ impl DownloadManager {
         version_id: &str,
     ) -> Result<DownloadItem> {
         let profile_id = owner.profile_id.clone();
-        let id = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
+        let edition = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
+        let scoped = crate::storage::account_download_id(&edition, &owner);
         let previous = self
             .storage
             .list_downloads(&profile_id)?
             .into_iter()
-            .find(|row| row.id == id);
+            .find(|row| {
+                row.id == scoped
+                    || (row.id == edition
+                        && row
+                            .progress_owner
+                            .as_ref()
+                            .is_none_or(|saved| *saved == owner))
+            });
+        // Keep compatible v2 rows and their partial files in place. New downloads
+        // get distinct files even for two users sharing the same server and profile.
+        let id = previous.as_ref().map_or(scoped, |row| row.id.clone());
         let file_path = match previous.and_then(|row| row.local_path) {
             Some(path) if !self.storage.shared_download_path(&id, &path)? => PathBuf::from(path),
             _ => download_dir.join(download_filename(&item.title, &id)),
@@ -323,20 +334,26 @@ impl DownloadManager {
             }
             // The resolved edition may have finished while metadata was loading.
             // Recheck under the worker registry lock before replacing its row.
-            if let Some(completed) = self
+            if let Some(existing) = self
                 .storage
                 .list_downloads(&dl.profile_id)?
                 .into_iter()
-                .find(|row| {
-                    row.id == dl.id
-                        && row.status == DownloadStatus::Completed
-                        && row
-                            .local_path
-                            .as_deref()
-                            .is_some_and(|path| Path::new(path).is_file())
-                })
+                .find(|row| row.id == dl.id)
             {
-                return Ok(completed);
+                if existing.progress_owner.is_some() && existing.progress_owner != dl.progress_owner
+                {
+                    return Err(CinlumError::InvalidInput {
+                        message: "The download account changed. Please retry.".into(),
+                    });
+                }
+                if existing.status == DownloadStatus::Completed
+                    && existing
+                        .local_path
+                        .as_deref()
+                        .is_some_and(|path| Path::new(path).is_file())
+                {
+                    return Ok(existing);
+                }
             }
             if active.len() >= MAX_QUEUED_DOWNLOADS {
                 return Err(CinlumError::InvalidInput {
