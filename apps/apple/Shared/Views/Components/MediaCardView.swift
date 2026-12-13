@@ -6,6 +6,7 @@ struct MediaCardView: View {
     var gridWidth: CGFloat? = nil
     var onTap: () -> Void
     var onPlay: (() -> Void)? = nil
+    var onWatchedChanged: ((MediaItem) -> Void)? = nil
 
     @EnvironmentObject private var appState: AppState
     @State private var showLink = false
@@ -188,7 +189,10 @@ struct MediaCardView: View {
                 guard let action = appState.mediaAction(for: item) else { return }
                 Task {
                     guard await appState.toggleWatched(item, action: action) else { return }
-                    await appState.refreshAll()
+                    var updated = item
+                    updated.isWatched.toggle()
+                    onWatchedChanged?(updated)
+                    await appState.refreshAll(afterWrite: true)
                 }
             }
             Button("Download for Offline", systemImage: "arrow.down.circle") {

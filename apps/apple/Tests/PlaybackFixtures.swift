@@ -283,6 +283,7 @@ enum PlaybackFixtures {
             cinlumVersionId: "hd", currentTitle: "Movie", currentYear: 2020, currentDurationMs: 100_000,
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
+        checkWatchedResults(movie)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
         var legacyRoom = room
         legacyRoom.currentKind = nil
@@ -566,6 +567,37 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
 }
 
 extension PlaybackFixtures {
+    private static func checkWatchedResults(_ movie: MediaItem) {
+        var other = movie
+        other.serverId = "B"
+        var watched = movie
+        watched.isWatched = true
+        var library = [movie, other]
+        var search = SearchResults(failedServers: [], movies: library, shows: [], episodes: [], music: [], people: [])
+        library.updateWatched(watched)
+        search.updateWatched(watched)
+        precondition(library == [watched, other] && search.movies == library)
+        search.updateWatched(movie)
+        precondition(search.movies == [movie, other])
+
+        var sources = DetailSources()
+        let initial = sources.begin()
+        let refresh = sources.begin()
+        var detail = MediaDetail(item: watched, versions: [], chapters: [], markers: [], cast: [],
+                                 directors: [], extras: [], related: [], children: [], trackerScores: [])
+        sources.publish(detail, request: refresh)
+        detail.item = movie
+        sources.publish(detail, request: initial)
+        detail.item = other
+        sources.replaceCopies([detail], primary: movie.scopedID, request: initial)
+        precondition(sources.values.map(\.item) == [watched, other])
+        sources = DetailSources()
+        let fallback = sources.begin()
+        _ = sources.begin() // action refresh fails
+        sources.publish(detail, request: fallback)
+        precondition(sources.values == [detail])
+    }
+
     @MainActor
     private static func checkRoomFallback(room: WatchTogetherRoomState, movie: MediaItem, session: PlaybackSessionInfo) async throws {
         let engine = FeedFixtureEngine(noHandle: .init())

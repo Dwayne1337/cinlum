@@ -7,7 +7,8 @@ struct MediaDetailView: View {
 
     @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
-    @State private var sources: [MediaDetail] = []
+    @State private var details = DetailSources()
+    private var sources: [MediaDetail] { details.values }
     @State private var loadedID: String?
     @State private var isLoading = true
     @State private var selectedID: PlaybackVersion.ID?
@@ -97,18 +98,19 @@ struct MediaDetailView: View {
             if loadedID != key {
                 loadedID = key
                 selectedID = nil
-                sources = []
+                details = DetailSources()
                 artworkUnavailable = false
             }
             isLoading = true
+            let request = details.begin()
             let primary = try? await appState.engine.getMediaDetail(serverId: serverId, itemId: itemId)
             guard !Task.isCancelled else { return }
             isLoading = false
             guard let seed = primary?.item ?? previewItem else { return }
-            if let primary { updateSource(primary) }
+            if let primary { details.publish(primary, request: request) }
             let others = await PlaybackVersion.otherCopies(of: seed, preview: previewItem, engine: appState.engine)
             guard !Task.isCancelled else { return }
-            sources = sources.filter { $0.item.scopedID == key } + others
+            details.replaceCopies(others, primary: key, request: request)
         }
         .sheet(isPresented: $showQRLinkSheet) {
             if let item {
@@ -130,17 +132,12 @@ struct MediaDetailView: View {
         }
     }
 
-    private func updateSource(_ source: MediaDetail) {
-        if let index = sources.firstIndex(where: { $0.item.scopedID == source.item.scopedID }) {
-            sources[index] = source
-        } else {
-            sources.append(source)
-        }
-    }
-
     private func refreshSource(_ item: MediaItem) async {
-        if let updated = try? await appState.engine.getMediaDetail(serverId: item.serverId, itemId: item.id) {
-            updateSource(updated)
+        let page = loadedID
+        let request = details.begin()
+        if let updated = try? await appState.engine.getMediaDetail(serverId: item.serverId, itemId: item.id),
+           loadedID == page, !Task.isCancelled {
+            details.publish(updated, request: request)
         }
     }
 

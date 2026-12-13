@@ -1,5 +1,34 @@
 import Foundation
 
+/// Each read gets an order, but only a successful response supersedes an
+/// earlier read for the same copy. Failed refreshes leave the fallback intact.
+struct DetailSources {
+    private(set) var values = [MediaDetail]()
+    private var sequence = 0
+    private var published = [String: Int]()
+
+    mutating func begin() -> Int {
+        sequence += 1
+        return sequence
+    }
+
+    mutating func publish(_ detail: MediaDetail, request: Int) {
+        let key = detail.item.scopedID
+        guard published[key, default: 0] <= request else { return }
+        published[key] = request
+        if let index = values.firstIndex(where: { $0.item.scopedID == key }) {
+            values[index] = detail
+        } else {
+            values.append(detail)
+        }
+    }
+
+    mutating func replaceCopies(_ copies: [MediaDetail], primary: String, request: Int) {
+        values.removeAll { $0.item.scopedID != primary && published[$0.item.scopedID, default: 0] <= request }
+        for copy in copies { publish(copy, request: request) }
+    }
+}
+
 /// A version ID is only meaningful within the server and item that supplied it.
 struct PlaybackVersion: Identifiable {
     struct ID: Hashable {

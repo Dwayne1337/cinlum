@@ -91,7 +91,8 @@ struct SearchView: View {
                             item: item,
                             style: style,
                             onTap: { selectedItem = item },
-                            onPlay: { Task { await appState.playMedia(item, scene: scene) } }
+                            onPlay: { Task { await appState.playMedia(item, scene: scene) } },
+                            onWatchedChanged: { results?.updateWatched($0) }
                         )
                     }
                 }

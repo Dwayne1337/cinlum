@@ -165,6 +165,10 @@ struct LibraryView: View {
                         },
                         onPlay: {
                             Task { await appState.playMedia(item, scene: scene) }
+                        },
+                        onWatchedChanged: { updated in
+                            items.updateWatched(updated)
+                            if unwatchedOnly && updated.isWatched { reload() }
                         }
                     )
                 }

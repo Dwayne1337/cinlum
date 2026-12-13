@@ -1,6 +1,24 @@
 import Foundation
 
 extension MediaItem: Identifiable {}
+
+extension Array where Element == MediaItem {
+    mutating func updateWatched(_ updated: MediaItem) {
+        for index in indices where self[index].serverId == updated.serverId && self[index].id == updated.id {
+            self[index].isWatched = updated.isWatched
+        }
+    }
+}
+
+extension SearchResults {
+    mutating func updateWatched(_ updated: MediaItem) {
+        movies.updateWatched(updated)
+        shows.updateWatched(updated)
+        episodes.updateWatched(updated)
+        music.updateWatched(updated)
+    }
+}
+
 struct CatalogCard: Identifiable {
     struct ID: Hashable {
         let source: CatalogSource
