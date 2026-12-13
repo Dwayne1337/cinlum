@@ -256,7 +256,7 @@ async fn save_worker_status(
     storage: &Storage,
     dl: &DownloadItem,
     control: &watch::Receiver<DownloadControl>,
-) {
+) -> bool {
     // Each attempt reacquires the deletion guard. Never hold it during backoff.
     let terminal = matches!(
         dl.status,
@@ -264,15 +264,37 @@ async fn save_worker_status(
     );
     for attempt in 0..3 {
         match persist_download(storage, dl, control) {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(_) if terminal && attempt < 2 => {
                 tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
             }
             Err(error) => {
                 tracing::warn!(%error, "Could not persist download status");
-                return;
+                return false;
             }
         }
+    }
+    false
+}
+
+// Only the worker that validated the response can produce this result. A file
+// of the expected length on its own is never evidence of a finished transfer.
+struct VerifiedCompletion {
+    item: DownloadItem,
+    modified: std::time::SystemTime,
+}
+
+impl VerifiedCompletion {
+    fn matches(&self, row: &DownloadItem, metadata: &std::fs::Metadata) -> bool {
+        self.item.profile_id == row.profile_id
+            && self.item.server_id == row.server_id
+            && self.item.item_id == row.item_id
+            && self.item.version_id == row.version_id
+            && self.item.progress_owner == row.progress_owner
+            && self.item.local_path == row.local_path
+            && metadata.is_file()
+            && metadata.len() == self.item.downloaded_bytes as u64
+            && metadata.modified().ok() == Some(self.modified)
     }
 }
 
@@ -286,6 +308,7 @@ pub struct DownloadManager {
     http: Client,
     storage: Arc<Storage>,
     active_cancels: Arc<ActiveDownloads>,
+    pending_completions: Arc<Mutex<HashMap<String, VerifiedCompletion>>>,
     slots: Arc<Semaphore>,
 }
 
@@ -304,6 +327,7 @@ impl DownloadManager {
                 .expect("valid download HTTP client configuration"),
             storage,
             active_cancels: Arc::new(Mutex::new(HashMap::new())),
+            pending_completions: Arc::default(),
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
         }
     }
@@ -491,11 +515,27 @@ impl DownloadManager {
                 // A failed range request can leave bytes on disk even when the
                 // last persisted counter was zero. Resume never replaces them.
                 if retry.is_some() {
-                    let len = match dl.local_path.as_deref().map(std::fs::metadata).transpose() {
-                        Ok(metadata) => metadata.map_or(0, |m| m.len()),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                    let metadata = match dl.local_path.as_deref().map(std::fs::metadata).transpose()
+                    {
+                        Ok(metadata) => metadata,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                         Err(e) => return Err(e.into()),
                     };
+                    if retry == Some(RetryMode::Resume)
+                        && let Some(file) = &metadata
+                    {
+                        let mut pending = self.pending_completions.lock().unwrap();
+                        if let Some(verified) = pending.get(&dl.id)
+                            && verified.matches(&existing, file)
+                            && verified.matches(&dl, file)
+                        {
+                            self.storage.upsert_download(&verified.item)?;
+                            let completed = verified.item.clone();
+                            pending.remove(&dl.id);
+                            return Ok(completed);
+                        }
+                    }
+                    let len = metadata.map_or(0, |m| m.len());
                     dl.total_bytes = existing.total_bytes;
                     if retry == Some(RetryMode::Resume)
                         && (len > 0 || existing.downloaded_bytes > 0)
@@ -557,6 +597,7 @@ impl DownloadManager {
             } else {
                 self.storage.upsert_download(&dl)?;
             }
+            self.pending_completions.lock().unwrap().remove(&dl.id);
             active.insert(dl.id.clone(), tx);
         }
         let queued = dl.clone();
@@ -568,6 +609,7 @@ impl DownloadManager {
         let http = self.http.clone();
         let storage = self.storage.clone();
         let slots = self.slots.clone();
+        let pending_completions = self.pending_completions.clone();
 
         tokio::spawn(async move {
             let _registration = registration;
@@ -823,17 +865,34 @@ impl DownloadManager {
 
                 let final_length = async {
                     file.flush().await?;
-                    file.metadata().await.map(|metadata| metadata.len())
+                    file.metadata()
+                        .await
+                        .map(|metadata| (metadata.len(), metadata.modified().ok()))
                 }
                 .await;
+                drop(file);
                 match final_length {
-                    Ok(file_length)
+                    Ok((file_length, modified))
                         if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
                     {
                         dl.status = DownloadStatus::Completed;
                         dl.progress = 1.0;
+                        if !save_worker_status(&storage, &dl, &rx).await
+                            && let Some(modified) = modified
+                        {
+                            // Deletion retires this worker under the same watch
+                            // guard before clearing pending results.
+                            let state = rx.borrow();
+                            if *state != DownloadControl::Deleted {
+                                pending_completions.lock().unwrap().insert(
+                                    dl.id.clone(),
+                                    VerifiedCompletion { item: dl, modified },
+                                );
+                            }
+                        }
+                        return;
                     }
-                    Ok(file_length)
+                    Ok((file_length, _))
                         if response_body_matches(
                             &plan,
                             dl.downloaded_bytes as u64,
@@ -847,7 +906,7 @@ impl DownloadManager {
                         previous = resume_state;
                         continue;
                     }
-                    Ok(file_length) => {
+                    Ok((file_length, _)) => {
                         if file_length != dl.downloaded_bytes as u64 {
                             let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                         }
@@ -917,7 +976,12 @@ impl DownloadManager {
                 self.retire_worker(tx, &row.id, profile_id)?;
             }
         }
-        self.storage.delete_profile(profile_id)
+        self.storage.delete_profile(profile_id)?;
+        self.pending_completions
+            .lock()
+            .unwrap()
+            .retain(|_, verified| verified.item.profile_id != profile_id);
+        Ok(())
     }
 
     pub fn cancel_and_delete(&self, download_id: &str, profile_id: &str) -> Result<()> {
@@ -928,7 +992,9 @@ impl DownloadManager {
         if let Some(tx) = active.get(download_id) {
             self.retire_worker(tx, download_id, profile_id)?;
         }
-        self.storage.remove_download(download_id, profile_id)
+        self.storage.remove_download(download_id, profile_id)?;
+        self.pending_completions.lock().unwrap().remove(download_id);
+        Ok(())
     }
 }
 
@@ -1039,7 +1105,8 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn rejected_final_status_is_retryable_and_deleted_rows_stay_deleted() {
         let (dir, storage, manager) = setup();
-        let dl = item(dir.path(), &storage, "final");
+        let mut dl = item(dir.path(), &storage, "final");
+        dl.version_id = Some("edition".into());
         let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
         db.execute_batch(
             "CREATE TRIGGER reject_final BEFORE UPDATE OF status ON downloads
@@ -1058,16 +1125,41 @@ mod lifecycle_tests {
         let row = manager.list_downloads(&dl.profile_id).unwrap().remove(0);
         assert_eq!(row.status, DownloadStatus::Failed);
         assert!(row.error_message.is_some());
-        let mut finished = dl.clone();
-        finished.status = DownloadStatus::Completed;
-        let (tx, rx) = watch::channel(DownloadControl::Running);
-        assert!(persist_download(&storage, &finished, &rx).is_err());
-        let retry = save_worker_status(&storage, &finished, &rx);
-        let recover = async {
-            tokio::task::yield_now().await;
-            db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        let session = serde_json::from_value::<crate::PlaybackSessionInfo>(serde_json::json!({
+            "stream_url":server.url, "version_id":"edition", "is_direct_play":true, "is_offline":false,
+            "headers":[], "audio_streams":[], "subtitle_streams":[], "chapters":[], "markers":[], "resume_position_ms":0
+        })).unwrap();
+        let retry = || {
+            manager.retry(
+                row.clone(),
+                session.clone(),
+                0,
+                dir.path().into(),
+                RetryMode::Resume,
+            )
         };
-        tokio::join!(biased; retry, recover);
+        assert!(retry().is_err()); // A failed manual retry retains the verified result.
+        db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        drop(server);
+        // A new manager sees exactly the same bytes, but owns no verification.
+        assert!(
+            DownloadManager::new(storage.clone())
+                .retry(
+                    row.clone(),
+                    session.clone(),
+                    0,
+                    dir.path().into(),
+                    RetryMode::Resume
+                )
+                .is_err()
+        );
+        let finished = retry().unwrap();
+        assert_eq!(finished.status, DownloadStatus::Completed);
+        assert_eq!(finished.downloaded_bytes, 3);
+        assert_eq!(finished.progress, 1.0);
+        assert!(manager.active_cancels.lock().unwrap().is_empty());
+        assert!(manager.pending_completions.lock().unwrap().is_empty());
+        let (tx, rx) = watch::channel(DownloadControl::Running);
         assert_eq!(
             manager.list_downloads(&dl.profile_id).unwrap()[0].status,
             DownloadStatus::Completed
@@ -1076,6 +1168,32 @@ mod lifecycle_tests {
         manager.cancel_and_delete(&dl.id, &dl.profile_id).unwrap();
         save_worker_status(&storage, &finished, &rx).await;
         assert!(manager.list_downloads(&dl.profile_id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn transient_completion_write_failure_retries_before_worker_exit() {
+        let (dir, storage, _manager) = setup();
+        let mut row = item(dir.path(), &storage, "transient");
+        storage.upsert_download(&row).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_final BEFORE UPDATE OF status ON downloads
+            WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        row.status = DownloadStatus::Completed;
+        let (_tx, rx) = watch::channel(DownloadControl::Running);
+        let retry = save_worker_status(&storage, &row, &rx);
+        let recover = async {
+            tokio::task::yield_now().await;
+            db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        };
+        let (saved, ()) = tokio::join!(biased; retry, recover);
+        assert!(saved);
+        assert_eq!(
+            storage.list_downloads(&row.profile_id).unwrap()[0].status,
+            DownloadStatus::Completed
+        );
     }
 
     #[tokio::test]
