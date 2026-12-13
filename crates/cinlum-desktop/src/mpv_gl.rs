@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn glGenFramebuffers(n: c_int, ids: *mut u32);
     fn glDeleteFramebuffers(n: c_int, ids: *const u32);
     fn glBindFramebuffer(target: u32, id: u32);
+    fn glGetError() -> u32;
     fn glCheckFramebufferStatus(target: u32) -> u32;
     fn glFramebufferTexture2D(
         target: u32,
@@ -130,6 +131,12 @@ impl GlTarget {
                     0x1401,
                     std::ptr::null(),
                 );
+                // An old, complete attachment can survive a failed texture resize.
+                if glGetError() != 0 {
+                    self.width = 0;
+                    self.height = 0;
+                    return None;
+                }
                 glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, self.texture, 0);
                 if glCheckFramebufferStatus(0x8D40) != 0x8CD5 {
                     self.width = 0;
@@ -169,4 +176,14 @@ impl Drop for GlTarget {
             CGLDestroyContext(self.context);
         }
     }
+}
+
+#[test]
+#[ignore = "requires a macOS OpenGL context"]
+fn failed_resize_invalidates_the_cached_dimensions() {
+    let mut target = GlTarget::new().unwrap();
+    assert!(target.target(32, 32).is_some());
+    assert!(target.target(i32::MAX as u32, 32).is_none());
+    assert_eq!((target.width, target.height), (0, 0));
+    assert!(target.target(32, 32).is_some());
 }

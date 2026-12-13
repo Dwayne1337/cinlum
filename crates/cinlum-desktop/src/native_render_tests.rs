@@ -246,9 +246,16 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         .unwrap();
     crate::app::apply_subtitle_selection(&player, &session.subtitle_streams, None);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while player.media_loading.load(Ordering::Acquire) {
-        player.poll_stats();
-        assert!(Instant::now() < deadline);
+    loop {
+        let stats = player.poll_stats();
+        assert!(stats.error.is_none(), "{stats:?}");
+        if !player.is_loading() && player.render_next_frame().is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "replacement did not produce a frame"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
