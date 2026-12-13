@@ -1169,9 +1169,134 @@ async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
 }
 
+async fn watch_event(
+    listener: &tokio::net::TcpListener,
+    path: &str,
+    status: &str,
+) -> serde_json::Value {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with(&format!("POST {path} ")), "{line}");
+    let mut length = None;
+    loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = Some(size.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut body = vec![0; length.unwrap()];
+    reader.read_exact(&mut body).await.unwrap();
+    let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    reader
+        .get_mut()
+        .write_all(
+            format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    event
+}
+
+#[tokio::test]
+async fn session_events_and_high_progress_recovery_keep_distinct_routes() {
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        let (_data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", kind);
+        user.base_url = format!("http://{}/prefix", listener.local_addr().unwrap());
+        let owner = ProgressOwner::from(&user);
+        engine.add_manual_server(user.clone()).unwrap();
+        let fixture = tokio::spawn(async move {
+            for (route, pos, paused, status) in [
+                ("", 1, Some(false), "204 No Content"),
+                ("/Progress", 20, Some(false), "204 No Content"),
+                ("/Progress", 45, Some(true), "204 No Content"),
+                ("/Progress", 50, Some(false), "204 No Content"),
+                ("/Stopped", 95, None, "503 Busy"),
+                ("/Progress", 95, Some(true), "302 Found"),
+                ("/Progress", 95, Some(true), "204 No Content"),
+            ] {
+                let event = watch_event(
+                    &listener,
+                    &format!("/prefix/Sessions/Playing{route}"),
+                    status,
+                )
+                .await;
+                assert_eq!(event["ItemId"], "1");
+                assert_eq!(event["PositionTicks"], pos * 10_000);
+                assert_eq!(event["IsPaused"].as_bool(), paused);
+            }
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /prefix/Users/A/PlayedItems/1 "));
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let mut stale = owner.clone();
+        stale.account = "replaced".into();
+        engine
+            .report_playback_progress(stale, "1".into(), 42, 100, "started".into())
+            .await
+            .unwrap();
+        let pending = engine
+            .storage
+            .stage_watch_update(&user, "1", 1, false)
+            .unwrap();
+        for (state, pos) in [
+            ("started", 1),
+            ("playing", 20),
+            ("paused", 45),
+            ("playing", 50),
+            ("stopped", 95),
+        ] {
+            engine
+                .report_playback_progress(owner.clone(), "1".into(), pos, 100, state.into())
+                .await
+                .unwrap();
+            if state == "started" {
+                assert_eq!(
+                    engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                    Some(pending)
+                );
+            }
+        }
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        engine
+            .storage
+            .stage_watch_update(&user, "1", 0, true)
+            .unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert!(
+            engine
+                .storage
+                .take_offline_watch_queue("default")
+                .unwrap()
+                .is_empty()
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(3), fixture)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn recovery_waits_for_live_delivery_and_keeps_interrupted_stops() {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let (data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut user = server("default", "A", ServerType::Jellyfin);
@@ -1180,31 +1305,9 @@ async fn recovery_waits_for_live_delivery_and_keeps_interrupted_stops() {
     engine.add_manual_server(user.clone()).unwrap();
     let fixture = tokio::spawn(async move {
         for paused in [false, true] {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with("POST /Sessions/Playing/Progress "));
-            let mut length = None;
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = Some(size.trim().parse::<usize>().unwrap());
-                }
-            }
-            let mut body = vec![0; length.unwrap()];
-            reader.read_exact(&mut body).await.unwrap();
-            let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let event =
+                watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content").await;
             assert_eq!(event["IsPaused"], paused);
-            reader
-                .get_mut()
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
         }
     });
     let tick = engine

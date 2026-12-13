@@ -802,6 +802,18 @@ impl CinlumEngine {
         state: String,
     ) -> Result<()> {
         let _write = self.watch_writes.lock().await;
+        // The player emits this edge once, on actual playback. Retrying it as
+        // a checkpoint could count the same play twice or replace a later stop.
+        if state == "started" {
+            if let Some(server) = self.playback_server(&owner)?
+                && server.server_type != ServerType::Plex
+            {
+                self.jellyfin
+                    .report_progress(&server, &item_id, position_ms, &state)
+                    .await?;
+            }
+            return Ok(());
+        }
         let id =
             self.stage_playback_progress(owner.clone(), item_id.clone(), position_ms, duration_ms)?;
         self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
@@ -837,15 +849,17 @@ impl CinlumEngine {
                         Some(updated),
                     )
                     .await
-            } else if is_watched {
+            } else if is_watched && duration_ms.is_none() {
                 self.send_watched(&server, &item_id, true).await
             } else {
+                // A recovered position is a checkpoint, even above the
+                // watched threshold. It cannot end a newer live session.
                 self.send_progress(
                     &server,
                     &item_id,
                     position_ms,
                     duration_ms.unwrap_or_default(),
-                    "stopped",
+                    "paused",
                 )
                 .await
             };
@@ -1963,6 +1977,17 @@ impl CinlumEngine {
             .await
     }
 
+    fn playback_server(&self, owner: &ProgressOwner) -> Result<Option<ServerConnection>> {
+        match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if &ProgressOwner::from(&server) == owner => Ok(Some(server)),
+            Ok(_) | Err(CinlumError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn send_staged_progress(
         &self,
         staged: StagedProgress,
@@ -1975,13 +2000,8 @@ impl CinlumEngine {
         let id = staged.id();
         // A delayed callback can outlive a provider sign-in. Keep the
         // original account's row for replay when that user reconnects.
-        let server = match self
-            .storage
-            .get_server_for_profile(&owner.server_id, &owner.profile_id)
-        {
-            Ok(server) if ProgressOwner::from(&server) == owner => server,
-            Ok(_) | Err(CinlumError::NotFound { .. }) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(server) = self.playback_server(&owner)? else {
+            return Ok(());
         };
         if self.storage.item_watch_update_id(&server, &item_id)? != Some(id) {
             return Ok(());
@@ -2724,7 +2744,7 @@ impl CinlumEngine {
             }
             ServerType::Jellyfin | ServerType::Emby => {
                 self.jellyfin
-                    .report_progress(server, item_id, position_ms, state != "playing")
+                    .report_progress(server, item_id, position_ms, state)
                     .await
             }
         }

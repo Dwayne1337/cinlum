@@ -947,29 +947,47 @@ impl JellyfinClient {
         })
     }
 
+    fn check_watch_response(response: reqwest::Response) -> Result<()> {
+        let status = response.error_for_status()?.status();
+        if !status.is_success() {
+            return Err(CinlumError::Protocol {
+                message: format!("Watch update was not accepted ({status})."),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn report_progress(
         &self,
         server: &ServerConnection,
         item_id: &str,
         position_ms: i64,
-        is_paused: bool,
+        state: &str,
     ) -> Result<()> {
+        let suffix = match state {
+            "started" => "",
+            "stopped" => "/Stopped",
+            _ => "/Progress",
+        };
         let url = format!(
-            "{}/Sessions/Playing/Progress",
+            "{}/Sessions/Playing{suffix}",
             server.base_url.trim_end_matches('/')
         );
-        self.http
+        let mut event = json!({
+            "ItemId": item_id,
+            "PositionTicks": position_ms.saturating_mul(10_000),
+        });
+        if state != "stopped" {
+            event["IsPaused"] = json!(state != "playing" && state != "started");
+        }
+        let response = self
+            .http
             .post(&url)
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
-            .json(&json!({
-                "ItemId": item_id,
-                "PositionTicks": position_ms.saturating_mul(10_000),
-                "IsPaused": is_paused,
-            }))
+            .json(&event)
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::check_watch_response(response)
     }
 
     pub async fn set_watched(
@@ -990,11 +1008,11 @@ impl JellyfinClient {
         } else {
             self.http.delete(&url)
         };
-        req.headers(self.auth_header(server.server_type, Some(&server.access_token)))
+        let response = req
+            .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::check_watch_response(response)
     }
 
     pub async fn set_favorite(
