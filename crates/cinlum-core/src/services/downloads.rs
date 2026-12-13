@@ -1701,13 +1701,36 @@ mod lifecycle_tests {
         let weak_storage = Arc::downgrade(&storage);
         drop(manager);
         drop(storage);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while weak_storage.upgrade().is_some() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+
+        // The current-thread runtime has not polled the workers yet. Each holds
+        // one storage reference until its SQLite pause write finishes. Bound
+        // stalls independently of the total disk flush time for a full queue.
+        let mut remaining = weak_storage.strong_count();
+        assert_eq!(remaining, MAX_QUEUED_DOWNLOADS);
+        while remaining > 0 {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while weak_storage.strong_count() >= remaining {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("download shutdown stalled with {remaining} workers"));
+            remaining = weak_storage.strong_count();
+        }
+        assert!(weak_storage.upgrade().is_none());
+
+        // Storage::open repairs interrupted rows. Read SQLite directly to prove
+        // the workers themselves paused every accepted item before exiting.
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        let (total, paused): (i64, i64) = db
+            .query_row(
+                "SELECT COUNT(*), COUNT(CASE WHEN status = 'paused' THEN 1 END) FROM downloads",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(total, MAX_QUEUED_DOWNLOADS as i64);
+        assert_eq!(paused, total);
     }
 
     #[test]
