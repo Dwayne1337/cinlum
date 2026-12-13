@@ -198,7 +198,6 @@ struct DownloadsView: View {
                                             .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(appState.pendingDownloads.contains(dl.id))
                                 }
                                 .padding(14)
                                 .background(surfaceColor, in: RoundedRectangle(cornerRadius: 14))

@@ -5,6 +5,8 @@ struct ExploreView: View {
     @State private var searchQuery = ""
     @State private var searchResults: [CatalogItem] = []
     @State private var searchID = UUID()
+    @State private var searchRevision: UUID?
+    @State private var loadedRevision: UUID?
     @State private var searchMessage: String?
     private var configured: Bool {
         !appState.seerrNeedsSave && [appState.settings.seerrUrl, appState.settings.seerrApiKey].allSatisfy {
@@ -33,10 +35,10 @@ struct ExploreView: View {
                 if !configured {
                     Text("To search or request titles, enter a Seerr URL and API key in Settings → Services.")
                         .padding(.horizontal, CinlumLayout.inset)
-                } else if let searchMessage {
+                } else if searchRevision == appState.seerrRevision, let searchMessage {
                     Text(searchMessage).padding(.horizontal, CinlumLayout.inset)
                 }
-                if !searchResults.isEmpty {
+                if searchRevision == appState.seerrRevision, !searchResults.isEmpty {
                     catalogRowView(title: "Catalog Search Results", items: searchResults)
                 }
 
@@ -75,6 +77,11 @@ struct ExploreView: View {
         .cinlumPageTitle("Explore & Requests")
         .task(id: appState.seerrNeedsSave ? nil : appState.seerrRevision) {
             guard !appState.seerrNeedsSave else { return }
+            // Settings saves each edit. Coalesce changes made in another window.
+            if let loadedRevision, loadedRevision != appState.seerrRevision {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+            loadedRevision = appState.seerrRevision
             await appState.refreshExplore()
         }
         .onChange(of: appState.seerrRevision) { _, _ in
@@ -149,6 +156,7 @@ struct ExploreView: View {
 
     private func clearSearch() {
         searchID = UUID()
+        searchRevision = nil
         searchResults = []
         searchMessage = nil
     }
@@ -159,6 +167,7 @@ struct ExploreView: View {
         guard configured, !query.isEmpty else { return }
         let request = searchID
         let revision = appState.seerrRevision
+        searchRevision = revision
         searchMessage = "Searching…"
         Task {
             guard request == searchID, revision == appState.seerrRevision else { return }
