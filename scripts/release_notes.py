@@ -193,8 +193,8 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
     elif metadata["channel"] == "nightly":
         lines += ["Nightly build for testing. Stable releases remain available separately.", ""]
         if platforms != list(ALL_OS):
-            lines += ["**Selected platforms:** " + ", ".join(OS_NAMES[item] for item in platforms)
-                      + ". Unselected OS-specific build and test jobs were skipped.", ""]
+            lines += ["**Downloads in this release:** " + ", ".join(DOWNLOAD_NAMES[item] for item in platforms)
+                      + ", plus the matching source archive. Unselected OS-specific build and test jobs were skipped.", ""]
     if count > 8:
         lines += ["## Highlights", "", *changes[:6], "", "<details>", "<summary>All changes and new contributors</summary>", "", body, "", "</details>"]
     else:
@@ -211,13 +211,20 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
     if workflow_sha:
         lines += [
             f"- Build workflow revision: [{workflow_sha[:12]}](https://github.com/{repository}/blob/{workflow_sha}/.github/workflows/release.yml)",
-            "- Provenance: GitHub's build attestation identifies the workflow revision. The additional signed Cinlum release-manifest predicate records the application source commit, source nightly, and artifact digests.",
+            "- Provenance: GitHub's build attestation identifies the workflow revision. The additional signed Cinlum release-manifest predicate records the application source commit, source nightly and its platform coverage, selected release platforms, and artifact digests.",
         ]
     lines += [
         f"- Channel: `{metadata['channel']}` · Build: `{metadata['build']}`",
         "- Downloads: " + ", ".join(DOWNLOAD_NAMES[item] for item in platforms) + ", and the matching source archive.",
         "- Verify the included `SHA256SUMS` and GitHub build attestation before installing.",
-        "- Desktop playback requires a separately installed libmpv. macOS downloads are ad-hoc signed, not notarized. Windows downloads are not Authenticode signed.",
+    ]
+    if any(platform != "android" for platform in platforms):
+        lines.append("- Desktop playback requires a separately installed libmpv.")
+    if "macos" in platforms:
+        lines.append("- macOS downloads are ad-hoc signed, not notarized.")
+    if "windows" in platforms:
+        lines.append("- Windows downloads are not Authenticode signed.")
+    lines += [
         "- iPhone, iPad and Apple TV remain source builds; " +
         ("CI runs simulator tests and unsigned device builds." if platforms == list(ALL_OS) else
          "their simulator and unsigned device-build checks were not run for this partial nightly."),

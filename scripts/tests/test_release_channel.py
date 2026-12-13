@@ -43,8 +43,16 @@ def nightly(base="3.0.0", sha=B, build=101, date="20261212", published="2026-12-
 
 
 def stable(version="2.9.9", sha=A):
-    return {"tag_name": "v" + version, "prerelease": False, "draft": False,
-            "published_at": "2026-12-11T00:00:00Z", "_sha": sha, "assets": []}
+    item = nightly(base=version, sha=sha, build=1, date="20261211",
+                   published="2026-12-11T00:00:00Z")
+    previous_version = item["_manifest"]["version"]
+    item.update(tag_name="v" + version, prerelease=False)
+    item["_manifest"].update(channel="stable", tag=item["tag_name"], version=version)
+    for entry in item["_manifest"]["artifacts"]:
+        entry["file"] = entry["file"].replace(previous_version, version)
+    for asset in item["assets"]:
+        asset["name"] = asset["name"].replace(previous_version, version)
+    return item
 
 
 class Repository:
@@ -134,6 +142,22 @@ class CandidateTests(unittest.TestCase):
                           {"channel": "nightly", "event": "schedule", "platforms": ["android"]}):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 self.select(Repository([nightly()]), **overrides)
+
+    def test_legacy_scope_requires_full_assets_and_explicit_bad_scope_is_rejected(self):
+        legacy = nightly()
+        self.assertNotIn("platforms", legacy["_manifest"])
+        selected = self.select(Repository([legacy]))
+        self.assertEqual(selected["source_nightly_platforms"], list(CHANNEL.ALL_OS))
+        omitted = next(entry for entry in legacy["_manifest"]["artifacts"] if entry["kind"] == "android")
+        legacy["_manifest"]["artifacts"].remove(omitted)
+        legacy["assets"] = [asset for asset in legacy["assets"] if asset["name"] != omitted["file"]]
+        with self.assertRaisesRegex(ValueError, "exactly the selected"):
+            self.select(Repository([legacy]))
+        for value in (None, [], "macos", ["macos", "macos"], ["ios"], ["macos", 1]):
+            item = nightly()
+            item["_manifest"]["platforms"] = value
+            with self.subTest(platforms=value), self.assertRaises(ValueError):
+                self.select(Repository([item]))
 
     def test_explicit_tag_can_choose_an_older_tested_nightly(self):
         earlier, later = nightly(sha=B), nightly(sha=C, build=201)
@@ -236,6 +260,53 @@ class CandidateTests(unittest.TestCase):
         actual = self.select(Repository([stable()]), channel="nightly")
         self.assertEqual(actual["previous_tag"], "v2.9.9")
 
+    def test_nightly_baseline_covers_every_selected_os(self):
+        full = nightly(sha=A)
+        macos = nightly(sha=B, build=201, platforms=["macos"])
+        windows = nightly(sha=C, build=301, platforms=["windows"])
+        repo = Repository([full, macos, windows])
+        for platforms, expected in (
+            (["macos"], macos), (["windows"], windows),
+            (["linux"], full), (list(CHANNEL.ALL_OS), full),
+        ):
+            with self.subTest(platforms=platforms):
+                actual = self.select(repo, channel="nightly", platforms=platforms)
+                self.assertEqual(actual["previous_tag"], expected["tag_name"])
+
+    def test_nightly_without_covering_nightly_falls_back_to_covering_stable(self):
+        partial = nightly(sha=B, platforms=["macos"])
+        for platforms in (["windows"], list(CHANNEL.ALL_OS)):
+            with self.subTest(platforms=platforms):
+                actual = self.select(Repository([partial, stable()]),
+                                     channel="nightly", platforms=platforms)
+                self.assertEqual(actual["previous_tag"], "v2.9.9")
+        actual = self.select(Repository([partial]), channel="nightly", platforms=["windows"])
+        self.assertEqual(actual["previous_tag"], "")
+
+    def test_missing_manifest_is_not_a_full_coverage_baseline(self):
+        partial = nightly(sha=B, platforms=["macos"])
+        old_nightly = nightly(sha=A)
+        old_stable = stable()
+        for release in (old_nightly, old_stable):
+            release["assets"] = [asset for asset in release["assets"]
+                                 if asset["name"] != "release-manifest.json"]
+        actual = self.select(Repository([partial, old_nightly, old_stable]),
+                             channel="nightly", platforms=["windows"])
+        self.assertEqual(actual["previous_tag"], "")
+        actual = self.select(Repository([partial, old_stable]))
+        self.assertEqual(actual["previous_tag"], "")
+
+    def test_malformed_or_unreadable_baseline_manifest_fails_closed(self):
+        for manifest in ([], {"platforms": None}, {"platforms": []}):
+            item = nightly(sha=A)
+            item["_manifest"] = manifest
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                self.select(Repository([item]), channel="nightly")
+        repo = Repository([nightly(sha=A)])
+        with mock.patch.object(repo, "manifest", side_effect=ValueError("GitHub request failed")):
+            with self.assertRaisesRegex(ValueError, "request failed"):
+                self.select(repo, channel="nightly")
+
     def test_new_stable_base_is_derived_without_modifying_source_version(self):
         repo = Repository([stable("3.0.0")])
         actual = self.select(repo, channel="nightly")
@@ -272,6 +343,45 @@ class CandidateTests(unittest.TestCase):
         actual = self.select(Repository([high, later]), channel="nightly", event="schedule")
         self.assertFalse(actual["should_release"])
         self.assertIn("six hours", actual["reason"])
+
+    def test_partial_same_source_nightly_allows_full_schedule_after_six_hours(self):
+        partial = nightly(sha=D, platforms=["macos"], published="2026-12-12T14:00:00Z")
+        actual = self.select(Repository([partial]), channel="nightly", event="schedule")
+        self.assertTrue(actual["should_release"])
+        self.assertEqual(actual["platforms"], list(CHANNEL.ALL_OS))
+        self.assertEqual(actual["previous_tag"], "")
+
+    def test_recent_partial_nightly_still_delays_full_schedule(self):
+        full = nightly(sha=A, published="2026-12-12T10:00:00Z")
+        partial = nightly(sha=D, build=201, platforms=["macos"],
+                          published="2026-12-12T15:00:00Z")
+        actual = self.select(Repository([full, partial]), channel="nightly", event="schedule")
+        self.assertFalse(actual["should_release"])
+        self.assertIn("six hours", actual["reason"])
+
+    def test_complete_same_source_nightly_prevents_repeat_after_partial_nightly(self):
+        for platforms in (None, list(CHANNEL.ALL_OS)):
+            full = nightly(sha=D, platforms=platforms, published="2026-12-12T10:00:00Z")
+            partial = nightly(sha=D, build=201, platforms=["macos"],
+                              published="2026-12-12T11:00:00Z")
+            with self.subTest(platforms=platforms):
+                actual = self.select(Repository([partial, full]), channel="nightly", event="schedule")
+                self.assertFalse(actual["should_release"])
+                self.assertIn("No new main commits", actual["reason"])
+
+    def test_same_source_full_claim_requires_verified_uploaded_assets(self):
+        for platforms in (None, list(CHANNEL.ALL_OS)):
+            item = nightly(sha=D, platforms=platforms)
+            item["assets"].pop(0)
+            with self.subTest(platforms=platforms), self.assertRaises(ValueError):
+                self.select(Repository([item]), channel="nightly", event="schedule")
+
+    def test_same_source_release_without_manifest_does_not_suppress_schedule(self):
+        item = nightly(sha=D)
+        item["assets"] = [asset for asset in item["assets"] if asset["name"] != "release-manifest.json"]
+        actual = self.select(Repository([item]), channel="nightly", event="schedule")
+        self.assertTrue(actual["should_release"])
+        self.assertEqual(actual["previous_tag"], "")
 
     def test_manual_nightly_bypasses_schedule_only_restrictions(self):
         repo = Repository([nightly(sha=D, published="2026-12-12T19:00:00Z")])
@@ -376,12 +486,14 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stable release has already reached"):
             CHANNEL.validate_publication(self.repository, candidate)
 
-    def test_newer_android_build_blocks_publication_across_channels(self):
-        newer = nightly(sha=C, build=1001)
-        self.repository.data.append(newer)
-        self.repository.tags[newer["tag_name"]] = C
-        with self.assertRaisesRegex(ValueError, "newer Android build"):
-            CHANNEL.validate_publication(self.repository, self.candidate)
+    def test_newer_release_build_blocks_publication_across_platforms_and_channels(self):
+        for platforms in (None, ["macos"], ["windows"]):
+            repository = copy.deepcopy(self.repository)
+            newer = nightly(sha=C, build=1001, platforms=platforms)
+            repository.data.append(newer)
+            repository.tags[newer["tag_name"]] = C
+            with self.subTest(platforms=platforms), self.assertRaisesRegex(ValueError, "newer release build"):
+                CHANNEL.validate_publication(repository, self.candidate)
 
     def test_unpublished_newer_build_does_not_block_publication(self):
         draft = nightly(sha=C, build=1001)

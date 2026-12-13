@@ -33,7 +33,7 @@ Features vary by platform. Android currently covers profiles, server selection, 
 
 ## Install
 
-Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Nightly** builds preview changes on main. After testing a nightly, a maintainer promotes that exact source commit to **stable**; newer changes stay in nightly until they are ready.
+Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Nightly** builds preview changes on main. A manual nightly can target selected platforms such as macOS only; each release lists its available downloads. After testing a nightly, a maintainer promotes that exact source commit to **stable**, with a fresh full-platform build and test gate; newer changes stay in nightly until they are ready.
 
 | Platform | Distribution | Playback requirements |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Cinlum is a client for media you can access on your servers. It does not host a 
 
 Every pull request runs a cross-platform pipeline: Rust tests and linting, Linux/macOS/Windows release builds, native iPhone/iPad/Apple TV simulator tests, Apple device compilation, Android JVM tests and lint, and installed-app tests on Android emulators.
 
-Nightlies publish automatically when main has new changes and at least six hours have passed, or can be started manually. Stable promotion is always manual. Release notes list changes and contributors, and every release includes matching source, dependency notices, checksums, and a release manifest. [VERSION](VERSION) sets the development base; release tags identify the exact tested snapshot. Nightlies never replace the stable download.
+Automatic nightlies cover all release platforms, with at least six hours between nightly publications. Manual nightlies can select macOS, Windows, Linux, and Android individually and run their platform checks plus shared checks. Stable promotion is always manual and rebuilds every release platform from the tested source. Release notes list changes, contributors, and available downloads; every release includes matching source, dependency notices, checksums, and a release manifest. [VERSION](VERSION) sets the development base; release tags identify the exact tested snapshot. Nightlies never replace the stable download.
 
 - [Build and development guide](docs/BUILDING.md)
 - [Release process and versioning](docs/RELEASING.md)

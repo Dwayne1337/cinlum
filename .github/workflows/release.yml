@@ -2,7 +2,7 @@ name: Release
 
 on:
   schedule:
-    # Check regularly; publish only with new commits and a six-hour nightly gap.
+    # Check regularly; fill missing all-platform coverage after a six-hour gap.
     - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
@@ -418,7 +418,7 @@ jobs:
           nightly = os.environ["RELEASE_CHANNEL"] == "nightly"
           manifest = json.loads(Path("dist/release-manifest.json").read_text(encoding="utf-8"))
           # The publication lock is held: recheck nightly identity, current stable,
-          # immutable tags, and Android upgrade ordering immediately before tagging.
+          # immutable tags, platform coverage, and build ordering before tagging.
           subprocess.run([sys.executable, ".release-tools/scripts/release_channel.py", "--root", ".",
                           "validate-publication", "--metadata", "release-version.json"], check=True)
           gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")

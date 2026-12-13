@@ -120,7 +120,7 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_partial_nightly_notes_and_stable_promotion_scope_are_accurate(self):
         partial = dict(NIGHTLY, platforms=["windows"])
         rendered = notes.render(partial, REPO, "## What's Changed")
-        self.assertIn("**Selected platforms:** Windows", rendered)
+        self.assertIn("**Downloads in this release:** Windows x64", rendered)
         self.assertIn("- Downloads: Windows x64, and the matching source archive.", rendered)
         self.assertNotIn("- Downloads: macOS", rendered)
         self.assertIn("were not run for this partial nightly", rendered)
@@ -147,8 +147,63 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn(f"Source: [{SHA[:12]}](https://github.com/{REPO}/commit/{SHA})", result)
         self.assertIn(f"Build workflow revision: [{FUTURE[:12]}](https://github.com/{REPO}/blob/{FUTURE}/.github/workflows/release.yml)", result)
         self.assertIn("additional signed Cinlum release-manifest predicate", result)
-        self.assertIn("application source commit, source nightly, and artifact digests", result)
+        self.assertIn("application source commit, source nightly and its platform coverage, selected release platforms, and artifact digests", result)
         self.assertNotIn("Build workflow revision", notes.render(STABLE, REPO, "## What's Changed"))
+
+    def test_macos_only_nightly_lists_only_available_downloads(self):
+        metadata = dict(NIGHTLY, platforms=["macos"])
+        notes.validate(metadata, REPO, "", "")
+        result = notes.render(metadata, REPO, "## What's Changed")
+        self.assertLess(result.index("**Downloads in this release:**"), result.index("## What's Changed"))
+        for expected in ("macOS Apple silicon/Intel", "matching source archive", "SHA256SUMS", "libmpv", "not notarized"):
+            self.assertIn(expected, result)
+        for absent in ("Windows", "Linux", "Android APK", "Authenticode"):
+            self.assertNotIn(absent, result)
+        self.assertIn("were not run for this partial nightly", result)
+
+    def test_android_only_nightly_does_not_advertise_desktop_downloads(self):
+        metadata = dict(NIGHTLY, platforms=["android"])
+        notes.validate(metadata, REPO, "", "")
+        result = notes.render(metadata, REPO, "## What's Changed")
+        self.assertLess(result.index("**Downloads in this release:**"), result.index("## What's Changed"))
+        self.assertIn("signed Android APK", result)
+        self.assertIn("matching source archive", result)
+        for absent in ("macOS", "Windows", "Linux", "libmpv", "notarized", "Authenticode"):
+            self.assertNotIn(absent, result)
+
+    def test_partial_nightly_promotion_keeps_full_stable_downloads_and_discloses_test_scope(self):
+        metadata = dict(STABLE, platforms=list(notes.ALL_OS), source_nightly=NIGHTLY["tag"],
+                        source_nightly_platforms=["macos"])
+        notes.validate(metadata, REPO, "", NIGHTLY["tag"])
+        result = notes.render(metadata, REPO, "## What's Changed", NIGHTLY["tag"])
+        self.assertIn("The selected nightly included only macOS", result)
+        self.assertIn("Stable passed the full platform gate and rebuilt all release packages", result)
+        for expected in ("macOS Apple silicon/Intel", "Windows x64", "Linux x64/ARM64", "signed Android APK"):
+            self.assertIn(expected, result)
+        self.assertNotIn("were not run for this partial nightly", result)
+
+    def test_legacy_metadata_without_platforms_keeps_full_download_list(self):
+        result = notes.render(STABLE, REPO, "## What's Changed")
+        for expected in ("macOS Apple silicon/Intel", "Windows x64", "Linux x64/ARM64", "signed Android APK", "matching source archive"):
+            self.assertIn(expected, result)
+        self.assertNotIn("**Downloads in this release:**", result)
+
+    def test_invalid_platform_scope_is_rejected_before_rendering(self):
+        for platforms in (None, [], "macos", ["unknown"], ["android", "android"], ["android", 1]):
+            metadata = dict(NIGHTLY, platforms=platforms)
+            with self.subTest(platforms=platforms):
+                with self.assertRaises(ValueError):
+                    notes.validate(metadata, REPO, "", "")
+                with self.assertRaises(ValueError):
+                    notes.render(metadata, REPO, "## What's Changed")
+
+    def test_partial_stable_and_invalid_tested_nightly_scope_are_rejected(self):
+        with self.assertRaises(ValueError):
+            notes.validate(dict(STABLE, platforms=["macos"]), REPO, "", "")
+        for platforms in (None, [], "macos", ["unknown"], ["macos", "macos"]):
+            metadata = dict(STABLE, source_nightly=NIGHTLY["tag"], source_nightly_platforms=platforms)
+            with self.subTest(platforms=platforms), self.assertRaises(ValueError):
+                notes.validate(metadata, REPO, "", NIGHTLY["tag"])
 
     def test_empty_generated_notes_still_link_complete_comparison(self):
         result = notes.changelog(STABLE, REPO, "v2.9.0", api=lambda *args: {"body": ""})

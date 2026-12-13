@@ -1,6 +1,6 @@
 # CI coverage
 
-Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pull requests, pushes to main, manual runs, and as a reusable dependency of the release workflow against the exact selected source commit.
+Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pull requests, pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -16,6 +16,8 @@ Cinlum uses standard GitHub-hosted runners and explicit operating-system labels.
 | Secret scan | Gitleaks | Accidental credentials in the public Git history |
 
 An aggregate **All supported platforms passed** check fails if a required job fails, is cancelled, or does not run. Simulator/JUnit helpers additionally reject zero-test results. A compile-only job is labeled as such.
+
+For a partial nightly, the aggregate verifies the selected CI scope and requires unselected jobs to be skipped. macOS selects Apple silicon and Intel desktop checks plus macOS playback tests; Linux selects x64 and ARM64 plus Linux playback tests. Windows selects its x64 desktop checks, and Android selects its build/lint/unit and emulator jobs. Apple mobile simulator and unsigned device checks run when the full platform set is selected. Shared source, version, dependency and security checks remain required for every selection.
 
 ## Evidence and isolation
 
@@ -43,4 +45,8 @@ The secret scanner's only initial exception is an exact deterministic SHA-256 ca
 
 Pull-request jobs use contents:read and do not receive release signing secrets. The workflows do not use pull_request_target to execute contributor code. Only the final release publication job can create tags/releases and request artifact attestations. Android signing secrets are restricted to release builds from reviewed main history. Scheduled runs can publish nightlies; stable promotion always requires manual dispatch.
 
-CI does not deploy cinlum.com or publish a release on push. The separate Release workflow checks every 30 minutes for eligible nightly changes, requiring new commits and a six-hour publication gap; PAUSE_NIGHTLY=true pauses those scheduled releases. Maintainers can also dispatch a nightly manually. Stable releases rebuild the exact published nightly selected by a maintainer, and rerun the complete gate. Release-helper tests cover source selection, schedule limits, version/Android upgrade ordering, candidate validation, source archives, and contributor-aware notes.
+CI does not deploy cinlum.com or publish a release on push. The separate Release workflow checks every 30 minutes for a main commit without an all-platform nightly, requiring a six-hour gap from the latest nightly publication; PAUSE_NIGHTLY=true pauses those scheduled releases. Scheduled nightlies select all platforms. A partial manual nightly does not prevent a later full nightly at the same commit once the interval passes.
+
+Stable rebuilds the exact source commit of the published nightly selected by a maintainer and always runs the complete gate and publishes the full download set. The manifest and notes retain the source nightly's original platform scope. Source archives, checksums, manifests, and attestations remain required for every release.
+
+Release-helper tests cover source and platform selection, complete and partial artifact sets, stable promotion, schedule limits, global version/build ordering, candidate validation, source archives, and contributor-aware notes. Nightly changelog baselines must cover all selected platforms so a partial nightly does not hide changes from later full-platform notes.

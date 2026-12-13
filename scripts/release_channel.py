@@ -198,18 +198,31 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
     return data
 
 
+def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
+    """Require declared coverage; a missing manifest proves no platform coverage."""
+    if not any(asset.get("name") == "release-manifest.json" for asset in release.get("assets", [])):
+        return False
+    manifest = repository.manifest(release)
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid published release manifest")
+    return set(platforms) <= set(release_platforms(manifest))
+
+
 def previous_tag(releases: list[dict], channel: str, commit: str, repository,
-                 new_tag: str) -> str:
+                 new_tag: str, platforms: list[str] | None = None) -> str:
+    platforms = validate_platforms(list(ALL_OS) if platforms is None else platforms)
     new_version = parsed_tag(new_tag, channel)
     for release in published(releases, channel):
         tag = release["tag_name"]
         if parsed_tag(tag, channel) >= new_version:
             continue
-        if repository.is_ancestor(repository.tag_sha(tag), commit):
+        if (repository.is_ancestor(repository.tag_sha(tag), commit)
+                and covers_platforms(release, repository, platforms)):
             return tag
     if channel == "nightly":
         for release in published(releases, "stable"):
-            if repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit):
+            if (repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit)
+                    and covers_platforms(release, repository, platforms)):
                 return release["tag_name"]
     return ""
 
@@ -267,8 +280,14 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
             base = f"{major}.{minor}.{patch + 1}"
         if event == "schedule" and nightlies:
             latest = max(nightlies, key=publication_time)
-            if repository.tag_sha(latest["tag_name"]) == sha:
-                return {**candidate, "reason": "No new main commits since the last published nightly"}
+            for previous in sorted(nightlies, key=publication_time, reverse=True):
+                if (repository.tag_sha(previous["tag_name"]) == sha
+                        and covers_platforms(previous, repository, list(ALL_OS))):
+                    # A manual subset cannot suppress the scheduled full build.
+                    # Verify actual uploaded coverage, not only the manifest claim.
+                    verified = verify_nightly(previous, repository, sha)
+                    if release_platforms(verified) == list(ALL_OS):
+                        return {**candidate, "reason": "No new main commits since a complete published nightly"}
             if now - publication_time(latest) < SIX_HOURS:
                 return {**candidate, "reason": "Less than six hours since the last published nightly"}
     if stable and not repository.is_ancestor(repository.tag_sha(stable[0]["tag_name"]), candidate["commit"]):
@@ -279,7 +298,9 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         raise ValueError(f"Tag {tag} already exists; published tags and assets are never overwritten")
     candidate.update(base_version=base, version=version, tag=tag, should_release=True,
                      reason="Published nightly selected for stable promotion" if channel == "stable" else "Main snapshot selected for nightly")
-    candidate["previous_tag"] = previous_tag(releases, channel, candidate["commit"], repository, tag)
+    candidate["previous_tag"] = previous_tag(
+        releases, channel, candidate["commit"], repository, tag, candidate["platforms"],
+    )
     return candidate
 
 
@@ -338,7 +359,7 @@ def validate_publication(repository, candidate: dict) -> None:
         if type(previous_build) is not int or not 1 <= previous_build <= 2_100_000_000:
             raise ValueError("A published release has an invalid build number; publication cannot safely proceed")
         if previous_build >= build:
-            raise ValueError("A newer Android build has already been published; start a fresh release run")
+            raise ValueError("A newer release build has already been published; start a fresh release run")
 
 
 def write_result(candidate: dict, output: Path, github_output: bool = False) -> None:
