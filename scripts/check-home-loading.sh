@@ -10,6 +10,7 @@ swiftc -O -parse-as-library \
     -Xlinker -rpath -Xlinker "$ROOT_DIR/target/release" \
     apps/apple/Shared/Generated/cinlum_core.swift \
     apps/apple/Shared/State/AppState.swift \
+    apps/apple/Shared/State/PlaybackPolicy.swift \
     apps/apple/Shared/State/PlaybackVersions.swift \
     apps/apple/Shared/State/ModelExtensions.swift \
     apps/apple/Shared/Player/MusicPlayerEngine.swift \
@@ -26,10 +27,16 @@ import os
 import subprocess
 import tempfile
 import threading
+from urllib.parse import parse_qs, urlsplit
 
 class Server(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.split('?', 1)[0] == '/identity':
+        url = urlsplit(self.path)
+        if url.path == '/:/timeline':
+            query = parse_qs(url.query)
+            self.server.progress.append(tuple(query[key][0] for key in ('ratingKey', 'state', 'time')))
+            body = {}
+        elif url.path == '/identity':
             body = {'MediaContainer': {'machineIdentifier': self.server.machine_id}}
         elif '/hubs/search' in self.path or '/library/metadata/' in self.path:
             def movie(key, library, resolution, codec):
@@ -68,10 +75,13 @@ with tempfile.TemporaryDirectory(prefix='cinlum-home-check-') as directory, \
     for server, machine, key in [(primary, 'fixture', 'CINLUM_TEST_SERVER'),
                                  (secondary, 'fixture2', 'CINLUM_SECOND_SERVER')]:
         server.machine_id = machine
+        server.progress = []
         env[key] = f'http://127.0.0.1:{server.server_port}'
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         subprocess.run(['target/home-loading-check'], env=env, check=True, timeout=30)
+        if primary.progress != [('1', 'playing', '12000'), ('1', 'stopped', '15000')] or secondary.progress:
+            raise RuntimeError(f'Unexpected profile progress: {primary.progress}, {secondary.progress}')
     finally:
         primary.shutdown()
         secondary.shutdown()

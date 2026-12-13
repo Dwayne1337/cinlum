@@ -177,12 +177,40 @@ struct HomeLoadingCheck {
         precondition(!state.canManageServer("second") && !state.canManageServer("missing"))
         precondition(state.activeProfile?.name == "Default" && state.profiles.count == 1)
         let guest = try engine.createProfile(name: "Guest", avatarUrl: nil, plexHomeUuid: nil, pin: nil)
-        _ = try await state.engine.switchProfileAuthenticated(identifier: guest.id, pin: nil)
-        state.refreshLocalState()
+        await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
+        guard let reporter = state.videoReporter, state.activeVideoSession != nil else {
+            fatalError("The original profile did not start playback")
+        }
+        do {
+            try await state.switchProfile(identifier: "missing-profile", pin: nil)
+            fatalError("Switched to an unknown profile")
+        } catch {
+            precondition(state.videoReporter === reporter && state.activeVideoSession != nil)
+        }
+        reporter.report(12_000, 90_000, "playing")
+        state.handleDeepLink(URL(string: "cinlum://open?profile=Guest")!)
+        for _ in 0..<100 {
+            if state.activeProfile?.id == guest.id { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        precondition(state.activeProfile?.id == guest.id)
+        precondition(state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.servers.isEmpty && state.libraries.isEmpty && state.discoverHubs.isEmpty)
         precondition(!state.canManageServer("test-server"))
-        _ = try await state.engine.switchProfileAuthenticated(identifier: "default", pin: nil)
+        // Simulate the old player finishing after the guest's identically keyed
+        // server is active. The wrapper verifies both writes reached the primary.
+        try state.engine.addManualServer(server: ServerConnection(
+            id: "test-server", name: "Guest Server", serverType: .plex, baseUrl: second,
+            alternateUrls: [], accessToken: "fixture2", userId: nil, machineId: "fixture2",
+            isOwned: false, isOnline: true, profileId: guest.id
+        ))
         state.refreshLocalState()
+        reporter.report(15_000, 90_000, "stopped")
+        await reporter.pending?.value
+        await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)
+        precondition(state.videoReporter?.owner.profileID == guest.id && state.activeVideoSession != nil)
+        try await state.switchProfile(identifier: "default", pin: nil)
+        precondition(state.activeVideoSession == nil && state.videoReporter == nil)
         precondition(state.servers.count == 2 && state.libraries.count == 2)
         precondition(state.canManageServer("test-server") && !state.canManageServer("second"))
         print("Optimized Swift home, server controls, local profiles, layout, episode metadata and skip checks passed")
