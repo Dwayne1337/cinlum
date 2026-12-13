@@ -1645,6 +1645,39 @@ mod lifecycle_tests {
         assert!(storage.owns_download(&other.id, &other.profile_id).unwrap());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn inconclusive_cleanup_check_is_retried_on_reopen() {
+        let (dir, storage, manager) = setup();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"fixture").unwrap();
+        let row = item(&blocker, &storage, "missing");
+        storage.upsert_download(&row).unwrap();
+        let path = dir.path().join("downloads.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO pending_profile_cleanup VALUES (?1,?2)",
+            rusqlite::params![row.id, row.local_path],
+        )
+        .unwrap();
+        drop(manager);
+        drop(storage);
+        let reopened = Storage::open(&path).unwrap();
+        assert_eq!(reopened.list_downloads(&row.profile_id).unwrap().len(), 1);
+        let markers = || {
+            db.query_row("SELECT count(*) FROM pending_profile_cleanup", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(markers(), 1);
+        drop(reopened);
+        std::fs::remove_file(blocker).unwrap();
+        let reopened = Storage::open(&path).unwrap();
+        assert!(reopened.list_downloads(&row.profile_id).unwrap().is_empty());
+        assert_eq!(markers(), 0);
+    }
+
     #[test]
     fn restart_reconciles_interrupted_profile_cleanup_without_unlinking_survivors() {
         let (dir, storage, manager) = setup();

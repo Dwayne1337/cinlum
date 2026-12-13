@@ -560,14 +560,16 @@ impl Storage {
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, path) in pending {
-            // A missing file confirms cleanup. Keep the row for retry on
-            // permission errors or when the file is still present.
-            if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            {
-                tx.execute(
-                    "DELETE FROM downloads WHERE id=?1 AND local_path=?2",
-                    params![id, path],
-                )?;
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tx.execute(
+                        "DELETE FROM downloads WHERE id=?1 AND local_path=?2",
+                        params![id, path],
+                    )?;
+                }
+                // Retry an inconclusive check next time the database opens.
+                Err(_) => continue,
             }
             tx.execute(
                 "DELETE FROM pending_profile_cleanup WHERE download_id=?1",
@@ -706,8 +708,11 @@ impl Storage {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            conn.execute("UPDATE library_cache SET accessed_at=?4 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
-                params![scope.profile_id, scope.server_id, scope.key, crate::services::library_cache::now_seconds()])?;
+            // A read-only disk still has useful offline data.
+            if row.is_some() {
+                let _ = conn.execute("UPDATE library_cache SET accessed_at=?4 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
+                    params![scope.profile_id, scope.server_id, scope.key, crate::services::library_cache::now_seconds()]);
+            }
             row
         };
         Ok(row.and_then(|(json, saved_at)| {
@@ -741,6 +746,23 @@ impl Storage {
         saved_at: i64,
         revision: u64,
     ) -> Result<Option<usize>> {
+        self.save_library_with_limit(
+            scope,
+            page,
+            saved_at,
+            revision,
+            crate::services::library_cache::MAX_DISK_BYTES,
+        )
+    }
+
+    fn save_library_with_limit(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &crate::LibraryPage,
+        saved_at: i64,
+        revision: u64,
+        limit: usize,
+    ) -> Result<Option<usize>> {
         // Serialization and parsing run outside the DB lock, on the caller's worker.
         if page.total_count != Some(page.items.len() as i32) {
             return Err(CinlumError::InvalidInput {
@@ -757,7 +779,14 @@ impl Storage {
         if current != revision {
             return Ok(None);
         }
-        if bytes > crate::services::library_cache::MAX_DISK_BYTES {
+        if bytes > limit {
+            // Keep the previous rows for offline use, but force another refresh
+            // next time. The revision lock also covers this invalidation.
+            self.conn.lock().unwrap().execute(
+                "UPDATE library_cache SET saved_at=0
+                 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3 AND saved_at<=?4",
+                params![scope.profile_id, scope.server_id, scope.key, saved_at],
+            )?;
             return Ok(Some(bytes));
         }
         let mut conn = self.conn.lock().unwrap();
@@ -776,7 +805,7 @@ impl Storage {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            if count <= 12 && weight <= crate::services::library_cache::MAX_DISK_BYTES as i64 {
+            if count <= 12 && weight <= limit as i64 {
                 break;
             }
             tx.execute("DELETE FROM library_cache WHERE rowid=(SELECT rowid FROM library_cache ORDER BY accessed_at,rowid LIMIT 1)", [])?;
@@ -1092,7 +1121,10 @@ impl Storage {
     // URLs may contain private query parameters. Keep endpoints, keys and
     // endpoint-specific transport permissions together on the original device.
     fn local_setting(name: &str) -> bool {
-        name.ends_with("_token") || name.ends_with("_api_key") || name.ends_with("_url")
+        name == "download_directory"
+            || name.ends_with("_token")
+            || name.ends_with("_api_key")
+            || name.ends_with("_url")
     }
 
     pub fn get_settings(&self, profile_id: &str) -> Result<AppSettings> {
@@ -1735,4 +1767,86 @@ fn hash_pin(pin: &str) -> String {
         "cinlum-v1:{}",
         crate::encoding::hex_lower(&hasher.finalize())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn download_directory_stays_on_the_receiving_device() {
+        let storage = Storage::open(":memory:").unwrap();
+        let profile = storage.active_profile().unwrap().id;
+        let mut settings = storage.get_settings(&profile).unwrap();
+        settings.download_directory = "/local/media".into();
+        storage.save_settings(&profile, &settings).unwrap();
+        let exported = storage.export_settings_json(&profile).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert!(value.get("download_directory").is_none());
+        assert_eq!(
+            storage
+                .import_settings_json(&profile, &exported)
+                .unwrap()
+                .download_directory,
+            "/local/media"
+        );
+        value["download_directory"] = "/foreign".into();
+        value["force_tv_mode"] = true.into();
+        let imported = storage
+            .import_settings_json(&profile, &value.to_string())
+            .unwrap();
+        assert_eq!(imported.download_directory, "/local/media");
+        assert!(imported.force_tv_mode);
+    }
+
+    #[test]
+    fn library_cache_survives_read_only_access_and_expires_only_current_oversized_refreshes() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = LibraryCacheScope {
+            profile_id: storage.active_profile().unwrap().id,
+            server_id: "server".into(),
+            key: "key".into(),
+        };
+        let page = LibraryPage {
+            items: vec![],
+            total_count: Some(0),
+        };
+        let old = storage.library_cache_revision(&scope);
+        storage
+            .expire_library_cache(&scope.server_id, &scope.profile_id)
+            .unwrap();
+        let current = storage.library_cache_revision(&scope);
+        let bytes = storage.save_library(&scope, &page, 100).unwrap();
+        let read = || storage.cached_library(&scope).unwrap().unwrap().saved_at;
+        let oversized = |revision, time| {
+            storage
+                .save_library_with_limit(&scope, &page, time, revision, bytes - 1)
+                .unwrap()
+        };
+        assert_eq!(oversized(old, 101), None);
+        assert_eq!(read(), 100);
+        assert_eq!(oversized(current, 99), Some(bytes));
+        assert_eq!(read(), 100);
+        assert_eq!(oversized(current, 101), Some(bytes));
+        assert_eq!(read(), 0);
+
+        storage.save_library(&scope, &page, 102).unwrap();
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+        assert_eq!(read(), 102);
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "PRAGMA query_only=OFF; UPDATE library_cache SET json='{}'; PRAGMA query_only=ON;",
+            )
+            .unwrap();
+        assert!(storage.cached_library(&scope).unwrap().is_none());
+    }
 }
