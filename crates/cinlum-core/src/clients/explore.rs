@@ -158,7 +158,18 @@ impl ExploreClient {
     }
 
     async fn plex_discover_watchlist(&self, token: &str) -> Result<Vec<CatalogItem>> {
-        self.plex_catalog_feed(token,"https://discover.provider.plex.tv/library/sections/watchlist/all?X-Plex-Container-Size=100",true).await
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.plex_catalog_feed(
+                token,
+                "https://discover.provider.plex.tv/library/sections/watchlist/all",
+                true,
+            ),
+        )
+        .await
+        .map_err(|_| crate::error::CinlumError::Network {
+            message: "Plex Watchlist refresh timed out.".into(),
+        })?
     }
 
     async fn plex_discover_trending(&self, token: &str) -> Result<Vec<CatalogItem>> {
@@ -176,28 +187,76 @@ impl ExploreClient {
         url: &str,
         watchlist: bool,
     ) -> Result<Vec<CatalogItem>> {
-        let response: Value = self
-            .http
-            .get(url)
-            .header("Accept", "application/json")
-            .header("X-Plex-Token", token)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let container = &response["MediaContainer"];
-        if !container["Metadata"].is_array() && container["size"].as_u64() != Some(0) {
-            return Err(crate::error::CinlumError::Protocol {
-                message: "Invalid Plex catalog response.".into(),
-            });
+        let incomplete = || crate::error::CinlumError::Protocol {
+            message: "Plex returned an incomplete or changing catalog. Please refresh.".into(),
+        };
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut total = None;
+        loop {
+            let start = items.len() as u64;
+            let request = if watchlist {
+                self.http.get(format!(
+                    "{url}?X-Plex-Container-Start={start}&X-Plex-Container-Size=100"
+                ))
+            } else {
+                self.http.get(url)
+            };
+            let response: Value = request
+                .header("Accept", "application/json")
+                .header("X-Plex-Token", token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let container = &response["MediaContainer"];
+            let page = match container["Metadata"].as_array() {
+                Some(page) => page.as_slice(),
+                None if container["size"].as_u64() == Some(0) => &[],
+                None => return Err(incomplete()),
+            };
+            if !watchlist {
+                return Ok(page
+                    .iter()
+                    .map(|m| parse_plex_catalog(m, token, false))
+                    .collect());
+            }
+            if container["offset"]
+                .as_u64()
+                .is_some_and(|offset| offset != start)
+                || container["size"]
+                    .as_u64()
+                    .is_some_and(|size| size != page.len() as u64)
+            {
+                return Err(incomplete());
+            }
+            if let Some(count) = container["totalSize"].as_u64() {
+                if total.is_some_and(|previous| previous != count) {
+                    return Err(incomplete());
+                }
+                total = Some(count);
+            }
+            for metadata in page {
+                let item = parse_plex_catalog(metadata, token, true);
+                if item.id.trim().is_empty() || !seen.insert(item.id.clone()) {
+                    return Err(incomplete());
+                }
+                items.push(item);
+            }
+            // Short pages can reflect a server cap. Without a total, require
+            // an empty response before clearing any saved indicators.
+            if let Some(count) = total {
+                if items.len() as u64 == count {
+                    return Ok(items);
+                }
+                if items.len() as u64 > count || page.is_empty() {
+                    return Err(incomplete());
+                }
+            } else if page.is_empty() {
+                return Ok(items);
+            }
         }
-        Ok(container["Metadata"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| parse_plex_catalog(m, token, watchlist))
-            .collect())
     }
 
     async fn seerr_trending(&self, base_url: &str, api_key: &str) -> Result<Vec<CatalogItem>> {
@@ -990,6 +1049,63 @@ mod browse_tests {
         );
         settings.seerr_url = Some("http://media.local:5055/other".into());
         assert!(settings.seerr_connection().is_err());
+    }
+
+    #[tokio::test]
+    async fn watchlist_publishes_only_complete_pages_including_empty_success() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        for scenario in ["capped", "missing-total", "failed", "empty"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/watchlist", listener.local_addr().unwrap());
+            let fixture = tokio::spawn(async move {
+                let mut start = 0;
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    assert!(req.starts_with(&format!(
+                        "GET /watchlist?X-Plex-Container-Start={start}&X-Plex-Container-Size=100 "
+                    )));
+                    let total = if scenario == "empty" { 0 } else { 101 };
+                    let end = (start + 64).min(total);
+                    let failed = scenario == "failed" && start > 0;
+                    let data = (start..end)
+                        .map(|id| json!({"ratingKey":id.to_string()}))
+                        .collect::<Vec<_>>();
+                    let mut page = json!({"offset":start,"Metadata":data,"size":end-start});
+                    if scenario != "missing-total" {
+                        page["totalSize"] = json!(total);
+                    }
+                    let body = json!({"MediaContainer":page}).to_string();
+                    let status = if failed { "503 Unavailable" } else { "200 OK" };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    if failed || start == end || (end == total && scenario != "missing-total") {
+                        break;
+                    }
+                    start = end;
+                }
+            });
+            let result = ExploreClient::new()
+                .plex_catalog_feed("fixture", &url, true)
+                .await;
+            match scenario {
+                "empty" => assert!(result.unwrap().is_empty()),
+                "failed" => assert!(result.is_err()),
+                _ => {
+                    let rows = result.unwrap();
+                    assert_eq!(rows.len(), 101);
+                    assert_eq!(rows[100].id, "100");
+                    assert!(rows[100].in_watchlist);
+                }
+            }
+            tokio::time::timeout(Duration::from_secs(3), fixture)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 
     #[test]
