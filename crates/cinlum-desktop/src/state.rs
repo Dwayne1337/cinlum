@@ -1619,14 +1619,59 @@ pub struct PersonViewState {
     pub error: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct SeerrTarget {
+    profile: String,
+    address: String,
+    kind: cinlum_core::MediaType,
+    id: i64,
+}
+
 #[derive(Default)]
 pub struct SeerrRequests {
     pub revision: u64,
     pub generation: u64,
     saved: (Option<String>, Option<String>, Option<String>),
     pending: HashMap<(String, cinlum_core::MediaType, i64), u64>,
+    in_flight: HashSet<SeerrTarget>,
 }
 impl SeerrRequests {
+    fn target(&self, profile: &str, kind: cinlum_core::MediaType, id: i64) -> SeerrTarget {
+        let address = self
+            .saved
+            .0
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/');
+        SeerrTarget {
+            profile: profile.to_owned(),
+            address: address.to_owned(),
+            kind,
+            id,
+        }
+    }
+
+    pub fn submitting(&self, profile: &str, kind: cinlum_core::MediaType, id: i64) -> bool {
+        self.in_flight.contains(&self.target(profile, kind, id))
+    }
+
+    // Unlike cached statuses, a submitted POST outlives profile and service
+    // switches. Reserve the original destination until its own task finishes.
+    pub fn reserve(
+        &mut self,
+        profile: &str,
+        kind: cinlum_core::MediaType,
+        id: i64,
+    ) -> Option<SeerrTarget> {
+        let target = self.target(profile, kind, id);
+        self.in_flight.insert(target.clone()).then_some(target)
+    }
+
+    pub fn release(&mut self, target: SeerrTarget) {
+        self.in_flight.remove(&target);
+    }
+
     pub fn for_settings(settings: &AppSettings) -> Self {
         let mut requests = Self::default();
         requests.update_settings(settings);
@@ -2024,6 +2069,31 @@ pub enum PlayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seerr_submission_survives_profile_and_service_round_trips() {
+        use cinlum_core::MediaType::{Movie, Show};
+        let mut settings = AppSettings {
+            seerr_url: Some("https://a.invalid/".into()),
+            ..Default::default()
+        };
+        let mut requests = SeerrRequests::for_settings(&settings);
+        let first = requests.reserve("A", Movie, 42).unwrap();
+        let other_profile = requests.reserve("B", Movie, 42).unwrap();
+        settings.seerr_url = Some("https://b.invalid".into());
+        requests.update_settings(&settings);
+        let other_service = requests.reserve("A", Movie, 42).unwrap();
+        settings.seerr_url = Some("https://a.invalid".into());
+        requests.update_settings(&settings);
+        requests.release(other_service);
+        requests.release(other_profile);
+        assert!(requests.submitting("A", Movie, 42));
+        assert!(requests.reserve("A", Movie, 42).is_none());
+        assert!(!requests.submitting("A", Show, 42));
+        assert!(!requests.submitting("A", Movie, 43));
+        requests.release(first);
+        assert!(requests.reserve("A", Movie, 42).is_some());
+    }
 
     #[test]
     fn accepted_seerr_request_survives_older_and_failed_lookups() {

@@ -4318,6 +4318,14 @@ impl CinlumApp {
             .requestable_id(lookup_id, &self.seerr_requests)
     }
 
+    pub fn requesting_seerr(&self, kind: MediaType, id: i64) -> bool {
+        self.secondary.catalog_request_busy
+            || self
+                .active_profile
+                .as_ref()
+                .is_some_and(|profile| self.seerr_requests.submitting(&profile.id, kind, id))
+    }
+
     pub fn request_seerr(&mut self, key: &str, lookup_id: u64, cx: &mut Context<Self>) {
         let Some(profile) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
             return;
@@ -4342,6 +4350,12 @@ impl CinlumApp {
         };
         let expected = self.settings.clone();
         let config = self.seerr_requests.generation;
+        let Some(target) = self
+            .seerr_requests
+            .reserve(&profile, payload.media_type, id)
+        else {
+            return;
+        };
         self.secondary.catalog_request_busy = true;
         cx.notify();
         let media_id = payload.tmdb_id.to_string();
@@ -4355,34 +4369,44 @@ impl CinlumApp {
                     engine
                         .request_on_seerr_if_current(submitted, payload, &expected)
                         .await
+                        .map(|()| expected)
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation
-                    || app.active_profile.as_ref().is_none_or(|p| p.id != profile)
+                app.seerr_requests.release(target);
+                cx.notify();
+                if app.active_profile.as_ref().is_none_or(|p| p.id != profile) {
+                    return;
+                }
+                // A round trip can recreate the same detail while the POST
+                // runs. Retain its acceptance only for the confirmed service.
+                if let Ok(Ok(expected)) = &res
+                    && app.seerr_requests.matches_settings(expected)
                 {
-                    return;
-                }
-                if app.seerr_requests.generation != config {
-                    return;
-                }
-                app.secondary.catalog_request_busy = false;
-                if matches!(&res, Ok(Ok(()))) {
                     app.seerr_requests.accepted(profile, media_type, id);
                     for view in app.catalog_views.values_mut() {
                         if view.detail.item.external_ids.tmdb.as_deref() == Some(&media_id)
                             && view.detail.item.media_type == media_type
+                            && !matches!(
+                                view.detail.item.seerr_status.as_deref(),
+                                Some("Available" | "Processing")
+                            )
                         {
                             view.detail.item.seerr_status = Some("Pending".into());
                         }
                     }
                 }
+                if app.profile_generation != profile_generation
+                    || app.seerr_requests.generation != config
+                {
+                    return;
+                }
+                app.secondary.catalog_request_busy = false;
                 match res {
-                    Ok(Ok(())) => app.toast = Some(format!("Requested \"{title}\" on Seerr")),
+                    Ok(Ok(_)) => app.toast = Some(format!("Requested \"{title}\" on Seerr")),
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
                 }
-                cx.notify();
             });
         })
         .detach();

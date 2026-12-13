@@ -492,13 +492,13 @@ pub fn catalog_actions(
     }
     if allow_request
         && let Some(lookup_id) = view.lookup_id
-        && this.requestable_id(key, lookup_id).is_some()
+        && let Some(id) = this.requestable_id(key, lookup_id)
     {
         let key = key.to_owned();
         actions = actions.child(primary_icon_button(
             "catalog-request",
             Some("icons/plus.svg"),
-            if this.secondary.catalog_request_busy {
+            if this.requesting_seerr(item.media_type, id) {
                 "Requesting…"
             } else {
                 "Request"
