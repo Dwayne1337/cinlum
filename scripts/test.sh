@@ -5,16 +5,18 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "==> Running Rust workspace tests (cinlum-core + cinlum-desktop)..."
-cargo test --workspace
+cargo test --workspace --locked
 
 echo "==> Building Cinlum Desktop (Rust + native GPUI)..."
 ./scripts/build-desktop.sh
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
+    # Xcode and the Swift binding and home-loading checks all link this tree.
+    export CARGO_TARGET_DIR="$PWD/target"
     echo "==> Building cinlum-core release + generating Swift UniFFI bindings for iOS & tvOS..."
-    cargo build -p cinlum-core --release
+    cargo build --locked -p cinlum-core --release
     mkdir -p apps/apple/Shared/Generated
-    cargo run -p uniffi-bindgen -- generate \
+    cargo run --locked -p uniffi-bindgen -- generate \
         --library target/release/libcinlum_core.dylib \
         --language swift \
         --out-dir apps/apple/Shared/Generated

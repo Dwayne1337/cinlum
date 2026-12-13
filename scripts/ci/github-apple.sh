@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# Xcode and the Swift binding and home-loading checks all link this tree.
+export CARGO_TARGET_DIR="$PWD/target"
 
 platform="${1:?Use iOS or tvOS}"
 mode="${2:?Use simulator or device}"
@@ -36,6 +38,9 @@ mkdir -p apps/apple/Shared/Generated
 cargo run --locked -p uniffi-bindgen -- generate \
   --library target/release/libcinlum_core.dylib --language swift \
   --out-dir apps/apple/Shared/Generated
+if [[ "$platform:$mode:$family" == iOS:simulator:iPhone ]]; then
+  bash scripts/check-home-loading.sh
+fi
 # Clang rejects multiple Apple deployment-target variables in one environment.
 unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET
 if [[ "$platform" == iOS ]]; then

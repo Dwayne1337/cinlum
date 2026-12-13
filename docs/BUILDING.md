@@ -53,7 +53,7 @@ Production packaging rejects debug-bridge markers. Velorra's VELORRA_DEBUG_DIR, 
 
 ## Apple apps
 
-Use a current Xcode release with iOS/tvOS 17+ SDKs and the ARM Rust targets. XcodeGen creates the project from apps/apple/project.yml. The pinned MPVKit package is resolved by Xcode.
+Use a current Xcode release with iOS/tvOS 17+ SDKs and the ARM Rust targets. XcodeGen creates the project from apps/apple/project.yml. The pinned MPVKit package is resolved by Xcode. Apple build scripts pin `CARGO_TARGET_DIR` to this checkout’s `target/` directory so binding generation, Swift diagnostics and Xcode all use the same Rust libraries.
 
 ~~~bash
 brew install xcodegen

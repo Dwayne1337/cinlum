@@ -267,6 +267,14 @@ class DesktopPackagingTests(unittest.TestCase):
         self.assertIn("status=1", result.stdout)
         self.assertIn("OUTER_STATUS=1", result.stdout)
 
+    def test_linux_source_guard_runs_before_staging_notices(self):
+        project, env = self.fixture_project("Linux")
+        (project / "target/ci/cinlum").write_bytes(b"fixture\0" + MARKERS[0])
+        result = self.run_project(project, env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("forbidden debug-bridge marker", result.stderr)
+        self.assertFalse((project / "target/ci/licenses").exists())
+
     def test_linux_build_keeps_guard_and_selects_desktop_binary(self):
         project, env = self.fixture_project("Linux")
         result = self.run_project(project, env)

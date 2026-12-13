@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+# Xcode and the Swift binding and home-loading checks all link this tree.
+export CARGO_TARGET_DIR="$PWD/target"
 
 TARGET="${1:-simulator}" # simulator | device
 [[ "$TARGET" == simulator || "$TARGET" == device ]] || {
