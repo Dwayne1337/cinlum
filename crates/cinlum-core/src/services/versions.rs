@@ -20,10 +20,15 @@ pub fn preferred_version(versions: &[MediaVersion]) -> Option<&MediaVersion> {
                         .streams
                         .iter()
                         .filter(|s| s.kind == crate::StreamKind::Video)
-                        .filter_map(|s| s.height.and_then(|h| u32::try_from(h).ok()))
+                        .filter_map(|s| {
+                            Some((
+                                u32::try_from(s.height?).ok()?,
+                                s.width.unwrap_or_default().max(0),
+                            ))
+                        })
                         .max()
-                        .unwrap_or(0),
-                    label => label,
+                        .unwrap_or_default(),
+                    label => (label, 0),
                 },
                 std::cmp::Reverse(*index),
             )

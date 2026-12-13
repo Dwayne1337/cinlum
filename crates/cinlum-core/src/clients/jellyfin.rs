@@ -6,6 +6,12 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
+/// A partial refresh replaces even empty feeds, preserving only failed rows.
+pub struct HubRefresh {
+    pub hubs: Vec<Hub>,
+    pub failed_feed: Option<(&'static str, CinlumError)>,
+}
+
 pub struct JellyfinClient {
     http: Client,
     device_id: String,
@@ -335,9 +341,10 @@ impl JellyfinClient {
         Ok(sections)
     }
 
-    pub async fn get_hubs(&self, server: &ServerConnection) -> Result<Vec<Hub>> {
+    pub async fn get_hubs(&self, server: &ServerConnection) -> Result<HubRefresh> {
         let uid = self.user_id(server)?;
         let mut hubs = Vec::new();
+        let mut failed_feed = None;
 
         let resume_path = format!(
             "/Users/{uid}/Items/Resume?Limit=20&Fields=Overview,Genres,MediaSources,ProviderIds"
@@ -348,22 +355,33 @@ impl JellyfinClient {
             self.get_json(server, &resume_path),
             self.get_json(server, &next_path)
         );
-        // A server can support only one feed. Don't report a successful refresh when both fail.
-        let (resume, next) = match (resume, next) {
-            (Err(err), Err(_)) => return Err(err),
-            feeds => feeds,
-        };
         for (result, key, title, suffix) in [
             (resume, "continue_watching", "Continue Watching", "continue"),
             (next, "next_up", "Next Up", "nextup"),
         ] {
-            let Ok(feed) = result else { continue };
-            let items: Vec<_> = feed["Items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| parse_jf_item(server, v))
-                .collect();
+            let feed = result.and_then(|feed| {
+                feed["Items"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|v| parse_jf_item(server, v))
+                            .collect::<Vec<_>>()
+                    })
+                    .ok_or_else(|| CinlumError::Protocol {
+                        message: format!("{title} returned no items list."),
+                    })
+            });
+            let items = match feed {
+                Ok(items) => items,
+                Err(error) => {
+                    if let Some((_, prior)) = failed_feed {
+                        return Err(prior);
+                    }
+                    failed_feed = Some((key, error));
+                    continue;
+                }
+            };
             if !items.is_empty() {
                 hubs.push(Hub {
                     id: format!("{}:{suffix}", server.id),
@@ -375,7 +393,7 @@ impl JellyfinClient {
             }
         }
 
-        Ok(hubs)
+        Ok(HubRefresh { hubs, failed_feed })
     }
 
     pub async fn get_library_recently_added(
@@ -1195,7 +1213,44 @@ fn parse_jf_item(server: &ServerConnection, v: &Value) -> MediaItem {
     }
 }
 
-fn parse_jf_versions(_server: &ServerConnection, v: &Value) -> Vec<MediaVersion> {
+fn subtitle_url(
+    server: &ServerConnection,
+    item: &str,
+    source: &str,
+    stream: &Value,
+) -> Option<String> {
+    let index = u32::try_from(stream["Index"].as_i64()?).ok()?;
+    let codec = stream["Codec"].as_str()?.to_ascii_lowercase();
+    let format = match codec.as_str() {
+        "subrip" => "srt",
+        "webvtt" => "vtt",
+        other if !other.is_empty() && other.bytes().all(|b| b.is_ascii_alphanumeric()) => other,
+        _ => return None,
+    };
+    let mut url = url::Url::parse(&server.base_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || [item, source]
+            .iter()
+            .any(|id| matches!(*id, "" | "." | ".."))
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.path_segments_mut().ok()?.pop_if_empty().extend([
+        "Videos",
+        item,
+        source,
+        "Subtitles",
+        &index.to_string(),
+        &format!("Stream.{format}"),
+    ]);
+    url.query_pairs_mut()
+        .append_pair("api_key", &server.access_token);
+    Some(url.into())
+}
+
+fn parse_jf_versions(server: &ServerConnection, v: &Value) -> Vec<MediaVersion> {
     let mut versions = Vec::new();
     if let Some(sources) = v["MediaSources"].as_array() {
         for src in sources {
@@ -1227,7 +1282,18 @@ fn parse_jf_versions(_server: &ServerConnection, v: &Value) -> Vec<MediaVersion>
                                 is_forced: s["IsForced"].as_bool().unwrap_or(false),
                                 is_selected: s["IsDefault"].as_bool().unwrap_or(false),
                                 is_external: s["IsExternal"].as_bool().unwrap_or(false),
-                                external_url: None,
+                                external_url: if kind == StreamKind::Subtitle
+                                    && s["IsExternal"] == true
+                                {
+                                    subtitle_url(
+                                        server,
+                                        v["Id"].as_str().unwrap_or_default(),
+                                        &sid,
+                                        s,
+                                    )
+                                } else {
+                                    None
+                                },
                                 bitrate: s["BitRate"].as_i64(),
                                 channels: s["Channels"].as_i64().map(|n| n as i32),
                                 width: s["Width"].as_i64().map(|n| n as i32),
@@ -1298,6 +1364,46 @@ mod authentication_tests {
                 .unwrap()
                 .id,
             "uhd"
+        );
+    }
+
+    #[test]
+    fn selected_source_exposes_only_external_subtitles_and_ranks_equal_heights() {
+        let server:ServerConnection=serde_json::from_value(json!({"id":"fixture","name":"Server","server_type":"Jellyfin","base_url":"http://localhost/proxy/","alternate_urls":[],"access_token":"a+b","machine_id":"id","is_owned":true,"is_online":true,"profile_id":"default"})).unwrap();
+        let data = json!({"Id":"movie", "Type":"Movie", "MediaSources":[
+            {"Id":"first","MediaStreams":[{"Type":"Video","Height":1600,"Width":2560}]},
+            {"Id":"wide","MediaStreams":[{"Type":"Video","Height":1600,"Width":3840},
+                {"Type":"Subtitle","Index":1,"Codec":"srt"},
+                {"Type":"Subtitle","Index":3,"Codec":"srt","IsExternal":true}]},
+            {"Id":"last","MediaStreams":[{"Type":"Video","Height":1600,"Width":3840}]}
+        ]});
+        let detail = MediaDetail {
+            item: parse_jf_item(&server, &data),
+            versions: parse_jf_versions(&server, &data),
+            chapters: vec![],
+            markers: vec![],
+            cast: vec![],
+            directors: vec![],
+            extras: vec![],
+            related: vec![],
+            children: vec![],
+            tracker_scores: vec![],
+        };
+        let preferred = crate::services::versions::preferred_version(&detail.versions).unwrap();
+        assert_eq!(preferred.id, "wide");
+        let client = JellyfinClient::new("fixture".into());
+        let session = |id| {
+            client
+                .build_playback_session(&server, &detail, Some(id), TranscodeQuality::Original)
+                .unwrap()
+        };
+        assert_eq!(session("first").version_id, "first");
+        let tracks = session(&preferred.id).subtitle_streams;
+        assert_eq!(tracks[0].index, 1);
+        assert!(tracks[0].external_url.is_none());
+        assert_eq!(
+            tracks[1].external_url.as_deref(),
+            Some("http://localhost/proxy/Videos/movie/wide/Subtitles/3/Stream.srt?api_key=a%2Bb")
         );
     }
 

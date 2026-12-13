@@ -2633,7 +2633,9 @@ mod connection_validation_tests {
 }
 
 #[cfg(test)]
-async fn read_fixture_headers(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+pub(crate) async fn read_fixture_headers(
+    socket: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> String {
     use tokio::io::AsyncReadExt;
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut buffer = [0; 8192];

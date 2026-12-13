@@ -399,15 +399,32 @@ impl CinlumEngine {
             ));
             return Ok(home);
         }
+        let mut feed_error = None;
         let (libraries, hubs) = match server.server_type {
             ServerType::Plex => tokio::join!(
                 self.plex.get_libraries(&server),
                 self.plex.get_hubs(&server)
             ),
-            ServerType::Jellyfin | ServerType::Emby => tokio::join!(
-                self.jellyfin.get_libraries(&server),
-                self.jellyfin.get_hubs(&server)
-            ),
+            ServerType::Jellyfin | ServerType::Emby => {
+                let (libraries, refresh) = tokio::join!(
+                    self.jellyfin.get_libraries(&server),
+                    self.jellyfin.get_hubs(&server)
+                );
+                let hubs = refresh.map(|mut refresh| {
+                    if let Some((key, error)) = refresh.failed_feed {
+                        feed_error = Some(error);
+                        if let Some(cached) = home.hubs.iter().find(|h| h.hub_key == key) {
+                            if key == "continue_watching" {
+                                refresh.hubs.insert(0, cached.clone());
+                            } else {
+                                refresh.hubs.push(cached.clone());
+                            }
+                        }
+                    }
+                    refresh.hubs
+                });
+                (libraries, hubs)
+            }
         };
         let libraries_loaded = libraries.is_ok();
         let cached_library_hubs: Vec<_> = home
@@ -425,6 +442,7 @@ impl CinlumEngine {
             .as_ref()
             .err()
             .or_else(|| hubs.as_ref().err())
+            .or(feed_error.as_ref())
             .map(ToString::to_string);
         if let Ok(libraries) = libraries {
             home.libraries = libraries;
@@ -2709,6 +2727,56 @@ mod home_tests {
                 .is_err()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn home_preserves_only_the_failed_jellyfin_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let fixture = tokio::spawn(async move {
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let resume = request.contains("/Resume?");
+                let next = request.contains("/NextUp?");
+                let status = if call >= 3 && resume {
+                    "503 Unavailable"
+                } else {
+                    "200 OK"
+                };
+                let body = if call < 3 && (resume || next) {
+                    r#"{"Items":[{"Id":"movie","Type":"Movie","Name":"Title"}]}"#
+                } else {
+                    r#"{"Items":[]}"#
+                };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let first = engine.get_server_home(server.id.clone()).await.unwrap();
+        assert_eq!(first.hubs.len(), 2);
+        let refreshed = engine.get_server_home(server.id.clone()).await.unwrap();
+        assert!(refreshed.error.is_some());
+        assert_eq!(refreshed.hubs.len(), 1);
+        assert_eq!(refreshed.hubs[0].hub_key, "continue_watching");
+        assert_eq!(
+            engine
+                .storage
+                .cached_home(&server.id)
+                .unwrap()
+                .unwrap()
+                .hubs
+                .len(),
+            1
+        );
+        fixture.await.unwrap();
     }
 
     #[tokio::test]
