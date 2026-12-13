@@ -20,11 +20,11 @@ pub fn preferred_version(versions: &[MediaVersion]) -> Option<&MediaVersion> {
                         .streams
                         .iter()
                         .filter(|s| s.kind == crate::StreamKind::Video)
-                        .filter_map(|s| {
-                            Some((
-                                u32::try_from(s.height?).ok()?,
+                        .map(|s| {
+                            (
+                                s.height.unwrap_or_default().max(0) as u32,
                                 s.width.unwrap_or_default().max(0),
-                            ))
+                            )
                         })
                         .max()
                         .unwrap_or_default(),

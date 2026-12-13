@@ -9,6 +9,20 @@ fn normalized(s: &str) -> String {
 }
 
 fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
+    if item.media_type == MediaType::Track {
+        // Physical repeats were already merged. Film IDs and a shared title
+        // (e.g. "Intro") do not identify a recording across albums.
+        let keys = item
+            .external_ids
+            .plex_guid
+            .as_deref()
+            .and_then(|id| id.strip_prefix("plex://track/"))
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| format!("Track:plex:{id}"))
+            .into_iter()
+            .collect();
+        return (keys, None);
+    }
     let scope = match item.media_type {
         MediaType::Episode | MediaType::Season => format!(
             "{:?}:{:?}:{:?}",
@@ -335,6 +349,25 @@ mod tests {
             server_id: None,
             items,
         }
+    }
+
+    #[test]
+    fn track_titles_do_not_merge_unrelated_recordings() {
+        let mut first = item("a", "1", "Intro", "track");
+        let mut other = item("a", "2", "Intro", "track");
+        first.parent_title = Some("Album A".into());
+        other.parent_title = Some("Album B".into());
+        let rows = deduplicate_continue_watching(vec![first.clone(), first.clone(), other.clone()]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.alternate_copies.is_empty()));
+        first.external_ids.plex_guid = Some("plex://track/recording".into());
+        other
+            .external_ids
+            .plex_guid
+            .clone_from(&first.external_ids.plex_guid);
+        let rows = deduplicate_continue_watching(vec![first, other]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].alternate_copies.len(), 1);
     }
 
     #[test]

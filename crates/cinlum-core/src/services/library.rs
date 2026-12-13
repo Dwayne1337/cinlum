@@ -45,8 +45,10 @@ where
         // selected page and a page-start ID per request to detect loops.
         let mut seen = HashSet::from([selected[0].id.clone()]);
         let mut count = stride;
-        loop {
+        let mut expected = None;
+        while expected != Some(count) {
             let page = fetch(i32::try_from(count).map_err(|_| changed_library())?).await?;
+            validate_late_count(&mut expected, count, &page)?;
             let Some(first) = page.items.first() else {
                 break;
             };
@@ -127,20 +129,8 @@ where
         loop {
             let offset = i32::try_from(items.len()).map_err(|_| changed_library())?;
             let page = fetch(offset, page_size).await?;
-            if let Some(total) = page.total_count {
-                let total = usize::try_from(total).map_err(|_| changed_library())?;
-                if expected.is_some_and(|prior| prior != total) {
-                    return Err(changed_library());
-                }
-                expected = Some(total);
-            }
-            if expected.is_some_and(|total| items.len() + page.items.len() > total) {
-                return Err(changed_library());
-            }
+            validate_late_count(&mut expected, items.len(), &page)?;
             if page.items.is_empty() {
-                if expected.is_some_and(|total| items.len() < total) {
-                    return Err(incomplete_library());
-                }
                 break;
             }
             append_unique(&mut items, &mut seen, page.items)?;
@@ -153,6 +143,28 @@ where
         total_count: Some(items.len() as i32),
         items,
     })
+}
+
+// Once a server supplies a count it remains binding, even on uncounted pages.
+fn validate_late_count(
+    expected: &mut Option<usize>,
+    seen: usize,
+    page: &LibraryPage,
+) -> Result<()> {
+    if let Some(total) = page.total_count {
+        let total = usize::try_from(total).map_err(|_| changed_library())?;
+        if expected.is_some_and(|prior| prior != total) {
+            return Err(changed_library());
+        }
+        *expected = Some(total);
+    }
+    if expected.is_some_and(|total| seen + page.items.len() > total) {
+        return Err(changed_library());
+    }
+    if page.items.is_empty() && expected.is_some_and(|total| seen < total) {
+        return Err(incomplete_library());
+    }
+    Ok(())
 }
 
 fn append_unique(
@@ -238,6 +250,33 @@ mod tests {
                     vec![0, 200, 201]
                 }
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn shuffle_honors_a_late_count_until_exhaustion() {
+        for (end, last, valid) in [
+            (4, None, false),
+            (5, Some(6), false),
+            (6, None, false),
+            (5, None, true),
+        ] {
+            let selected = shuffle_page(
+                |offset| async move {
+                    Ok(match offset {
+                        0 => page(0, 2, None),
+                        2 => page(2, 4, Some(5)),
+                        4 => page(4, end, last),
+                        _ => panic!("unexpected fetch beyond the reported total"),
+                    })
+                },
+                |_| 0,
+            )
+            .await;
+            assert_eq!(selected.is_ok(), valid);
+            if let Ok(rows) = selected {
+                assert_eq!(rows[0].id, "4");
+            }
         }
     }
 

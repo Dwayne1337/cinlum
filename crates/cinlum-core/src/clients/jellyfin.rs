@@ -1607,6 +1607,26 @@ mod authentication_tests {
         }
         assert!(JellyfinClient::quick_connect_state(&json!({"Code":"code","Secret":"s"})).is_ok());
         let server:ServerConnection=serde_json::from_value(json!({"id":"fixture","name":"Server","server_type":"Jellyfin","base_url":"http://localhost","alternate_urls":[],"access_token":"fixture","machine_id":"id","is_owned":true,"is_online":true,"profile_id":"default"})).unwrap();
+        let partial = parse_jf_versions(
+            &server,
+            &json!({"MediaSources":[
+                {"Id":"narrow","MediaStreams":[{"Type":"Video","Width":1280}]},
+                {"Id":"wide","MediaStreams":[{"Type":"Video","Width":3840}]},
+                {"Id":"known","MediaStreams":[{"Type":"Video","Height":720}]}
+            ]}),
+        );
+        assert_eq!(
+            crate::services::versions::preferred_version(&partial[..2])
+                .unwrap()
+                .id,
+            "wide"
+        );
+        assert_eq!(
+            crate::services::versions::preferred_version(&partial)
+                .unwrap()
+                .id,
+            "known"
+        );
         let versions = parse_jf_versions(
             &server,
             &json!({"MediaSources":[

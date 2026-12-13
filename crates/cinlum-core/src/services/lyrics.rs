@@ -65,7 +65,7 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
                 timestamp_ms: Some(timestamp_ms.saturating_sub(offset).max(0)),
                 text: text.into(),
             }));
-        } else if !trimmed.starts_with('[') {
+        } else if !is_lrc_tag(trimmed) {
             lines.push(LyricsLine {
                 timestamp_ms: None,
                 text: trimmed.to_string(),
@@ -91,6 +91,33 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
     }
     lines.extend(timed);
     lines
+}
+
+fn is_lrc_tag(line: &str) -> bool {
+    let Some((tag, _)) = line
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']'))
+        .and_then(|(label, _)| label.split_once(':'))
+    else {
+        return false;
+    };
+    // Malformed time codes should not appear as untimed lines either.
+    tag.parse::<u32>().is_ok()
+        || matches!(
+            tag.trim().to_ascii_lowercase().as_str(),
+            "ar" | "al" | "ti" | "au" | "by" | "length" | "offset" | "re" | "tool" | "ve" | "la"
+        )
+}
+
+#[test]
+fn bracketed_lyrics_survive_metadata_filtering() {
+    let rows =
+        parse_lyrics("[AR:Artist]\n[Chorus]\n[offset:500]\n[00:05] Sing along\n[Voice: harmony]");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].text, "[Chorus]");
+    assert_eq!(rows[0].timestamp_ms, None);
+    assert_eq!(rows[1].timestamp_ms, Some(4500));
+    assert_eq!(rows[2].text, "[Voice: harmony]");
 }
 
 #[test]
