@@ -76,8 +76,8 @@ class EngineTest {
                     // Dropping an undelivered report leaves its checkpoint available for replay.
                     engine.stagePlaybackReport(original, "1", 1_000L, 8_000L, "stopped").close()
                     val recovered = CompletableDeferred<Int>()
-                    val recovery = WatchHistoryRecovery(scope) {
-                        recovered.complete(engine.syncOfflineWatchStatesForProfile(original.profileId))
+                    val recovery = WatchHistoryRecovery(scope, { engine.activeProfile().id }, {}) { profileId ->
+                        engine.syncOfflineWatchStatesForProfile(profileId).also { recovered.complete(it) }
                     }
                     val caller = Thread.currentThread()
                     val delivering = CompletableDeferred<Unit>()
@@ -139,9 +139,9 @@ class EngineTest {
                 val scope = CoroutineScope(Dispatchers.IO)
                 val caller = Thread.currentThread()
                 val synced = Channel<Int>(1)
-                val recovery = WatchHistoryRecovery(scope) {
+                val recovery = WatchHistoryRecovery(scope, { engine.activeProfile().id }, {}) { profileId ->
                     assertNotSame(caller, Thread.currentThread())
-                    synced.send(engine.syncOfflineWatchStates())
+                    engine.syncOfflineWatchStatesForProfile(profileId).also { synced.send(it) }
                 }
                 suspend fun reconnect(): Int {
                     recovery.networkAvailable()

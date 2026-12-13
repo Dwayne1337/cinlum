@@ -229,7 +229,7 @@ class PlaybackLifecycleTest {
         }
         try {
             val observer = scope.launch {
-                writer.refreshAfterStop({ visible }) { reloads.add(recorded) }
+                writer.refreshAfterHistoryChange({ visible }) { reloads.add(recorded) }
             }
             writer.submit(stop.copy(status = "paused"))
             writer.submit(stop)
@@ -332,15 +332,74 @@ class PlaybackLifecycleTest {
         }
     }
 
+    @Test fun homeFinishingBeforeReplayRefreshesOnceForTheRecoveredProfile() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val writer = progressWriter(scope) {}
+        val replay = CompletableDeferred<Unit>()
+        var serverPosition = 20L
+        val home = mutableListOf<Long>()
+        var attempts = 0
+        val recovery = WatchHistoryRecovery(scope, { "profile" }, writer::historyChanged) { profileId ->
+            assertEquals("profile", profileId)
+            if (++attempts == 1) {
+                replay.await()
+                serverPosition = 70L
+                1
+            } else {
+                check(attempts == 2) { "A zero-row replay triggered another reload" }
+                0
+            }
+        }
+        fun reload() {
+            recovery.request()
+            home.add(serverPosition)
+        }
+        try {
+            scope.launch { writer.refreshAfterHistoryChange({ "profile" }, ::reload) }
+            reload()
+            assertEquals(listOf(20L), home)
+            replay.complete(Unit)
+            assertEquals(listOf(20L, 70L), home)
+            assertEquals(2, attempts)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun profileSwitchDuringReplayDoesNotRefreshTheNewProfile() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val writer = progressWriter(scope) {}
+        val replay = CompletableDeferred<Unit>()
+        var active = "original"
+        val refreshed = mutableListOf<String>()
+        val recovery = WatchHistoryRecovery(scope, { active }, writer::historyChanged) { profileId ->
+            assertEquals("original", profileId)
+            replay.await()
+            2
+        }
+        try {
+            for (profile in listOf("original", "guest")) {
+                scope.launch { writer.refreshAfterHistoryChange({ profile }) { refreshed.add(profile) } }
+            }
+            recovery.request()
+            active = "guest"
+            replay.complete(Unit)
+            assertEquals(listOf("original"), refreshed)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun recoveryCoalescesSignalsAndRetriesWhenTheSameNetworkComesBackOnline() {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val release = CompletableDeferred<Unit>()
         var attempts = 0
-        val recovery = WatchHistoryRecovery(scope) {
+        val recovery = WatchHistoryRecovery(scope, { "profile" }, { fail("Nothing was recovered") }) {
             if (++attempts == 1) {
                 release.await()
                 throw CinlumException.Network("fixture")
             }
+            0
         }
         try {
             recovery.networkAvailable()

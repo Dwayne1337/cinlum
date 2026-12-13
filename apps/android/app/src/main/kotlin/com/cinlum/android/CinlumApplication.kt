@@ -41,7 +41,7 @@ internal class ProgressWriter<Report : AutoCloseable>(
     private val staged = Channel<Unit>(Channel.CONFLATED)
     private var inFlight: ProgressUpdate? = null
     private val loading = mutableSetOf<ResumePositions>()
-    private val completedStops = MutableSharedFlow<String>()
+    private val historyChanges = MutableSharedFlow<String>()
 
     init {
         scope.launch {
@@ -95,7 +95,7 @@ internal class ProgressWriter<Report : AutoCloseable>(
                 } ?: break
                 try {
                     checkNotNull(entry.report).use { deliver(it) }
-                    if (entry.update.status == "stopped") completedStops.emit(entry.update.owner.profileId)
+                    if (entry.update.status == "stopped") historyChanged(entry.update.owner.profileId)
                 } catch (_: CinlumException) {
                     // One rejected report must not prevent a later stop or a new session.
                 } finally {
@@ -105,8 +105,12 @@ internal class ProgressWriter<Report : AutoCloseable>(
         }
     }
 
-    suspend fun refreshAfterStop(visibleProfile: () -> String?, reload: () -> Unit) {
-        completedStops.collect { profileId ->
+    suspend fun historyChanged(profileId: String) {
+        historyChanges.emit(profileId)
+    }
+
+    suspend fun refreshAfterHistoryChange(visibleProfile: () -> String?, reload: () -> Unit) {
+        historyChanges.collect { profileId ->
             if (profileId == visibleProfile()) reload()
         }
     }
@@ -157,7 +161,12 @@ internal class ProgressWriter<Report : AutoCloseable>(
     }
 }
 
-internal class WatchHistoryRecovery(scope: CoroutineScope, sync: suspend () -> Unit) {
+internal class WatchHistoryRecovery(
+    scope: CoroutineScope,
+    activeProfile: () -> String,
+    onRecovered: suspend (String) -> Unit,
+    sync: suspend (String) -> Int
+) {
     // Keep at most one follow-up when refresh, sign-in or reconnect occurs during a replay.
     private val requests = Channel<Unit>(Channel.CONFLATED)
 
@@ -165,7 +174,9 @@ internal class WatchHistoryRecovery(scope: CoroutineScope, sync: suspend () -> U
         scope.launch {
             for (request in requests) {
                 try {
-                    sync()
+                    // A profile switch during delivery must not credit the newly active profile.
+                    val profileId = activeProfile()
+                    if (sync(profileId) > 0) onRecovered(profileId)
                 } catch (_: CinlumException) {
                     // Pending rows stay in core for the next recovery attempt.
                 }
@@ -209,10 +220,12 @@ class CinlumApplication : Application() {
         engine.stagePlaybackReport(update.owner, update.itemId, update.position, update.duration, update.status)
     }, deliver = { report -> engine.deliverPlaybackReport(report) })
 
-    internal val recovery = WatchHistoryRecovery(historyScope) {
-        // Core resolves the active profile and matches each row to its original provider account.
-        engine.syncOfflineWatchStates()
-    }
+    internal val recovery = WatchHistoryRecovery(
+        historyScope,
+        activeProfile = { engine.activeProfile().id },
+        onRecovered = progress::historyChanged,
+        sync = { engine.syncOfflineWatchStatesForProfile(it) }
+    )
 
     override fun onCreate() {
         super.onCreate()

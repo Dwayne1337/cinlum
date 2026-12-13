@@ -73,11 +73,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     internal val progress get() = getApplication<CinlumApplication>().progress
 
     init {
-        reload()
-        // Back can finish reloading Home before disposal's stop has reached core.
+        // Home can finish before a player's final Stop or a reconnect replay reaches the server.
         viewModelScope.launch {
-            progress.refreshAfterStop({ library?.profile?.id }) { reload() }
+            progress.refreshAfterHistoryChange({ library?.profile?.id }) { reload() }
         }
+        reload()
     }
 
     // Keep a submitted change alive through rotation and block concurrent edits.
