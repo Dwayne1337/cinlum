@@ -288,7 +288,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Zoom")
                         Spacer()
-                        Text("\(Int((appState.settings.playbackDefaults.zoom * 100).rounded()))%").monospacedDigit()
+                        Text("\(PlaybackDefaults.zoomPercent(appState.settings.playbackDefaults.zoom))%").monospacedDigit()
                         Button("Reset") { appState.settings.playbackDefaults.zoom = 1 }.buttonStyle(.borderless)
                     }
                     Slider(value: $appState.settings.playbackDefaults.zoom, in: 0.5...3, step: 0.05)

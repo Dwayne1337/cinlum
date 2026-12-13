@@ -42,7 +42,9 @@ enum SkipMarkers {
     static func resolve(chapters: [Chapter], markers: [MediaMarker], durationMs: Int64, isEpisode: Bool) -> [MediaMarker] {
         let chapters = chapters.filter { $0.startMs >= 0 && ($0.endMs == 0 || $0.endMs > $0.startMs) }.sorted { $0.startMs < $1.startMs }
         let runtime = max(durationMs, chapters.map(\.endMs).max() ?? 0)
-        var result = markers.filter { $0.startMs >= 0 && $0.endMs > $0.startMs }
+        var result = markers.filter {
+            $0.startMs >= 0 && $0.endMs > $0.startMs && (durationMs <= 0 || $0.startMs < durationMs)
+        }
         let serverKinds = Set(result.map(\.kind))
         for (index, chapter) in chapters.enumerated() {
             let end = chapter.endMs > chapter.startMs ? chapter.endMs : (index + 1 < chapters.count ? chapters[index + 1].startMs : runtime)
@@ -55,7 +57,7 @@ enum SkipMarkers {
                 kind = length <= 300_000 && chapter.startMs < runtime / 4 ? .recap : nil
             } else if matches(title, #"^(?:intro(?:duction)?|opening(?: credits)?|vorspann|op)(?:\s?\d+)?$"#) {
                 kind = length <= 180_000 && chapter.startMs < runtime / 2 ? .intro : nil
-            } else if matches(title, #"(?:^|\b)(?:outro|credits?|ending|abspann)(?:\b|$)|^ed(?:\s?\d+)?$"#) {
+            } else if matches(title, #"^(?:outro|(?:(?:end|ending|closing|final) )?credits?|abspann|ed)(?:\s?\d+)?$"#) {
                 kind = chapter.startMs >= runtime / 4 * 3 + (runtime % 4) * 3 / 4 ? .credits : nil
             } else { kind = nil }
             if let kind, !serverKinds.contains(kind) {

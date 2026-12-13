@@ -37,6 +37,13 @@ final class PlaybackReporter {
     }
 }
 
+extension PlaybackDefaults {
+    static func zoomPercent(_ zoom: Double) -> Int {
+        let bounded = zoom.isFinite ? min(3, max(0.5, zoom)) : 1
+        return Int((bounded * 100).rounded())
+    }
+}
+
 enum RequestSeasons {
     static func parse(_ text: String) -> [Int32]? {
         var seasons = [Int32]()

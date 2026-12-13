@@ -11,7 +11,7 @@ struct ExploreView: View {
             !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
-    @State private var selectedForRequest: CatalogItem?
+    @State private var selectedForRequest: CatalogCard?
 
     var body: some View {
         ScrollView {
@@ -60,8 +60,8 @@ struct ExploreView: View {
         .task { await appState.refreshExplore() }
         .onChange(of: searchQuery) { _, _ in clearSearch() }
         .onDisappear(perform: clearSearch)
-        .sheet(item: $selectedForRequest) { item in
-            SeerrRequestSheet(item: item)
+        .sheet(item: $selectedForRequest) { card in
+            SeerrRequestSheet(item: card.item)
         }
     }
 
@@ -70,7 +70,8 @@ struct ExploreView: View {
             Text(title).cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: CinlumLayout.tv(16, 36)) {
-                    ForEach(items, id: \.id) { item in
+                    ForEach(items.map(CatalogCard.init)) { card in
+                        let item = card.item
                         VStack(alignment: .leading, spacing: 6) {
                             ZStack(alignment: .topTrailing) {
                                 Group {
@@ -104,7 +105,7 @@ struct ExploreView: View {
                                 Spacer()
                                 if item.source == .seerr || item.externalIds.tmdb != nil {
                                     Button(configured ? "Request" : "Set up Seerr") {
-                                        if configured { selectedForRequest = item } else { appState.selection = .settings }
+                                        if configured { selectedForRequest = card } else { appState.selection = .settings }
                                     }
                                         .font(.caption)
                                         .buttonStyle(.bordered)

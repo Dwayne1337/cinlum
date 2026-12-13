@@ -60,6 +60,7 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Shared/Generated"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Shared/Generated"
         LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/../../target/aarch64-apple-ios/release"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: "$(SRCROOT)/../../target/aarch64-apple-ios-sim/release"
         OTHER_LDFLAGS[sdk=iphoneos*]:
           - "$(SRCROOT)/../../target/aarch64-apple-ios/release/libcinlum_core.a"
@@ -134,6 +135,7 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Shared/Generated"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Shared/Generated"
         LIBRARY_SEARCH_PATHS[sdk=appletvos*]: "$(SRCROOT)/../../target/aarch64-apple-tvos/release"
+        EXCLUDED_ARCHS[sdk=appletvsimulator*]: x86_64
         LIBRARY_SEARCH_PATHS[sdk=appletvsimulator*]: "$(SRCROOT)/../../target/aarch64-apple-tvos-sim/release"
         OTHER_LDFLAGS:
           - "-lcinlum_core"

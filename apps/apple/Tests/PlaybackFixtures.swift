@@ -25,6 +25,10 @@ enum PlaybackFixtures {
         precondition(AppleShaders.resources(for: "nvscaler", compute: false) == nil)
         precondition(AppleShaders.resources(for: "nvscaler", compute: true)?.count == 1)
         precondition(RequestSeasons.parse("1, 2") == [1, 2])
+        precondition(PlaybackDefaults.zoomPercent(1e100) == 300)
+        precondition(PlaybackDefaults.zoomPercent(-1e100) == 50)
+        precondition(PlaybackDefaults.zoomPercent(.nan) == 100)
+        precondition(PlaybackDefaults.zoomPercent(1.25) == 125)
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
@@ -58,6 +62,12 @@ enum PlaybackFixtures {
         precondition(localTarget(10_000, offset: 3000, duration: 90_000) == 13_000)
         precondition(localTarget(.max, offset: 1, duration: 20_000) == 20_000)
         let external = ExternalIds(tmdb: "42", tvdb: nil, imdb: nil, plexGuid: "plex://movie/example")
+        var catalog = CatalogItem(id: "42", source: .seerr, mediaType: .movie, title: "Movie", year: nil,
+            summary: nil, posterUrl: nil, backdropUrl: nil, rating: nil, externalIds: external, inWatchlist: false,
+            seerrStatus: nil, matchedLocalItems: [])
+        let card = CatalogCard(item: catalog)
+        catalog.mediaType = .show
+        precondition(CatalogCard(item: catalog).id != card.id && catalog.id == card.item.id)
         var movie = MediaItem(libraryTitle: nil, id: "local", serverId: "A", serverName: "Local",
             serverType: .plex, mediaType: .movie, title: "Movie", sortTitle: nil, subtitle: nil, summary: nil,
             tagline: nil, year: 2020, contentRating: nil, rating: nil, audienceRating: nil, durationMs: 100_000,
@@ -121,6 +131,19 @@ enum PlaybackFixtures {
 
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
+        }
+        let intro = chapter("Intro", 0, 30_000)
+        let late = MediaMarker(kind: .intro, startMs: 120_000, endMs: 130_000)
+        let valid = MediaMarker(kind: .intro, startMs: 100, endMs: 10_000)
+        precondition(SkipMarkers.resolve(chapters: [intro], markers: [late], durationMs: 120_000,
+            isEpisode: false).first?.startMs == 0)
+        precondition(SkipMarkers.resolve(chapters: [intro], markers: [valid], durationMs: 120_000,
+            isEpisode: false) == [valid])
+        precondition(SkipMarkers.resolve(chapters: [], markers: [late], durationMs: 0, isEpisode: false) == [late])
+        for title in ["Ending", "Ending the War", "Credits", "End Credits"] {
+            let detected = SkipMarkers.resolve(chapters: [chapter(title, 95_000, 120_000)], markers: [],
+                durationMs: 120_000, isEpisode: false)
+            precondition((detected.first?.kind == .credits) == title.hasSuffix("Credits"))
         }
         let chapters = [chapter("Opening the case", 0, 90_000), chapter("Intro", .min, .max),
                         chapter("Credits", .max, 1), chapter("OP 1", 90_000, 150_000),

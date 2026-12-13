@@ -1,7 +1,16 @@
 import Foundation
 
 extension MediaItem: Identifiable {}
-extension CatalogItem: Identifiable {}
+struct CatalogCard: Identifiable {
+    struct ID: Hashable {
+        let source: CatalogSource
+        let type: MediaType
+        let providerID: String
+    }
+
+    let item: CatalogItem
+    var id: ID { ID(source: item.source, type: item.mediaType, providerID: item.id) }
+}
 extension UserProfile: Identifiable {}
 extension ServerConnection: Identifiable {}
 extension LibrarySection: Identifiable {}

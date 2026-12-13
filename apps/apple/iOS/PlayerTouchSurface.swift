@@ -6,6 +6,7 @@ struct PlayerTouchSurface: View {
     let tap: () -> Void
     let seek: (Int64) -> Void
     let touching: (Bool) -> Void
+    @GestureState private var pinching = false
     @State private var initialZoom: Double?
 
     var body: some View {
@@ -18,17 +19,19 @@ struct PlayerTouchSurface: View {
                     else { tap() }
                 }.exclusively(before: TapGesture().onEnded(tap)))
                 .simultaneousGesture(MagnifyGesture()
+                    .updating($pinching) { _, active, _ in active = true }
                     .onChanged { value in
                         if initialZoom == nil {
                             initialZoom = player.videoZoom
                             touching(true)
                         }
                         player.setZoom((initialZoom ?? 1) * value.magnification, notify: false)
-                    }
-                    .onEnded { _ in
-                        initialZoom = nil
-                        touching(false)
                     })
+                .onChange(of: pinching) { _, active in
+                    guard !active else { return }
+                    initialZoom = nil
+                    touching(false)
+                }
                 .accessibilityHidden(true)
         }
     }
