@@ -1992,14 +1992,28 @@ impl CinlumEngine {
         version_id: Option<String>,
         quality: TranscodeQuality,
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
+        self.prepare_video_source(server_id, item_id, version_id, quality, true)
+            .await
+    }
+
+    async fn prepare_video_source(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+        allow_legacy_playback: bool,
+    ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
         let profile = self.storage.active_profile()?;
-        // Check offline downloaded file first
+        // A pre-upgrade file remains playable without attributing its history.
+        // It cannot satisfy a new download request for a known provider user.
         if let Some(dl) = self.storage.find_completed_download(
             &profile.id,
             &server_id,
             &item_id,
             version_id.as_deref(),
-        )? && let Some(local_path) = dl.local_path
+        )? && (allow_legacy_playback || dl.progress_owner.is_some())
+            && let Some(local_path) = dl.local_path
         {
             return Ok((
                 None,
@@ -2144,11 +2158,12 @@ impl CinlumEngine {
         resume_id: Option<&str>,
     ) -> Result<DownloadItem> {
         let (detail, session) = self
-            .prepare_video_playback(
+            .prepare_video_source(
                 item.server_id.clone(),
                 item.id.clone(),
                 version_id.clone(),
                 TranscodeQuality::Original,
+                false,
             )
             .await?;
         let profile_session = self.profile_session.lock().unwrap();
@@ -2827,6 +2842,46 @@ mod home_tests {
                 .id,
             offline.id
         );
+        // Checkpoint v2 rows carried an edition in the ID but had no owner,
+        // explicit version column or duration. Preserve that file on upgrade.
+        offline.progress_owner = None;
+        offline.version_id = None;
+        offline.duration_ms = 0;
+        engine.storage.upsert_download(&offline).unwrap();
+        let legacy = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(legacy.is_offline && legacy.progress_owner.is_none());
+        let upgraded = engine
+            .enqueue_download_version(detail.item, Some("2".into()))
+            .await
+            .unwrap();
+        assert_eq!(upgraded.status, DownloadStatus::Queued);
+        assert_eq!(upgraded.progress_owner, session.progress_owner);
+        assert_ne!(upgraded.id, offline.id);
+        assert_ne!(upgraded.id, new_copy.id);
+        assert_ne!(upgraded.local_path, offline.local_path);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if engine
+                    .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                    .unwrap()
+                    .is_some_and(|d| d.id == upgraded.id)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(engine.list_downloads().unwrap().len(), 3);
         assert_eq!(std::fs::read(&path).unwrap(), b"movie");
         task.abort();
     }

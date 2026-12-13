@@ -283,7 +283,9 @@ impl DownloadManager {
                         && row
                             .progress_owner
                             .as_ref()
-                            .is_none_or(|saved| *saved == owner))
+                            .map_or(row.status != DownloadStatus::Completed, |saved| {
+                                *saved == owner
+                            }))
             });
         // Keep compatible v2 rows and their partial files in place. New downloads
         // get distinct files even for two users sharing the same server and profile.

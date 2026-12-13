@@ -1173,7 +1173,7 @@ impl Storage {
             Err(CinlumError::NotFound { .. }) => None,
             Err(error) => return Err(error),
         };
-        Ok(self.list_downloads(profile_id)?.into_iter().find(|d| {
+        Ok(self.list_downloads(profile_id)?.into_iter().filter(|d| {
             d.server_id == server_id
                 && d.item_id == item_id
                 && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now)
@@ -1183,7 +1183,7 @@ impl Storage {
                     .as_ref()
                     .map(|p| Path::new(p).is_file())
                     .unwrap_or(false)
-        }))
+        }).min_by_key(|row| row.progress_owner.is_none()))
     }
 
     pub(crate) fn shared_download_path(&self, id: &str, path: &str) -> Result<bool> {
