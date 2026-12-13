@@ -226,6 +226,22 @@ enum PlaybackFixtures {
             cinlumVersionId: "hd", currentTitle: "Movie", currentYear: 2020, currentDurationMs: 100_000,
             currentExternalIds: external, cinlumServerId: "B", cinlumItemId: "remote", isPlaying: false, positionMs: 0)
         precondition(movie.plexDiscoverKey == "example" && room.bestCopy(in: [movie]) == movie)
+        try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
+        var legacyRoom = room
+        legacyRoom.currentKind = nil
+        legacyRoom.currentExternalIds?.plexGuid = nil
+        var episode = movie
+        episode.mediaType = .episode
+        episode.parentIndexNumber = 2
+        episode.indexNumber = 3
+        episode.grandparentTitle = "Series"
+        legacyRoom.currentSeriesTitle = "Series"
+        legacyRoom.currentSeason = 2
+        legacyRoom.currentEpisode = 3
+        precondition(legacyRoom.bestCopy(in: [movie, episode]) == episode)
+        precondition(!legacyRoom.matches(movie, allowTitle: true))
+        legacyRoom.currentTitle = "Other"
+        precondition(legacyRoom.bestCopy(in: [movie, episode]) == nil)
         let epoch = RoomEpoch(room)
         precondition(RoomPlayerPhase(opened: false, buffering: false, failed: false).status.player == "idle")
         precondition(RoomPlayerPhase(opened: true, buffering: true, failed: false).status.player == "idle")
@@ -375,6 +391,8 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         var waitingHome: CheckedContinuation<Void, Never>?
         var tuned: LiveTvChannel?
         var homeCalls = 0
+        var attempted = [String]()
+        func record(_ id: String) { attempted.append(id) }
         var explore: ExploreResult?
         var playback: PreparedPlayback?
 
@@ -430,6 +448,8 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     override func preparePlayback(serverId: String, itemId: String, versionId: String?,
                                   quality: TranscodeQuality) async throws -> PreparedPlayback {
+        await responses.record(serverId)
+        if serverId == "B" { throw CinlumError.Network(message: "Offline room source") }
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
         return result
     }
@@ -442,11 +462,38 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
                                        quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
         throw CinlumError.Network(message: "Stop fixture before audio decoding")
     }
-    override func wtState() -> WatchTogetherRoomState? { nil }
+    var room: WatchTogetherRoomState?
+    override func wtState() -> WatchTogetherRoomState? { room }
+    override func wtReportStatusForEpoch(roomCode: String, mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool { true }
+    override func searchAllServers(query: String) async throws -> SearchResults {
+        guard let item = await responses.playback?.detail?.item else { throw CinlumError.Network(message: "Missing copy") }
+        var unavailable = item
+        unavailable.serverId = "B"
+        unavailable.id = "remote"
+        return SearchResults(failedServers: ["B"], movies: [unavailable, item], shows: [], episodes: [], music: [], people: [])
+    }
     override func clearDiscordPresence() {}
 }
 
 extension PlaybackFixtures {
+    @MainActor
+    private static func checkRoomFallback(room: WatchTogetherRoomState, movie: MediaItem, session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        engine.room = room
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        state.servers = ["A","B"].map {
+            ServerConnection(id: $0, name: $0, serverType: .plex, baseUrl: "", alternateUrls: [], accessToken: "",
+                             userId: nil, machineId: $0, isOwned: true, isOnline: $0 == "A", profileId: "A")
+        }
+        let detail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
+                                 directors: [], extras: [], related: [], children: [], trackerScores: [])
+        await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        await state.openRoomMedia(room)
+        let attempted = await engine.responses.attempted
+        precondition(attempted == ["B", "A"] && state.activeVideoItem == movie && state.errorBanner == nil)
+    }
+
     @MainActor
     private static func checkFeeds(channel: LiveTvChannel, track: MediaItem, offline: PlaybackSessionInfo) async throws {
         let engine = FeedFixtureEngine(noHandle: .init())

@@ -764,8 +764,7 @@ final class AppState: ObservableObject {
                 if let row { offlineItem = downloadedItem(serverId, itemId, row: row) }
             }
             guard var resolvedItem = prepared.detail?.item ?? item ?? offlineItem else {
-                errorBanner = "This download is no longer available."
-                return
+                throw CinlumError.NotFound(message: "This download is no longer available.")
             }
             if let offlineItem, offlineItem.durationMs > 0 { resolvedItem.durationMs = offlineItem.durationMs }
             let room = engine.wtState()
@@ -773,7 +772,9 @@ final class AppState: ObservableObject {
             if let roomEpoch {
                 guard let room, roomEpoch.isCurrent(room) else { return }
                 guard room.matches(resolvedItem, version: session.versionId, allowTitle: true) else {
-                    reportMismatch()
+                    if item == nil {
+                        await searchRoomCopy(room, request: request, scene: scene)
+                    } else { reportMismatch() }
                     return
                 }
             }
@@ -817,6 +818,10 @@ final class AppState: ObservableObject {
             )
         } catch {
             guard request == launchID, !Task.isCancelled, roomEpoch?.isCurrent(engine.wtState()) != false else { return }
+            if let roomEpoch, item == nil, let room = engine.wtState(), roomEpoch.isCurrent(room) {
+                await searchRoomCopy(room, request: request, scene: scene)
+                return
+            }
             if let roomEpoch { reportRoomPhase(.failed, epoch: roomEpoch) }
             errorBanner = "Playback failed: \(error.userFacingMessage)"
         }
@@ -952,11 +957,20 @@ final class AppState: ObservableObject {
             await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch, scene: scene)
             return
         }
+        await searchRoomCopy(room, request: request, scene: scene)
+    }
+
+    private func searchRoomCopy(_ room: WatchTogetherRoomState, request: UUID, scene: UUID?) async {
+        let epoch = RoomEpoch(room)
+        guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
         guard !query.isEmpty else { reportMismatch(); return }
         let results = try? await engine.searchAllServers(query: query)
-        guard launchID == request, !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
-        guard let results, let match = room.bestCopy(in: results.movies + results.episodes) else {
+        guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
+        let alternatives = results.map { ($0.movies + $0.episodes).filter {
+            $0.serverId != room.cinlumServerId || $0.id != room.cinlumItemId
+        } } ?? []
+        guard let match = room.bestCopy(in: alternatives) else {
             reportMismatch()
             return
         }

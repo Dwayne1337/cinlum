@@ -309,8 +309,20 @@ extension WatchTogetherRoomState {
         let ids = currentExternalIds?.compare(to: item.externalIds) ?? .unavailable
         guard ids != .conflict else { return false }
         let exact = cinlumServerId == item.serverId && cinlumItemId == item.id
+        // Legacy rooms can omit kind. Numeric catalog IDs overlap between
+        // movies and episodes, so require corroborating title and episode data.
+        let legacy = currentKind == nil
+        let episode = currentKind == "episode" || (legacy && (currentSeriesTitle != nil || currentSeason != nil || currentEpisode != nil))
+        if legacy && !exact {
+            guard let title = currentTitle, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  item.title.caseInsensitiveCompare(title) == .orderedSame,
+                  currentYear == nil || currentYear == item.year else { return false }
+            if episode {
+                guard let series = currentSeriesTitle, !series.isEmpty, currentSeason != nil, currentEpisode != nil else { return false }
+            } else if item.mediaType != .movie { return false }
+        }
         if currentKind == "movie", item.mediaType != .movie { return false }
-        if currentKind == "episode" {
+        if episode {
             guard item.mediaType == .episode else { return false }
             // Download rows can omit series metadata. Known conflicts still disqualify an exact ID.
             if let series = currentSeriesTitle, (!exact || item.grandparentTitle != nil),
@@ -330,7 +342,9 @@ extension WatchTogetherRoomState {
     }
 
     func bestCopy(in candidates: [MediaItem]) -> MediaItem? {
-        if let verified = candidates.first(where: { matches($0) }) { return verified }
+        let verified = candidates.filter { matches($0) }
+        if currentKind == nil && verified.count > 1 { return nil }
+        if let first = verified.first { return first }
         let byTitle = candidates.filter { matches($0, allowTitle: true) }
         return byTitle.count == 1 ? byTitle[0] : nil
     }
