@@ -110,6 +110,6 @@ val hostCore by tasks.registering(Exec::class) {
 tasks.withType<Test>().configureEach {
     dependsOn(hostCore)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    val target = System.getenv("CARGO_TARGET_DIR") ?: repository.resolve("target").absolutePath
+    val target = repository.resolve(System.getenv("CARGO_TARGET_DIR") ?: "target").absolutePath
     systemProperty("jna.library.path", "$target/ci")
 }
