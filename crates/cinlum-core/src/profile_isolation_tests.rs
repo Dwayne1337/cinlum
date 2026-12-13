@@ -1274,6 +1274,10 @@ fn pending_resume_requires_matching_timeline_and_restarts_at_eof() {
     );
     storage.stage_watch_update(&user, "1", 0, true).unwrap();
     assert_eq!(storage.pending_resume_position(&owner, "1").unwrap(), None);
+    assert_eq!(
+        storage.resume_after_fetch(&owner, "1", Some(95)).unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

@@ -2462,30 +2462,20 @@ impl CinlumEngine {
         // Reconnect can deliver and remove the checkpoint while this request
         // is in flight. Keep it for this response only. Session preparation
         // still checks for a newer pending position after resolving episodes.
+        let owner = server.into();
         let pending = self
             .storage
-            .pending_resume_position(&server.into(), item_id)
+            .pending_resume_position(&owner, item_id)
             .ok()
             .flatten();
         let mut detail = match server.server_type {
             ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
             _ => self.jellyfin.get_detail(server, item_id).await,
         }?;
-        if detail.item.id == item_id {
-            // Carry the current checkpoint through the optional season
-            // request too. A pending manual watch action takes precedence.
-            let position = match self.storage.item_watch_update_id(server, item_id) {
-                Ok(None) => pending,
-                Ok(Some(_)) => self
-                    .storage
-                    .pending_resume_position(&server.into(), item_id)
-                    .ok()
-                    .flatten(),
-                Err(_) => None,
-            };
-            if let Some(position) = position {
-                detail.item.view_offset_ms = position;
-            }
+        if detail.item.id == item_id
+            && let Ok(Some(position)) = self.storage.resume_after_fetch(&owner, item_id, pending)
+        {
+            detail.item.view_offset_ms = position;
         }
         Ok(detail)
     }
