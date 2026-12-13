@@ -888,10 +888,25 @@ fn retrying_an_accepted_subtitle_refresh_preserves_newer_choices() {
     assert!(!downloads.needs_refresh("second"));
 }
 
-pub fn order_episode_queue(queue: &mut [MediaItem], playing: &str, next: &mut Option<MediaItem>) {
+pub fn order_episode_queue(
+    queue: &mut Vec<MediaItem>,
+    playing: &str,
+    next: &mut Option<MediaItem>,
+) {
     queue.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
-    if let Some(pair) = queue.windows(2).find(|pair| pair[0].id == playing) {
-        *next = Some(pair[1].clone());
+    let Some(index) = queue.iter().position(|episode| episode.id == playing) else {
+        return;
+    };
+    // Core already resolved the immediate episode in this season. Enrichment
+    // can omit it, so keep manual Next and automatic advance on the same row.
+    if let Some(known) = next.as_ref().filter(|item| item.id != playing) {
+        if queue.get(index + 1).is_none_or(|item| item.id != known.id) {
+            queue.retain(|item| item.id != known.id);
+            let current = queue.iter().position(|item| item.id == playing).unwrap();
+            queue.insert(current + 1, known.clone());
+        }
+    } else {
+        *next = queue.get(index + 1).cloned();
     }
 }
 
@@ -2110,11 +2125,18 @@ mod tests {
             item
         };
         let mut next = None;
-        let mut queue = [episode(2, 1), episode(1, 2), episode(1, 1)];
+        let mut queue = vec![episode(2, 1), episode(1, 2), episode(1, 1)];
         order_episode_queue(&mut queue, "1-1", &mut next);
         assert_eq!(next.as_ref().unwrap().id, "1-2");
-        order_episode_queue(&mut queue[..1], "1-1", &mut next);
-        assert_eq!(next.as_ref().unwrap().id, "1-2");
+        for mut partial in [
+            vec![episode(1, 1)],
+            vec![episode(1, 1), episode(1, 3)],
+            vec![episode(1, 1), episode(2, 1)],
+        ] {
+            order_episode_queue(&mut partial, "1-1", &mut next);
+            assert_eq!(next.as_ref().unwrap().id, "1-2");
+            assert_eq!(partial[1].id, "1-2");
+        }
         order_episode_queue(&mut queue, "1-2", &mut next);
         assert_eq!(next.unwrap().id, "2-1");
     }
