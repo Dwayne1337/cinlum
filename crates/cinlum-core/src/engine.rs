@@ -2002,7 +2002,21 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
-        if self.storage.item_watch_update_id(&server, &item_id)? != Some(id) {
+        let current = self.storage.item_watch_update_id(&server, &item_id)?;
+        if current != Some(id) {
+            // Desktop stages the next play while this FIFO writer may still
+            // be busy. Its newer checkpoint supersedes the old position, but
+            // Jellyfin and Emby still need the old session closed before the
+            // next Start. Never acknowledge or replay the replacement here.
+            if state == "stopped"
+                && server.server_type != ServerType::Plex
+                && current.is_some_and(|next| {
+                    next > id && self.live_watch_rows.lock().unwrap().contains(&next)
+                })
+            {
+                self.send_progress(&server, &item_id, position_ms, duration_ms, &state)
+                    .await?;
+            }
             return Ok(());
         }
         let result = self

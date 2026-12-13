@@ -1277,6 +1277,83 @@ fn pending_resume_requires_matching_timeline_and_restarts_at_eof() {
 }
 
 #[tokio::test]
+async fn same_item_replay_closes_the_first_session_without_consuming_the_next_checkpoint() {
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        let (_data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", kind);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let owner = ProgressOwner::from(&user);
+        engine.add_manual_server(user.clone()).unwrap();
+        let events = async {
+            for (route, position) in [("", 0), ("/Stopped", 100), ("", 0), ("/Progress", 5)] {
+                let event = watch_event(
+                    &listener,
+                    &format!("/Sessions/Playing{route}"),
+                    "204 No Content",
+                )
+                .await;
+                assert_eq!(event["PositionTicks"], position * 10_000);
+            }
+        };
+        let play = async {
+            let start = || {
+                engine.report_playback_progress(owner.clone(), "1".into(), 0, 100, "started".into())
+            };
+            start().await.unwrap();
+            let busy = engine.watch_writes.lock().await;
+            let stop = engine
+                .stage_playback_progress(owner.clone(), "1".into(), 100, 100)
+                .unwrap();
+            let delivery = engine.deliver_playback_progress(
+                stop,
+                owner.clone(),
+                "1".into(),
+                100,
+                100,
+                "stopped".into(),
+            );
+            tokio::pin!(delivery);
+            tokio::select! {
+                biased;
+                _ = &mut delivery => panic!("delivery bypassed the busy writer"),
+                _ = tokio::task::yield_now() => {}
+            }
+            let replay = engine
+                .stage_playback_progress(owner.clone(), "1".into(), 5, 100)
+                .unwrap();
+            drop(busy);
+            delivery.await.unwrap();
+            assert_eq!(
+                engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                Some(replay.id())
+            );
+            start().await.unwrap();
+            engine
+                .deliver_playback_progress(
+                    replay,
+                    owner.clone(),
+                    "1".into(),
+                    5,
+                    100,
+                    "playing".into(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                None
+            );
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(events, play);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_data, engine) = engine();
