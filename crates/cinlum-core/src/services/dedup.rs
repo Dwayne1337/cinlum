@@ -8,7 +8,7 @@ fn normalized(s: &str) -> String {
         .collect()
 }
 
-fn keys(item: &MediaItem) -> Vec<String> {
+fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
     let scope = match item.media_type {
         MediaType::Episode | MediaType::Season => format!(
             "{:?}:{:?}:{:?}",
@@ -38,21 +38,59 @@ fn keys(item: &MediaItem) -> Vec<String> {
             keys.push(format!("{id_scope}:{provider}:{id}"));
         }
     }
-    let series = if matches!(item.media_type, MediaType::Episode | MediaType::Season) {
-        item.grandparent_title
-            .as_deref()
-            .or(item.parent_title.as_deref())
-            .unwrap_or("")
-    } else {
-        ""
+    let series = match item.media_type {
+        MediaType::Episode => {
+            // parent_title is often just "Season 1", common to many series.
+            let name = normalized(item.grandparent_title.as_deref().unwrap_or_default());
+            if name.is_empty() || item.parent_index_number.is_none() || item.index_number.is_none()
+            {
+                return (keys, None);
+            }
+            name
+        }
+        MediaType::Season => normalized(
+            item.grandparent_title
+                .as_deref()
+                .or(item.parent_title.as_deref())
+                .unwrap_or_default(),
+        ),
+        _ => String::new(),
     };
-    keys.push(format!(
-        "{scope}:title:{}:{}:{:?}",
-        normalized(series),
-        normalized(&item.title),
-        item.year
-    ));
-    keys
+    (
+        keys,
+        Some(format!(
+            "{scope}:title:{series}:{}:{:?}",
+            normalized(&item.title),
+            item.year
+        )),
+    )
+}
+
+fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) {
+    if first.media_type != later.media_type {
+        return;
+    }
+    let ids = &mut first.external_ids;
+    let other = &later.external_ids;
+    let pairs = [
+        (&mut ids.imdb, &other.imdb),
+        (&mut ids.tmdb, &other.tmdb),
+        (&mut ids.tvdb, &other.tvdb),
+        (&mut ids.plex_guid, &other.plex_guid),
+    ];
+    // A conflicting provider means the later row cannot supply reliable aliases.
+    let present = |id: &Option<String>| id.as_ref().is_some_and(|id| !id.is_empty());
+    if pairs
+        .iter()
+        .any(|(a, b)| present(a) && present(b) && **a != **b)
+    {
+        return;
+    }
+    for (a, b) in pairs {
+        if !present(a) && present(b) {
+            a.clone_from(b);
+        }
+    }
 }
 
 fn add_copy(existing: &mut MediaItem, copy: ServerCopyRef) {
@@ -76,6 +114,7 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
     for item in items {
         let key = (item.server_id.clone(), item.id.clone());
         if let Some(&index) = physical.get(&key) {
+            merge_missing_ids(&mut unique[index], &item);
             for copy in item.alternate_copies {
                 add_copy(&mut unique[index], copy);
             }
@@ -107,9 +146,11 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
     let mut titles = Vec::new();
     let mut strong = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        let mut all = keys(item);
-        titles.push((all.pop().unwrap(), i));
-        strong.extend(all.into_iter().map(|key| (key, i)));
+        let (ids, title) = keys(item);
+        if let Some(title) = title {
+            titles.push((title, i));
+        }
+        strong.extend(ids.into_iter().map(|key| (key, i)));
     }
     for (key, i) in strong.into_iter().chain(titles) {
         let candidates = aliases.entry(key).or_default();
@@ -475,5 +516,48 @@ mod tests {
             deduplicate_continue_watching(vec![a, b, movie, remake]).len(),
             4
         );
+    }
+    #[test]
+    fn repeated_physical_rows_supply_only_compatible_aliases() {
+        let mut first = item("a", "1", "Original", "movie");
+        first.external_ids.tmdb = Some("1".into());
+        let mut later = item("a", "1", "Later", "movie");
+        later.external_ids.imdb = Some("tt1".into());
+        let mut translated = item("b", "2", "Translated", "movie");
+        translated.external_ids.imdb = later.external_ids.imdb.clone();
+        let merged =
+            deduplicate_continue_watching(vec![first.clone(), later.clone(), translated.clone()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].title, "Original");
+        assert_eq!(merged[0].alternate_copies.len(), 1);
+        later.external_ids.tmdb = Some("2".into());
+        assert_eq!(
+            deduplicate_continue_watching(vec![first, later, translated]).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn episode_title_fallback_requires_series_and_both_indexes() {
+        let mut a = item("a", "1", "Pilot", "episode");
+        a.year = None;
+        a.parent_title = Some("Season 1".into());
+        for (series, season, episode, count) in [
+            (None, None, None, 2),
+            (None, Some(1), Some(1), 2),
+            (Some("Series"), None, Some(1), 2),
+            (Some("Series"), Some(1), None, 2),
+            (Some("Series"), Some(1), Some(1), 1),
+        ] {
+            a.grandparent_title = series.map(str::to_owned);
+            a.parent_index_number = season;
+            a.index_number = episode;
+            let mut b = a.clone();
+            b.server_id = "b".into();
+            assert_eq!(
+                deduplicate_continue_watching(vec![a.clone(), b]).len(),
+                count
+            );
+        }
     }
 }

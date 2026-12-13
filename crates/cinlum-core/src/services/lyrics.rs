@@ -19,6 +19,21 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
             })
             .collect();
     }
+    // LRC offsets are file-wide. Positive offsets bring the words forward.
+    let offset = input
+        .lines()
+        .find_map(|line| {
+            let (tag, value) = line
+                .trim()
+                .strip_prefix('[')?
+                .strip_suffix(']')?
+                .split_once(':')?;
+            if !tag.eq_ignore_ascii_case("offset") {
+                return None;
+            }
+            value.trim().parse::<i64>().ok()
+        })
+        .unwrap_or(0);
     let re = Regex::new(r"^\[([0-9]{1,2}):([0-9]{2})(?:\.([0-9]{1,3}))?\]\s*").unwrap();
     let mut lines = Vec::new();
     for raw_line in input.lines() {
@@ -47,7 +62,7 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
         }
         if !timestamps.is_empty() {
             lines.extend(timestamps.into_iter().map(|timestamp_ms| LyricsLine {
-                timestamp_ms: Some(timestamp_ms),
+                timestamp_ms: Some(timestamp_ms.saturating_sub(offset).max(0)),
                 text: text.into(),
             }));
         } else if !trimmed.starts_with('[') {
@@ -123,4 +138,23 @@ fn mixed_lyrics_sort_timed_slots_and_strip_only_the_initial_bom() {
     assert_eq!(plain[0].text, "[00:01][00:10] Refrain");
     assert_eq!(plain[1].text, "Intro");
     assert_eq!(plain[2].text, "[00:05] Ve\u{feff}rse");
+}
+
+#[test]
+fn late_signed_offset_adjusts_all_cues_but_not_plain_lyrics() {
+    let source = "[00:00.2][00:03] chorus\n[offset:+500]";
+    let cues = parse_lyrics(source);
+    assert_eq!(cues[0].timestamp_ms, Some(0));
+    assert_eq!(cues[1].timestamp_ms, Some(2500));
+    assert_eq!(
+        parse_lyrics("[offset:-250]\n[00:03] line")[0].timestamp_ms,
+        Some(3250)
+    );
+    assert_eq!(
+        parse_lyrics("[offset:bad]\n[00:03] line")[0].timestamp_ms,
+        Some(3000)
+    );
+    let plain = parse_for_codec(source, "txt");
+    assert_eq!(plain[1].text, "[offset:+500]");
+    assert!(plain.iter().all(|line| line.timestamp_ms.is_none()));
 }

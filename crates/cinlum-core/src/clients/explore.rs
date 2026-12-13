@@ -871,6 +871,15 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
             .plex_guid
             .clone()
             .or_else(|| seed.external_ids.plex_guid.clone());
+        item.summary = item
+            .summary
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| detail.item.summary.take());
+        item.year = item.year.filter(|year| *year > 0).or(detail.item.year);
+        item.rating = item
+            .rating
+            .filter(|score| *score > 0.0 && *score <= 10.0)
+            .or(detail.item.rating);
         item.poster_url = item.poster_url.or_else(|| detail.item.poster_url.clone());
         item.backdrop_url = item
             .backdrop_url
@@ -1279,21 +1288,33 @@ mod browse_tests {
         detail.genres.push("Drama".into());
         detail.item.external_ids.imdb = Some("tt1".into());
         detail.item.external_ids.tvdb = Some("2".into());
+        detail.item.summary = Some("Plex summary".into());
+        detail.item.year = Some(1999);
+        detail.item.rating = Some(8.5);
         for sparse in [
+            json!({"id":42,"title":"Movie","overview":null,"releaseDate":"","voteAverage":null}),
+            json!({"id":42,"title":"Movie","overview":"  ","releaseDate":"0000","voteAverage":0}),
             json!({"id":42,"title":"Movie"}),
             json!({"id":42,"title":"Movie",
             "genres":[{"name":" "}], "credits":{"cast":[{},{"id":2,"name":""}]},
             "externalIds":{"imdbId":null,"tvdbId":null}}),
         ] {
             merge_seerr_detail(&mut detail, &seed, "movie", &sparse);
+            assert_eq!(detail.item.summary.as_deref(), Some("Plex summary"));
+            assert_eq!(detail.item.year, Some(1999));
+            assert_eq!(detail.item.rating, Some(8.5));
             assert_eq!(detail.genres, ["Drama"]);
             assert_eq!(detail.cast[0].name, "Original");
             assert_eq!(detail.item.external_ids.imdb.as_deref(), Some("tt1"));
             assert_eq!(detail.item.external_ids.tvdb.as_deref(), Some("2"));
         }
         let mut response = json!({"id":42,"title":"Movie","externalIds":{"imdbId":"tt42"},
+            "overview":"New summary","releaseDate":"2024-01-02","voteAverage":9.0,
             "credits":{"cast":[{"id":3,"name":"New"}]}});
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
+        assert_eq!(detail.item.summary.as_deref(), Some("New summary"));
+        assert_eq!(detail.item.year, Some(2024));
+        assert_eq!(detail.item.rating, Some(9.0));
         assert_eq!(detail.cast[0].name, "New");
         assert_eq!(detail.genres, ["Drama"]);
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
