@@ -379,14 +379,14 @@ impl WatchTogetherService {
                 message: "The room request was cancelled.".into(),
             });
         }
-        if shared_control && let Some(session) = session.as_ref() {
-            if session
+        if shared_control
+            && let Some(session) = session.as_ref()
+            && session
                 .outbound
                 .try_send(json!({"type": "setControl", "mode": "everyone"}).to_string())
                 .is_err()
-            {
-                self.notify("error", "Could not enable shared control. Please retry.");
-            }
+        {
+            self.notify("error", "Could not enable shared control. Please retry.");
         }
         Ok(internals.state.clone().unwrap_or(state))
     }
@@ -562,9 +562,7 @@ impl WatchTogetherService {
                                             "joined" => {
                                                 if joined_tx_opt.is_none() {continue;}
                                                 let Some(st) = apply_joined_snapshot(&internals_ref, &relay_clone, &v, generation) else { continue };
-                                                if let Some(done) = joined_tx_opt.take() {
-                                                    if done.send(Ok(st)).is_err() {break;}
-                                                }
+                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(st)).is_err() {break;}
                                             }
                                             "room" => {
                                                 apply_room_snapshot(&internals_ref, &events_ref, &v, generation);
