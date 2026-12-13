@@ -822,18 +822,7 @@ impl PlexClient {
             params.join("&")
         );
         let json = self.get_json(server, &path).await?;
-        let container = &json["MediaContainer"];
-        let items = container["Metadata"]
-            .as_array()
-            .or_else(|| container["Directory"].as_array())
-            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
-            .unwrap_or_default();
-        Ok(LibraryPage {
-            items,
-            total_count: container["totalSize"]
-                .as_i64()
-                .map(|n| n.max(0).min(i32::MAX as i64) as i32),
-        })
+        plex_library_page(server, &json)
     }
 
     pub async fn get_collections(
@@ -843,10 +832,7 @@ impl PlexClient {
     ) -> Result<Vec<MediaItem>> {
         let path = format!("/library/sections/{}/collections", library_id);
         let json = self.get_json(server, &path).await?;
-        Ok(json["MediaContainer"]["Metadata"]
-            .as_array()
-            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
-            .unwrap_or_default())
+        Ok(plex_library_page(server, &json)?.items)
     }
 
     pub async fn get_playlists(&self, server: &ServerConnection) -> Result<Vec<MediaItem>> {
@@ -1005,44 +991,27 @@ impl PlexClient {
             .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
             .unwrap_or_default();
 
-        let children = match item.media_type {
-            MediaType::Show
-            | MediaType::Season
-            | MediaType::Artist
-            | MediaType::Album
-            | MediaType::Collection => {
-                let child_path = if item.media_type == MediaType::Collection {
-                    format!("/library/collections/{}/children", item_id)
-                } else {
-                    format!("/library/metadata/{}/children", item_id)
-                };
-                let response = self.get_json(server, &child_path).await;
-                let children = if item.media_type == MediaType::Season {
-                    Some(response?)
-                } else {
-                    response.ok()
-                };
-                children
-                    .and_then(|j| {
-                        j["MediaContainer"]["Metadata"]
-                            .as_array()
-                            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
-                    })
-                    .unwrap_or_default()
+        let child_path = match item.media_type {
+            MediaType::Show | MediaType::Season | MediaType::Artist | MediaType::Album => {
+                Some(format!("/library/metadata/{item_id}/children"))
             }
-            MediaType::Playlist => {
-                let child_path = format!("/playlists/{}/items", item_id);
-                self.get_json(server, &child_path)
-                    .await
-                    .ok()
-                    .and_then(|j| {
-                        j["MediaContainer"]["Metadata"]
-                            .as_array()
-                            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
-                    })
-                    .unwrap_or_default()
+            MediaType::Collection => Some(format!("/library/collections/{item_id}/children")),
+            MediaType::Playlist => Some(format!("/playlists/{item_id}/items")),
+            _ => None,
+        };
+        let children = if let Some(path) = child_path {
+            let result = self
+                .get_json(server, &path)
+                .await
+                .and_then(|json| Ok(plex_library_page(server, &json)?.items));
+            if expanded != 0 || item.media_type == MediaType::Season {
+                result?
+            } else {
+                // A lightweight overview can still paint the parent while full detail retries.
+                result.unwrap_or_default()
             }
-            _ => Vec::new(),
+        } else {
+            Vec::new()
         };
 
         Ok(MediaDetail {
@@ -2510,6 +2479,40 @@ fn plex_connection_key(server: &ServerConnection) -> String {
     .expect("Plex connection key contains only strings")
 }
 
+fn plex_library_page(server: &ServerConnection, json: &Value) -> Result<LibraryPage> {
+    let invalid = || CinlumError::Protocol {
+        message: "Invalid Plex library container.".into(),
+    };
+    let container = json
+        .get("MediaContainer")
+        .and_then(Value::as_object)
+        .ok_or_else(invalid)?;
+    let count = |key| {
+        container
+            .get(key)
+            .map(|v| v.as_u64().ok_or_else(invalid))
+            .transpose()
+    };
+    let total = count("totalSize")?;
+    let size = count("size")?;
+    // Plex may omit the result array entirely for an empty container.
+    let rows = match container
+        .get("Metadata")
+        .or_else(|| container.get("Directory"))
+    {
+        Some(value) => value.as_array().ok_or_else(invalid)?.as_slice(),
+        None if size.unwrap_or_default() == 0 && total.unwrap_or_default() == 0 => &[],
+        None => return Err(invalid()),
+    };
+    if rows.iter().any(|row| !row.is_object()) {
+        return Err(invalid());
+    }
+    Ok(LibraryPage {
+        items: rows.iter().map(|v| parse_plex_item(server, v)).collect(),
+        total_count: total.map(|n| n.min(i32::MAX as u64) as i32),
+    })
+}
+
 fn plex_part_url(base: &str, part_key: &str, token: &str) -> Result<String> {
     let invalid = || CinlumError::Protocol {
         message: "Plex returned an invalid media part path or server address.".into(),
@@ -3048,6 +3051,92 @@ mod detail_loading_tests {
             Some(0)
         );
         fixture.await.unwrap();
+    }
+
+    #[test]
+    fn library_requires_a_valid_container_but_not_a_total() {
+        let server = fixture_server("http://fixture".into());
+        for body in [
+            "{}",
+            r#"{"MediaContainer":[]}"#,
+            r#"{"MediaContainer":{"Metadata":{}}}"#,
+            r#"{"MediaContainer":{"size":1}}"#,
+            r#"{"MediaContainer":{"totalSize":"invalid"}}"#,
+        ] {
+            assert!(plex_library_page(&server, &serde_json::from_str(body).unwrap()).is_err());
+        }
+        for body in [
+            r#"{"MediaContainer":{}}"#,
+            r#"{"MediaContainer":{"size":0}}"#,
+            r#"{"MediaContainer":{"Metadata":[]}}"#,
+        ] {
+            let page = plex_library_page(&server, &serde_json::from_str(body).unwrap()).unwrap();
+            assert!(page.items.is_empty());
+            assert_eq!(page.total_count, None);
+        }
+        for key in ["Metadata", "Directory"] {
+            let page = plex_library_page(
+                &server,
+                &serde_json::json!({"MediaContainer":{key:[{"ratingKey":"1"}]}}),
+            )
+            .unwrap();
+            assert_eq!(page.items[0].id, "1");
+            assert_eq!(page.total_count, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn collection_detail_retries_failed_children_and_accepts_empty_containers() {
+        for (body, path) in [
+            (
+                r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"album"}]}}"#,
+                "GET /library/metadata/1/children ",
+            ),
+            (
+                r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"artist"}]}}"#,
+                "GET /library/metadata/1/children ",
+            ),
+            (
+                r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"collection"}]}}"#,
+                "GET /library/collections/1/children ",
+            ),
+        ] {
+            let meta = ("GET /library/metadata/1?", "200 OK", body);
+            let (server, fixture) = plex_responses(vec![
+                meta,
+                (path, "503 Unavailable", ""),
+                meta,
+                (path, "503 Unavailable", ""),
+                meta,
+                (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+                meta,
+                (
+                    path,
+                    "200 OK",
+                    r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2"}]}}"#,
+                ),
+            ])
+            .await;
+            let client = PlexClient::new("test".into());
+            assert_eq!(
+                client.get_overview(&server, "1").await.unwrap().item.id,
+                "1"
+            );
+            assert!(client.get_detail(&server, "1").await.is_err());
+            assert!(
+                client
+                    .get_detail(&server, "1")
+                    .await
+                    .unwrap()
+                    .children
+                    .is_empty()
+            );
+            assert_eq!(
+                client.get_detail(&server, "1").await.unwrap().children[0].id,
+                "2"
+            );
+            fixture.await.unwrap();
+        }
     }
 
     #[tokio::test]

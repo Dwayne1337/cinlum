@@ -2665,7 +2665,7 @@ impl CinlumEngine {
     ) -> Result<MediaDetail> {
         match server.server_type {
             ServerType::Plex => self.plex.get_overview(server, item_id).await,
-            _ => self.jellyfin.get_detail(server, item_id).await,
+            _ => self.jellyfin.get_overview(server, item_id).await,
         }
     }
 }

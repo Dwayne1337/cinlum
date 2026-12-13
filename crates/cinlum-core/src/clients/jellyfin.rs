@@ -526,6 +526,23 @@ impl JellyfinClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
+        self.load_detail(server, item_id, true).await
+    }
+
+    pub(crate) async fn get_overview(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
+        self.load_detail(server, item_id, false).await
+    }
+
+    async fn load_detail(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        full: bool,
+    ) -> Result<MediaDetail> {
         let uid = self.user_id(server)?;
         let json = self
             .get_json(server, &format!("/Users/{}/Items/{}", uid, item_id))
@@ -585,15 +602,17 @@ impl JellyfinClient {
                     "/Users/{}/Items?ParentId={}&Fields=Overview,MediaSources,ProviderIds",
                     uid, item_id
                 );
-                self.get_json(server, &path)
-                    .await
-                    .ok()
-                    .and_then(|j| {
-                        j["Items"]
-                            .as_array()
-                            .map(|a| a.iter().map(|v| parse_jf_item(server, v)).collect())
-                    })
-                    .unwrap_or_default()
+                let children = self.get_json(server, &path).await.and_then(|j| {
+                    let rows = j["Items"].as_array().ok_or_else(|| CinlumError::Protocol {
+                        message: "Expected a list of child items.".into(),
+                    })?;
+                    Ok(rows.iter().map(|v| parse_jf_item(server, v)).collect())
+                });
+                if full || item.media_type == MediaType::Season {
+                    children?
+                } else {
+                    children.unwrap_or_default()
+                }
             }
             _ => Vec::new(),
         };
@@ -1438,6 +1457,87 @@ fn parse_jf_versions(server: &ServerConnection, v: &Value) -> Vec<MediaVersion> 
 #[cfg(test)]
 mod authentication_tests {
     use super::*;
+
+    async fn responses(
+        rows: Vec<(&'static str, u16, &'static str)>,
+    ) -> (ServerConnection, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = serde_json::from_value(json!({
+            "id":"fixture", "name":"Test", "server_type":"Jellyfin",
+            "base_url":format!("http://{}", listener.local_addr().unwrap()), "alternate_urls":[],
+            "access_token":"fixture", "machine_id":"id", "user_id":"user",
+            "is_owned":true, "is_online":true, "profile_id":"default"
+        }))
+        .unwrap();
+        let task = tokio::spawn(async move {
+            for (prefix, status, body) in rows {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with(prefix), "Expected {prefix}");
+                socket.write_all(format!(
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        (server, task)
+    }
+
+    #[tokio::test]
+    async fn required_children_distinguish_failure_empty_and_recovery() {
+        let client = JellyfinClient::new("test".into());
+        for body in [
+            r#"{"Id":"1","Type":"Season"}"#,
+            r#"{"Id":"1","Type":"MusicAlbum"}"#,
+            r#"{"Id":"1","Type":"MusicArtist"}"#,
+            r#"{"Id":"1","Type":"BoxSet"}"#,
+        ] {
+            let metadata = ("GET /Users/user/Items/1 ", 200, body);
+            let children = "GET /Users/user/Items?ParentId=1&";
+            let extras = ("GET /Users/user/Items/1/SpecialFeatures ", 503, "");
+            let related = ("GET /Items/1/Similar?", 503, "");
+            let (server, task) = responses(vec![
+                metadata,
+                (children, 503, ""),
+                metadata,
+                (children, 200, "{}"),
+                metadata,
+                (children, 200, r#"{"Items":[]}"#),
+                extras,
+                related,
+                metadata,
+                (children, 200, r#"{"Items":[{"Id":"2","Type":"Audio"}]}"#),
+                extras,
+                related,
+            ])
+            .await;
+            assert!(matches!(
+                client.get_detail(&server, "1").await,
+                Err(CinlumError::Network { .. })
+            ));
+            assert!(matches!(
+                client.get_detail(&server, "1").await,
+                Err(CinlumError::Protocol { .. })
+            ));
+            assert!(
+                client
+                    .get_detail(&server, "1")
+                    .await
+                    .unwrap()
+                    .children
+                    .is_empty()
+            );
+            assert_eq!(
+                client.get_detail(&server, "1").await.unwrap().children[0].id,
+                "2"
+            );
+            task.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn discovery_includes_late_first_response() {
