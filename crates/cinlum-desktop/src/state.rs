@@ -87,6 +87,37 @@ pub fn search_display<'a>(providers: impl Iterator<Item = &'a SearchResults>) ->
     all
 }
 
+pub fn http_seerr_target(input: &str) -> Option<&str> {
+    let target = input.trim();
+    let url = reqwest::Url::parse(target).ok()?;
+    (url.scheme() == "http" && url.has_host()).then_some(target)
+}
+
+pub fn seerr_permission(input: &str, consent: Option<&str>) -> Option<String> {
+    http_seerr_target(input)
+        .filter(|target| Some(*target) == consent)
+        .map(str::to_owned)
+}
+
+#[test]
+fn seerr_permission_is_explicit_and_specific_to_the_trimmed_proxy_path() {
+    let url = "http://media.local/seerr";
+    assert_eq!(seerr_permission(url, None), None);
+    assert_eq!(
+        seerr_permission(&format!(" {url} "), Some(url)).as_deref(),
+        Some(url)
+    );
+    for changed in [
+        "http://media.local",
+        "http://media.local/other",
+        "http://other.local/seerr",
+        "https://media.local/seerr",
+    ] {
+        assert_eq!(seerr_permission(changed, Some(url)), None);
+    }
+    assert_eq!(http_seerr_target("https://media.local/seerr"), None);
+}
+
 pub const HOME_CONTINUE_WATCHING_ID: &str = "home:continue_watching";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

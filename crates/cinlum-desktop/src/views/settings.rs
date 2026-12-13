@@ -1181,6 +1181,9 @@ fn discord_setting(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
 }
 
 fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+    let url = this.settings_seerr_url_input.read(cx).text();
+    let http = crate::state::http_seerr_target(url).is_some();
+    let allowed = crate::state::seerr_permission(url, this.seerr_http_consent.as_deref()).is_some();
     div()
         .flex()
         .flex_col()
@@ -1216,6 +1219,20 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                             .child("Seerr URL & API Key"),
                     )
                     .child(this.settings_seerr_url_input.clone())
+                    .when(http, |el| el.child(setting_row(
+                        "Allow HTTP for this Seerr address",
+                        "HTTP sends your API key and requests in cleartext. Anyone who can observe the connection can read them. Use HTTPS unless you trust this network.",
+                        toggle_button("seerr-http-consent", allowed, p, |app, _, cx| {
+                            let url = app.settings_seerr_url_input.read(cx).text();
+                            app.seerr_http_consent = if crate::state::seerr_permission(url, app.seerr_http_consent.as_deref()).is_some() {
+                                None
+                            } else {
+                                crate::state::http_seerr_target(url).map(str::to_owned)
+                            };
+                            cx.notify();
+                        }, cx),
+                        p,
+                    )))
                     .child(this.settings_seerr_key_input.clone())
                     .child(
                         div()

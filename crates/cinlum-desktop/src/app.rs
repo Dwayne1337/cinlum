@@ -261,6 +261,7 @@ pub struct CinlumApp {
     pub admin_filter_movies_input: Entity<TextInput>,
     pub admin_filter_tv_input: Entity<TextInput>,
     pub admin_filter_music_input: Entity<TextInput>,
+    pub seerr_http_consent: Option<String>,
     pub settings_seerr_url_input: Entity<TextInput>,
     pub settings_seerr_key_input: Entity<TextInput>,
     pub remote_pairing: Option<String>,
@@ -378,10 +379,20 @@ impl CinlumApp {
         });
         let admin_filter_music_input =
             cx.new(|cx| TextInput::new("Music Filter (optional)", cx).with_icon("icons/music.svg"));
+        let services_owner = cx.entity().downgrade();
         let settings_seerr_url_input = cx.new(|cx| {
             TextInput::new("Seerr URL (https://seerr.example.com)", cx)
                 .with_icon("icons/plug.svg")
                 .with_value(settings.seerr_url.clone().unwrap_or_default())
+                .on_change(move |_, _, cx| {
+                    let owner = services_owner.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |app, cx| {
+                            app.seerr_http_consent = None;
+                            cx.notify();
+                        });
+                    });
+                })
         });
         let settings_seerr_key_input = cx.new(|cx| {
             TextInput::new("Seerr API Key", cx)
@@ -467,6 +478,7 @@ impl CinlumApp {
             seerr_requests: Default::default(),
             catalog_views: HashMap::new(),
             detail_copy_groups: HashMap::new(),
+            seerr_http_consent: settings.seerr_http_allowed_url.clone(),
             settings,
             settings_unsaved: false,
             profiles,
@@ -4975,6 +4987,8 @@ impl CinlumApp {
                 cx,
             )
         });
+        self.seerr_http_consent
+            .clone_from(&self.settings.seerr_http_allowed_url);
         self.settings_seerr_url_input.update(cx, |i, cx| {
             i.set_value(self.settings.seerr_url.clone().unwrap_or_default(), cx)
         });
@@ -5223,6 +5237,11 @@ impl CinlumApp {
             .trim()
             .to_string();
         let relay = self.settings_relay_input.read(cx).text().trim().to_string();
+        self.settings.seerr_http_allowed_url =
+            crate::state::seerr_permission(&seerr_url, self.seerr_http_consent.as_deref());
+        let blocked = crate::state::http_seerr_target(&seerr_url).is_some()
+            && self.settings.seerr_http_allowed_url.is_none()
+            && !seerr_key.is_empty();
         self.settings.seerr_url = if seerr_url.is_empty() {
             None
         } else {
@@ -5238,7 +5257,11 @@ impl CinlumApp {
         self.settings.watch_together_relay_url = relay;
         self.toast = self
             .persist_settings(cx)
-            .then(|| "Saved service settings".into());
+            .then(|| if blocked {
+                "Settings saved. Seerr is inactive until you use HTTPS or allow HTTP for this address.".into()
+            } else {
+                "Saved service settings".into()
+            });
     }
 
     pub fn toggle_sidebar_hidden(&mut self, key: &str, cx: &mut Context<Self>) {
