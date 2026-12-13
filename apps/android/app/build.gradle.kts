@@ -15,14 +15,34 @@ val abis = providers.gradleProperty("cinlumAbis").orElse("arm64-v8a,x86_64").get
 android {
     val releaseStore = System.getenv("CINLUM_ANDROID_KEYSTORE")
     if (!releaseStore.isNullOrBlank()) {
-        signingConfigs.create("release") {
-            storeFile = file(releaseStore)
-            storePassword = requireNotNull(System.getenv("CINLUM_ANDROID_STORE_PASSWORD"))
-            keyAlias = requireNotNull(System.getenv("CINLUM_ANDROID_KEY_ALIAS"))
-            keyPassword = requireNotNull(System.getenv("CINLUM_ANDROID_KEY_PASSWORD"))
-        }
-        buildTypes.getByName("release") {
-            signingConfig = signingConfigs.getByName("release")
+        val password = System.getenv("CINLUM_ANDROID_STORE_PASSWORD")
+        val alias = System.getenv("CINLUM_ANDROID_KEY_ALIAS")
+        val keyPassword = System.getenv("CINLUM_ANDROID_KEY_PASSWORD")
+        if (password.isNullOrBlank() || alias.isNullOrBlank() || keyPassword.isNullOrBlank()) {
+            // AGP may skip signing entirely for an incomplete config. Fail before
+            // packaging either artifact, without blocking sync, lint or debug.
+            val validateReleaseCredentials = tasks.register("validateReleaseCredentials") {
+                doLast {
+                    throw GradleException(
+                        "CINLUM_ANDROID_KEYSTORE requires nonblank CINLUM_ANDROID_STORE_PASSWORD, " +
+                            "CINLUM_ANDROID_KEY_ALIAS and CINLUM_ANDROID_KEY_PASSWORD."
+                    )
+                }
+            }
+            tasks.configureEach {
+                if (name == "packageRelease" || name == "packageReleaseBundle") {
+                    dependsOn(validateReleaseCredentials)
+                }
+            }
+        } else {
+            buildTypes.getByName("release") {
+                signingConfig = signingConfigs.create("release") {
+                    storeFile = file(releaseStore)
+                    storePassword = password
+                    this.keyAlias = alias
+                    this.keyPassword = keyPassword
+                }
+            }
         }
     }
     namespace = "com.cinlum.android"
