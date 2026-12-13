@@ -9,6 +9,8 @@ const PLEX_PRODUCT: &str = "Cinlum";
 const PLEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
+mod live;
+
 pub struct PlexClient {
     http: Client,
     external_http: Client,
@@ -1419,7 +1421,12 @@ impl PlexClient {
         if let Some(arr) = json["MediaContainer"]["Channel"].as_array() {
             for ch in arr {
                 channels.push(LiveTvChannel {
-                    id: ch["key"].as_str().unwrap_or("").to_string(),
+                    id: ch["key"]
+                        .as_str()
+                        .filter(|key| !key.is_empty())
+                        .or_else(|| ch["identifier"].as_str())
+                        .unwrap_or_default()
+                        .to_string(),
                     server_id: server.id.clone(),
                     server_name: server.name.clone(),
                     number: ch["vcn"].as_str().unwrap_or("").to_string(),

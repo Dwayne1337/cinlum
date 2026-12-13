@@ -30,9 +30,24 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 class Server(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != '/livetv/dvrs/28/channels/2.1/tune':
+            self.send_error(404)
+            return
+        part = {'key': '/livetv/sessions/tuner/consumer/index.m3u8'}
+        self.respond({'MediaContainer': {'Metadata': [{'live': True, 'Media': [{'Part': [part]}]}]}})
+
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path == '/:/timeline':
+        if url.path == '/livetv/dvrs':
+            body = {'MediaContainer': {'Dvr': [{'key': '28', 'lineup': 'demo'}]}}
+        elif url.path == '/livetv/dvrs/28':
+            body = {'MediaContainer': {'ChannelMapping': [
+                {'lineupIdentifier': '001', 'enabled': '1', 'deviceIdentifier': '2.1'}
+            ]}}
+        elif url.path == '/livetv/epg/channels':
+            body = {'MediaContainer': {'Channel': [{'identifier': '001', 'callSign': 'TEST', 'title': 'News'}]}}
+        elif url.path == '/:/timeline':
             query = parse_qs(url.query)
             self.server.progress.append(tuple(query[key][0] for key in ('ratingKey', 'state', 'time')))
             body = {}
@@ -58,6 +73,9 @@ class Server(http.server.BaseHTTPRequestHandler):
             body = {'MediaContainer': {'Hub': [{'hubIdentifier': 'home.movies.recent', 'title': 'Recently Added Movies', 'Metadata': [{'ratingKey': '1', 'title': 'Example', 'type': 'movie', 'year': 2026}]}, {'hubIdentifier': 'home.continue', 'title': 'Continue Watching', 'Metadata': [{'ratingKey': '2', 'title': 'First Blood', 'type': 'episode', 'grandparentTitle': 'Dexter', 'parentIndex': 5, 'index': 5}]}, {'hubIdentifier': 'home.popular', 'title': 'Popular in Your Libraries', 'Metadata': [{'ratingKey': '3', 'title': 'Recommended Film', 'type': 'movie', 'year': 2026}]}]}}
         else:
             body = {'MediaContainer': {}}
+        self.respond(body)
+
+    def respond(self, body):
         payload = json.dumps(body).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')

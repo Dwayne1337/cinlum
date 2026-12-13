@@ -883,6 +883,21 @@ impl CinlumEngine {
 
     // ---- Live TV & DVR ----
 
+    pub async fn tune_plex_channel(&self, channel: LiveTvChannel) -> Result<PreparedPlayback> {
+        let context = self.profile_context()?;
+        let server = self
+            .storage
+            .get_server_for_profile(&channel.server_id, &context.id)?;
+        if server.server_type != ServerType::Plex {
+            return Err(CinlumError::InvalidInput {
+                message: "Choose a Plex DVR channel.".into(),
+            });
+        }
+        let playback = self.plex.tune_channel(server, channel).await?;
+        self.require_profile_context(&self.profile_session.lock().unwrap(), &context)?;
+        Ok(playback)
+    }
+
     pub async fn get_live_tv_channels(&self) -> Result<Vec<LiveTvChannel>> {
         let servers = self.list_servers()?;
         let mut all = Vec::new();

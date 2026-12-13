@@ -49,6 +49,12 @@ struct HomeLoadingCheck {
             alternateUrls: [], accessToken: "fixture", userId: nil, machineId: "fixture",
             isOwned: true, isOnline: true, profileId: "default"
         ))
+        let channels = try await engine.getLiveTvChannels()
+        precondition(channels.count == 1 && channels[0].id == "001")
+        let broadcast = try await engine.tunePlexChannel(channel: channels[0])
+        precondition(broadcast.detail?.item.mediaType == .channel && broadcast.detail?.item.title == "News")
+        precondition(URL(string: broadcast.session.streamUrl)?.path == "/livetv/sessions/tuner/consumer/index.m3u8")
+        precondition(broadcast.session.hlsStreamUrl == broadcast.session.streamUrl)
         let search = try await engine.searchAllServers(query: "Example")
         precondition(search.movies.count == 1 && search.movies[0].alternateCopies.count == 1)
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
