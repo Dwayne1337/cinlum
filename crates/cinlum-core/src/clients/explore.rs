@@ -34,7 +34,7 @@ impl AppSettings {
         }
         match url.scheme() {
             "https" => {}
-            "http" if self.seerr_http_allowed_url.as_deref()==Some(base) => {}
+            "http" if self.seerr_http_allowed_url.as_deref() == Some(base) => {}
             "http" => return Err(crate::error::CinlumError::InvalidInput {
                 message: "Use HTTPS or explicitly allow unencrypted HTTP for this Seerr address in Services.".into()
             }),
@@ -225,10 +225,12 @@ impl ExploreClient {
 
     pub async fn seerr_search(
         &self,
-        base_url: &str,
-        api_key: &str,
+        settings: &AppSettings,
         query: &str,
     ) -> Result<Vec<CatalogItem>> {
+        let Some((base_url, api_key)) = settings.seerr_connection()? else {
+            return Ok(vec![]);
+        };
         let url = format!(
             "{}/api/v1/search?query={}",
             base_url.trim_end_matches('/'),
@@ -254,10 +256,14 @@ impl ExploreClient {
 
     pub async fn seerr_request(
         &self,
-        base_url: &str,
-        api_key: &str,
+        settings: &AppSettings,
         payload: &SeerrRequestPayload,
     ) -> Result<()> {
+        let (base_url, api_key) = settings.seerr_connection()?.ok_or_else(|| {
+            crate::error::CinlumError::InvalidInput {
+                message: "Configure the Seerr URL and API key in Services.".into(),
+            }
+        })?;
         let url = format!("{}/api/v1/request", base_url.trim_end_matches('/'));
         let media_type = if payload.media_type == MediaType::Show {
             "tv"
@@ -1107,7 +1113,16 @@ mod browse_tests {
             is_4k: false,
         };
         assert!(matches!(
-            client.seerr_request("", "", &payload).await,
+            client
+                .seerr_request(
+                    &AppSettings {
+                        seerr_url: Some("https://seerr.example".into()),
+                        seerr_api_key: Some("fixture".into()),
+                        ..Default::default()
+                    },
+                    &payload
+                )
+                .await,
             Err(crate::error::CinlumError::InvalidInput { .. })
         ));
     }

@@ -1058,10 +1058,7 @@ impl CinlumEngine {
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
         let settings = self.get_settings()?;
-        if let Some((url, key)) = settings.seerr_connection()? {
-            return self.explore.seerr_search(url, key, &query).await;
-        }
-        Ok(vec![])
+        self.explore.seerr_search(&settings, &query).await
     }
 
     pub async fn get_catalog_detail(&self, seed: CatalogItem) -> Result<CatalogDetail> {
@@ -1998,12 +1995,7 @@ impl CinlumEngine {
         payload: SeerrRequestPayload,
     ) -> Result<()> {
         let settings = self.storage.get_settings(&profile_id)?;
-        let (url, key) = settings
-            .seerr_connection()?
-            .ok_or_else(|| CinlumError::InvalidInput {
-                message: "Configure the Seerr URL and API key in Services.".into(),
-            })?;
-        self.explore.seerr_request(url, key, &payload).await
+        self.explore.seerr_request(&settings, &payload).await
     }
 
     /// Keep any matches from responding servers, but only a complete lookup can confirm absence.
