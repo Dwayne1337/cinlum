@@ -119,6 +119,46 @@ pub struct PlaybackRestore {
     pub subtitle_position: i32,
 }
 
+impl PlaybackRestore {
+    pub fn refresh_transport(
+        &mut self,
+        transport: crate::state::TransitionTransport,
+        playing: bool,
+        volume: f64,
+        muted: bool,
+    ) {
+        self.playing = transport.playing(playing, self.position_ms.is_none());
+        self.volume = volume;
+        self.muted = muted;
+    }
+}
+
+#[test]
+fn stream_replacement_keeps_controls_changed_during_preparation() {
+    let mut restore = PlaybackRestore {
+        server_id: "s".into(),
+        item_id: "i".into(),
+        position_ms: Some(1250),
+        playing: true,
+        volume: 0.8,
+        muted: false,
+        speed: 1.0,
+        zoom: 1.0,
+        fit: VideoFit::Fit,
+        audio_delay_ms: 0,
+        subtitle_delay_ms: 0,
+        subtitle_position: 100,
+    };
+    let mut transport = crate::state::TransitionTransport::default();
+    transport.set(false);
+    restore.refresh_transport(transport, true, 0.25, true);
+    assert!(!restore.playing && restore.muted && restore.volume == 0.25);
+    restore.position_ms = None;
+    transport.set(true);
+    restore.refresh_transport(transport, false, 0.5, false);
+    assert!(restore.playing && !restore.muted && restore.volume == 0.5);
+}
+
 impl CinlumApp {
     pub fn close_player_menus(&mut self, cx: &mut Context<Self>) {
         if let Some(v) = &mut self.active_video {
@@ -204,7 +244,7 @@ impl CinlumApp {
                 }
             }
         }
-        if let Some(r) = restore {
+        if let Some(r) = &restore {
             v.is_playing = r.playing;
             v.volume = r.volume;
             v.is_muted = r.muted;
@@ -217,13 +257,12 @@ impl CinlumApp {
                 v.subtitle_delay_ms = r.subtitle_delay_ms;
             }
             v.subtitle_position = r.subtitle_position;
-            if let Some(p) = &v.player {
-                p.set_flag("pause", !r.playing);
-                p.set_flag("mute", r.muted);
-            }
         }
         if let Some(p) = &v.player {
             p.set_double("volume", v.volume * 100.0);
+            if restore.is_some() {
+                p.set_flag("mute", v.is_muted);
+            }
             p.set_double("speed", v.speed);
             p.set_double(
                 "panscan",
@@ -245,6 +284,10 @@ impl CinlumApp {
             p.set_double("audio-delay", v.audio_delay_ms as f64 / 1000.0);
             p.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
             p.set_double("sub-pos", v.subtitle_position as f64);
+            // Room playback is released only after the authoritative seek.
+            if restore.is_some() && v.room_media.is_none() {
+                p.set_flag("pause", !v.is_playing);
+            }
             v.audio_device = p
                 .get_string("audio-device")
                 .unwrap_or_else(|| "auto".into());

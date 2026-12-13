@@ -2582,18 +2582,20 @@ impl CinlumApp {
 
                         let previous_player =
                             app.active_video.as_ref().and_then(|v| v.player.clone());
-                        let loaded = if let Some(player) =
-                            previous_player.filter(|p| !p.is_loading())
-                        {
-                            player
-                                .load_video(&session, &settings, audio_ord, sub_ord, ext_sub)
-                                .map(|_| player)
-                        } else {
-                            MpvPlayer::start_video(&session, &settings, audio_ord, sub_ord, ext_sub)
-                        };
-                        if (app.active_video.is_some() || room_media.is_some())
-                            && let Err(error) = &loaded
-                        {
+                        let staged = app.active_video.is_some() || room_media.is_some();
+                        let loaded =
+                            if let Some(player) = previous_player.filter(|p| !p.is_loading()) {
+                                player
+                                    .load_video(
+                                        &session, &settings, audio_ord, sub_ord, ext_sub, staged,
+                                    )
+                                    .map(|_| player)
+                            } else {
+                                MpvPlayer::start_video(
+                                    &session, &settings, audio_ord, sub_ord, ext_sub, staged,
+                                )
+                            };
+                        if staged && let Err(error) = &loaded {
                             if let Some(media) = &room_media {
                                 media.report(&app.engine, "idle", Some("unmatched"));
                             }
@@ -2673,10 +2675,7 @@ impl CinlumApp {
                             auto_skip_started_epoch_ms: None,
                         };
                         let opening = OpeningVideo { video, restore };
-                        if app.active_video.is_some() || opening.video.room_media.is_some() {
-                            if let Some(player) = &opening.video.player {
-                                player.set_flag("pause", true);
-                            }
+                        if staged {
                             app.opening_video = Some(opening);
                         } else {
                             app.activate_video(opening, window, cx);
@@ -2763,9 +2762,9 @@ impl CinlumApp {
                 .and_then(|s| s.external_url.as_deref());
             let recovered = if old.is_loading() {
                 old.stop_immediately();
-                MpvPlayer::start_video(&session, &self.settings, audio, subtitle, sidecar)
+                MpvPlayer::start_video(&session, &self.settings, audio, subtitle, sidecar, true)
             } else {
-                old.load_video(&session, &self.settings, audio, subtitle, sidecar)
+                old.load_video(&session, &self.settings, audio, subtitle, sidecar, true)
                     .map(|_| old.clone())
             };
             match recovered {
@@ -2805,9 +2804,18 @@ impl CinlumApp {
             video.sleep_deadline = previous.sleep_deadline;
             video.sleep_at_end = previous.sleep_at_end;
             if let Some(target) = &mut restore {
-                target.playing = previous
-                    .transition_transport
-                    .playing(previous.is_playing, target.position_ms.is_none());
+                target.refresh_transport(
+                    previous.transition_transport,
+                    previous.is_playing,
+                    previous.volume,
+                    previous.is_muted,
+                );
+                target.speed = previous.speed;
+                target.zoom = previous.zoom;
+                target.fit = previous.fit_mode;
+                target.audio_delay_ms = previous.audio_delay_ms;
+                target.subtitle_delay_ms = previous.subtitle_delay_ms;
+                target.subtitle_position = previous.subtitle_position;
             }
         }
         let previous_frame = self

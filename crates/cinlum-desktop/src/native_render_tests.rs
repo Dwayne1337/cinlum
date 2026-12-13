@@ -68,7 +68,7 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         audio_passthrough: false,
         ..Default::default()
     };
-    let player = MpvPlayer::start_video(&session, &settings, None, None, None).unwrap();
+    let player = MpvPlayer::start_video(&session, &settings, None, None, None, false).unwrap();
     assert!(
         player
             .get_string("options/clipboard-backends")
@@ -214,7 +214,8 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         audio_passthrough: false,
         ..Default::default()
     };
-    let player = MpvPlayer::start_video(&session, &settings, None, None, first.to_str()).unwrap();
+    let player =
+        MpvPlayer::start_video(&session, &settings, None, None, first.to_str(), false).unwrap();
     let wait = |expected: &str| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -237,11 +238,11 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
     };
     wait("FIRST SUBTITLE");
     player
-        .load_video(&session, &settings, None, None, second.to_str())
+        .load_video(&session, &settings, None, None, second.to_str(), false)
         .unwrap();
     wait("REPLACEMENT SUBTITLE");
     player
-        .load_video(&session, &settings, None, None, first.to_str())
+        .load_video(&session, &settings, None, None, first.to_str(), false)
         .unwrap();
     crate::app::apply_subtitle_selection(&player, &session.subtitle_streams, None);
     let deadline = Instant::now() + Duration::from_secs(5);

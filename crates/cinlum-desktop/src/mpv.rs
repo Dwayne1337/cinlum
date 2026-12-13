@@ -412,6 +412,7 @@ impl MpvPlayer {
         initial_audio_ordinal: Option<usize>,
         initial_sub_ordinal: Option<usize>,
         external_sub_url: Option<&str>,
+        start_paused: bool,
     ) -> anyhow::Result<Arc<Self>> {
         let api =
             load_libmpv().ok_or_else(|| anyhow::anyhow!("libmpv not found. {}", install_hint()))?;
@@ -429,6 +430,9 @@ impl MpvPlayer {
         #[cfg(test)]
         set_opt("config", "no");
         set_opt("vo", "libmpv");
+        if start_paused {
+            set_opt("pause", "yes");
+        }
         set_opt(
             "hwdec",
             if settings.hardware_decoding {
@@ -655,6 +659,7 @@ impl MpvPlayer {
         audio: Option<usize>,
         subtitle: Option<usize>,
         external_subtitle: Option<&str>,
+        start_paused: bool,
     ) -> anyhow::Result<()> {
         let _events = self.event_lock.lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(!self.is_loading(), "Previous file is still loading");
@@ -695,11 +700,17 @@ impl MpvPlayer {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         self.has_video_frame.store(false, Ordering::Release);
+        // The UI applies the latest controls at activation, after FILE_LOADED.
+        if start_paused {
+            self.set_flag("pause", true);
+        }
         if let Err(error) = self.try_command(&["loadfile", &session.stream_url, "replace"]) {
             self.media_loading.store(false, Ordering::Release);
             return Err(error);
         }
-        self.set_flag("pause", false);
+        if !start_paused {
+            self.set_flag("pause", false);
+        }
         Ok(())
     }
 
@@ -1463,10 +1474,10 @@ mod transition_tests {
             audio_passthrough: false,
             ..AppSettings::default()
         };
-        let player = MpvPlayer::start_video(&first, &settings, None, None, None).unwrap();
+        let player = MpvPlayer::start_video(&first, &settings, None, None, None, false).unwrap();
         assert!(
             player
-                .load_video(&second, &settings, None, None, Some("other.srt"))
+                .load_video(&second, &settings, None, None, Some("other.srt"), false)
                 .is_err()
         );
         assert!(player.pending_external_subtitle.lock().unwrap().is_none());
@@ -1541,9 +1552,18 @@ mod transition_tests {
         player.set_double("volume", 31.0);
         player.set_double("speed", 1.25);
         player
-            .load_video(&second, &settings, None, None, None)
+            .load_video(&second, &settings, None, None, None, true)
             .unwrap();
+        assert!((player.get_double("volume").unwrap() - 31.0).abs() < 0.1);
+        player.set_flag("mute", true);
+        player.set_double("volume", 19.0);
         let stats = wait_for_color(true);
+        assert_eq!(player.get_flag("pause"), Some(true));
+        assert_eq!(player.get_flag("mute"), Some(true));
+        assert!((player.get_double("volume").unwrap() - 19.0).abs() < 0.1);
+        player.set_flag("pause", false);
+        assert_eq!(player.get_flag("mute"), Some(true));
+        player.set_flag("mute", false);
         assert_eq!(player.get_string("audio-channels").as_deref(), Some("auto"));
         let filters = player.get_string("af").unwrap();
         assert!(
@@ -1556,26 +1576,26 @@ mod transition_tests {
             "old resume position leaked: {stats:?}"
         );
         assert!((stats.duration_ms - 2000).abs() < 100);
-        assert!((player.get_double("volume").unwrap() - 31.0).abs() < 0.1);
+        assert!((player.get_double("volume").unwrap() - 19.0).abs() < 0.1);
         assert!((player.get_double("speed").unwrap() - 1.25).abs() < 0.01);
         let passthrough = AppSettings {
             audio_passthrough: true,
             ..settings.clone()
         };
         player
-            .load_video(&first, &passthrough, None, None, None)
+            .load_video(&first, &passthrough, None, None, None, false)
             .unwrap();
         wait_for_color(false);
         assert!(player.passthrough_enabled.load(Ordering::Acquire));
         player.passthrough_enabled.store(false, Ordering::Release);
         player
-            .load_video(&second, &passthrough, None, None, None)
+            .load_video(&second, &passthrough, None, None, None, false)
             .unwrap();
         wait_for_color(true);
         assert!(player.passthrough_enabled.load(Ordering::Acquire));
         let missing = session(directory.join("missing.mp4").to_string_lossy().into_owned());
         player
-            .load_video(&missing, &settings, None, None, None)
+            .load_video(&missing, &settings, None, None, None, false)
             .unwrap();
         assert!(!player.passthrough_enabled.load(Ordering::Acquire));
         assert_eq!(player.get_string("audio-spdif").as_deref(), Some(""));
@@ -1585,7 +1605,7 @@ mod transition_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         player
-            .load_video(&second, &settings, None, None, None)
+            .load_video(&second, &settings, None, None, None, false)
             .unwrap();
         wait_for_color(true);
         drop(player);
