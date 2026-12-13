@@ -275,6 +275,12 @@ impl Drop for PendingJoin<'_> {
     }
 }
 
+fn handshake_timeout() -> CinlumError {
+    CinlumError::Network {
+        message: "Relay did not answer handshake in time".into(),
+    }
+}
+
 struct RoomSession {
     generation: u64,
     outbound: mpsc::Sender<String>,
@@ -512,6 +518,10 @@ impl WatchTogetherService {
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<String>();
         let (joined_tx, joined_rx) = oneshot::channel::<Result<WatchTogetherRoomState>>();
 
+        // The socket task and caller can wake in either order. Both must report
+        // the same timeout, while an actual socket close remains distinguishable.
+        let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
         // Initial clock sync ping + handshake (OWP SDK §5, §7)
         {
             let mut session = self.session.lock().unwrap();
@@ -541,7 +551,6 @@ impl WatchTogetherService {
                 let mut announced_close = false;
                 let mut ping_id: u64 = 2;
                 let mut next_ping = tokio::time::Instant::now() + Duration::from_millis(500);
-                let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 loop {
                     if joined_tx_opt.as_ref().is_some_and(|done| done.is_closed()) {
                         break;
@@ -579,6 +588,9 @@ impl WatchTogetherService {
                             };
                         }
                         _ = tokio::time::sleep_until(handshake_deadline), if joined_tx_opt.is_some() => {
+                            if let Some(done) = joined_tx_opt.take() {
+                                let _ = done.send(Err(handshake_timeout()));
+                            }
                             break;
                         }
                         frame = read.next() => {
@@ -690,11 +702,9 @@ impl WatchTogetherService {
             generation,
             completed: false,
         };
-        let result = tokio::time::timeout(Duration::from_secs(10), joined_rx)
+        let result = tokio::time::timeout_at(handshake_deadline, joined_rx)
             .await
-            .map_err(|_| CinlumError::Network {
-                message: "Relay did not answer handshake in time".into(),
-            })?
+            .map_err(|_| handshake_timeout())?
             .map_err(|_| CinlumError::Network {
                 message: "Handshake cancelled".into(),
             })?;
