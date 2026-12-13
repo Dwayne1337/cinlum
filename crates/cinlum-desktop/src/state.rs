@@ -961,6 +961,10 @@ pub struct Refresh {
 }
 
 impl Refresh {
+    pub fn can_dismiss(&self, modal: Option<&ActiveModal>, profile_loading: bool) -> bool {
+        !profile_loading && !self.creating_profile(modal)
+    }
+
     pub fn creating_profile(&self, modal: Option<&ActiveModal>) -> bool {
         self.loading() && matches!(modal, Some(ActiveModal::CreateManagedUser { .. }))
     }

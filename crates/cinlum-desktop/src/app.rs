@@ -345,6 +345,44 @@ fn publish_room_video(engine: &CinlumEngine, video: &ActiveVideoState) -> bool {
     )
 }
 
+fn save_profile_settings(
+    engine: &CinlumEngine,
+    settings: &AppSettings,
+    profile_loading: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!profile_loading, "Wait for the profile switch to finish.");
+    engine.save_settings(settings.clone())?;
+    Ok(())
+}
+
+#[test]
+fn dismissing_switcher_cannot_save_outgoing_settings_to_incoming_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+    let mut outgoing = engine.get_settings().unwrap();
+    outgoing.language_code = "de".into();
+    save_profile_settings(&engine, &outgoing, false).unwrap();
+    let next = engine
+        .create_profile("Incoming".into(), None, None, None)
+        .unwrap();
+    engine.switch_profile(next.id, None).unwrap();
+    let mut incoming = engine.get_settings().unwrap();
+    incoming.language_code = "it".into();
+    save_profile_settings(&engine, &incoming, false).unwrap();
+
+    // Core has switched, but the desktop completion callback hasn't run yet.
+    let mut modal = Some(ActiveModal::ProfileSwitcher);
+    let dialog = crate::state::Refresh::default();
+    if dialog.can_dismiss(modal.as_ref(), true) {
+        modal = None;
+    }
+    assert!(matches!(modal, Some(ActiveModal::ProfileSwitcher)));
+    outgoing.language_code = "fr".into();
+    assert!(save_profile_settings(&engine, &outgoing, true).is_err());
+    assert_eq!(engine.get_settings().unwrap().language_code, "it");
+    assert!(dialog.can_dismiss(modal.as_ref(), false));
+}
+
 pub struct CinlumApp {
     pub engine: Arc<CinlumEngine>,
     pub images: Arc<ImageCache>,
@@ -5342,7 +5380,10 @@ impl CinlumApp {
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         // Plex may already have created the user while PIN and share setup is pending.
-        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+        if !self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
             return;
         }
         self.dialog_request.start(0);
@@ -5365,7 +5406,10 @@ impl CinlumApp {
     }
 
     pub fn open_add_server(&mut self, cx: &mut Context<Self>) {
-        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+        if !self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
             return;
         }
         self.close_modal(cx);
@@ -5599,7 +5643,10 @@ impl CinlumApp {
     }
 
     pub fn open_profile_chooser(&mut self, cx: &mut Context<Self>) {
-        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+        if !self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
             return;
         }
         self.show_pairing = false;
@@ -5804,7 +5851,7 @@ impl CinlumApp {
     }
 
     pub fn persist_settings(&mut self, cx: &mut Context<Self>) -> bool {
-        let result = self.engine.save_settings(self.settings.clone());
+        let result = save_profile_settings(&self.engine, &self.settings, self.profile_loading);
         self.settings_unsaved = result.is_err();
         cx.notify();
         if let Err(error) = result {
@@ -6086,7 +6133,10 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dialog_request.creating_profile(self.modal.as_ref()) {
+        if !self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
             return;
         }
         let ks = &event.keystroke;
