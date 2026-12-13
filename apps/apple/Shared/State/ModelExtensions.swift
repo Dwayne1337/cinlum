@@ -124,7 +124,11 @@ extension LiveTvLineup {
         let failed = Set(failedServerIds)
         return channels + cached.filter { row in
             guard let keys = failedDvrKeys[row.serverId] else { return failed.contains(row.serverId) }
-            if let lineup = row.lineupId { return failedLineupIds[row.serverId]?.contains(lineup) == true }
+            if let lineup = row.lineupId {
+                return failedTuners.contains {
+                    $0.serverId == row.serverId && $0.lineupId == lineup && $0.dvrKey == row.dvrKey
+                }
+            }
             return row.dvrKey.map(keys.contains) ?? false
         }
     }

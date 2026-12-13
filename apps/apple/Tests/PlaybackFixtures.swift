@@ -211,7 +211,7 @@ enum PlaybackFixtures {
         var secondTuner = firstTuner
         secondTuner.dvrKey = 18
         precondition(Set((channels + [firstTuner, secondTuner]).map(\.scopedID)).count == 4)
-        let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]], failedLineupIds: [:])
+        let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]], failedLineupIds: [:], failedTuners: [])
         let cached = [firstTuner, secondTuner, channels[1]]
         let merged = partial.retainingFailedChannels(from: cached)
         precondition(merged == cached && partial.retainingFailedChannels(from: merged) == merged)
@@ -224,6 +224,7 @@ enum PlaybackFixtures {
         replaced.lineupId = "healthy"
         empty.failedDvrKeys = ["A": []]
         empty.failedLineupIds = ["A": ["failed"]]
+        empty.failedTuners = [LiveTvTuner(serverId: "A", lineupId: "failed", dvrKey: nil)]
         precondition(keyless.scopedID != replaced.scopedID)
         precondition(empty.retainingFailedChannels(from: [keyless, replaced, channels[1]]) == [keyless, channels[1]])
         firstTuner.lineupId = "shared"
@@ -231,8 +232,14 @@ enum PlaybackFixtures {
         let shared = [firstTuner, secondTuner]
         empty.failedDvrKeys = ["A": [17, 18]]
         empty.failedLineupIds = ["A": ["shared"]]
+        empty.failedTuners = [17, 18].map { LiveTvTuner(serverId: "A", lineupId: "shared", dvrKey: $0) }
         let retained = empty.retainingFailedChannels(from: shared)
         precondition(retained == shared && empty.retainingFailedChannels(from: retained) == shared)
+        empty.failedDvrKeys = ["A": [17]]
+        empty.failedTuners.removeLast()
+        keyless.lineupId = "shared"
+        precondition(empty.retainingFailedChannels(from: retained + [keyless]) == [firstTuner])
+        empty.failedTuners = [LiveTvTuner(serverId: "A", lineupId: "other", dvrKey: 19)]
         empty.failedDvrKeys = ["A": [19]]
         empty.failedLineupIds = ["A": ["other"]]
         precondition(empty.retainingFailedChannels(from: retained).isEmpty)
@@ -727,13 +734,13 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         func lineup() async -> LiveTvLineup {
             if waitingLineup != nil {
                 if holdSecond { await withCheckedContinuation { waitingSecond = $0 } }
-                return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:])
+                return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:], failedTuners: [])
             }
             return await withCheckedContinuation { waitingLineup = $0 }
         }
 
         func finishLink(_ channel: LiveTvChannel) {
-            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:]))
+            waitingLineup?.resume(returning: LiveTvLineup(channels: [channel], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:], failedTuners: []))
             waitingLineup = nil
         }
 
