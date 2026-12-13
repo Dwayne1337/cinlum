@@ -1967,7 +1967,7 @@ mod home_tests {
                     let request = String::from_utf8_lossy(&buf[..size]);
                     let path = request.split_whitespace().nth(1).unwrap_or("");
                     let body = if path.starts_with("/identity") {
-                        r#"{"MediaContainer":{}}"#
+                        r#"{"MediaContainer":{"machineIdentifier":"test"}}"#
                     } else if path.contains("/recentlyAdded") {
                         r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"Example Movie","type":"movie","year":2026}]}}"#
                     } else if path.starts_with("/library/sections") {

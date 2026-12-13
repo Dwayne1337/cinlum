@@ -2,6 +2,7 @@
 //! Keep pending authorization in memory until the member and server list are verified.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(uniffi::Object)]
 pub struct PlexLink {
@@ -9,6 +10,7 @@ pub struct PlexLink {
     local_profile: String,
     profile_revision: u64,
     expected_link_revision: Option<String>,
+    committed: AtomicBool,
     owner: UserProfile,
     account_token: String,
     members: Vec<UserProfile>,
@@ -64,7 +66,9 @@ impl CinlumEngine {
         pin: Option<String>,
     ) -> Result<()> {
         let _guard = self.profile_switch.lock().await;
-        if !link.storage.ptr_eq(&Arc::downgrade(&self.storage)) {
+        if !link.storage.ptr_eq(&Arc::downgrade(&self.storage))
+            || link.committed.load(Ordering::Acquire)
+        {
             return Err(CinlumError::Auth {
                 message: "Your session changed. Please reconnect.".into(),
             });
@@ -127,7 +131,11 @@ impl CinlumEngine {
                 member_token: &token,
                 servers: &servers,
                 expected_revision: link.expected_link_revision.as_deref(),
-            })
+            })?;
+        // Selection is serialized above. Failed PINs, network requests and
+        // commits leave the handle retryable; success consumes it exactly once.
+        link.committed.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -168,6 +176,7 @@ impl CinlumEngine {
             local_profile: context.id,
             profile_revision: context.revision,
             expected_link_revision,
+            committed: AtomicBool::new(false),
             owner,
             account_token,
             members,

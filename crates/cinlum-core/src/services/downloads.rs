@@ -5,7 +5,7 @@ use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, header};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -147,6 +147,35 @@ fn response_plan(
         response_bytes: Some(response_bytes),
         etag,
     })
+}
+
+async fn open_download_destination(path: &Path, offset: u64) -> Result<tokio::fs::File> {
+    if offset == 0 {
+        return Ok(tokio::fs::File::create(path).await?);
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .await?;
+    if file.metadata().await?.len() != offset {
+        return Err(CinlumError::Protocol {
+            message: "The saved download changed. Retry the download to restart it.".into(),
+        });
+    }
+    Ok(file)
+}
+
+fn response_is_complete(plan: &ResponsePlan, downloaded_bytes: u64, file_length: u64) -> bool {
+    file_length == downloaded_bytes
+        && downloaded_bytes
+            .checked_sub(plan.offset)
+            .is_some_and(|body_length| {
+                plan.response_bytes
+                    .is_none_or(|length| length == body_length)
+            })
+        && plan
+            .total_bytes
+            .is_none_or(|length| length == downloaded_bytes)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -387,19 +416,10 @@ impl DownloadManager {
             dl.downloaded_bytes = plan.offset as i64;
             dl.progress = 0.0;
 
-            let file_res = if plan.offset > 0 {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                    .await
-            } else {
-                tokio::fs::File::create(&path).await
-            };
-
-            let mut file = match file_res {
+            let mut file = match open_download_destination(&path, plan.offset).await {
                 Ok(f) => f,
                 Err(e) => {
+                    let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(e.to_string());
                     persist_download(&storage, &dl, &rx);
@@ -486,18 +506,22 @@ impl DownloadManager {
                 }
             }
 
-            match file.flush().await {
-                Ok(())
-                    if plan.response_bytes.is_none_or(|length| {
-                        length == dl.downloaded_bytes as u64 - plan.offset
-                    }) && plan
-                        .total_bytes
-                        .is_none_or(|length| length == dl.downloaded_bytes as u64) =>
+            let final_length = async {
+                file.flush().await?;
+                file.metadata().await.map(|metadata| metadata.len())
+            }
+            .await;
+            match final_length {
+                Ok(file_length)
+                    if response_is_complete(&plan, dl.downloaded_bytes as u64, file_length) =>
                 {
                     dl.status = DownloadStatus::Completed;
                     dl.progress = 1.0;
                 }
-                Ok(()) => {
+                Ok(file_length) => {
+                    if file_length != dl.downloaded_bytes as u64 {
+                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                    }
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some("The media response ended before the complete file was received. Retry the download.".into());
                 }
@@ -791,6 +815,38 @@ mod lifecycle_tests {
             std::fs::read(dl.local_path.as_ref().unwrap()).unwrap(),
             b"partial"
         );
+    }
+
+    #[tokio::test]
+    async fn resumed_destination_requires_an_existing_prefix_of_the_expected_length() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("resume.mkv");
+        assert!(open_download_destination(&path, 4).await.is_err());
+        assert!(!path.exists());
+        for contents in [b"pa".as_slice(), b"prefix".as_slice()] {
+            std::fs::write(&path, contents).unwrap();
+            assert!(open_download_destination(&path, 4).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), contents);
+        }
+        std::fs::write(&path, b"part").unwrap();
+        let file = open_download_destination(&path, 4).await.unwrap();
+        assert_eq!(file.metadata().await.unwrap().len(), 4);
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"part");
+    }
+
+    #[test]
+    fn completion_requires_matching_recorded_and_on_disk_lengths() {
+        let plan = ResponsePlan {
+            offset: 64,
+            total_bytes: Some(128),
+            response_bytes: Some(64),
+            etag: None,
+        };
+        assert!(response_is_complete(&plan, 128, 128));
+        for (downloaded_bytes, file_length) in [(128, 64), (128, 129), (127, 127), (63, 63)] {
+            assert!(!response_is_complete(&plan, downloaded_bytes, file_length));
+        }
     }
 
     #[tokio::test]

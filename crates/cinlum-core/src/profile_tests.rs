@@ -165,6 +165,40 @@ fn engine(path: &std::path::Path, base: &str) -> Arc<CinlumEngine> {
 }
 
 #[tokio::test]
+async fn fresh_plex_link_is_retryable_until_its_first_successful_selection() {
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap();
+    let link = engine
+        .prepare_plex_link(profile.id, "owner".into())
+        .await
+        .unwrap();
+
+    assert!(
+        engine
+            .select_plex_member(link.clone(), "child-uuid".into(), Some("0000".into()))
+            .await
+            .is_err()
+    );
+    assert!(engine.linked_plex_accounts().unwrap().is_empty());
+    engine
+        .select_plex_member(link.clone(), "child-uuid".into(), Some("1234".into()))
+        .await
+        .unwrap();
+    let request_count = fixture.requests.lock().unwrap().len();
+
+    assert!(
+        engine
+            .select_plex_member(link, "child-uuid".into(), Some("1234".into()))
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.requests.lock().unwrap().len(), request_count);
+    assert_eq!(engine.linked_plex_accounts().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     let fixture = fixture().await;
     let data = tempfile::tempdir().unwrap();
@@ -198,6 +232,7 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     assert!(e.admin_server(&owner.id).await.is_ok());
     let home = e.get_server_home(owner.id.clone()).await.unwrap();
     assert_eq!(home.hubs[0].items[0].title, "owner-server episode");
+    let link = e.edit_plex_link("owner-uuid".into()).await.unwrap();
     fixture.fail_child_resources.store(true, Ordering::Relaxed);
     assert!(
         e.select_plex_member(link.clone(), "child-uuid".into(), Some("1234".into()))

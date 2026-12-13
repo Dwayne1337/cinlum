@@ -46,7 +46,7 @@ Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases
 | iPhone / iPad | Build from source with Xcode | iOS / iPadOS 17+; your own signing identity for a device |
 | Apple TV | Build from source with Xcode | tvOS 17+; your own signing identity for a device |
 
-The first public release appears after its release pull request is merged and the manual release workflow succeeds. Platform archives are not App Store or Microsoft Store listings. Current macOS downloads are ad-hoc signed, not notarized.
+Public downloads appear when a release workflow successfully publishes a build. Platform archives are not App Store or Microsoft Store listings. Current macOS downloads are ad-hoc signed, not notarized.
 
 [Installation and first run](docs/INSTALLING.md) covers runtime dependencies, signatures, checksums, and initial setup.
 

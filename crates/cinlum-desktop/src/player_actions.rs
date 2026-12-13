@@ -238,6 +238,7 @@ impl CinlumApp {
                 let index = tk
                     .spawn(async move {
                         let client = reqwest::Client::builder()
+                            .referer(false)
                             .timeout(Duration::from_secs(12))
                             .build()
                             .ok()?;

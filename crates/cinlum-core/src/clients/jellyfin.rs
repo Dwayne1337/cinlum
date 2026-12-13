@@ -123,13 +123,7 @@ impl JellyfinClient {
         }
         let resp: Value = response.error_for_status()?.json().await?;
 
-        let access_token = resp["AccessToken"]
-            .as_str()
-            .ok_or_else(|| CinlumError::Auth {
-                message: "Missing AccessToken in server response".into(),
-            })?
-            .to_string();
-        let user_id = resp["User"]["Id"].as_str().map(|s| s.to_string());
+        let (access_token, user_id) = authentication_credentials(&resp)?;
         let server_id = resp["ServerId"]
             .as_str()
             .map(|s| s.to_string())
@@ -147,7 +141,7 @@ impl JellyfinClient {
             base_url: base.to_string(),
             alternate_urls: Vec::new(),
             access_token,
-            user_id,
+            user_id: Some(user_id),
             machine_id: server_id,
             is_owned: true,
             is_online: true,
@@ -231,7 +225,7 @@ impl JellyfinClient {
             .json()
             .await?;
 
-        let (access_token, user_id) = quick_connect_credentials(&resp)?;
+        let (access_token, user_id) = authentication_credentials(&resp)?;
         let server_id = resp["ServerId"]
             .as_str()
             .map(|s| s.to_string())
@@ -962,7 +956,7 @@ impl JellyfinClient {
     }
 }
 
-fn quick_connect_credentials(response: &Value) -> Result<(String, String)> {
+fn authentication_credentials(response: &Value) -> Result<(String, String)> {
     let nonempty = |value: &Value| {
         value
             .as_str()
@@ -974,7 +968,7 @@ fn quick_connect_credentials(response: &Value) -> Result<(String, String)> {
     match (token, user_id) {
         (Some(token), Some(user_id)) => Ok((token, user_id)),
         _ => Err(CinlumError::Auth {
-            message: "Quick Connect returned an incomplete sign-in response. Try signing in again."
+            message: "The server returned an incomplete sign-in response. Try signing in again."
                 .into(),
         }),
     }
@@ -1190,17 +1184,18 @@ mod authentication_tests {
     use super::*;
 
     #[test]
-    fn quick_connect_requires_token_and_user_identity() {
+    fn authentication_requires_token_and_user_identity() {
         for response in [
             json!({}),
             json!({"AccessToken": "", "User": {"Id": "user"}}),
+            json!({"AccessToken": " \t", "User": {"Id": "user"}}),
             json!({"AccessToken": "token"}),
             json!({"AccessToken": "token", "User": {"Id": " "}}),
         ] {
-            assert!(quick_connect_credentials(&response).is_err());
+            assert!(authentication_credentials(&response).is_err());
         }
         assert_eq!(
-            quick_connect_credentials(&json!({"AccessToken": "token", "User": {"Id": "user"}}))
+            authentication_credentials(&json!({"AccessToken": "token", "User": {"Id": "user"}}))
                 .unwrap(),
             ("token".into(), "user".into())
         );

@@ -193,7 +193,11 @@ impl PlexClient {
                 }
 
                 if !urls.is_empty() {
-                    let best_url = self.pick_fastest_url(&urls, &token).await;
+                    let verified_url = self.probe_urls(&urls, &machine_id).await;
+                    let is_online = verified_url.is_some();
+                    // Retain unreachable advertised servers for offline display and
+                    // later reconnection, without treating that address as verified.
+                    let best_url = verified_url.unwrap_or_else(|| urls[0].clone());
                     let alternate_urls = urls.into_iter().filter(|u| u != &best_url).collect();
                     servers.push(ServerConnection {
                         id: format!("plex-{}", machine_id),
@@ -205,7 +209,7 @@ impl PlexClient {
                         user_id: None,
                         machine_id,
                         is_owned,
-                        is_online: true,
+                        is_online,
                         profile_id: profile_id.to_string(),
                     });
                 }
@@ -214,14 +218,11 @@ impl PlexClient {
         Ok(servers)
     }
 
-    async fn pick_fastest_url(&self, urls: &[String], token: &str) -> String {
-        self.probe_urls(urls, token)
-            .await
-            .unwrap_or_else(|| urls.first().cloned().unwrap_or_default())
-    }
-
-    async fn probe_urls(&self, urls: &[String], _token: &str) -> Option<String> {
+    async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
         use futures_util::{StreamExt, stream};
+        if machine_id.trim().is_empty() {
+            return None;
+        }
         // Poll probes within the calling future. Detached Tokio tasks can stall
         // when this future is driven through UniFFI's foreign-runtime adapter.
         let candidates: Vec<_> = urls
@@ -237,10 +238,11 @@ impl PlexClient {
                     .timeout(Duration::from_secs(3))
                     .send()
                     .await;
-                response
+                let response = response
                     .ok()
-                    .filter(|r| r.status().is_success())
-                    .map(|_| url)
+                    .filter(|response| response.status().is_success())?;
+                let identity = response.json::<Value>().await.ok()?;
+                plex_identity_matches(&identity, machine_id).then_some(url)
             })
             .buffer_unordered(8);
         futures_util::pin_mut!(probes);
@@ -479,7 +481,7 @@ impl PlexClient {
     pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
         // Share connection checks between concurrent home/admin requests. A negative result
         // is cached briefly so an offline server cannot trigger dozens of timeout chains.
-        let key = format!("{}:{}:{}", server.id, server.base_url, server.access_token);
+        let key = plex_connection_key(server);
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
         if let Some((checked, url)) = connection.as_ref()
@@ -495,7 +497,7 @@ impl PlexClient {
                 .filter(|u| **u != server.base_url)
                 .cloned(),
         );
-        let result = self.probe_urls(&urls, &server.access_token).await;
+        let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
         result
     }
@@ -1175,10 +1177,7 @@ impl PlexClient {
                 .clone()
                 .filter(|k| !k.is_empty())
                 .unwrap_or_else(|| format!("/library/parts/{}/file", version.part_id));
-            (
-                format!("{}{}?download=0&X-Plex-Token={}", base, part_key, token),
-                true,
-            )
+            (plex_part_url(base, &part_key, &server.access_token)?, true)
         } else {
             (hls_url.clone(), false)
         };
@@ -2193,6 +2192,72 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
     }
 }
 
+fn plex_identity_matches(identity: &Value, machine_id: &str) -> bool {
+    !machine_id.trim().is_empty()
+        && identity["MediaContainer"]["machineIdentifier"].as_str() == Some(machine_id)
+}
+
+fn plex_connection_key(server: &ServerConnection) -> String {
+    // A cached route is evidence only for this expected machine and candidate set.
+    serde_json::to_string(&(
+        &server.id,
+        &server.machine_id,
+        &server.base_url,
+        &server.alternate_urls,
+        &server.access_token,
+    ))
+    .expect("Plex connection key contains only strings")
+}
+
+fn plex_part_url(base: &str, part_key: &str, token: &str) -> Result<String> {
+    let invalid = || CinlumError::Protocol {
+        message: "Plex returned an invalid media part path or server address.".into(),
+    };
+    let provider = url::Url::parse(base).map_err(|_| invalid())?;
+    if !matches!(provider.scheme(), "http" | "https")
+        || provider.host_str().is_none()
+        || provider.query().is_some()
+        || provider.fragment().is_some()
+        || !part_key.starts_with('/')
+        || part_key.starts_with("//")
+        || part_key.contains('\\')
+        || part_key.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    // Plex Part keys are rooted paths within the configured server. Retain a
+    // reverse-proxy prefix instead of Url::join discarding it for a rooted path.
+    let mut media = url::Url::parse(&format!(
+        "{}{}",
+        provider.as_str().trim_end_matches('/'),
+        part_key
+    ))
+    .map_err(|_| invalid())?;
+    let prefix = format!("{}/", provider.path().trim_end_matches('/'));
+    if !super::http_policy::same_http_origin(provider.as_str(), media.as_str())
+        || !media.path().starts_with(&prefix)
+        || media.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    // Preserve provider query parameters while owning the credential and
+    // download parameters. Attach credentials only after origin/path validation.
+    let query: Vec<_> = media
+        .query_pairs()
+        .filter(|(key, _)| {
+            !key.eq_ignore_ascii_case("X-Plex-Token") && !key.eq_ignore_ascii_case("download")
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    media.set_query(None);
+    media
+        .query_pairs_mut()
+        .extend_pairs(query)
+        .append_pair("download", "0")
+        .append_pair("X-Plex-Token", token);
+    Ok(media.into())
+}
+
 fn plex_flag(value: &Value) -> bool {
     value
         .as_bool()
@@ -2309,6 +2374,127 @@ fn display_sized_catalog_artwork(image: &str, role: &str, media_type: Option<&st
 
 pub fn urlencoding(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+#[cfg(test)]
+mod connection_validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn identity_requires_the_expected_nonblank_machine() {
+        let identity = json!({"MediaContainer":{"machineIdentifier":"expected-machine"}});
+        assert!(plex_identity_matches(&identity, "expected-machine"));
+        for expected in ["different-machine", "", " "] {
+            assert!(!plex_identity_matches(&identity, expected));
+        }
+        for response in [
+            json!(null),
+            json!({"MediaContainer":{}}),
+            json!({"MediaContainer":{"machineIdentifier":42}}),
+            json!({"MediaContainer":{"machineIdentifier":""}}),
+        ] {
+            assert!(!plex_identity_matches(&response, "expected-machine"));
+        }
+    }
+
+    #[test]
+    fn route_cache_is_bound_to_machine_identity_and_advertised_candidates() {
+        let server: ServerConnection = serde_json::from_value(json!({
+            "id":"test","name":"test","server_type":"Plex",
+            "base_url":"http://media.internal:32400/plex","alternate_urls":[],
+            "access_token":"fixture-session","machine_id":"expected-machine",
+            "is_owned":true,"is_online":true,"profile_id":"default"
+        }))
+        .unwrap();
+        let original = plex_connection_key(&server);
+        let mut changed = server.clone();
+        changed.machine_id = "replacement-machine".into();
+        assert_ne!(original, plex_connection_key(&changed));
+        let mut changed = server.clone();
+        changed
+            .alternate_urls
+            .push("https://media.example/plex".into());
+        assert_ne!(original, plex_connection_key(&changed));
+        let mut changed = server.clone();
+        changed.access_token = "refreshed-fixture-session".into();
+        assert_ne!(original, plex_connection_key(&changed));
+        assert_eq!(original, plex_connection_key(&server));
+    }
+
+    #[test]
+    fn part_urls_preserve_http_hosts_ports_and_reverse_proxy_prefixes() {
+        for (base, expected_path) in [
+            ("http://media.internal:32400", "/library/parts/7/file.mkv"),
+            (
+                "https://media.example:443/plex/",
+                "/plex/library/parts/7/file.mkv",
+            ),
+            (
+                "http://media.vpn/one/two",
+                "/one/two/library/parts/7/file.mkv",
+            ),
+            ("http://[::1]:32400/plex", "/plex/library/parts/7/file.mkv"),
+        ] {
+            let media = url::Url::parse(
+                &plex_part_url(base, "/library/parts/7/file.mkv", "fixture-session").unwrap(),
+            )
+            .unwrap();
+            assert!(super::super::http_policy::same_http_origin(
+                base,
+                media.as_str()
+            ));
+            assert_eq!(media.path(), expected_path);
+        }
+    }
+
+    #[test]
+    fn part_query_preserves_values_and_sets_one_encoded_credential() {
+        let media = url::Url::parse(
+            &plex_part_url(
+                "https://media.example/plex",
+                "/library/parts/7/file.mkv?variant=one%20two&download=1&X-Plex-Token=obsolete",
+                "fixture+session&value",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let query: Vec<_> = media
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            query,
+            vec![
+                ("variant".into(), "one two".into()),
+                ("download".into(), "0".into()),
+                ("X-Plex-Token".into(), "fixture+session&value".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_part_paths_and_base_addresses_are_rejected_without_requests() {
+        for part in [
+            "library/parts/7/file.mkv",
+            "https://media.example/library/parts/7/file.mkv",
+            "//media.example/library/parts/7/file.mkv",
+            "/library\\parts/7/file.mkv",
+            "/library/parts/7/file.mkv#fragment",
+            "/library/parts/7/\nfile.mkv",
+            "/../outside/file.mkv",
+        ] {
+            assert!(plex_part_url("https://media.example/plex", part, "fixture-session").is_err());
+        }
+        for base in [
+            "relative",
+            "file:///plex",
+            "https://media.example/plex?query=1",
+            "https://media.example/plex#fragment",
+        ] {
+            assert!(plex_part_url(base, "/library/parts/7/file.mkv", "fixture-session").is_err());
+        }
+    }
 }
 
 #[cfg(test)]
