@@ -77,6 +77,9 @@ final class VideoPlayerEngine: ObservableObject {
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
     @Published private(set) var usingHLS = false
     var preferredTracks: ScopedTrackPref?
+    // A temporary burn-in stream may omit the chosen audio. Keep the explicit
+    // choice until this video ends, independently of the current item's default.
+    private var sessionAudioID: String?
     private var avAudioIDs: [String?] = []
     private var avSubtitleIDs: [String?] = []
     private var avStatusObserver: NSKeyValueObservation?
@@ -450,22 +453,24 @@ final class VideoPlayerEngine: ObservableObject {
         avSubtitles = subtitles
         avAudioIDs = avIdentities(audio, streams: audioStreams)
         avSubtitleIDs = avIdentities(subtitles, streams: subtitleStreams)
-        func restore(_ group: AVMediaSelectionGroup?, ids: [String?], desired: String?, off: Bool) -> String? {
+        func restore(_ group: AVMediaSelectionGroup?, ids: [String?], sessionID: String? = nil,
+                     savedID: String?, off: Bool) -> String? {
             guard let group else { return nil }
             if off && group.allowsEmptySelection {
                 item.select(nil, in: group)
                 return nil
             }
-            if let desired, let index = ids.firstIndex(of: desired) {
+            if let index = NativeTrack.selectionIndex(in: ids, sessionID: sessionID, savedID: savedID) {
                 item.select(group.options[index], in: group)
-                return desired
+                return ids[index]
             }
             guard let actual = item.currentMediaSelection.selectedMediaOption(in: group),
                   let index = group.options.firstIndex(of: actual) else { return nil }
             return ids[index]
         }
-        selectedAudioId = restore(audio, ids: avAudioIDs, desired: preferredTracks?.audioStreamId, off: false)
-        selectedSubtitleId = restore(subtitles, ids: avSubtitleIDs, desired: preferredTracks?.subtitleStreamId,
+        selectedAudioId = restore(audio, ids: avAudioIDs, sessionID: sessionAudioID,
+                                  savedID: preferredTracks?.audioStreamId, off: false)
+        selectedSubtitleId = restore(subtitles, ids: avSubtitleIDs, savedID: preferredTracks?.subtitleStreamId,
                                      off: preferredTracks != nil && preferredTracks?.subtitleStreamId == nil)
     }
 
@@ -475,7 +480,12 @@ final class VideoPlayerEngine: ObservableObject {
         let ids = audio ? avAudioIDs : avSubtitleIDs
         let id = option.flatMap { group.options.firstIndex(of: $0) }.flatMap { ids[$0] }
         item.select(option, in: group)
-        if audio { selectedAudioId = id } else { selectedSubtitleId = id }
+        if audio {
+            sessionAudioID = id
+            selectedAudioId = id
+        } else {
+            selectedSubtitleId = id
+        }
         if option != nil && id == nil {
             showToast("This track can only be selected for this playback.")
             return false
@@ -939,6 +949,7 @@ final class VideoPlayerEngine: ObservableObject {
         clearAVObservers()
         pendingSeekMs = nil
         avSession = nil
+        sessionAudioID = nil
         plexSubtitleID = nil
         roomStart = nil
         avRoute = AVPlaybackRoute()

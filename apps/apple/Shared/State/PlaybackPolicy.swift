@@ -240,6 +240,11 @@ struct NativeTrack {
     let language: String?
     let forced: Bool
 
+    static func selectionIndex(in ids: [String?], sessionID: String? = nil, savedID: String?) -> Int? {
+        guard let desired = sessionID ?? savedID else { return nil }
+        return ids.firstIndex(of: desired)
+    }
+
     private static func code(_ language: String?) -> String? {
         guard let language, !language.isEmpty,
               let value = Locale.Language(identifier: language).languageCode?.identifier(.alpha3),

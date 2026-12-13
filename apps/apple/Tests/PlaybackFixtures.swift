@@ -325,6 +325,17 @@ enum PlaybackFixtures {
         precondition(NativeTrack.identities([german, english], streams: [streamEN]) == ["av-option:de", "main"])
         precondition(NativeTrack.identities([english], streams: [streamEN, commentary]) == ["av-option:en"])
         precondition(NativeTrack.identities([english, english], streams: [streamEN]) == [nil, nil])
+        // With per-title persistence disabled, a subtitle reload can reorder,
+        // temporarily omit, then expose the chosen audio again.
+        let original = NativeTrack.identities([english, german], streams: [streamEN])
+        let chosen = original[1]
+        let reordered = NativeTrack.identities([german, english], streams: [streamEN])
+        precondition(NativeTrack.selectionIndex(in: reordered, sessionID: chosen, savedID: nil) == 0)
+        precondition(NativeTrack.selectionIndex(in: ["main"], sessionID: chosen, savedID: nil) == nil)
+        precondition(NativeTrack.selectionIndex(in: original, sessionID: chosen, savedID: nil) == 1)
+        precondition(NativeTrack.selectionIndex(in: original, sessionID: chosen, savedID: "main") == 1)
+        precondition(NativeTrack.selectionIndex(in: original, savedID: "main") == 0)
+        precondition(NativeTrack.selectionIndex(in: original, savedID: nil) == nil)
         commentary.isExternal = true
         precondition(NativeTrack.identities([english], streams: [streamEN, commentary]) == ["main"])
         let external = ExternalIds(tmdb: "42", tvdb: nil, imdb: nil, plexGuid: "plex://movie/example")
