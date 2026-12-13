@@ -478,6 +478,17 @@ final class AppState: ObservableObject {
         catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
     }
 
+    func toggleWatched(_ item: MediaItem) async -> Bool {
+        let revision = profileRevision
+        do {
+            try await engine.setWatched(serverId: item.serverId, itemId: item.id, watched: !item.isWatched)
+            return revision == profileRevision
+        } catch {
+            if revision == profileRevision { errorBanner = error.userFacingMessage }
+            return false
+        }
+    }
+
     func enqueue(_ item: MediaItem, versionID: String? = nil) async {
         let revision = profileRevision
         do {

@@ -186,7 +186,7 @@ struct MediaCardView: View {
             }
             Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
                 Task {
-                    try? await appState.engine.setWatched(serverId: item.serverId, itemId: item.id, watched: !item.isWatched)
+                    guard await appState.toggleWatched(item) else { return }
                     await appState.refreshAll()
                 }
             }

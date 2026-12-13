@@ -349,7 +349,7 @@ struct MediaDetailView: View {
 
                 Button {
                     Task {
-                        try? await appState.engine.setWatched(serverId: item.serverId, itemId: item.id, watched: !item.isWatched)
+                        guard await appState.toggleWatched(item) else { return }
                         await refreshSource(item)
                     }
                 } label: {

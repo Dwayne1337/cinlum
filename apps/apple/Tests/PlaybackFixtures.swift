@@ -76,6 +76,13 @@ enum PlaybackFixtures {
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
                 audioChannels: nil, isAtmos: false), externalIds: external, addedAt: nil, alternateCopies: [])
+        var preview = movie
+        preview.alternateCopies = [ServerCopyRef(libraryTitle: nil, serverId: "Z", serverName: "Z",
+            itemId: movie.id, resolution: nil)]
+        var otherCopy = movie
+        otherCopy.serverId = "Y"
+        let copies = PlaybackVersion.copyReferences(item: movie, preview: preview, matches: [preview, otherCopy, otherCopy])
+        precondition(copies.map(\.serverId) == ["Z", "Y"])
         let music = MusicPlayerEngine()
         var track = movie
         track.mediaType = .track

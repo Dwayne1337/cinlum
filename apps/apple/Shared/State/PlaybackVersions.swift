@@ -59,22 +59,24 @@ struct PlaybackVersion: Identifiable {
         }.sorted { $0.resolutionRank > $1.resolutionRank }
     }
 
-    /// Search and Home fold other libraries into alternateCopies. Opening a
-    /// library item directly skips that merge, so look up matching titles there.
-    static func otherCopies(of item: MediaItem, preview: MediaItem?, engine: CinlumEngine) async -> [MediaDetail] {
-        guard item.mediaType == .movie else { return [] }
+    static func copyReferences(item: MediaItem, preview: MediaItem?, matches: [MediaItem]) -> [ServerCopyRef] {
         var refs = item.alternateCopies + (preview?.alternateCopies ?? [])
-        if refs.isEmpty {
-            let matches = (try? await engine.findMediaCopies(item: item)) ?? []
-            for match in matches {
-                refs.append(ServerCopyRef(libraryTitle: match.libraryTitle, serverId: match.serverId,
-                    serverName: match.serverName, itemId: match.id, resolution: match.badges.resolution))
-                refs += match.alternateCopies
-            }
+        for match in matches {
+            refs.append(ServerCopyRef(libraryTitle: match.libraryTitle, serverId: match.serverId,
+                serverName: match.serverName, itemId: match.id, resolution: match.badges.resolution))
+            refs += match.alternateCopies
         }
         var seen = Set([item.scopedID])
+        return refs.filter { seen.insert($0.scopedID).inserted }
+    }
+
+    /// Home can include a subset of the copies found across libraries.
+    static func otherCopies(of item: MediaItem, preview: MediaItem?, engine: CinlumEngine) async -> [MediaDetail] {
+        guard item.mediaType == .movie else { return [] }
+        let matches = (try? await engine.findMediaCopies(item: item)) ?? []
+        let refs = copyReferences(item: item, preview: preview, matches: matches)
         return await withTaskGroup(of: (Int, MediaDetail?).self) { group in
-            for (index, ref) in refs.enumerated() where seen.insert(ref.scopedID).inserted {
+            for (index, ref) in refs.enumerated() {
                 guard !Task.isCancelled else { break }
                 group.addTask {
                     var detail = try? await engine.getMediaDetail(serverId: ref.serverId, itemId: ref.itemId)
