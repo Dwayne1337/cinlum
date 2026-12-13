@@ -101,6 +101,13 @@ enum PlaybackFixtures {
         settings.allowsSeerrHTTP = true
         settings.allowsSeerrHTTP = false
         precondition(settings.seerrHttpAllowedUrl == nil)
+        settings.seerrAddress = "http://fixture.invalid/é"
+        settings.allowsSeerrHTTP = true
+        let composed = settings
+        settings.seerrAddress = "http://fixture.invalid/e\u{301}"
+        precondition(settings.seerrHttpAllowedUrl == nil && !settings.sameSeerrConfiguration(as: composed))
+        settings.seerrHttpAllowedUrl = composed.seerrHttpAllowedUrl
+        precondition(!settings.allowsSeerrHTTP)
         settings.seerrAddress = "https://fixture.invalid"
         settings.allowsSeerrHTTP = true
         precondition(!settings.allowsSeerrHTTP && settings.seerrHttpAllowedUrl == nil)
@@ -206,6 +213,16 @@ enum PlaybackFixtures {
         var catalog = CatalogItem(id: "42", source: .seerr, mediaType: .movie, title: "Movie", year: nil,
             summary: nil, posterUrl: nil, backdropUrl: nil, rating: nil, externalIds: external, inWatchlist: false,
             seerrStatus: nil, matchedLocalItems: [])
+        var candidate = catalog
+        for invalid in ["0", "-1", "abc", ""] {
+            candidate.externalIds.tmdb = invalid
+            precondition(candidate.requestTMDBID == 42)
+            candidate.source = .plexDiscover
+            precondition(candidate.requestTMDBID == nil)
+            candidate.source = .seerr
+        }
+        candidate.id = "0"
+        precondition(candidate.requestTMDBID == nil && catalog.requestTMDBID == 42)
         let card = CatalogCard(item: catalog)
         catalog.mediaType = .show
         precondition(CatalogCard(item: catalog).id != card.id && catalog.id == card.item.id)
@@ -496,6 +513,8 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
 
     let responses = Responses()
 
+    override func configureCompanionRemote(enabled: Bool, port: UInt16) throws -> String? { nil }
+    override func saveSettings(settings: AppSettings) throws {}
     override func activeProfile() throws -> UserProfile {
         UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
     }
@@ -610,6 +629,19 @@ extension PlaybackFixtures {
         await state.refreshExplore()
         precondition(state.exploreFailed && state.exploreResult == nil)
 
+        let search = state.seerrRevision
+        state.settings.playbackDefaults.speed = 2
+        precondition(search == state.seerrRevision)
+        state.settings.seerrAddress = "http://fixture.invalid"
+        precondition(search != state.seerrRevision && state.seerrNeedsSave)
+        let changedURL = state.seerrRevision
+        state.settings.allowsSeerrHTTP = true
+        precondition(changedURL != state.seerrRevision)
+        let changedConsent = state.seerrRevision
+        state.settings.seerrApiKey = "fixture"
+        precondition(changedConsent != state.seerrRevision)
+        state.saveSettings()
+        precondition(!state.seerrNeedsSave && search != state.seerrRevision)
         let target = SeerrTarget(profile: state.profileRevision, address: "fixture", type: .movie, tmdb: 42)
         precondition(state.beginSeerrRequest(target))
         precondition(!state.beginSeerrRequest(target))

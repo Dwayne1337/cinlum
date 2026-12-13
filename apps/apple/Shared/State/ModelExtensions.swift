@@ -11,6 +11,14 @@ struct CatalogCard: Identifiable {
     let item: CatalogItem
     var id: ID { ID(source: item.source, type: item.mediaType, providerID: item.id) }
 }
+extension CatalogItem {
+    var requestTMDBID: Int64? {
+        if let value = externalIds.tmdb.flatMap(Int64.init), value > 0 { return value }
+        guard source == .seerr, let fallback = Int64(id), fallback > 0 else { return nil }
+        return fallback
+    }
+}
+
 extension UserProfile: Identifiable {}
 extension ServerConnection: Identifiable {}
 extension LibrarySection: Identifiable {}
@@ -106,10 +114,16 @@ extension MetadataEditPayload {
 }
 
 extension AppSettings {
+    func sameSeerrConfiguration(as other: Self) -> Bool {
+        seerrAddress.utf8.elementsEqual(other.seerrAddress.utf8) &&
+            (seerrApiKey ?? "").utf8.elementsEqual((other.seerrApiKey ?? "").utf8) &&
+            allowsSeerrHTTP == other.allowsSeerrHTTP
+    }
+
     var seerrAddress: String {
         get { seerrUrl ?? "" }
         set {
-            if newValue != seerrAddress { seerrHttpAllowedUrl = nil }
+            if !newValue.utf8.elementsEqual(seerrAddress.utf8) { seerrHttpAllowedUrl = nil }
             seerrUrl = newValue.isEmpty ? nil : newValue
         }
     }
@@ -122,7 +136,10 @@ extension AppSettings {
     }
 
     var allowsSeerrHTTP: Bool {
-        get { seerrHTTPAddress != nil && seerrHttpAllowedUrl == seerrHTTPAddress }
+        get {
+            guard let allowed = seerrHttpAllowedUrl, let address = seerrHTTPAddress else { return false }
+            return allowed.utf8.elementsEqual(address.utf8)
+        }
         set { seerrHttpAllowedUrl = newValue ? seerrHTTPAddress : nil }
     }
 }

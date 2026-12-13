@@ -110,6 +110,10 @@ struct SettingsView: View {
         .onChange(of: appState.settings) { _, _ in
             appState.saveSettings()
         }
+        // Swift String equality can hide a byte-level edit to a proxy path.
+        .onChange(of: appState.seerrRevision) { _, _ in
+            if appState.seerrNeedsSave { appState.saveSettings() }
+        }
     }
 
     // MARK: - Desktop two-column layout

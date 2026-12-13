@@ -7,11 +7,16 @@ struct ExploreView: View {
     @State private var searchID = UUID()
     @State private var searchMessage: String?
     private var configured: Bool {
-        [appState.settings.seerrUrl, appState.settings.seerrApiKey].allSatisfy {
+        !appState.seerrNeedsSave && [appState.settings.seerrUrl, appState.settings.seerrApiKey].allSatisfy {
             !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
-    @State private var selectedForRequest: CatalogCard?
+    private struct RequestSelection: Identifiable {
+        let item: CatalogItem
+        let revision: UUID
+        var id: CatalogCard.ID { CatalogCard(item: item).id }
+    }
+    @State private var selectedForRequest: RequestSelection?
 
     var body: some View {
         ScrollView {
@@ -68,16 +73,24 @@ struct ExploreView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinlumTheme.background(for: appState.settings.themeMode))
         .cinlumPageTitle("Explore & Requests")
-        .task { await appState.refreshExplore() }
+        .task(id: appState.seerrNeedsSave ? nil : appState.seerrRevision) {
+            guard !appState.seerrNeedsSave else { return }
+            await appState.refreshExplore()
+        }
+        .onChange(of: appState.seerrRevision) { _, _ in
+            clearSearch()
+            selectedForRequest = nil
+        }
         .onChange(of: searchQuery) { _, _ in clearSearch() }
         .onDisappear(perform: clearSearch)
         .sheet(item: $selectedForRequest) { card in
-            SeerrRequestSheet(item: card.item)
+            SeerrRequestSheet(item: card.item, revision: card.revision)
         }
     }
 
     private func catalogRowView(title: String, items: [CatalogItem]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let revision = appState.seerrRevision
+        return VStack(alignment: .leading, spacing: 12) {
             Text(title).cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: CinlumLayout.tv(16, 36)) {
@@ -114,9 +127,12 @@ struct ExploreView: View {
                             HStack {
                                 if let y = item.year { Text(String(y)).font(.caption).foregroundStyle(.secondary) }
                                 Spacer()
-                                if item.source == .seerr || item.externalIds.tmdb != nil {
+                                if item.requestTMDBID != nil {
                                     Button(configured ? "Request" : "Set up Seerr") {
-                                        if configured { selectedForRequest = card } else { appState.selection = .settings }
+                                        guard revision == appState.seerrRevision else { return }
+                                        if configured {
+                                            selectedForRequest = RequestSelection(item: item, revision: revision)
+                                        } else { appState.selection = .settings }
                                     }
                                         .font(.caption)
                                         .buttonStyle(.bordered)
@@ -142,15 +158,17 @@ struct ExploreView: View {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard configured, !query.isEmpty else { return }
         let request = searchID
+        let revision = appState.seerrRevision
         searchMessage = "Searching…"
         Task {
+            guard request == searchID, revision == appState.seerrRevision else { return }
             do {
                 let rows = try await appState.engine.searchCatalog(query: query)
-                guard request == searchID else { return }
+                guard request == searchID, revision == appState.seerrRevision else { return }
                 searchResults = rows
                 searchMessage = rows.isEmpty ? "No Seerr matches." : nil
             } catch {
-                guard request == searchID else { return }
+                guard request == searchID, revision == appState.seerrRevision else { return }
                 searchMessage = "Search failed: \(error.userFacingMessage)"
             }
         }
@@ -159,6 +177,7 @@ struct ExploreView: View {
 
 struct SeerrRequestSheet: View {
     let item: CatalogItem
+    let revision: UUID
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var is4k = false
@@ -168,7 +187,7 @@ struct SeerrRequestSheet: View {
     @State private var submitted = false
 
     private var target: SeerrTarget? {
-        guard let tmdb = Int64(item.externalIds.tmdb ?? item.id), tmdb > 0 else { return nil }
+        guard revision == appState.seerrRevision, !appState.seerrNeedsSave, let tmdb = item.requestTMDBID else { return nil }
         return SeerrTarget(profile: appState.profileRevision,
                            address: appState.settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines),
                            type: item.mediaType, tmdb: tmdb)

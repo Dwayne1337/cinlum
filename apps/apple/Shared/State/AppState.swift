@@ -80,7 +80,24 @@ final class AppState: ObservableObject {
     @Published var downloads: [DownloadItem] = []
     @Published private(set) var pendingDownloads = Set<String>()
     @Published var syncRules: [SyncRule] = []
-    @Published var settings: AppSettings
+    @Published private(set) var seerrRevision = UUID()
+    @Published private(set) var seerrNeedsSave = false
+    @Published var settings: AppSettings {
+        didSet {
+            if !settings.sameSeerrConfiguration(as: oldValue) {
+                seerrNeedsSave = true
+                invalidateSeerr()
+            }
+        }
+    }
+
+    private func invalidateSeerr() {
+        seerrRevision = UUID()
+        exploreID = UUID()
+        isLoadingExplore = false
+        exploreResult = nil
+        exploreFailed = false
+    }
 
     @Published var checkedServerIds: Set<String> = []
     @Published var serverErrors: [String: String] = [:]
@@ -308,6 +325,7 @@ final class AppState: ObservableObject {
                 selection = .home
             }
             profileRevision = UUID()
+            invalidateSeerr()
             watchTogetherState = nil
             wtPollTask?.cancel()
             wtPollTask = nil
@@ -342,6 +360,7 @@ final class AppState: ObservableObject {
         downloads = (try? engine.listDownloads()) ?? []
         syncRules = (try? engine.listSyncRules()) ?? []
         settings = (try? engine.getSettings()) ?? Self.defaultSettings()
+        seerrNeedsSave = false
         reconcileRemote()
     }
 
@@ -612,6 +631,7 @@ final class AppState: ObservableObject {
         reconcileRemote(savingSettings: true)
         do {
             try engine.saveSettings(settings: settings)
+            if seerrNeedsSave { seerrNeedsSave = false }
         } catch {
             if pairingCode != nil {
                 settings.companionRemoteEnabled = false
