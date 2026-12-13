@@ -11,11 +11,15 @@
     },
     {
       "path": "assets/shaders/anime4k/Anime4K_Clamp_Highlights.glsl",
-      "sha256": "a2a9bf7fbc1d75d09660ca2e701e4d7fb0cf5457b94da47e1825032fa2b3671a"
+      "sha256": "44138621cb8f31a32426b631bd2b2d334a3b6a9f58295c06331e43e37eaced00"
     },
     {
       "path": "licenses/assets/Anime4K_Clamp_Highlights-NOTICE.txt",
       "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Compute_Statistics.glsl",
+      "sha256": "0d22075f18968e6935e062102ae16b8765cfc8ab8cf854b28fa8c447595817ba"
     },
     {
       "path": "assets/shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
@@ -35,7 +39,7 @@
     },
     {
       "path": "assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
-      "sha256": "716e02098a68f0d648761f2b96b4dd139e1cb09b174bb369fca3aa34328fff7e"
+      "sha256": "bf1a900a3ec609f73ddc814f5b17752a9c56c45acbfa011ce2575ee5c31bdad7"
     },
     {
       "path": "licenses/assets/Anime4K_Upscale_CNN_x2_M-NOTICE.txt",
@@ -43,7 +47,7 @@
     },
     {
       "path": "assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
-      "sha256": "5638fe31c37c151a3443fea3451a3ef91af073f4dbb9615f6c0d1e29db11493d"
+      "sha256": "b8cf4de055bd32da962126db744482d39b9b099a824d79fe6524b4de02338a90"
     },
     {
       "path": "licenses/assets/Anime4K_Upscale_CNN_x2_VL-NOTICE.txt",
