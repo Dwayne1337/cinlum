@@ -1007,9 +1007,14 @@ impl MpvPlayer {
         if w == 0 || h == 0 {
             return None;
         }
-        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let allocate = || vec![0u8; (w as usize) * (h as usize) * 4];
+        let software_frame = || {
+            let mut buf = allocate();
+            self.render_software(w, h, &mut buf)?;
+            Some(buf)
+        };
         #[cfg(target_os = "macos")]
-        if let Some(gpu) = &self.gpu {
+        let mut buf = if let Some(gpu) = &self.gpu {
             #[repr(C)]
             struct Fbo {
                 id: c_int,
@@ -1050,12 +1055,14 @@ impl MpvPlayer {
             {
                 return None;
             }
+            let mut buf = allocate();
             target.read(&mut buf);
+            buf
         } else {
-            self.render_software(w, h, &mut buf)?;
-        }
+            software_frame()?
+        };
         #[cfg(not(target_os = "macos"))]
-        self.render_software(w, h, &mut buf)?;
+        let mut buf = software_frame()?;
 
         // Ensure opaque alpha channel (some decoders emit alpha=0 for bgr0)
         for chunk in buf.as_chunks_mut::<4>().0 {
