@@ -115,7 +115,7 @@ fun Shelf(title: String, media: List<MediaItem>, open: (Page) -> Unit, subtitle:
 private const val PAGE_SIZE = 60
 
 fun LibraryPage.hasMore(offset: Int): Boolean =
-    items.isNotEmpty() && (totalCount?.let { offset + items.size < it } ?: (items.size == PAGE_SIZE))
+    items.isNotEmpty() && (totalCount?.let { offset + items.size < it } ?: true)
 
 @Composable
 fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {

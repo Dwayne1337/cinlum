@@ -163,7 +163,10 @@ class EngineTest {
                 assertEquals("Film Cinema", page.items.single().title)
                 assertFalse(page.hasMore(0))
                 assertTrue(page.copy(totalCount = 2).hasMore(0))
+                assertFalse(page.copy(totalCount = 2).hasMore(1))
                 assertFalse(page.copy(items = emptyList(), totalCount = 2).hasMore(0))
+                assertTrue(page.copy(totalCount = null).hasMore(30))
+                assertFalse(page.copy(items = emptyList(), totalCount = null).hasMore(31))
                 assertEquals(2, engine.searchAllServers("Film").movies.size)
                 assertEquals("Film Cinema", engine.getMediaDetail(first.id, "1").item.title)
 
