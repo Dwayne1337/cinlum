@@ -1063,6 +1063,79 @@ async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
 }
 
 #[tokio::test]
+async fn rejected_join_still_owns_its_error_until_superseded() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (_data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        while let Some(Ok(frame)) = socket.next().await {
+            if frame.is_text()
+                && serde_json::from_slice::<serde_json::Value>(&frame.into_data()).unwrap()["type"]
+                    == "join"
+            {
+                socket
+                    .send(Message::Text(
+                        r#"{"type":"error","code":"expired","message":"Room expired"}"#.into(),
+                    ))
+                    .await
+                    .unwrap();
+                break;
+            }
+        }
+    });
+    let request = engine
+        .wt_prepare_room(Some("K7MQ2X".into()), Some(relay.clone()))
+        .unwrap();
+    let error = engine
+        .wt_connect_room(request, "Guest".into(), false, false)
+        .await
+        .unwrap_err();
+    fixture.await.unwrap();
+    assert!(error.to_string().contains("Room expired"));
+    assert!(engine.wt_request_latest(request));
+    assert!(!engine.wt_request_current(request));
+    assert!(engine.wt_state().is_none());
+    assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
+    let next = engine.wt_prepare_room(None, Some(relay)).unwrap();
+    assert!(!engine.wt_request_latest(request));
+    assert!(engine.wt_request_latest(next));
+    engine.wt_end_room();
+    assert!(!engine.wt_request_latest(next));
+}
+
+#[tokio::test]
+async fn silent_relay_timeout_keeps_the_request_but_retires_the_socket() {
+    use futures_util::StreamExt;
+    let (_data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+    let fixture = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        while let Some(Ok(_)) = socket.next().await {}
+    });
+    let request = engine
+        .wt_prepare_room(Some("K7MQ2X".into()), Some(relay))
+        .unwrap();
+    let error = engine
+        .wt_connect_room(request, "Guest".into(), false, false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Relay did not answer handshake"));
+    assert!(engine.wt_request_latest(request));
+    assert!(!engine.wt_request_current(request));
+    assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(3), fixture)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
     let (_data, engine) = engine();
     let other = engine
@@ -1075,6 +1148,7 @@ async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
     };
     let old = reserve();
     engine.switch_profile(other.id, None).unwrap();
+    assert!(!engine.wt_request_latest(old));
     let current = reserve();
     assert!(matches!(
         engine
@@ -1091,6 +1165,7 @@ async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
         Err(CinlumError::Auth { .. })
     ));
     assert!(!engine.wt_request_current(current));
+    assert!(!engine.wt_request_latest(current));
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
 }
 

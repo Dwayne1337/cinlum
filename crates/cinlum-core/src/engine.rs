@@ -49,6 +49,7 @@ struct RoomRequest {
 #[derive(Default)]
 struct ProfileSession {
     pending_room: Option<RoomRequest>,
+    latest_room_request: Option<u64>,
     revision: u64,
     plex_attempt: u64,
     pending_plex_pin: Option<(i64, ProfileContext)>,
@@ -1470,6 +1471,7 @@ impl CinlumEngine {
         };
         crate::services::watch_together::validate_room_request(&relay, room_code.as_deref())?;
         let generation = self.watch_together.begin_room();
+        session.latest_room_request = Some(generation);
         session.pending_room = Some(RoomRequest {
             generation,
             profile,
@@ -1479,6 +1481,13 @@ impl CinlumEngine {
         Ok(generation)
     }
 
+    /// Failed handshakes retire their socket before returning the error.
+    /// Keep that error visible until the user supersedes or cancels the request.
+    pub fn wt_request_latest(&self, request: u64) -> bool {
+        self.profile_session.lock().unwrap().latest_room_request == Some(request)
+    }
+
+    /// A successful join must still own the socket when its state is published.
     pub fn wt_request_current(&self, request: u64) -> bool {
         self.watch_together.is_current_generation(request)
     }
@@ -1651,12 +1660,14 @@ impl CinlumEngine {
     pub fn wt_end_room(&self) {
         let mut session = self.profile_session.lock().unwrap();
         session.pending_room = None;
+        session.latest_room_request = None;
         self.watch_together.end_room();
     }
 
     pub fn wt_leave_room(&self) {
         let mut session = self.profile_session.lock().unwrap();
         session.pending_room = None;
+        session.latest_room_request = None;
         self.watch_together.leave_room();
     }
 
@@ -2547,6 +2558,7 @@ impl CinlumEngine {
     fn retire_profile_session(&self, session: &mut ProfileSession) {
         session.revision = session.revision.wrapping_add(1);
         session.pending_room = None;
+        session.latest_room_request = None;
         session.pending_quick = None;
         session.pending_plex_pin = None;
         self.remote.stop();

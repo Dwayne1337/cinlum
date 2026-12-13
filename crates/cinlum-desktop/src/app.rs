@@ -4245,7 +4245,8 @@ impl CinlumApp {
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != profile_generation
                     || app.room_generation != request
-                    || !app.engine.wt_request_current(reservation)
+                    || !app.engine.wt_request_latest(reservation)
+                    || (matches!(&res, Ok(Ok(_))) && !app.engine.wt_request_current(reservation))
                 {
                     return;
                 }
@@ -4320,7 +4321,8 @@ impl CinlumApp {
             let _ = weak.update_in(cx, |app, window, cx| {
                 if app.profile_generation != profile_generation
                     || app.room_generation != request
-                    || !app.engine.wt_request_current(reservation)
+                    || !app.engine.wt_request_latest(reservation)
+                    || (matches!(&res, Ok(Ok(_))) && !app.engine.wt_request_current(reservation))
                 {
                     return;
                 }

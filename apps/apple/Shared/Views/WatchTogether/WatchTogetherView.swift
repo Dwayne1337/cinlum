@@ -413,7 +413,7 @@ struct WatchTogetherView: View {
                 appState.startWatchTogetherPolling()
                 loadRecentRooms()
             } catch {
-                guard revision == appState.profileRevision, appState.engine.wtRequestCurrent(request: request) else { return }
+                guard revision == appState.profileRevision, appState.engine.wtRequestLatest(request: request) else { return }
                 errorMessage = error.userFacingMessage
             }
         }
