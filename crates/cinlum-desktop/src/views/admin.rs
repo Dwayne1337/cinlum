@@ -579,6 +579,43 @@ fn share_editor_requires_a_known_share_or_confirmed_absence() {
     data.admin_snapshot.as_mut().unwrap().users[0].shared_server_id = Some("share".into());
     assert!(!data.share_editable("s", "u", ""));
     assert!(data.share_editable("s", "u", "share"));
+    let sections = [1, 2].map(|id| cinlum_core::AdminSectionAccess {
+        section_id: id,
+        section_key: id.to_string(),
+        title: id.to_string(),
+        kind: "movie".into(),
+        is_shared: true,
+    });
+    data.admin_snapshot.as_mut().unwrap().users[0].sections = sections.to_vec();
+    let original = data.admin_snapshot.as_ref().unwrap().users[0].clone();
+    data.admin_snapshot.as_mut().unwrap().users[0]
+        .sections
+        .reverse();
+    assert!(data.share_unchanged("s", &original));
+    data.admin_snapshot.as_mut().unwrap().users[0].sections[0].is_shared = false;
+    assert!(!data.share_unchanged("s", &original));
+    let current = &mut data.admin_snapshot.as_mut().unwrap().users[0];
+    current.sections = sections.to_vec();
+    current.allow_sync = true;
+    assert!(!data.share_unchanged("s", &original));
+    let current = &mut data.admin_snapshot.as_mut().unwrap().users[0];
+    current.allow_sync = false;
+    current.filter_movies = "restricted".into();
+    assert!(!data.share_unchanged("s", &original));
+    let snapshot = data.admin_snapshot.as_mut().unwrap();
+    snapshot.users[0].shared_server_id = None;
+    snapshot.shareable_sections = sections.to_vec();
+    let mut first = snapshot.users[0].clone();
+    for section in &mut first.sections {
+        section.is_shared = false;
+    }
+    assert!(data.share_unchanged("s", &first));
+    data.admin_snapshot
+        .as_mut()
+        .unwrap()
+        .shareable_sections
+        .pop();
+    assert!(!data.share_unchanged("s", &first));
 }
 
 #[test]

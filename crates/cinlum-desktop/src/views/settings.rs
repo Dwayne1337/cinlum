@@ -2148,13 +2148,9 @@ fn render_edit_user_access_modal(
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
-    if !this.secondary.share_editable(
-        server_id,
-        &user.user_id,
-        user.shared_server_id.as_deref().unwrap_or_default(),
-    ) {
+    if !this.secondary.share_unchanged(server_id, user) {
         return modal_shell("Manage Access",520.,p,div().flex().flex_col().gap_3()
-            .child("Library access changed or could not be loaded. Retry and reopen the editor if needed.")
+            .child("Library access changed or could not be loaded. Refresh and reopen the editor before saving.")
             .child(secondary_button("retry-share","Retry",p,|app,_,cx|app.load_admin_dashboard(false,cx),cx))
             .into_any_element(),cx);
     }

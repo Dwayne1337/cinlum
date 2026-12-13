@@ -4950,14 +4950,21 @@ impl CinlumApp {
         user_name: String,
         cx: &mut Context<Self>,
     ) {
-        if self.dialog_request.loading()
-            || !matches!(self.modal, Some(ActiveModal::EditUserAccess { .. }))
-        {
+        let Some(ActiveModal::EditUserAccess {
+            server_id: original_server,
+            user,
+            ..
+        }) = &self.modal
+        else {
+            return;
+        };
+        if self.dialog_request.loading() {
             return;
         }
-        if !self
-            .secondary
-            .share_editable(&server_id, &user_id, &update.shared_server_id)
+        if original_server != &server_id
+            || user.user_id != user_id
+            || user.shared_server_id.as_deref().unwrap_or_default() != update.shared_server_id
+            || !self.secondary.share_unchanged(&server_id, user)
         {
             self.profile_error = Some(
                 "Library access changed or could not be loaded. Refresh and reopen this profile."

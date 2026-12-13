@@ -1038,6 +1038,47 @@ impl SecondaryData {
         })
     }
 
+    pub fn share_unchanged(&self, server: &str, original: &AdminManagedUser) -> bool {
+        let share = original.shared_server_id.as_deref().unwrap_or_default();
+        if !self.share_editable(server, &original.user_id, share) {
+            return false;
+        }
+        let Some(snapshot) = &self.admin_snapshot else {
+            return false;
+        };
+        let Some(current) = snapshot
+            .users
+            .iter()
+            .find(|u| u.user_id == original.user_id)
+        else {
+            return false;
+        };
+        // A new share starts with every available section unchecked.
+        let sections = if share.is_empty() {
+            &snapshot.shareable_sections
+        } else {
+            &current.sections
+        };
+        original.shared_server_id == current.shared_server_id
+            && original.all_libraries == current.all_libraries
+            && original.allow_sync == current.allow_sync
+            && original.allow_channels == current.allow_channels
+            && original.allow_tuners == current.allow_tuners
+            && original.allow_camera_upload == current.allow_camera_upload
+            && original.allow_subtitle_admin == current.allow_subtitle_admin
+            && original.filter_movies == current.filter_movies
+            && original.filter_television == current.filter_television
+            && original.filter_music == current.filter_music
+            && original.sections.len() == sections.len()
+            && original.sections.iter().all(|old| {
+                sections.iter().any(|new| {
+                    old.section_id == new.section_id
+                        && old.section_key == new.section_key
+                        && old.is_shared == (!share.is_empty() && new.is_shared)
+                })
+            })
+    }
+
     pub fn refresh_downloads(&mut self, result: Result<Vec<DownloadItem>, impl std::fmt::Display>) {
         match result {
             Ok(rows) => {
