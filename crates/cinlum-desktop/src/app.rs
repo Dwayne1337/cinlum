@@ -2362,6 +2362,11 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !RoomMedia::permits_launch(None, self.engine.wt_state().as_ref()) {
+            self.error_banner = Some("The host controls room playback.".into());
+            cx.notify();
+            return;
+        }
         self.cancel_opening_video();
         if let Some(v) = &self.active_video
             && v.transitioning
@@ -2987,7 +2992,11 @@ impl CinlumApp {
             }
             drop(v.player);
             if let Some(media) = &v.room_media {
-                media.report(&self.engine, "idle", None);
+                media.report(
+                    &self.engine,
+                    "idle",
+                    Some(RoomMedia::idle_match(v.error.is_none())),
+                );
             }
             self.engine.clear_discord_presence();
             self.refresh_all(cx);
@@ -3057,7 +3066,9 @@ impl CinlumApp {
         if !self.can_control_video() {
             return;
         }
-        if let Some(v) = &mut self.active_video {
+        if let Some(v) = &mut self.active_video
+            && !v.transitioning
+        {
             let target = crate::playback::bounded_seek(target_ms, v.duration_ms);
             v.dismissed_skips.clear();
             v.auto_skip_started_epoch_ms = None;
@@ -3089,7 +3100,9 @@ impl CinlumApp {
         if !self.can_control_video() {
             return;
         }
-        if let Some(v) = &mut self.active_video {
+        if let Some(v) = &mut self.active_video
+            && !v.transitioning
+        {
             let target = crate::playback::bounded_seek(
                 v.current_time_ms
                     .saturating_add((delta_secs * 1000.0) as i64),
@@ -4459,8 +4472,10 @@ impl CinlumApp {
                 .spawn(async move {
                     if let Some((sid, iid)) = direct.clone() {
                         let version = room.cinlum_version_id.clone();
-                        if let Some(row) =
-                            engine.completed_download(sid.clone(), iid.clone(), version.clone())?
+                        if let Some(row) = engine
+                            .completed_download(sid.clone(), iid.clone(), version.clone())
+                            .ok()
+                            .flatten()
                             && let Some((item, mut session)) =
                                 crate::playback::download_session(row, server.as_ref())
                         {
@@ -5421,7 +5436,7 @@ impl CinlumApp {
             drop(video.player);
             self.engine.clear_discord_presence();
             if let Some(media) = &video.room_media {
-                media.report(&self.engine, "idle", None);
+                media.report(&self.engine, "idle", Some(RoomMedia::idle_match(false)));
             }
         }
     }
@@ -5600,18 +5615,25 @@ impl CinlumApp {
         }
     }
 
+    fn replace_link(&mut self) {
+        self.pending_link.clear();
+        if let Some(request) = self.link_lookup.take() {
+            request.abort();
+        }
+    }
+
     pub(crate) fn handle_deep_link(
         &mut self,
         raw: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pending_link.clear();
-        if let Some(request) = self.link_lookup.take() {
-            request.abort();
-        }
         if let Some(url) = crate::cinlum_link(raw) {
-            let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+            let query: HashMap<_, _> = url
+                .query_pairs()
+                .into_owned()
+                .filter(|(_, v)| !v.trim().is_empty())
+                .collect();
             let target =
                 match url.host_str().unwrap_or_default() {
                     "admin" => {
@@ -5620,6 +5642,7 @@ impl CinlumApp {
                         Some(Destination::Settings)
                     }
                     "stop" => {
+                        self.replace_link();
                         self.close_video_player(window, cx);
                         self.stop_audio(cx);
                         return;
@@ -5648,6 +5671,7 @@ impl CinlumApp {
                     }),
                     "detail" => {
                         if let Some((s, i)) = query.get("server").zip(query.get("id")) {
+                            self.replace_link();
                             self.open_detail(s.clone(), i.clone(), cx);
                             return;
                         }
@@ -5656,6 +5680,7 @@ impl CinlumApp {
                     _ => None,
                 };
             if let Some(target) = target {
+                self.replace_link();
                 self.navigate(target, cx);
                 return;
             }
@@ -5665,16 +5690,20 @@ impl CinlumApp {
         };
         let mut pending = crate::links::PendingLink::default();
         match pending.route(action, self.active_profile.as_ref(), &self.profiles) {
-            Ok(Some(action)) => self.perform_link(action, window, cx),
-            result => {
+            Ok(Some(action)) => {
+                self.replace_link();
+                self.perform_link(action, window, cx);
+            }
+            Ok(None) => {
+                self.replace_link();
                 self.open_profile_chooser(cx);
                 self.pending_link = pending;
-                self.profile_error = Some(
-                    result
-                        .err()
-                        .unwrap_or("Unlock the requested Cinlum profile to continue.")
-                        .into(),
-                );
+                self.profile_error =
+                    Some("Unlock the requested Cinlum profile to continue.".into());
+            }
+            Err(message) => {
+                self.error_banner = Some(message.into());
+                cx.notify();
             }
         }
     }

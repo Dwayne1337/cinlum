@@ -580,6 +580,16 @@ impl CinlumApp {
         if v.session.is_offline || v.item.media_type == MediaType::Channel {
             return;
         }
+        let edition = version.as_deref().unwrap_or(&v.session.version_id);
+        let room_media = v
+            .room_media
+            .as_ref()
+            .filter(|_| edition == v.session.version_id);
+        if !crate::state::RoomMedia::permits_launch(room_media, self.engine.wt_state().as_ref()) {
+            self.error_banner = Some("The host controls room playback.".into());
+            cx.notify();
+            return;
+        }
         self.playback_restore = Some(PlaybackRestore {
             server_id: v.item.server_id.clone(),
             item_id: v.item.id.clone(),

@@ -331,6 +331,15 @@ pub fn render_panel(
                     for version in &detail.versions {
                         let id = version.id.clone();
                         let quality = v.quality;
+                        if id != v.session.version_id
+                            && !crate::state::RoomMedia::permits_launch(
+                                None,
+                                this.engine.wt_state().as_ref(),
+                            )
+                        {
+                            rows.push(note(p, &format!("{} · Host only", version.title)));
+                            continue;
+                        }
                         rows.push(popover_row(
                             format!("player-version-{id}"),
                             version.title.clone(),

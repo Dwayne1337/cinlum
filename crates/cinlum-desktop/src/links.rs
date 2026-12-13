@@ -1,7 +1,7 @@
 //! Desktop playback links use the same profile and player paths as clicks.
 use cinlum_core::{
     CinlumEngine, DeepLinkAction, ExternalIds, LibraryKind, LibraryQuery, LiveTvChannel, MediaItem,
-    MediaType, ServerType, UserProfile,
+    MediaType, UserProfile,
 };
 
 #[derive(Default)]
@@ -29,7 +29,15 @@ impl PendingLink {
         active: Option<&UserProfile>,
         profiles: &[UserProfile],
     ) -> Result<Option<DeepLinkAction>, &'static str> {
-        self.clear();
+        match &action {
+            DeepLinkAction::TuneLiveChannel { start, .. } if start != "live" => {
+                return Err("Desktop can only tune live channels from the current broadcast.");
+            }
+            DeepLinkAction::PlayByExternalId { mode, .. } if mode != "next" => {
+                return Err("Desktop only supports the default playback mode for external IDs.");
+            }
+            _ => {}
+        }
         let requested = match &action {
             DeepLinkAction::Open { profile }
             | DeepLinkAction::PlayItem { profile, .. }
@@ -37,6 +45,7 @@ impl PendingLink {
             | DeepLinkAction::TuneLiveChannel { profile, .. } => profile,
         };
         let Some(name) = requested else {
+            self.clear();
             return Ok(Some(action));
         };
         let target = profiles
@@ -45,6 +54,7 @@ impl PendingLink {
             .or_else(|| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
             .ok_or("The requested Cinlum profile was not found.")?;
         if active.is_some_and(|p| p.id == target.id) {
+            self.clear();
             return Ok(Some(action));
         }
         self.0 = Some((target.id.clone(), action));
@@ -87,6 +97,24 @@ fn matches_channel(row: &LiveTvChannel, channel: &str, server: Option<&str>) -> 
         && (channel == row.id
             || channel == row.number
             || channel.eq_ignore_ascii_case(&row.call_sign))
+}
+
+fn metadata_query(server_id: String, library_id: String) -> LibraryQuery {
+    LibraryQuery {
+        server_id,
+        library_id,
+        sort_by: "title".into(),
+        sort_descending: false,
+        unwatched_only: false,
+        favorites_only: false,
+        genre: None,
+        year: None,
+        letter: None,
+        folder_mode: false,
+        folder_id: None,
+        offset: 0,
+        limit: 2000,
+    }
 }
 
 pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::Result<Target> {
@@ -160,21 +188,7 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
                 if section.kind != kind && section.kind != LibraryKind::Mixed {
                     continue;
                 }
-                let query = LibraryQuery {
-                    server_id: section.server_id,
-                    library_id: section.id,
-                    sort_by: "title".into(),
-                    sort_descending: false,
-                    unwatched_only: false,
-                    favorites_only: false,
-                    genre: None,
-                    year: None,
-                    letter: None,
-                    folder_mode: show && section.server_type != ServerType::Plex,
-                    folder_id: None,
-                    offset: 0,
-                    limit: 2000,
-                };
+                let query = metadata_query(section.server_id, section.id);
                 if let Ok(page) = engine.get_complete_library(query).await
                     && let Some(item) = page.items.into_iter().find(verified)
                 {
@@ -216,6 +230,19 @@ mod tests {
                 );
             };
             route(&mut pending);
+            for invalid in [
+                "cinlum://play",
+                "cinlum://play?tmdb=1&mode=bad",
+                "cinlum://open?profile=missing",
+            ] {
+                if let Ok(incoming) = parse_deep_link(invalid) {
+                    assert!(
+                        pending
+                            .route(incoming, Some(&profiles[0]), &profiles)
+                            .is_err()
+                    );
+                }
+            }
             pending.select("id-Kids");
             assert_eq!(pending.unlocked(Some(&profiles[1])), Some(action.clone()));
             assert_eq!(pending.unlocked(Some(&profiles[1])), None);
@@ -250,6 +277,33 @@ mod tests {
             let action = parse_deep_link(link).unwrap();
             let error = resolve(&engine, action).await.err().unwrap();
             assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn metadata_fallback_includes_direct_and_nested_series() {
+        let query = metadata_query("s".into(), "shows".into());
+        let series = |id: &str| {
+            serde_json::from_value::<MediaItem>(serde_json::json!({
+            "id":id,"server_id":"s","server_name":"s","server_type":"Jellyfin","media_type":"Show",
+            "title":"Series","duration_ms":0,"view_offset_ms":0,"is_watched":false,"is_favorite":false,
+            "genres":[],"badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+            "external_ids":{"tvdb":id},"alternate_copies":[]
+        })).unwrap()
+        };
+        let tree = [("shows", series("1")), ("folder", series("2"))];
+        for id in ["1", "2"] {
+            let ids = ExternalIds {
+                tvdb: Some(id.into()),
+                imdb: None,
+                tmdb: None,
+                plex_guid: None,
+            };
+            let found = tree
+                .iter()
+                .filter(|(parent, _)| !query.folder_mode || *parent == query.library_id)
+                .find(|(_, item)| matches_ids(item, MediaType::Show, &ids));
+            assert_eq!(found.unwrap().1.id, id);
         }
     }
 

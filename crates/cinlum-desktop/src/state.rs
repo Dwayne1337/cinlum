@@ -224,6 +224,10 @@ pub fn room_view_changed(
 }
 
 impl RoomMedia {
+    pub fn idle_match(available: bool) -> &'static str {
+        if available { "matched" } else { "unavailable" }
+    }
+
     pub fn report(&self, engine: &cinlum_core::CinlumEngine, player: &str, matched: Option<&str>) {
         if self.is_current(engine.wt_state().as_ref()) {
             engine.wt_report_status_for_epoch(
@@ -1479,6 +1483,8 @@ mod tests {
         room.current_episode = Some(2);
         assert!(matching_room_item(&room, &results).is_none());
         room.current_episode = Some(1);
+        assert_eq!(RoomMedia::idle_match(true), "matched");
+        assert_eq!(RoomMedia::idle_match(false), "unavailable");
         let launch = RoomMedia::from_room(&room);
         assert!(RoomMedia::permits_launch(Some(&launch), Some(&room)));
         assert!(!RoomMedia::permits_launch(None, Some(&room)));
