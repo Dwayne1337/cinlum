@@ -1,6 +1,19 @@
 import SwiftUI
 
+// SwiftUI keeps this object for the lifetime of the WindowGroup child,
+// including while a full-screen player covers the root content.
+private final class PlaybackWindow: ObservableObject {
+    let id = UUID()
+    weak var state: AppState?
+
+    deinit {
+        let scene = id
+        Task { @MainActor [weak state] in state?.disconnectScene(scene) }
+    }
+}
+
 struct iOSRootView: View {
+    @StateObject private var window = PlaybackWindow()
     @EnvironmentObject private var appState: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var libraryPath: [SidebarDestination] = []
@@ -22,25 +35,27 @@ struct iOSRootView: View {
                 iPhoneTabView
             }
         }
+        .id(appState.homeRevision)
         .fullScreenCover(isPresented: Binding(
-            get: { appState.activeVideoSession != nil },
-            set: { if !$0 && appState.activeVideoSession != nil { appState.closeVideoPlayer() } }
+            get: { appState.playbackScenes.owns(window.id) && appState.activeVideoSession != nil },
+            set: { if !$0 && appState.playbackScenes.owns(window.id) { appState.closeVideoPlayer() } }
         )) {
-            if let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
+            if appState.playbackScenes.owns(window.id), let item = appState.activeVideoItem, let session = appState.activeVideoSession, let reporter = appState.videoReporter {
                 VideoPlayerOverlayView(item: item, session: session, detail: appState.activeVideoDetail, reporter: reporter, videoID: appState.videoID)
                     .id(appState.videoID)
                     .preferredColorScheme(.dark)
             }
         }
-        .id(appState.homeRevision)
-
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
         .sheet(isPresented: $appState.showAddServerSheet) {
             NavigationStack {
                 AddServerSheet()
             }
         }
-        .sheet(item: $appState.copyPickerItem) { item in CopyPickerSheet(item: item) }
+        .sheet(item: Binding(
+            get: { appState.copyPickerScene == window.id ? appState.copyPickerItem : nil },
+            set: { if appState.copyPickerScene == window.id { appState.copyPickerItem = $0 } }
+        )) { item in CopyPickerSheet(item: item) }
         .sheet(isPresented: $appState.showProfileSwitcher) {
             NavigationStack {
                 ProfileSwitcherSheet()
@@ -55,6 +70,17 @@ struct iOSRootView: View {
         } message: {
             Text(appState.errorBanner ?? "")
         }
+        .environment(\.playbackScene, window.id)
+        .onAppear { attachWindow() }
+        .onOpenURL { url in
+            attachWindow()
+            appState.handleDeepLink(url, scene: window.id)
+        }
+    }
+
+    private func attachWindow() {
+        window.state = appState
+        appState.connectScene(window.id)
     }
 
     private var iPhoneTabView: some View {

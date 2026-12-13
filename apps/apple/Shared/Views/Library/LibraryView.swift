@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     let section: LibrarySection
 
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var items: [MediaItem] = []
     @State private var isLoading = false
@@ -162,7 +163,7 @@ struct LibraryView: View {
                             }
                         },
                         onPlay: {
-                            Task { await appState.playMedia(item) }
+                            Task { await appState.playMedia(item, scene: scene) }
                         }
                     )
                 }
@@ -348,7 +349,7 @@ struct LibraryView: View {
             Task {
                 if let shuffled = try? await appState.engine.shuffleLibrary(serverId: section.serverId, libraryId: section.id),
                    let first = shuffled.first {
-                    await appState.playMedia(first)
+                    await appState.playMedia(first, scene: scene)
                 }
             }
         } label: {

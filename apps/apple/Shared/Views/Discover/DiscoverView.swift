@@ -17,6 +17,7 @@ private struct MediaFeedView: View {
     let page: FeedPage
     private var isHome: Bool { page == .home }
 
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @Environment(\.usesSceneBackdrop) private var usesSceneBackdrop
     @State private var selectedItem: MediaItem?
@@ -138,7 +139,7 @@ private struct MediaFeedView: View {
                                             item: item,
                                             style: isLandscape ? .landscape : .poster,
                                             onTap: { selectedItem = item },
-                                            onPlay: { Task { await appState.playMedia(item) } }
+                                            onPlay: { Task { await appState.playMedia(item, scene: scene) } }
                                         )
                                     }
                                 }
@@ -294,7 +295,7 @@ private struct MediaFeedView: View {
 
                 HStack(spacing: CinlumLayout.tv(12, 36)) {
                     Button {
-                        Task { await appState.playMedia(item) }
+                        Task { await appState.playMedia(item, scene: scene) }
                     } label: {
                         Label(item.viewOffsetMs > 0 ? "Resume" : "Play", systemImage: "play.fill")
                             .font(.system(size: CinlumLayout.tv(14, 28), weight: .bold))
@@ -367,6 +368,7 @@ private struct MediaFeedView: View {
 
 struct CopyPickerSheet: View {
     let item: MediaItem
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
@@ -377,7 +379,7 @@ struct CopyPickerSheet: View {
             List {
                 Button {
                     dismiss()
-                    Task { await appState.launchPlayback(serverId: item.serverId, itemId: item.id, item: item) }
+                    Task { await appState.launchPlayback(serverId: item.serverId, itemId: item.id, item: item, scene: scene) }
                 } label: {
                     HStack {
                         VStack(alignment: .leading) {
@@ -393,7 +395,7 @@ struct CopyPickerSheet: View {
                 ForEach(item.alternateCopies, id: \.scopedID) { copy in
                     Button {
                         dismiss()
-                        Task { await appState.launchPlayback(serverId: copy.serverId, itemId: copy.itemId) }
+                        Task { await appState.launchPlayback(serverId: copy.serverId, itemId: copy.itemId, scene: scene) }
                     } label: {
                         HStack {
                             VStack(alignment: .leading) {

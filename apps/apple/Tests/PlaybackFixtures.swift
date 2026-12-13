@@ -76,6 +76,17 @@ enum PlaybackFixtures {
         for invalid in ["", "1,x", "1,", "-1", "2147483648"] {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
+        var scenes = PlaybackScenes()
+        let left = UUID(), right = UUID()
+        scenes.connect(left)
+        scenes.connect(right)
+        scenes.present(in: left)
+        precondition(scenes.owns(left) && !scenes.owns(right))
+        scenes.present(in: right)
+        scenes.disconnect(left)
+        precondition(!scenes.accepts(left) && scenes.accepts(right) && scenes.owns(right))
+        scenes.present(in: nil)
+        precondition(!scenes.owns(right) && scenes.accepts(nil))
         let protected = UserProfile(id: "target", name: "Guest", avatarUrl: nil, plexHomeUuid: nil,
             isPinProtected: true, isActive: false)
         var collision = protected

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SearchView: View {
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var query = ""
     @State private var results: SearchResults?
@@ -90,7 +91,7 @@ struct SearchView: View {
                             item: item,
                             style: style,
                             onTap: { selectedItem = item },
-                            onPlay: { Task { await appState.playMedia(item) } }
+                            onPlay: { Task { await appState.playMedia(item, scene: scene) } }
                         )
                     }
                 }

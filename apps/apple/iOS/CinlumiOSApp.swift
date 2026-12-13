@@ -20,9 +20,6 @@ struct CinlumiOSApp: App {
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     appState.setRemoteForeground(phase == .active)
                 }
-                .onOpenURL { url in
-                    appState.handleDeepLink(url)
-                }
         }
     }
 }

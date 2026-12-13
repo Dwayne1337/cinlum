@@ -5,6 +5,7 @@ struct MediaDetailView: View {
     let itemId: String
     var previewItem: MediaItem? = nil
 
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var sources: [MediaDetail] = []
     @State private var loadedID: String?
@@ -310,7 +311,7 @@ struct MediaDetailView: View {
                         selectedChild = detail?.children.first
                     } else if item.mediaType == .season {
                         if let episode = detail?.children.first(where: { !$0.isWatched }) ?? detail?.children.first {
-                            Task { await appState.playMedia(episode) }
+                            Task { await appState.playMedia(episode, scene: scene) }
                         }
                     } else {
                         Task {
@@ -318,7 +319,8 @@ struct MediaDetailView: View {
                                 serverId: item.serverId,
                                 itemId: item.id,
                                 item: item,
-                                versionId: choice?.version.id
+                                versionId: choice?.version.id,
+                                scene: scene
                             )
                         }
                     }
@@ -474,7 +476,7 @@ struct MediaDetailView: View {
                                 item: child,
                                 style: child.mediaType == .episode ? .landscape : .poster,
                                 onTap: { selectedChild = child },
-                                onPlay: { Task { await appState.playMedia(child) } }
+                                onPlay: { Task { await appState.playMedia(child, scene: scene) } }
                             )
                         }
                     }
@@ -494,7 +496,7 @@ struct MediaDetailView: View {
                             item: child,
                             style: style,
                             onTap: { selectedChild = child },
-                            onPlay: { Task { await appState.playMedia(child) } }
+                            onPlay: { Task { await appState.playMedia(child, scene: scene) } }
                         )
                     }
                 }

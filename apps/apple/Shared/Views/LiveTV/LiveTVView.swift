@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct LiveTVView: View {
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var selectedTab = 0
     @State private var favoritesOnly = false
@@ -106,7 +107,7 @@ struct LiveTVView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        Task { await appState.tune(ch) }
+                                        Task { await appState.tune(ch, scene: scene) }
                                     } label: {
                                         Image(systemName: "play.fill")
                                             .padding(10)

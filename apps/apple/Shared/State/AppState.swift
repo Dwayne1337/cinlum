@@ -17,6 +17,30 @@ enum CinlumStorage {
     }
 }
 
+private struct PlaybackSceneKey: EnvironmentKey {
+    static let defaultValue: UUID? = nil
+}
+
+extension EnvironmentValues {
+    var playbackScene: UUID? {
+        get { self[PlaybackSceneKey.self] }
+        set { self[PlaybackSceneKey.self] = newValue }
+    }
+}
+
+/// One transport is shared by the app. A disconnected window cannot install
+/// a late preparation result or dismiss a different window's presentation.
+struct PlaybackScenes {
+    private var connected = Set<UUID>()
+    private(set) var owner: UUID?
+
+    mutating func connect(_ id: UUID) { connected.insert(id) }
+    mutating func disconnect(_ id: UUID) { connected.remove(id) }
+    func accepts(_ scene: UUID?) -> Bool { scene.map(connected.contains) ?? true }
+    mutating func present(in scene: UUID?) { owner = scene }
+    func owns(_ scene: UUID) -> Bool { owner == scene }
+}
+
 enum SidebarDestination: Hashable {
     case home
     case discover
@@ -71,10 +95,23 @@ final class AppState: ObservableObject {
     @Published var showProfileSwitcher = false {
         didSet { if !showProfileSwitcher { cancelPendingLink() } }
     }
-    private var pendingLink: (profileID: String, action: DeepLinkAction)?
+    private var pendingLink: (profileID: String, action: DeepLinkAction, scene: UUID?)?
     var pendingLinkProfile: UserProfile? { profiles.first { $0.id == pendingLink?.profileID } }
 
     func cancelPendingLink() { pendingLink = nil }
+
+    private(set) var playbackScenes = PlaybackScenes()
+    private(set) var copyPickerScene: UUID?
+    let retiringVideo = PassthroughSubject<UUID, Never>()
+
+    func connectScene(_ scene: UUID) { playbackScenes.connect(scene) }
+
+    func disconnectScene(_ scene: UUID) {
+        playbackScenes.disconnect(scene)
+        if copyPickerScene == scene { copyPickerItem = nil }
+        if pendingLink?.scene == scene { cancelPendingLink() }
+        if playbackScenes.owns(scene) { retireVideo() }
+    }
 
     // Active Video Player Overlay
     private var linkTask: Task<Void, Never>?
@@ -215,7 +252,7 @@ final class AppState: ObservableObject {
         showProfileSwitcher = false
         linkTask = Task {
             guard !Task.isCancelled, activeProfile?.id == link.profileID else { return }
-            await performLink(link.action)
+            await performLink(link.action, scene: link.scene)
         }
     }
 
@@ -529,23 +566,25 @@ final class AppState: ObservableObject {
         } catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
     }
 
-    func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil) async {
+    func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil, scene: UUID? = nil) async {
+        guard playbackScenes.accepts(scene) else { return }
         if !item.alternateCopies.isEmpty && versionId == nil {
             launchID = UUID()
+            copyPickerScene = scene
             copyPickerItem = item
             return
         }
-        await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, versionId: versionId, quality: forceQuality ?? settings.transcodeQuality)
+        await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, versionId: versionId, quality: forceQuality ?? settings.transcodeQuality, scene: scene)
     }
 
-    func tune(_ channel: LiveTvChannel) async {
-        await launchPlayback(serverId: channel.serverId, itemId: channel.id, live: channel)
+    func tune(_ channel: LiveTvChannel, scene: UUID? = nil) async {
+        await launchPlayback(serverId: channel.serverId, itemId: channel.id, live: channel, scene: scene)
     }
 
     func advanceVideo(_ next: MediaItem, from current: UUID) async {
         let authority = VideoAuthority(engine.wtState())
         guard videoID == current, authority.permitsAdvance else { return }
-        await launchPlayback(serverId: next.serverId, itemId: next.id, item: next, advancing: authority)
+        await launchPlayback(serverId: next.serverId, itemId: next.id, item: next, advancing: authority, scene: playbackScenes.owner)
     }
 
     func launchPlayback(
@@ -557,8 +596,10 @@ final class AppState: ObservableObject {
         downloadID: String? = nil,
         live: LiveTvChannel? = nil,
         roomEpoch: RoomEpoch? = nil,
-        advancing: VideoAuthority? = nil
+        advancing: VideoAuthority? = nil,
+        scene: UUID? = nil
     ) async {
+        guard playbackScenes.accepts(scene) else { return }
         let request = UUID()
         launchID = request
         if roomEpoch != nil || advancing != nil { roomLaunchID = request }
@@ -598,7 +639,7 @@ final class AppState: ObservableObject {
                 prepared = try await engine.preparePlayback(serverId: serverId, itemId: itemId,
                     versionId: versionId, quality: quality ?? settings.transcodeQuality)
             }
-            guard request == launchID, !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
+            guard request == launchID, playbackScenes.accepts(scene), !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
             let session = prepared.session
             if session.isOffline, offlineItem == nil {
                 let row = try engine.listDownloads().first {
@@ -626,7 +667,9 @@ final class AppState: ObservableObject {
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }
+            if activeVideoSession != nil { retiringVideo.send(videoID) }
             musicPlayer.yieldToVideo()
+            playbackScenes.present(in: scene)
             videoID = request
             let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id,
                 provider: live == nil && resolvedItem.mediaType != .channel ? session.progressOwner : nil)
@@ -682,6 +725,8 @@ final class AppState: ObservableObject {
     }
 
     private func retireVideo() {
+        if activeVideoSession != nil { retiringVideo.send(videoID) }
+        playbackScenes.present(in: nil)
         musicPlayer.releaseVideoTransport()
         launchID = UUID()
         videoID = UUID()
@@ -694,7 +739,8 @@ final class AppState: ObservableObject {
         engine.clearDiscordPresence()
     }
 
-    func closeVideoPlayer() {
+    func closeVideoPlayer(video: UUID? = nil) {
+        if let video, video != videoID { return }
         linkTask?.cancel()
         retireVideo()
         if watchTogetherState?.isConnected == true {
@@ -772,7 +818,7 @@ final class AppState: ObservableObject {
         if activeVideoSession == nil { errorBanner = message } else { playerMessages.send(message) }
     }
 
-    func openRoomMedia(_ room: WatchTogetherRoomState) async {
+    func openRoomMedia(_ room: WatchTogetherRoomState, scene: UUID? = nil) async {
         let request = UUID()
         launchID = request
         let epoch = RoomEpoch(room)
@@ -782,7 +828,7 @@ final class AppState: ObservableObject {
         if let sid = room.cinlumServerId, let iid = room.cinlumItemId,
            servers.contains(where: { $0.id == sid }) ||
             (try? engine.completedDownload(serverId: sid, itemId: iid, versionId: room.cinlumVersionId)) != nil {
-            await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch)
+            await launchPlayback(serverId: sid, itemId: iid, versionId: room.cinlumVersionId, roomEpoch: epoch, scene: scene)
             return
         }
         let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
@@ -793,10 +839,10 @@ final class AppState: ObservableObject {
             reportMismatch()
             return
         }
-        await launchPlayback(serverId: match.serverId, itemId: match.id, item: match, roomEpoch: epoch)
+        await launchPlayback(serverId: match.serverId, itemId: match.id, item: match, roomEpoch: epoch, scene: scene)
     }
 
-    private func resolveLink(type: MediaType, ids: ExternalIds) async {
+    private func resolveLink(type: MediaType, ids: ExternalIds, scene: UUID?) async {
         let request = UUID()
         launchID = request
         let keys = [ids.imdb, ids.tmdb, ids.tvdb, ids.plexGuid].compactMap { $0 }.filter { !$0.isEmpty }
@@ -807,7 +853,7 @@ final class AppState: ObservableObject {
         let results = try? await engine.searchAllServers(query: query)
         guard launchID == request, !Task.isCancelled else { return }
         if let results, let item = (results.movies + results.shows).first(where: verified) {
-            await launchPlayback(serverId: item.serverId, itemId: item.id, item: item)
+            await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, scene: scene)
             return
         }
         // Some providers only search titles. Check their library metadata by ID.
@@ -820,14 +866,14 @@ final class AppState: ObservableObject {
             let page = try? await engine.getCompleteLibrary(query: query)
             guard launchID == request, !Task.isCancelled else { return }
             if let item = page?.items.first(where: verified) {
-                await launchPlayback(serverId: item.serverId, itemId: item.id, item: item)
+                await launchPlayback(serverId: item.serverId, itemId: item.id, item: item, scene: scene)
                 return
             }
         }
         if launchID == request { errorBanner = "No matching title for this link was found in your libraries." }
     }
 
-    func handleDeepLink(_ url: URL) {
+    func handleDeepLink(_ url: URL, scene: UUID? = nil) {
         cancelPendingLink()
         if url.scheme?.lowercased() == "cinlum" {
             switch url.host?.lowercased() {
@@ -855,7 +901,7 @@ final class AppState: ObservableObject {
                     profiles = (try? engine.listProfiles()) ?? profiles
                     if case CinlumError.Auth = error,
                        let target = UserProfile.linkTarget(identifier, profiles: profiles), target.isPinProtected {
-                        pendingLink = (target.id, action)
+                        pendingLink = (target.id, action, scene)
                     } else {
                         errorBanner = error.userFacingMessage
                     }
@@ -864,21 +910,22 @@ final class AppState: ObservableObject {
                 }
             }
             guard !Task.isCancelled else { return }
-            await performLink(action)
+            await performLink(action, scene: scene)
         }
     }
 
-    private func performLink(_ action: DeepLinkAction) async {
+    private func performLink(_ action: DeepLinkAction, scene: UUID?) async {
+        guard playbackScenes.accepts(scene) else { return }
         switch action {
         case .open:
             await refreshAll()
         case .playItem(let serverId, let itemId, _):
-            await launchPlayback(serverId: serverId, itemId: itemId)
+            await launchPlayback(serverId: serverId, itemId: itemId, scene: scene)
         case .playByExternalId(let type, let tmdb, let tvdb, let imdb, let plex, _, _):
             let guid = plex.map { key in
                 key.isEmpty || key.hasPrefix("plex://") ? key : "plex://\(type == .movie ? "movie" : "show")/\(key)"
             }
-            await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid))
+            await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid), scene: scene)
         case .tuneLiveChannel(let channel, let server, _, _):
             selection = .liveTV
             let request = UUID()
@@ -886,7 +933,7 @@ final class AppState: ObservableObject {
             await refreshLiveTV()
             guard launchID == request, !Task.isCancelled else { return }
             if let match = LiveTvChannel.matching(channel, server: server, in: liveChannels) {
-                await tune(match)
+                await tune(match, scene: scene)
             } else {
                 errorBanner = "This live channel is unavailable on the requested server."
             }

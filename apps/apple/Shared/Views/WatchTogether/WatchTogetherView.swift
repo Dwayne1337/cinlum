@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WatchTogetherView: View {
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var displayName = ""
     @State private var showRoomCode = false
@@ -242,7 +243,7 @@ struct WatchTogetherView: View {
                     Spacer()
 
                     Button("Play My Copy", systemImage: "play.fill") {
-                        Task { await appState.openRoomMedia(room) }
+                        Task { await appState.openRoomMedia(room, scene: scene) }
                     }
                     .cinlumProminent()
                     .cinlumControlTint(accentColor)

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DownloadsView: View {
+    @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
     @State private var syncMessage: String?
     @State private var syncing = false
@@ -105,7 +106,7 @@ struct DownloadsView: View {
                                     Spacer()
                                     if dl.status == .completed {
                                         Button("Play Offline", systemImage: "play.fill") {
-                                            Task { await appState.launchPlayback(serverId: dl.serverId, itemId: dl.itemId, downloadID: dl.id) }
+                                            Task { await appState.launchPlayback(serverId: dl.serverId, itemId: dl.itemId, downloadID: dl.id, scene: scene) }
                                         }
                                         .cinlumProminent()
                                         .tint(accentColor)

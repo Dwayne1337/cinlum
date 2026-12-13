@@ -124,7 +124,7 @@ struct VideoPlayerOverlayView: View {
                     }
                     Button("Close Player") {
                         player.stop()
-                        appState.closeVideoPlayer()
+                        appState.closeVideoPlayer(video: videoID)
                     }
                     .cinlumProminent()
                 }
@@ -288,6 +288,9 @@ struct VideoPlayerOverlayView: View {
         .onChange(of: player.durationMs) { _, duration in
             appState.updateRoomPlayer(player.roomPhase, duration: duration, position: player.currentTimeMs, video: videoID)
         }
+        .onReceive(appState.retiringVideo) { retiring in
+            if retiring == videoID { player.stop() }
+        }
         .onReceive(appState.videoCommands) { command in
             guard appState.videoID == videoID, player.playbackError == nil else { return }
             switch CompanionAction.resolve(command, playing: player.isPlaying, position: player.currentTimeMs, duration: player.durationMs) {
@@ -343,7 +346,7 @@ struct VideoPlayerOverlayView: View {
             showControls = true
             scheduleControlsHide()
         }
-        .onExitCommand { appState.closeVideoPlayer() }
+        .onExitCommand { appState.closeVideoPlayer(video: videoID) }
         #else
         .focusable()
         .onKeyPress(.space) { togglePlayback(); return .handled }
@@ -351,7 +354,7 @@ struct VideoPlayerOverlayView: View {
         .onKeyPress(.rightArrow) { seekFromControls(to: localTarget(player.currentTimeMs, offset: 10_000, duration: player.durationMs)); return .handled }
         .onKeyPress(.upArrow) { player.setVolume(player.volume + 0.1); return .handled }
         .onKeyPress(.downArrow) { player.setVolume(player.volume - 0.1); return .handled }
-        .onKeyPress(.escape) { appState.closeVideoPlayer(); return .handled }
+        .onKeyPress(.escape) { appState.closeVideoPlayer(video: videoID); return .handled }
         #endif
     }
 
@@ -367,7 +370,7 @@ struct VideoPlayerOverlayView: View {
             }
             VStack {
                 HStack(spacing: 10) {
-                    Button { appState.closeVideoPlayer() } label: {
+                    Button { appState.closeVideoPlayer(video: videoID) } label: {
                         Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
                             .background(.black.opacity(0.42), in: Circle())
                     }.accessibilityLabel("Close Player")
@@ -466,7 +469,7 @@ struct VideoPlayerOverlayView: View {
 
     private func setSpeed(_ speed: Double) {
         player.setSpeed(speed)
-        if appState.canControlRoom {
+        if appState.videoID == videoID, appState.canControlRoom {
             appState.engine.wtSetRate(rate: speed)
         }
         scheduleControlsHide()
@@ -558,7 +561,7 @@ struct VideoPlayerOverlayView: View {
         HStack(spacing: CinlumLayout.tv(14, 40)) {
             Button {
                 player.stop()
-                appState.closeVideoPlayer()
+                appState.closeVideoPlayer(video: videoID)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: CinlumLayout.tv(16, 30), weight: .bold))
@@ -640,7 +643,7 @@ struct VideoPlayerOverlayView: View {
                         set: { newVal in
                             let ms = Int64(newVal)
                             player.seek(toMs: ms)
-                            if appState.canControlRoom {
+                            if appState.videoID == videoID, appState.canControlRoom {
                                 appState.engine.wtSeek(positionMs: ms)
                             }
                         }
@@ -846,7 +849,7 @@ struct VideoPlayerOverlayView: View {
                     ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { spd in
                         Button("\(String(format: "%g", spd))x") {
                             player.setSpeed(spd)
-                            if appState.canControlRoom {
+                            if appState.videoID == videoID, appState.canControlRoom {
                                 appState.engine.wtSetRate(rate: spd)
                             }
                         }
@@ -978,14 +981,14 @@ struct VideoPlayerOverlayView: View {
     }
 
     private func broadcastSeek() {
-        if appState.canControlRoom {
+        if appState.videoID == videoID, appState.canControlRoom {
             appState.engine.wtSeek(positionMs: player.currentTimeMs)
         }
     }
 
     private func togglePlayback() {
         player.togglePlayPause()
-        guard appState.canControlRoom else { return }
+        guard appState.videoID == videoID, appState.canControlRoom else { return }
         if player.isPlaying {
             appState.engine.wtPlay()
         } else {
