@@ -1568,6 +1568,7 @@ impl CinlumApp {
             return;
         }
         self.selection = destination;
+        self.refresh_visible_explore(cx);
         if let Destination::CatalogDetail { key } = &self.selection
             && self
                 .catalog_views
@@ -4195,6 +4196,17 @@ impl CinlumApp {
         .detach();
     }
 
+    fn refresh_visible_explore(&mut self, cx: &mut Context<Self>) {
+        if !self.secondary.explore_loaded
+            && matches!(
+                self.selection,
+                Destination::Explore | Destination::Search | Destination::Discover
+            )
+        {
+            self.load_explore(cx);
+        }
+    }
+
     pub fn load_explore(&mut self, cx: &mut Context<Self>) {
         if self.secondary.explore_loading {
             return;
@@ -4206,6 +4218,7 @@ impl CinlumApp {
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         let generation = self.profile_generation;
         let revision = self.secondary.watchlist_revision;
+        let config = self.seerr_requests.generation;
         cx.spawn(async move |weak, cx| {
             let response = tk
                 .spawn(async move { engine.get_explore_result().await })
@@ -4216,26 +4229,20 @@ impl CinlumApp {
                 {
                     return;
                 }
-                app.secondary.explore_loading = false;
-                app.secondary.suggestions_failed = !matches!(&response, Ok(Ok(_)));
-                match response {
-                    Ok(Ok(result)) => {
-                        if let Some(ids) = app.secondary.accept_explore(result, revision) {
-                            for view in app.catalog_views.values_mut().filter(|v| {
-                                v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
-                                    && !v.watchlist_busy
-                            }) {
-                                view.detail.item.in_watchlist = ids.contains(&view.detail.item.id);
-                            }
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        app.secondary.explore_error =
-                            Some(format!("Could not refresh Watchlist: {e}"))
-                    }
-                    Err(e) => {
-                        app.secondary.explore_error =
-                            Some(format!("Could not refresh Watchlist: {e}"))
+                let result = response
+                    .map_err(|e| e.to_string())
+                    .and_then(|result| result.map_err(|e| e.to_string()));
+                if let Some(ids) = app.secondary.finish_explore(
+                    config,
+                    app.seerr_requests.generation,
+                    revision,
+                    result,
+                ) {
+                    for view in app.catalog_views.values_mut().filter(|v| {
+                        v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
+                            && !v.watchlist_busy
+                    }) {
+                        view.detail.item.in_watchlist = ids.contains(&view.detail.item.id);
                     }
                 }
                 cx.notify();
@@ -5951,8 +5958,8 @@ impl CinlumApp {
             return false;
         }
         if self.seerr_requests.update_settings(&self.settings) {
-            self.secondary.catalog_request_busy = false;
-            self.secondary.clear_catalog_search();
+            self.secondary.invalidate_seerr();
+            self.refresh_visible_explore(cx);
             for view in self.catalog_views.values_mut() {
                 view.invalidate_lookup();
             }

@@ -1247,6 +1247,16 @@ impl SecondaryData {
         }
     }
 
+    pub fn invalidate_seerr(&mut self) {
+        self.catalog_request_busy = false;
+        self.clear_catalog_search();
+        self.explore_rows
+            .retain(|row| row.source != cinlum_core::CatalogSource::Seerr);
+        self.explore_loaded = false;
+        self.explore_loading = false;
+        self.suggestions_failed = false;
+    }
+
     pub fn clear_catalog_search(&mut self) {
         self.catalog_search.clear();
         self.catalog_search_loading = false;
@@ -1287,6 +1297,27 @@ impl SecondaryData {
         }
     }
 
+    pub fn finish_explore(
+        &mut self,
+        started_config: u64,
+        current_config: u64,
+        revision: u64,
+        response: Result<cinlum_core::ExploreResult, String>,
+    ) -> Option<HashSet<String>> {
+        if started_config != current_config {
+            return None;
+        }
+        self.explore_loading = false;
+        match response {
+            Ok(result) => self.accept_explore(result, revision),
+            Err(error) => {
+                self.suggestions_failed = true;
+                self.explore_error = Some(format!("Could not refresh Watchlist: {error}"));
+                None
+            }
+        }
+    }
+
     /// Only authoritative Watchlist results can replace the saved indicators.
     pub fn accept_explore(
         &mut self,
@@ -1317,6 +1348,50 @@ impl SecondaryData {
                 .collect(),
         )
     }
+}
+
+#[test]
+fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
+    use cinlum_core::{CatalogSource, ExploreResult};
+    let feed = |title: &str| ExploreResult {
+        configured: true,
+        rows: vec![
+            CatalogRow {
+                id: WATCHLIST.into(),
+                title: "Saved".into(),
+                source: CatalogSource::PlexDiscover,
+                items: vec![],
+            },
+            CatalogRow {
+                id: "seerr-trending".into(),
+                title: title.into(),
+                source: CatalogSource::Seerr,
+                items: vec![],
+            },
+        ],
+        ..Default::default()
+    };
+    let mut data = SecondaryData::default();
+    data.finish_explore(1, 1, 0, Ok(feed("A")));
+    assert!(data.explore_loaded);
+    data.explore_loading = true;
+    data.invalidate_seerr();
+    assert!(!data.explore_loaded && !data.explore_loading);
+    assert_eq!(data.explore_rows.len(), 1);
+    assert_eq!(data.explore_rows[0].id, WATCHLIST);
+    data.explore_loading = true;
+    assert!(data.finish_explore(1, 2, 0, Ok(feed("A"))).is_none());
+    assert!(data.finish_explore(1, 2, 0, Err("stale".into())).is_none());
+    assert!(data.explore_loading && data.explore_error.is_none() && !data.suggestions_failed);
+    assert_eq!(data.explore_rows.len(), 1);
+    data.finish_explore(2, 2, 0, Ok(feed("B")));
+    assert!(data.explore_loaded && !data.explore_loading);
+    assert_eq!(data.explore_rows[1].title, "B");
+    data.invalidate_seerr();
+    data.finish_explore(2, 3, 0, Ok(feed("B")));
+    assert!(!data.explore_loaded && !data.explore_loading);
+    assert_eq!(data.explore_rows.len(), 1);
+    assert_eq!(data.explore_rows[0].id, WATCHLIST);
 }
 
 #[test]
