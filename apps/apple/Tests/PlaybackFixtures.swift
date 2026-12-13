@@ -411,6 +411,16 @@ enum PlaybackFixtures {
         precondition(PlaybackOwner(profileID: profile, serverID: "B", itemID: "track", provider: provider).verifiedProvider == nil)
         precondition(PlaybackOwner(profileID: "B", serverID: "A", itemID: "track", provider: provider).verifiedProvider == nil)
         precondition(PlaybackOwner(profileID: profile, serverID: "A", itemID: "track", provider: nil).verifiedProvider == nil)
+        var endState = PlaybackEndState.ended
+        precondition(endState.needsRewind)
+        endState.seek(to: 30_000, duration: 100_000, asynchronous: true)
+        precondition(endState == .seekingFromEnd && !endState.needsRewind)
+        endState = .ended
+        endState.seek(to: 0, duration: 100_000, asynchronous: true)
+        precondition(!endState.needsRewind)
+        endState = .ended
+        endState.seek(to: 30_000, duration: 100_000, asynchronous: false)
+        precondition(endState == .active && !endState.needsRewind)
         var reports: [(PlaybackOwner, Int64, String)] = []
         let reporter = PlaybackReporter(owner: owner) { source, position, _, state in
             await Task.yield()

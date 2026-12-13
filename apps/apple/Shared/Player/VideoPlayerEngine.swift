@@ -100,14 +100,14 @@ final class VideoPlayerEngine: ObservableObject {
     private var hasStarted = false
 
     private func playbackStarted() {
-        guard !hasStarted, !hasNotifiedEnded else { return }
+        guard !hasStarted, endState == .active else { return }
         hasStarted = true
         onProgressReport?(currentTimeMs, durationMs, "started")
     }
 
     private func playbackEnded() {
-        guard !hasNotifiedEnded else { return }
-        hasNotifiedEnded = true
+        guard endState == .active else { return }
+        endState = .ended
         hasStarted = false
         lastReportedMs = -1
         isPlaying = false
@@ -121,7 +121,7 @@ final class VideoPlayerEngine: ObservableObject {
         }
     }
 
-    private var hasNotifiedEnded = false
+    private var endState = PlaybackEndState.active
     private var currentSettings: AppSettings?
     private var onProgressReport: ((Int64, Int64, String) -> Void)?
     private var onEnded: (() -> Void)?
@@ -178,7 +178,7 @@ final class VideoPlayerEngine: ObservableObject {
         self.onEnded = onEnded
         self.permitsAutoSkip = permitsAutoSkip
         self.onAutoSkip = onAutoSkip
-        self.hasNotifiedEnded = false
+        self.endState = .active
         self.playbackError = nil
         self.isBuffering = true
         self.selectedAudioId = session.audioStreams.first(where: { $0.isSelected })?.id ?? session.audioStreams.first?.id
@@ -297,7 +297,7 @@ final class VideoPlayerEngine: ObservableObject {
         isBuffering = true
         avPlayer.volume = Float(volume)
         avPlayer.isMuted = isMuted
-        hasNotifiedEnded = false
+        endState = .active
         pendingSeekMs = currentTimeMs > 0 ? currentTimeMs : nil
         usingHLS = url.pathExtension.lowercased() == "m3u8"
         backendName = usingHLS ? "AVFoundation · HLS" : "AVFoundation"
@@ -525,7 +525,7 @@ final class VideoPlayerEngine: ObservableObject {
                     self.durationMs = Int64(durSec * 1000)
                 }
                 let eof = self.mpvBackend.getFlag("eof-reached")
-                if eof == false { self.hasNotifiedEnded = false }
+                if eof == false { self.endState = .active }
                 if let paused = self.mpvBackend.getFlag("pause") {
                     self.isPlaying = !paused && eof != true
                 }
@@ -542,7 +542,7 @@ final class VideoPlayerEngine: ObservableObject {
                     self.updateActiveMarker(settings: settings)
                 }
 
-                if self.hasStarted && !self.hasNotifiedEnded && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
+                if self.hasStarted && self.endState == .active && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
                     self.lastReportedMs = self.currentTimeMs
                     self.onProgressReport?(self.currentTimeMs, self.durationMs, self.isPlaying ? "playing" : "paused")
                 }
@@ -572,7 +572,7 @@ final class VideoPlayerEngine: ObservableObject {
         avTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self, self.avPlayer.currentItem === item, item.status == .readyToPlay,
-                      !self.initialSeekPending, !self.isBuffering, !self.hasNotifiedEnded else { return }
+                      !self.initialSeekPending, !self.isBuffering, self.endState == .active else { return }
                 let secs = CMTimeGetSeconds(time)
                 if secs.isFinite && secs >= 0 {
                     self.currentTimeMs = Int64(secs * 1000)
@@ -586,7 +586,7 @@ final class VideoPlayerEngine: ObservableObject {
                 if let settings = self.currentSettings {
                     self.updateActiveMarker(settings: settings)
                 }
-                if self.hasStarted && !self.hasNotifiedEnded && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
+                if self.hasStarted && self.endState == .active && self.durationMs > 0 && (self.lastReportedMs < 0 || abs(self.currentTimeMs - self.lastReportedMs) >= 10_000) {
                     self.lastReportedMs = self.currentTimeMs
                     self.onProgressReport?(self.currentTimeMs, self.durationMs, self.isPlaying ? "playing" : "paused")
                 }
@@ -693,7 +693,7 @@ final class VideoPlayerEngine: ObservableObject {
         roomStart = nil
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
-            if hasNotifiedEnded { seek(toMs: 0) }
+            if endState.needsRewind { seek(toMs: 0) }
             let nextPaused = isPlaying
             mpvBackend.setFlag("pause", nextPaused)
             isPlaying = !nextPaused
@@ -718,7 +718,7 @@ final class VideoPlayerEngine: ObservableObject {
             avPlayer.pause()
             isPlaying = false
         } else {
-            if hasNotifiedEnded { seek(toMs: 0) }
+            if endState.needsRewind { seek(toMs: 0) }
             avPlayer.rate = Float(playbackSpeed)
             isPlaying = true
         }
@@ -730,12 +730,12 @@ final class VideoPlayerEngine: ObservableObject {
         currentTimeMs = clamped
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
-            // mpv can still report the previous EOF until it applies the seek.
+            endState.seek(to: clamped, duration: durationMs, asynchronous: true)
             mpvBackend.command(["seek", String(format: "%.3f", Double(clamped) / 1000.0), "absolute"])
             return
         }
         #endif
-        if durationMs <= 0 || clamped < durationMs { hasNotifiedEnded = false }
+        endState.seek(to: clamped, duration: durationMs, asynchronous: false)
         guard avSession != nil else { return }
         roomStart = nil
         guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {
@@ -929,7 +929,7 @@ final class VideoPlayerEngine: ObservableObject {
         roomStart = nil
         preferredURL = nil
         pendingHLS = nil
-        if hasStarted && !hasNotifiedEnded {
+        if hasStarted && endState == .active {
             onProgressReport?(currentTimeMs, durationMs, "stopped")
         }
         hasStarted = false

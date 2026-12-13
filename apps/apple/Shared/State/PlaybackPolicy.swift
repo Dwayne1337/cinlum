@@ -1,6 +1,19 @@
 import AudioToolbox
 import Foundation
 
+/// mpv can keep reporting EOF until an asynchronous seek takes effect.
+/// During that interval Play must preserve the requested seek target.
+enum PlaybackEndState {
+    case active, ended, seekingFromEnd
+
+    var needsRewind: Bool { self == .ended }
+
+    mutating func seek(to position: Int64, duration: Int64, asynchronous: Bool) {
+        guard self != .active, duration <= 0 || position < duration else { return }
+        self = asynchronous ? .seekingFromEnd : .active
+    }
+}
+
 /// Capture progress ownership before starting asynchronous playback. Reports
 /// from the retired player can finish after a successful profile switch.
 struct PlaybackOwner: Equatable {
