@@ -32,6 +32,10 @@ struct PlexHLS {
         // Some older servers do not implement decision. In that case still
         // allow a normal start rather than treating the preflight as fatal.
         let request = URLRequest(url: decision, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-        _ = try? await URLSession.shared.data(for: request)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 8
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        _ = try? await session.data(for: request)
     }
 }

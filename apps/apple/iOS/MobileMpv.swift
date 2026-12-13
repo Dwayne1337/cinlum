@@ -40,6 +40,7 @@ final class MobileMpv {
         if session.resumePositionMs > 3000 {
             option("start", String(Double(session.resumePositionMs) / 1000))
         }
+        option("speed", String(max(0.25, min(3, settings.playbackDefaults.speed))))
         if audioOnly {
             option("vid", "no")
         } else {
@@ -55,7 +56,6 @@ final class MobileMpv {
             option("hwdec", settings.hardwareDecoding ? "videotoolbox" : "no")
             option("sub-font-size", String(settings.subtitleFontSize))
             option("sub-pos", String(settings.playbackDefaults.subtitlePosition))
-            option("speed", String(max(0.25, min(3, settings.playbackDefaults.speed))))
             option("audio-delay", String(Double(settings.playbackDefaults.audioDelayMs) / 1000))
             option("sub-delay", String(Double(settings.playbackDefaults.subtitleDelayMs) / 1000))
             let embedded = session.audioStreams.filter { !$0.isExternal }

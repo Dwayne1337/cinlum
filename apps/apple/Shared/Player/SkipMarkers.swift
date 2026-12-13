@@ -40,22 +40,23 @@ extension MarkerKind {
 /// detected opening marker, offer its short first chapter as a manual boundary.
 enum SkipMarkers {
     static func resolve(chapters: [Chapter], markers: [MediaMarker], durationMs: Int64, isEpisode: Bool) -> [MediaMarker] {
-        let chapters = chapters.sorted { $0.startMs < $1.startMs }
+        let chapters = chapters.filter { $0.startMs >= 0 && ($0.endMs == 0 || $0.endMs > $0.startMs) }.sorted { $0.startMs < $1.startMs }
         let runtime = max(durationMs, chapters.map(\.endMs).max() ?? 0)
         var result = markers.filter { $0.startMs >= 0 && $0.endMs > $0.startMs }
         let serverKinds = Set(result.map(\.kind))
         for (index, chapter) in chapters.enumerated() {
             let end = chapter.endMs > chapter.startMs ? chapter.endMs : (index + 1 < chapters.count ? chapters[index + 1].startMs : runtime)
+            guard end > chapter.startMs else { continue }
             let length = end - chapter.startMs
-            guard chapter.startMs >= 0, length >= 5_000 else { continue }
+            guard length >= 5_000 else { continue }
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let kind: MarkerKind?
             if title == "recap" || title == "rückblick" || title.hasPrefix("previously on") {
                 kind = length <= 300_000 && chapter.startMs < runtime / 4 ? .recap : nil
-            } else if matches(title, #"(?:^|\b)(?:intro(?:duction)?|opening|vorspann)(?:\b|$)|^op(?:\s?\d+)?$"#) {
+            } else if matches(title, #"^(?:intro(?:duction)?|opening(?: credits)?|vorspann|op)(?:\s?\d+)?$"#) {
                 kind = length <= 180_000 && chapter.startMs < runtime / 2 ? .intro : nil
             } else if matches(title, #"(?:^|\b)(?:outro|credits?|ending|abspann)(?:\b|$)|^ed(?:\s?\d+)?$"#) {
-                kind = chapter.startMs >= runtime * 3 / 4 ? .credits : nil
+                kind = chapter.startMs >= runtime / 4 * 3 + (runtime % 4) * 3 / 4 ? .credits : nil
             } else { kind = nil }
             if let kind, !serverKinds.contains(kind) {
                 result.append(MediaMarker(kind: kind, startMs: chapter.startMs, endMs: min(end, runtime)))

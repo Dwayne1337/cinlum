@@ -25,6 +25,7 @@ struct PlaybackVersion: Identifiable {
     }
 
     var resolution: String? {
+        if version.videoResolution?.lowercased().hasSuffix("i") == true { return version.videoResolution }
         switch resolutionRank {
         case 4320: return "8K"
         case 2160: return "4K"

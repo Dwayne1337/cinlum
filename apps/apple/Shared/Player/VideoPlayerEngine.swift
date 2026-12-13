@@ -122,6 +122,32 @@ final class VideoPlayerEngine: ObservableObject {
         self.selectedAudioId = session.audioStreams.first(where: { $0.isSelected })?.id ?? session.audioStreams.first?.id
         self.selectedSubtitleId = session.subtitleStreams.first(where: { $0.isSelected })?.id
 
+        usesMpvBackend = false
+        avSession = session
+        let defaults = settings.playbackDefaults
+        videoZoom = max(0.5, min(3, defaults.zoom))
+        videoFit = defaults.fit
+        playbackSpeed = max(0.25, min(3, defaults.speed))
+        volume = min(1, max(0, defaults.volume))
+        avPlayer.volume = Float(volume)
+        avPlayer.isMuted = isMuted
+        audioDelayMs = defaults.audioDelayMs
+        subtitleDelayMs = defaults.subtitleDelayMs
+        currentTimeMs = session.resumePositionMs > 3000 ? session.resumePositionMs : 0
+        self.durationMs = durationMs
+        let container = (session.container ?? "").lowercased()
+        let video = version?.videoCodec?.lowercased() ?? ""
+        let audio = (session.audioStreams.first(where: { $0.isSelected })?.codec ?? version?.audioCodec ?? "").lowercased()
+        let needsConversion = !Self.avNativeContainers.contains(container)
+            || ["vp8", "vp9", "mpeg2video", "vc1", "wmv3", "vvc", "vvc1", "h266", "vvi1"].contains(video)
+            || ["truehd", "dts", "dca", "dts-hd", "vorbis"].contains(audio)
+        let direct = URL(string: session.streamUrl)
+        if !session.isOffline, needsConversion, let hls = session.hlsStreamUrl, !hls.isEmpty {
+            preferredURL = URL(string: hls) ?? direct
+        } else {
+            preferredURL = direct
+        }
+        isPlaying = true
         #if os(macOS)
         if LibMpvLoader.shared.isAvailable {
             let initialAudioIdx = session.audioStreams.firstIndex(where: { $0.id == self.selectedAudioId })
@@ -151,32 +177,6 @@ final class VideoPlayerEngine: ObservableObject {
         }
         #endif
 
-        // AVFoundation path (iOS, tvOS, or macOS fallback without libmpv)
-        usesMpvBackend = false
-        avSession = session
-        let defaults = settings.playbackDefaults
-        videoZoom = max(0.5, min(3, defaults.zoom))
-        videoFit = defaults.fit
-        playbackSpeed = max(0.25, min(3, defaults.speed))
-        volume = min(1, max(0, defaults.volume))
-        avPlayer.volume = Float(volume)
-        avPlayer.isMuted = isMuted
-        audioDelayMs = defaults.audioDelayMs
-        subtitleDelayMs = defaults.subtitleDelayMs
-        currentTimeMs = session.resumePositionMs > 3000 ? session.resumePositionMs : 0
-        self.durationMs = durationMs
-        let container = (session.container ?? "").lowercased()
-        let video = version?.videoCodec?.lowercased() ?? ""
-        let audio = (session.audioStreams.first(where: { $0.isSelected })?.codec ?? version?.audioCodec ?? "").lowercased()
-        let needsConversion = !Self.avNativeContainers.contains(container)
-            || ["vp8", "vp9", "mpeg2video", "vc1", "wmv3", "vvc", "vvc1", "h266", "vvi1"].contains(video)
-            || ["truehd", "dts", "dca", "dts-hd", "vorbis"].contains(audio)
-        let direct = URL(string: session.streamUrl)
-        if !session.isOffline, needsConversion, let hls = session.hlsStreamUrl, !hls.isEmpty {
-            preferredURL = URL(string: hls) ?? direct
-        } else {
-            preferredURL = direct
-        }
         #if os(iOS)
         // Plex also indexes audio-only parts in movie and TV sections.
         // Never discard video merely because the summary lacks its codec.
@@ -206,7 +206,7 @@ final class VideoPlayerEngine: ObservableObject {
         beginPlayback(restarting: false)
     }
 
-    func retryPlayback() { beginPlayback(restarting: true) }
+    func retryPlayback() { isPlaying = true; beginPlayback(restarting: true) }
 
     private func beginPlayback(restarting: Bool) {
         guard let session = avSession, let url = preferredURL else {
@@ -230,7 +230,8 @@ final class VideoPlayerEngine: ObservableObject {
         clearAVObservers()
         playbackError = nil
         isBuffering = true
-        isPlaying = true
+        avPlayer.volume = Float(volume)
+        avPlayer.isMuted = isMuted
         hasNotifiedEnded = false
         initialSeekPending = currentTimeMs > 0
         usingHLS = url.pathExtension.lowercased() == "m3u8"
@@ -352,11 +353,15 @@ final class VideoPlayerEngine: ObservableObject {
     #if os(macOS) || os(iOS)
     private func startMpvPolling() {
         mpvPollTimer?.invalidate()
-        mpvPollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        mpvPollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
             Task { @MainActor in
-                guard let self, self.usesMpvBackend else { return }
+                guard let self, self.mpvPollTimer === timer, self.usesMpvBackend else { return }
                 #if os(iOS)
-                if self.mpvBackend.failed(video: !self.audioOnly) {
+                let failed = self.mpvBackend.failed(video: !self.audioOnly)
+                #else
+                let failed = self.mpvBackend.failed()
+                #endif
+                if failed {
                     self.mpvPollTimer?.invalidate()
                     self.mpvBackend.stop()
                     self.usesMpvBackend = false
@@ -364,7 +369,6 @@ final class VideoPlayerEngine: ObservableObject {
                     return
                 }
                 guard self.mpvBackend.ready else { return }
-                #endif
                 if let posSec = self.mpvBackend.getDouble("time-pos"), posSec.isFinite {
                     self.currentTimeMs = max(0, Int64(posSec * 1000))
                 }
@@ -699,9 +703,9 @@ final class VideoPlayerEngine: ObservableObject {
         }
         sleepTimerMinutesRemaining = mins
         showToast("Sleep Timer: \(mins)m")
-        sleepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] timer in
             Task { @MainActor in
-                guard let self, let rem = self.sleepTimerMinutesRemaining else { return }
+                guard let self, self.sleepTimer === timer, let rem = self.sleepTimerMinutesRemaining else { return }
                 if rem <= 1 {
                     self.sleepTimer?.invalidate()
                     self.sleepTimerMinutesRemaining = nil
