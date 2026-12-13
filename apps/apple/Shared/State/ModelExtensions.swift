@@ -199,6 +199,21 @@ struct SeerrTarget: Hashable {
     let tmdb: Int64
 }
 
+/// Capture the confirmation before scheduling work. The core compares these
+/// settings with the stored configuration for this profile before dispatch.
+struct ConfirmedSeerrRequest {
+    let target: SeerrTarget
+    let settings: AppSettings
+    let is4k: Bool
+    let seasons: [Int32]
+
+    func send(using engine: CinlumEngine) async throws {
+        let payload = SeerrRequestPayload(tmdbId: target.tmdb, mediaType: target.type,
+            is4k: is4k, seasons: seasons, serverId: nil, profileId: nil, rootFolder: nil)
+        try await engine.requestOnSeerrIfCurrent(profileId: target.profile, payload: payload, expected: settings)
+    }
+}
+
 struct RecordingSchedule {
     private(set) var recordings: [DvrRecording] = []
     private(set) var staleServers = Set<String>()

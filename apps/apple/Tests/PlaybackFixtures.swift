@@ -741,6 +741,17 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
 
     let responses = Responses()
 
+    var savedSeerrSettings: AppSettings?
+    var sentSeerrRequests = [SeerrRequestPayload]()
+    override func requestOnSeerrIfCurrent(profileId: String, payload: SeerrRequestPayload,
+                                          expected: AppSettings) async throws {
+        precondition(profileId == "A")
+        guard savedSeerrSettings?.sameSeerrConfiguration(as: expected) == true else {
+            throw CinlumError.InvalidInput(message: "Seerr configuration changed")
+        }
+        sentSeerrRequests.append(payload)
+    }
+
     override func configureCompanionRemote(enabled: Bool, port: UInt16) throws -> String? { nil }
     override func saveSettings(settings: AppSettings) throws {}
     override func activeProfile() throws -> UserProfile {
@@ -1114,12 +1125,32 @@ extension PlaybackFixtures {
         precondition(changedConsent != state.seerrRevision)
         state.saveSettings()
         precondition(!state.seerrNeedsSave && search != state.seerrRevision)
-        let target = SeerrTarget(profile: state.activeProfile!.id, address: "fixture", type: .movie, tmdb: 42)
+        let target = SeerrTarget(profile: state.activeProfile!.id, address: state.settings.seerrAddress,
+                                 type: .movie, tmdb: 42)
+        let request = ConfirmedSeerrRequest(target: target, settings: state.settings, is4k: true, seasons: [])
+        for change in ["address", "key", "consent"] {
+            var changed = state.settings
+            switch change {
+            case "address": changed.seerrAddress = "https://other.invalid"
+            case "key": changed.seerrApiKey = "replacement-fixture"
+            default: changed.allowsSeerrHTTP = false
+            }
+            engine.savedSeerrSettings = changed
+            do {
+                try await request.send(using: engine)
+                fatalError("Seerr submission ignored changed \(change)")
+            } catch CinlumError.InvalidInput { }
+        }
+        precondition(engine.sentSeerrRequests.isEmpty)
+        engine.savedSeerrSettings = state.settings
+        try await request.send(using: engine)
+        precondition(engine.sentSeerrRequests == [SeerrRequestPayload(tmdbId: 42, mediaType: .movie,
+            is4k: true, seasons: [], serverId: nil, profileId: nil, rootFolder: nil)])
         precondition(state.beginSeerrRequest(target))
-        let secondProfile = SeerrTarget(profile: "B", address: "fixture", type: .movie, tmdb: 42)
+        let secondProfile = SeerrTarget(profile: "B", address: target.address, type: .movie, tmdb: 42)
         precondition(state.beginSeerrRequest(secondProfile))
         state.finishSeerrRequest(secondProfile)
-        let returned = SeerrTarget(profile: "A", address: "fixture", type: .movie, tmdb: 42)
+        let returned = SeerrTarget(profile: "A", address: target.address, type: .movie, tmdb: 42)
         precondition(!state.beginSeerrRequest(returned))
         state.finishSeerrRequest(target)
         precondition(state.beginSeerrRequest(target))

@@ -228,32 +228,26 @@ struct SeerrRequestSheet: View {
                         statusMessage = "Enter every season as a number separated by commas."
                         return
                     }
+                    let request = ConfirmedSeerrRequest(target: target, settings: appState.settings,
+                                                        is4k: is4k, seasons: seasons)
                     guard appState.beginSeerrRequest(target) else { return }
                     submitting = true
                     statusMessage = nil
-                    let quality = is4k
                     Task {
                         defer {
                             appState.finishSeerrRequest(target)
                             submitting = false
                         }
                         guard self.target == target else { return }
-                        let payload = SeerrRequestPayload(
-                            tmdbId: target.tmdb,
-                            mediaType: item.mediaType,
-                            is4k: quality,
-                            seasons: seasons,
-                            serverId: nil,
-                            profileId: nil,
-                            rootFolder: nil
-                        )
                         do {
-                            try await appState.engine.requestOnSeerr(payload: payload)
+                            try await request.send(using: appState.engine)
+                            guard self.target == target else { return }
                             submitted = true
                             statusMessage = "Request submitted!"
                             try? await Task.sleep(nanoseconds: 800_000_000)
-                            dismiss()
+                            if self.target == target { dismiss() }
                         } catch {
+                            guard self.target == target else { return }
                             statusMessage = "Failed: \(error.userFacingMessage)"
                         }
                     }
