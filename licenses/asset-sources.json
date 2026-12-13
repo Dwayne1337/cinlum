@@ -55,7 +55,7 @@
     },
     {
       "path": "assets/shaders/artcnn/ArtCNN_C4F16.glsl",
-      "sha256": "f82cdac7854f045d3701bbb001179da46c312c97b9fa4cf69f2342462aff6390"
+      "sha256": "9ed3fe29530cba4af4f1c5d7a25d515284be78adee048d6699e6883b8e18ffa4"
     },
     {
       "path": "licenses/assets/ArtCNN_C4F16-NOTICE.txt",

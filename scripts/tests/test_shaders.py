@@ -55,11 +55,32 @@ class ArtCNNTests(unittest.TestCase):
             self.assertIn(f"//!SAVE ART_{layer}_{plane}", stage)
             self.assertEqual(stage.count("result +="), 9 if layer == 0 else 36)
             self.assertEqual("return max(result" in stage, 1 <= layer <= 4)
+            self.assertIn("return all(greaterThanEqual(pos, vec2(0.0))) && all(lessThan(pos, vec2(1.0)));", stage)
+            self.assertNotIn("_texOff(", stage.split("vec4 hook()")[1])
             for name in bound:
-                taps = re.findall(rf"{name}_texOff\(vec2\((-?\d), (-?\d)\)\)", stage)
+                self.assertIn(f"#define {name}_padded(off) (art_inside({name}_pos + {name}_rot * (off) / "
+                              f"{name}_size) ? {name}_texOff(off) : vec4(0.0))", stage)
+                taps = re.findall(rf"{name}_padded\(vec2\((-?\d), (-?\d)\)\)", stage)
                 self.assertCountEqual(taps, [(str(x), str(y)) for x in range(-1, 2) for y in range(-1, 2)])
             self.assertEqual(len(bound), 1 if layer == 0 else 8 if layer == 6 else 4)
             available.add(f"ART_{layer}_{plane}")
+
+    def test_same_upper_top_left_feature_on_flat_half_luma(self):
+        source = (SHADERS / "artcnn/ArtCNN_C4F16.glsl").read_text(encoding="utf-8")
+        layer = source.split("//!DESC ")[1]
+        bias = float(re.search(r"vec4 result = vec4\(([^,]+),", layer)[1])
+        taps = re.findall(r"result \+= vec4\(([^,]+),.*?\) \* LUMA_(\w+)\(vec2\((-?\d), (-?\d)\)\).x;", layer)
+        self.assertEqual(len(taps), 9)
+        # A stride-one 3x3 SAME_UPPER convolution at (0,0) sees only the
+        # bottom-right 2x2 of its kernel. The other five taps must contribute 0.
+        zero = float(re.search(r"LUMA_texOff\(off\) : vec4\(([\d.]+)\)", layer)[1])
+        feature = bias
+        for weight, sample, dx, dy in taps:
+            inside = 0 <= int(dx) < 3 and 0 <= int(dy) < 3
+            feature += float(weight) * (zero if sample == "padded" and not inside else 0.5)
+        self.assertAlmostEqual(feature, -0.0153765719, places=9)
+        repeated = bias + sum(float(weight) * 0.5 for weight, *_ in taps)
+        self.assertAlmostEqual(repeated - feature, 0.01657082585, places=9)
 
     def test_packed_convolutions_guard_logical_pixels_before_fetching_all_planes(self):
         for variant, width in (("32", 4), ("32_DN", 4), ("16_DN", 2), ("16_DS", 2)):
