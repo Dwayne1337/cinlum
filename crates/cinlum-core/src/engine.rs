@@ -1131,7 +1131,10 @@ impl CinlumEngine {
             let id = server.id.clone();
             let result = match self.reachable_media_server(server).await {
                 Ok(s) if s.server_type == ServerType::Plex => {
-                    self.plex.get_live_tv_channels(&s).await
+                    self.plex.live_tv_lineup(&s).await.map(|lineup| {
+                        failed_server_ids.extend(lineup.failed_server_ids);
+                        lineup.channels
+                    })
                 }
                 Ok(s) => self.jellyfin.get_live_tv_channels(&s).await,
                 Err(error) => Err(error),

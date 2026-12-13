@@ -777,6 +777,11 @@ impl PlexClient {
         server: &ServerConnection,
         query: &LibraryQuery,
     ) -> Result<LibraryPage> {
+        if query.favorites_only {
+            return Err(CinlumError::InvalidInput {
+                message: "Plex does not support a favorites-only library filter.".into(),
+            });
+        }
         let dir = if query.sort_descending { "desc" } else { "asc" };
         let sort_field = match query.sort_by.as_str() {
             "year" => "year",
@@ -1011,9 +1016,13 @@ impl PlexClient {
                 } else {
                     format!("/library/metadata/{}/children", item_id)
                 };
-                self.get_json(server, &child_path)
-                    .await
-                    .ok()
+                let response = self.get_json(server, &child_path).await;
+                let children = if item.media_type == MediaType::Season {
+                    Some(response?)
+                } else {
+                    response.ok()
+                };
+                children
                     .and_then(|j| {
                         j["MediaContainer"]["Metadata"]
                             .as_array()
@@ -1272,6 +1281,16 @@ impl PlexClient {
             .await
     }
 
+    fn require_success(response: reqwest::Response) -> Result<()> {
+        let status = response.error_for_status()?.status();
+        if !status.is_success() {
+            return Err(CinlumError::Protocol {
+                message: format!("Plex returned HTTP {status}."),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) async fn report_timeline(
         &self,
         server: &ServerConnection,
@@ -1291,13 +1310,13 @@ impl PlexClient {
         if let Some(timestamp) = updated {
             url.push_str(&format!("&offline=1&updated={timestamp}"));
         }
-        self.http
+        let response = self
+            .http
             .get(url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn set_watched(
@@ -1313,13 +1332,13 @@ impl PlexClient {
             "{}/:/{}?identifier=com.plexapp.plugins.library&key={}",
             base, endpoint, item_id
         );
-        self.http
+        let response = self
+            .http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn search_subtitles(
@@ -1387,6 +1406,30 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditPayload,
     ) -> Result<()> {
+        // Editors send the current genres with title-only changes. Do not
+        // write or lock the title if a genre replacement was also requested.
+        let current = self
+            .get_json(
+                server,
+                &format!("/library/metadata/{}", urlencoding(item_id)),
+            )
+            .await?;
+        let metadata = current["MediaContainer"]["Metadata"]
+            .as_array()
+            .and_then(|items| items.first())
+            .ok_or_else(|| CinlumError::NotFound {
+                message: "The Plex item is no longer available.".into(),
+            })?;
+        let genres = metadata["Genre"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g["tag"].as_str());
+        if !genres.eq(payload.genres.iter().map(String::as_str)) {
+            return Err(CinlumError::InvalidInput {
+                message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
+            });
+        }
         let route = self.verified_base(server).await?;
         let base = route.trim_end_matches('/');
         let mut qs = vec![
@@ -1410,14 +1453,14 @@ impl PlexClient {
             qs.push(format!("contentRating.value={}", urlencoding(cr)));
         }
         let url = format!("{}/library/metadata/{}?{}", base, item_id, qs.join("&"));
-        self.http
+        let response = self
+            .http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        Self::require_success(response)
     }
 
     pub async fn get_instant_mix(
@@ -1476,40 +1519,68 @@ impl PlexClient {
         &self,
         server: &ServerConnection,
     ) -> Result<Vec<LiveTvChannel>> {
+        self.live_tv_lineup(server)
+            .await
+            .map(|lineup| lineup.channels)
+    }
+
+    pub(crate) async fn live_tv_lineup(&self, server: &ServerConnection) -> Result<LiveTvLineup> {
         let dvr_json = self.get_json(server, "/livetv/dvrs").await?;
-        let dvr = &dvr_json["MediaContainer"]["Dvr"][0];
-        let lineup = dvr["lineup"].as_str().unwrap_or("");
-        let dvr_key = dvr["key"]
-            .as_u64()
-            .or_else(|| dvr["key"].as_str()?.parse().ok());
-        if lineup.is_empty() {
-            return Ok(Vec::new());
-        }
-        let path = format!("/livetv/epg/channels?lineup={}", urlencoding(lineup));
-        let json = self.get_json(server, &path).await?;
         let mut channels = Vec::new();
-        if let Some(arr) = json["MediaContainer"]["Channel"].as_array() {
-            for ch in arr {
-                channels.push(LiveTvChannel {
-                    id: ch["key"]
-                        .as_str()
-                        .filter(|key| !key.is_empty())
-                        .or_else(|| ch["identifier"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    server_id: server.id.clone(),
-                    server_name: server.name.clone(),
-                    number: ch["vcn"].as_str().unwrap_or("").to_string(),
-                    call_sign: ch["callSign"].as_str().unwrap_or("").to_string(),
-                    name: ch["title"].as_str().unwrap_or("Channel").to_string(),
-                    thumb_url: Self::image_url(server, ch["thumb"].as_str()),
-                    is_favorite: ch["favorite"].as_bool().unwrap_or(false),
-                    current_program: None,
-                    dvr_key,
-                });
+        let mut failure = None;
+        for dvr in dvr_json["MediaContainer"]["Dvr"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let lineup = dvr["lineup"].as_str().unwrap_or("");
+            let dvr_key = dvr["key"]
+                .as_u64()
+                .or_else(|| dvr["key"].as_str()?.parse().ok());
+            if lineup.is_empty() {
+                continue;
+            }
+            let path = format!("/livetv/epg/channels?lineup={}", urlencoding(lineup));
+            let json = match self.get_json(server, &path).await {
+                Ok(json) => json,
+                Err(error) => {
+                    failure = Some(error);
+                    continue;
+                }
+            };
+            if let Some(arr) = json["MediaContainer"]["Channel"].as_array() {
+                for ch in arr {
+                    channels.push(LiveTvChannel {
+                        id: ch["key"]
+                            .as_str()
+                            .filter(|key| !key.is_empty())
+                            .or_else(|| ch["identifier"].as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        server_id: server.id.clone(),
+                        server_name: server.name.clone(),
+                        number: ch["vcn"].as_str().unwrap_or("").to_string(),
+                        call_sign: ch["callSign"].as_str().unwrap_or("").to_string(),
+                        name: ch["title"].as_str().unwrap_or("Channel").to_string(),
+                        thumb_url: Self::image_url(server, ch["thumb"].as_str()),
+                        is_favorite: ch["favorite"].as_bool().unwrap_or(false),
+                        current_program: None,
+                        dvr_key,
+                    });
+                }
             }
         }
-        Ok(channels)
+        let mut failed_server_ids = Vec::new();
+        if let Some(error) = failure {
+            if channels.is_empty() {
+                return Err(error);
+            }
+            failed_server_ids.push(server.id.clone());
+        }
+        Ok(LiveTvLineup {
+            channels,
+            failed_server_ids,
+        })
     }
 
     pub async fn get_dvr_recordings(&self, server: &ServerConnection) -> Result<Vec<DvrRecording>> {
@@ -2795,6 +2866,198 @@ mod detail_loading_tests {
             is_online: true,
             profile_id: "p".into(),
         }
+    }
+
+    async fn plex_responses(
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (ServerConnection, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = fixture_server(format!("http://{}", listener.local_addr().unwrap()));
+        let fixture = tokio::spawn(async move {
+            serve_test_identity(&listener, "m").await;
+            for (prefix, status, body) in responses {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with(prefix), "Expected {prefix}");
+                socket.write_all(format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn watch_mutations_require_final_success() {
+        let (server, fixture) = plex_responses(vec![
+            ("GET /:/scrobble?", "302 Found", ""),
+            ("GET /:/unscrobble?", "204 No Content", ""),
+            ("GET /:/timeline?", "302 Found", ""),
+            ("GET /:/timeline?", "200 OK", ""),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.set_watched(&server, "1", true).await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        client.set_watched(&server, "1", false).await.unwrap();
+        assert!(matches!(
+            client.report_progress(&server, "1", 1, 2, "playing").await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        client
+            .report_progress(&server, "1", 1, 2, "stopped")
+            .await
+            .unwrap();
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_dvr_keeps_its_channels_and_partial_failures_are_reported() {
+        let (server, fixture) = plex_responses(vec![
+            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2},{"key":3,"lineup":"B"},{"key":"4","lineup":"C"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
+            ("GET /livetv/epg/channels?lineup=C ", "200 OK", r#"{"MediaContainer":{"Channel":[{"identifier":"c"}]}}"#),
+            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let lineup = client.live_tv_lineup(&server).await.unwrap();
+        assert_eq!(lineup.failed_server_ids, [server.id.clone()]);
+        assert_eq!(
+            lineup
+                .channels
+                .iter()
+                .map(|ch| (ch.id.as_str(), ch.dvr_key))
+                .collect::<Vec<_>>(),
+            [("a", Some(1)), ("c", Some(4))]
+        );
+        let single = client.get_live_tv_channels(&server).await.unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].dvr_key, Some(1));
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn favorites_filter_is_rejected_before_unfiltered_query() {
+        let (server, fixture) = plex_responses(vec![(
+            "GET /library/sections/1/all?",
+            "200 OK",
+            r#"{"MediaContainer":{"totalSize":0}}"#,
+        )])
+        .await;
+        let client = PlexClient::new("test".into());
+        let mut query = LibraryQuery {
+            server_id: server.id.clone(),
+            library_id: "1".into(),
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: true,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: false,
+            folder_id: None,
+            offset: 0,
+            limit: 10,
+        };
+        assert!(matches!(
+            client.get_library_page(&server, &query).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        query.favorites_only = false;
+        assert_eq!(
+            client
+                .get_library_page(&server, &query)
+                .await
+                .unwrap()
+                .total_count,
+            Some(0)
+        );
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn season_children_failure_is_distinct_from_an_empty_season() {
+        let metadata = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"season"}]}}"#,
+        );
+        let (server, fixture) = plex_responses(vec![
+            metadata,
+            ("GET /library/metadata/1/children ", "503 Unavailable", ""),
+            metadata,
+            (
+                "GET /library/metadata/1/children ",
+                "200 OK",
+                r#"{"MediaContainer":{"Metadata":[]}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.get_overview(&server, "1").await,
+            Err(CinlumError::Network { .. })
+        ));
+        assert!(
+            client
+                .get_detail(&server, "1")
+                .await
+                .unwrap()
+                .children
+                .is_empty()
+        );
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn genre_changes_fail_before_title_write_but_unchanged_genres_allow_edits() {
+        let metadata = (
+            "GET /library/metadata/1 ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","Genre":[{"tag":"Comedy"}]}]}}"#,
+        );
+        let (server, fixture) = plex_responses(vec![
+            metadata,
+            metadata,
+            metadata,
+            (
+                "PUT /library/metadata/1?id=1&title.value=Film&",
+                "200 OK",
+                "",
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let mut edit = MetadataEditPayload {
+            title: "Film".into(),
+            sort_title: None,
+            summary: None,
+            tagline: None,
+            year: None,
+            content_rating: None,
+            genres: vec!["Drama".into()],
+        };
+        assert!(matches!(
+            client.edit_metadata(&server, "1", &edit).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        edit.genres.clear();
+        assert!(matches!(
+            client.edit_metadata(&server, "1", &edit).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        edit.genres.push("Comedy".into());
+        client.edit_metadata(&server, "1", &edit).await.unwrap();
+        fixture.await.unwrap();
     }
 
     #[test]
