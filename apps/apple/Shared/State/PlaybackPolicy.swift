@@ -47,3 +47,14 @@ enum RequestSeasons {
         return seasons
     }
 }
+
+extension MediaItem {
+    var plexDiscoverKey: String? {
+        guard mediaType == .movie || mediaType == .show,
+              let guid = externalIds.plexGuid,
+              let url = URL(string: guid), url.scheme == "plex",
+              url.host == (mediaType == .movie ? "movie" : "show"),
+              url.pathComponents.count == 2, !url.lastPathComponent.isEmpty else { return nil }
+        return url.lastPathComponent
+    }
+}

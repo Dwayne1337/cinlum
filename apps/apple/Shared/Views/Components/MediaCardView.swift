@@ -190,15 +190,14 @@ struct MediaCardView: View {
                 }
             }
             Button("Download for Offline", systemImage: "arrow.down.circle") {
-                Task {
-                    _ = try? await appState.engine.enqueueDownload(item: item)
-                    appState.refreshLocalState()
-                }
+                Task { await appState.enqueue(item) }
             }
-            Divider()
-            Button("Copy cinlum:// Link", systemImage: "link") {
-                let link = appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name)
-                PlatformPasteboard.copy(link)
+            if PlatformPasteboard.isSupported {
+                Divider()
+                Button("Copy cinlum:// Link", systemImage: "link") {
+                    let link = appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name)
+                    PlatformPasteboard.copy(link)
+                }
             }
         }
     }

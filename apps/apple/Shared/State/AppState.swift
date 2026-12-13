@@ -414,6 +414,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    func playMusicCollection(_ children: [MediaItem]) async {
+        let revision = profileRevision
+        do { try await musicPlayer.playCollection(children) }
+        catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+    }
+
+    func enqueue(_ item: MediaItem, versionID: String? = nil) async {
+        let revision = profileRevision
+        do {
+            _ = try await engine.enqueueDownloadVersion(item: item, versionId: versionID)
+            if revision == profileRevision { downloads = try engine.listDownloads() }
+        } catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+    }
+
     func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil) async {
         if !item.alternateCopies.isEmpty && versionId == nil {
             launchID = UUID()

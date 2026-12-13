@@ -13,7 +13,11 @@ struct MediaDetailView: View {
     @State private var selectedChild: MediaItem?
     @State private var artworkUnavailable = false
     @State private var showQRLinkSheet = false
-    @State private var showEditMetadataSheet = false
+    @State private var editingItem: MediaItem?
+    private var metadataTarget: MediaItem? {
+        if let selectedID { return versions.first { $0.id == selectedID }?.detail.item }
+        return sources.first { $0.item.serverId == serverId && $0.item.id == itemId }?.item ?? previewItem
+    }
     @State private var showSyncRuleSheet = false
 
     private var versions: [PlaybackVersion] { PlaybackVersion.choices(for: sources) }
@@ -36,7 +40,7 @@ struct MediaDetailView: View {
                         scoresBar(scores)
                     }
 
-                    if versions.count > 1 {
+                    if versions.count > 1 || versions.contains(where: { $0.id.server != serverId || $0.id.item != itemId }) {
                         versionPicker
                     }
 
@@ -113,11 +117,9 @@ struct MediaDetailView: View {
                 )
             }
         }
-        .sheet(isPresented: $showEditMetadataSheet) {
-            if let item {
-                EditMetadataSheet(item: item) {
-                    Task { await refreshSource(item) }
-                }
+        .sheet(item: $editingItem) { target in
+            EditMetadataSheet(item: target) {
+                Task { await refreshSource(target) }
             }
         }
         .sheet(isPresented: $showSyncRuleSheet) {
@@ -302,8 +304,8 @@ struct MediaDetailView: View {
             // Action Buttons
             HStack(spacing: CinlumLayout.tv(10, 48)) {
                 Button {
-                    if item.mediaType == .album || item.mediaType == .artist, let tracks = detail?.children, !tracks.isEmpty {
-                        Task { await appState.musicPlayer.playTracks(tracks, startIndex: 0) }
+                    if item.mediaType == .album || item.mediaType == .artist {
+                        Task { await appState.playMusicCollection(detail?.children ?? []) }
                     } else if item.mediaType == .show {
                         selectedChild = detail?.children.first
                     } else if item.mediaType == .season {
@@ -357,8 +359,7 @@ struct MediaDetailView: View {
 
                 Button {
                     Task {
-                        _ = try? await appState.engine.enqueueDownloadVersion(item: item, versionId: choice?.version.id)
-                        appState.refreshLocalState()
+                        await appState.enqueue(item, versionID: choice?.version.id)
                     }
                 } label: {
                     Label("Download", systemImage: "arrow.down.circle")
@@ -367,12 +368,19 @@ struct MediaDetailView: View {
 
                 Menu {
                     Button("Show cinlum:// Link & QR", systemImage: "qrcode") { showQRLinkSheet = true }
-                    Button("Edit Metadata", systemImage: "pencil") { showEditMetadataSheet = true }
+                    if let target = metadataTarget, target.serverType == .plex {
+                        Button("Edit Metadata on " + target.serverName, systemImage: "pencil") { editingItem = target }
+                    }
                     if item.mediaType == .show {
                         Button("Auto-Download Sync Rule", systemImage: "arrow.triangle.2.circlepath") { showSyncRuleSheet = true }
                     }
-                    Button("Add to Watchlist", systemImage: "bookmark") {
-                        Task { try? await appState.engine.toggleWatchlist(ratingKey: item.id, add: true) }
+                    if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
+                        Button("Add to Watchlist", systemImage: "bookmark") {
+                            Task {
+                                do { try await appState.engine.toggleWatchlist(ratingKey: key, add: true) }
+                                catch { appState.errorBanner = error.userFacingMessage }
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -428,15 +436,22 @@ struct MediaDetailView: View {
                     ForEach(Array(children.enumerated()), id: \.element.id) { idx, track in
                         let trackNum = track.indexNumber.map(Int.init) ?? (idx + 1)
                         HStack(spacing: 12) {
-                            Text("\(trackNum)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
-                            Text(track.title).fontWeight(.medium)
-                            Spacer()
-                            Text(formatDurationMs(track.durationMs))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Button {
+                                Task { await appState.musicPlayer.playTracks(children, startIndex: idx) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text("\(trackNum)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 24)
+                                    Text(track.title).fontWeight(.medium)
+                                    Spacer()
+                                    Text(formatDurationMs(track.durationMs))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                             Button {
                                 appState.musicPlayer.addToQueue(track)
                             } label: {
@@ -447,10 +462,7 @@ struct MediaDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
                         .background(CinlumTheme.surface(for: appState.settings.themeMode).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            Task { await appState.musicPlayer.playTracks(children, startIndex: idx) }
-                        }
+
                     }
                 }
                 .padding(.horizontal, CinlumLayout.inset)
@@ -548,10 +560,10 @@ struct DeepLinkQRSheet: View {
                 .padding(8)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Button("Copy Link") {
-                    PlatformPasteboard.copy(link)
+                if PlatformPasteboard.isSupported {
+                    Button("Copy Link") { PlatformPasteboard.copy(link) }
+                        .cinlumProminent()
                 }
-                .cinlumProminent()
                 Button("Close") { dismiss() }
             }
         }
@@ -570,6 +582,8 @@ struct EditMetadataSheet: View {
     @State private var summary: String
     @State private var tagline: String
     @State private var year: String
+    @State private var saveError: String?
+    @State private var isSaving = false
 
     init(item: MediaItem, onSaved: @escaping () -> Void) {
         self.item = item
@@ -597,23 +611,34 @@ struct EditMetadataSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
+                    let value = year.trimmingCharacters(in: .whitespaces)
+                    guard value.isEmpty || (Int32(value) ?? 0) > 0 else {
+                        saveError = "Enter a valid year."
+                        return
+                    }
+                    guard !isSaving else { return }
+                    isSaving = true
                     Task {
+                        defer { isSaving = false }
                         let payload = MetadataEditPayload(
                             title: title,
                             sortTitle: nil,
-                            summary: summary.isEmpty ? nil : summary,
-                            tagline: tagline.isEmpty ? nil : tagline,
-                            year: Int32(year),
+                            summary: summary == (item.summary ?? "") ? nil : summary,
+                            tagline: tagline == (item.tagline ?? "") ? nil : tagline,
+                            year: Int32(value),
                             contentRating: item.contentRating,
                             genres: item.genres
                         )
-                        try? await appState.engine.editMetadata(serverId: item.serverId, itemId: item.id, payload: payload)
-                        onSaved()
-                        dismiss()
+                        do {
+                            try await appState.engine.editMetadata(serverId: item.serverId, itemId: item.id, payload: payload)
+                            onSaved()
+                            dismiss()
+                        } catch { saveError = error.userFacingMessage }
                     }
                 }
-                .cinlumProminent()
+                .cinlumProminent().disabled(isSaving)
             }
+            if let saveError { Text(saveError).foregroundStyle(.red) }
         }
         .padding(20)
         .cinlumSheetSize(width: CinlumLayout.tv(460, 1080))
@@ -624,6 +649,7 @@ struct CreateSyncRuleSheet: View {
     let item: MediaItem
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var saveError: String?
     @State private var keepCount = 3
     @State private var includeSpecials = false
 
@@ -637,11 +663,16 @@ struct CreateSyncRuleSheet: View {
                 range: 1...20,
                 step: 1
             )
+            if let saveError { Text(saveError).foregroundStyle(.red) }
             Toggle("Include Specials", isOn: $includeSpecials)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Create Rule") {
+                    guard let profile = appState.activeProfile?.id, (try? appState.engine.activeProfile().id) == profile else {
+                        saveError = "Select a profile before saving this rule."
+                        return
+                    }
                     let rule = SyncRule(
                         id: UUID().uuidString,
                         serverId: item.serverId,
@@ -649,12 +680,14 @@ struct CreateSyncRuleSheet: View {
                         title: item.title,
                         keepUnwatchedCount: Int32(keepCount),
                         includeSpecials: includeSpecials,
-                        profileId: appState.activeProfile?.id ?? "default",
+                        profileId: profile,
                         enabled: true
                     )
-                    try? appState.engine.upsertSyncRule(rule: rule)
-                    appState.refreshLocalState()
-                    dismiss()
+                    do {
+                        try appState.engine.upsertSyncRule(rule: rule)
+                        appState.refreshLocalState()
+                        dismiss()
+                    } catch { saveError = error.userFacingMessage }
                 }
                 .cinlumProminent()
             }
