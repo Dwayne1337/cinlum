@@ -2193,12 +2193,19 @@ impl CinlumApp {
         let next = !item.is_watched;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let sid = item.server_id.clone();
+        let Some(owner) = self.active_profile.as_ref().and_then(|profile| {
+            crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
+        }) else {
+            self.error_banner =
+                Some("This server is no longer available for the current profile.".into());
+            cx.notify();
+            return;
+        };
         let iid = item.id.clone();
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let result = tk
-                .spawn(async move { engine.set_watched(sid, iid, next).await })
+                .spawn(async move { engine.set_watched_for_owner(owner, iid, next).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != profile_generation {
@@ -2233,12 +2240,19 @@ impl CinlumApp {
         let next = !item.is_favorite;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let sid = item.server_id.clone();
+        let Some(owner) = self.active_profile.as_ref().and_then(|profile| {
+            crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
+        }) else {
+            self.error_banner =
+                Some("This server is no longer available for the current profile.".into());
+            cx.notify();
+            return;
+        };
         let iid = item.id.clone();
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let result = tk
-                .spawn(async move { engine.set_favorite(sid, iid, next).await })
+                .spawn(async move { engine.set_favorite_for_owner(owner, iid, next).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != profile_generation {
@@ -3622,7 +3636,15 @@ impl CinlumApp {
         true
     }
 
-    pub fn toggle_catalog_watchlist(&mut self, key: String, cx: &mut Context<Self>) {
+    pub fn toggle_catalog_watchlist(
+        &mut self,
+        key: String,
+        profile: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
+            return;
+        }
         let Some(view) = self.catalog_views.get_mut(&key) else {
             return;
         };
@@ -3636,13 +3658,20 @@ impl CinlumApp {
         cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let profile = self.active_profile.as_ref().map(|p| p.id.clone());
+        let generation = self.profile_generation;
+        let submitted = profile.clone();
         cx.spawn(async move |weak, cx| {
             let response = tk
-                .spawn(async move { engine.toggle_watchlist(id, add).await })
+                .spawn(async move {
+                    engine
+                        .toggle_watchlist_for_profile(submitted, id, add)
+                        .await
+                })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.active_profile.as_ref().map(|p| p.id.clone()) != profile {
+                if app.profile_generation != generation
+                    || app.active_profile.as_ref().map(|p| &p.id) != Some(&profile)
+                {
                     return;
                 }
                 if let Some(view) = app.catalog_views.get_mut(&key) {

@@ -469,7 +469,9 @@ pub fn catalog_actions(
     let detail = &view.detail;
     let item = &detail.item;
     let mut actions = div().flex().flex_wrap().gap(px(10.0));
-    if item.source == CatalogSource::PlexDiscover {
+    if item.source == CatalogSource::PlexDiscover
+        && let Some(profile) = this.active_profile.as_ref().map(|p| p.id.clone())
+    {
         let key = key.to_string();
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
@@ -486,7 +488,7 @@ pub fn catalog_actions(
                 "Add to Watchlist"
             },
             p,
-            move |app, _, cx| app.toggle_catalog_watchlist(key.clone(), cx),
+            move |app, _, cx| app.toggle_catalog_watchlist(key.clone(), profile.clone(), cx),
             cx,
         ));
     }

@@ -118,6 +118,42 @@ fn seerr_permission_is_explicit_and_specific_to_the_trimmed_proxy_path() {
     assert_eq!(http_seerr_target("https://media.local/seerr"), None);
 }
 
+pub fn mutation_owner(
+    servers: &[cinlum_core::ServerConnection],
+    profile: &str,
+    server_id: &str,
+) -> Option<cinlum_core::ProgressOwner> {
+    servers
+        .iter()
+        .find(|s| s.profile_id == profile && s.id == server_id)
+        .map(cinlum_core::ProgressOwner::from)
+}
+
+#[test]
+fn queued_mutations_capture_profile_and_provider_account() {
+    let mut server = cinlum_core::ServerConnection {
+        server_type: cinlum_core::ServerType::Jellyfin,
+        id: "library".into(),
+        name: "Library".into(),
+        profile_id: "viewer".into(),
+        machine_id: "machine".into(),
+        user_id: Some("one".into()),
+        access_token: String::new(),
+        alternate_urls: vec![],
+        base_url: String::new(),
+        is_owned: false,
+        is_online: true,
+    };
+    let capture = |s: &cinlum_core::ServerConnection, p| {
+        mutation_owner(std::slice::from_ref(s), p, "library")
+    };
+    let original = capture(&server, "viewer").unwrap();
+    assert!(capture(&server, "other").is_none());
+    server.user_id = Some("two".into());
+    assert_ne!(original, capture(&server, "viewer").unwrap());
+    assert_eq!(original.profile_id, "viewer");
+}
+
 pub const HOME_CONTINUE_WATCHING_ID: &str = "home:continue_watching";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
