@@ -383,6 +383,62 @@ fn dismissing_switcher_cannot_save_outgoing_settings_to_incoming_profile() {
     assert!(dialog.can_dismiss(modal.as_ref(), false));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ShuffleIntent {
+    request: u64,
+    profile: u64,
+    playback: u64,
+    album: u64,
+    audio: u64,
+}
+
+impl ShuffleIntent {
+    fn applies(self, current: Self, scene: &Destination, selection: &Destination) -> bool {
+        self == current && selection == scene
+    }
+}
+
+#[test]
+fn shuffle_requires_the_same_library_visit_and_playback_intent() {
+    let scene = Destination::Library {
+        server_id: "s".into(),
+        library_id: "l".into(),
+    };
+    let initial = ShuffleIntent {
+        request: 1,
+        profile: 2,
+        playback: 3,
+        album: 4,
+        audio: 5,
+    };
+    assert!(initial.applies(initial, &scene, &scene));
+    assert!(!initial.applies(initial, &scene, &Destination::Home));
+    for superseded in [
+        ShuffleIntent {
+            request: 2,
+            ..initial
+        },
+        ShuffleIntent {
+            profile: 3,
+            ..initial
+        },
+        ShuffleIntent {
+            playback: 4,
+            ..initial
+        },
+        ShuffleIntent {
+            album: 5,
+            ..initial
+        },
+        ShuffleIntent {
+            audio: 6,
+            ..initial
+        },
+    ] {
+        assert!(!initial.applies(superseded, &scene, &scene));
+    }
+}
+
 pub struct CinlumApp {
     pub engine: Arc<CinlumEngine>,
     pub images: Arc<ImageCache>,
@@ -402,6 +458,7 @@ pub struct CinlumApp {
     profile_generation: u64,
     search_task: Option<gpui::Task<()>>,
     pub library_generation: u64,
+    shuffle_generation: u64,
     library_load_abort: Option<tokio::task::AbortHandle>,
     library_cache: crate::library_cache::LibraryCache,
     library_snapshot: Option<crate::library_cache::Snapshot>,
@@ -688,6 +745,7 @@ impl CinlumApp {
             profile_generation: 0,
             search_task: None,
             library_generation: 0,
+            shuffle_generation: 0,
             library_load_abort: None,
             library_cache: Default::default(),
             library_cache_scope: None,
@@ -1438,6 +1496,7 @@ impl CinlumApp {
             self.last_admin_poll = Instant::now();
         }
         if self.selection != dest {
+            self.retire_shuffle();
             self.remember_library_position();
             self.nav_history.transition(
                 &mut self.selection,
@@ -1484,6 +1543,7 @@ impl CinlumApp {
     }
 
     pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
+        self.retire_shuffle();
         let destination = self.nav_history.pop().unwrap_or(Destination::Home);
         if let Destination::MediaDetail { server_id, item_id } = &destination
             && (self.detail_view.server_id != *server_id || self.detail_view.item_id != *item_id)
@@ -1967,10 +2027,33 @@ impl CinlumApp {
         self.reload_library(cx);
     }
 
+    fn retire_shuffle(&mut self) {
+        self.shuffle_generation = self.shuffle_generation.wrapping_add(1);
+    }
+
+    fn shuffle_intent(&self) -> ShuffleIntent {
+        ShuffleIntent {
+            request: self.shuffle_generation,
+            profile: self.profile_generation,
+            playback: self.playback_generation,
+            album: self.album_generation,
+            audio: self.audio_generation,
+        }
+    }
+
     pub fn shuffle_current_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sid = self.library_view.server_id.clone();
-        let lid = self.library_view.library_id.clone();
-        let generation = self.profile_generation;
+        let scene = self.selection.clone();
+        let Destination::Library {
+            server_id: sid,
+            library_id: lid,
+        } = scene.clone()
+        else {
+            return;
+        };
+        // Reserve only this selection. Advancing playback here would also
+        // invalidate work for the still-playing video if Shuffle returned empty.
+        self.retire_shuffle();
+        let intent = self.shuffle_intent();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {
@@ -1981,7 +2064,7 @@ impl CinlumApp {
                 && let Some(first) = items.into_iter().next()
             {
                 let _ = weak.update_in(cx, |app, window, cx| {
-                    if app.profile_generation == generation {
+                    if intent.applies(app.shuffle_intent(), &scene, &app.selection) {
                         app.play_item(first, None, window, cx);
                     }
                 });
@@ -2010,6 +2093,7 @@ impl CinlumApp {
         catalog_key: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.retire_shuffle();
         let preview = self
             .all_hubs
             .iter()
@@ -6092,6 +6176,11 @@ impl CinlumApp {
                 self.play_by_id(server_id, item_id, "Deep Link Media".into(), window, cx);
             }
             DeepLinkAction::TuneLiveChannel { .. } | DeepLinkAction::PlayByExternalId { .. } => {
+                if !RoomMedia::permits_launch(None, self.engine.wt_state().as_ref()) {
+                    self.error_banner = Some("The host controls room playback.".into());
+                    cx.notify();
+                    return;
+                }
                 self.cancel_opening_video();
                 if let Some(video) = &self.active_video
                     && video.transitioning

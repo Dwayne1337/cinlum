@@ -117,6 +117,37 @@ fn metadata_query(server_id: String, library_id: String) -> LibraryQuery {
     }
 }
 
+#[derive(Default)]
+struct LibraryLookup {
+    incomplete: bool,
+}
+
+impl LibraryLookup {
+    fn check(
+        &mut self,
+        page: Result<cinlum_core::LibraryPage, impl std::fmt::Display>,
+        verified: impl Fn(&MediaItem) -> bool,
+    ) -> Option<MediaItem> {
+        match page {
+            Ok(page) => page.items.into_iter().find(verified),
+            Err(_) => {
+                self.incomplete = true;
+                None
+            }
+        }
+    }
+
+    fn missing(self) -> anyhow::Error {
+        if self.incomplete {
+            anyhow::anyhow!(
+                "The title lookup was incomplete. Some libraries could not be checked. Try again."
+            )
+        } else {
+            anyhow::anyhow!("No title with the requested external ID was found in your libraries.")
+        }
+    }
+}
+
 pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::Result<Target> {
     match action {
         DeepLinkAction::TuneLiveChannel {
@@ -173,10 +204,15 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
                 .or(ids.plex_guid.as_ref())
                 .ok_or_else(|| anyhow::anyhow!("This link has no media identifier."))?;
             let verified = |item: &MediaItem| matches_ids(item, media_type, &ids);
-            if let Ok(rows) = engine.search_all_servers(query.clone()).await
-                && let Some(item) = rows.movies.into_iter().chain(rows.shows).find(verified)
-            {
-                return Ok(Target::Media(Box::new(item)));
+            let mut lookup = LibraryLookup::default();
+            match engine.search_all_servers(query.clone()).await {
+                Ok(rows) => {
+                    if let Some(item) = rows.movies.into_iter().chain(rows.shows).find(verified) {
+                        return Ok(Target::Media(Box::new(item)));
+                    }
+                    lookup.incomplete = !rows.failed_servers.is_empty();
+                }
+                Err(_) => lookup.incomplete = true,
             }
             // Some providers only search titles. Check relevant library metadata by ID.
             let kind = if show {
@@ -189,13 +225,12 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
                     continue;
                 }
                 let query = metadata_query(section.server_id, section.id);
-                if let Ok(page) = engine.get_complete_library(query).await
-                    && let Some(item) = page.items.into_iter().find(verified)
+                if let Some(item) = lookup.check(engine.get_complete_library(query).await, verified)
                 {
                     return Ok(Target::Media(Box::new(item)));
                 }
             }
-            anyhow::bail!("No title with the requested external ID was found in your libraries.")
+            Err(lookup.missing())
         }
         _ => anyhow::bail!("Expected a channel or external media ID."),
     }
@@ -292,6 +327,25 @@ mod tests {
         })).unwrap()
         };
         let tree = [("shows", series("1")), ("folder", series("2"))];
+        let mut lookup = LibraryLookup::default();
+        let verified = |item: &MediaItem| item.id == "2";
+        assert!(lookup.check(Err("offline"), verified).is_none());
+        let page = |id| {
+            Ok::<_, &str>(cinlum_core::LibraryPage {
+                total_count: Some(1),
+                items: vec![series(id)],
+            })
+        };
+        assert!(lookup.check(page("1"), verified).is_none());
+        assert!(lookup.incomplete);
+        assert_eq!(lookup.check(page("2"), verified).unwrap().id, "2");
+        assert!(lookup.missing().to_string().contains("incomplete"));
+        assert!(
+            LibraryLookup::default()
+                .missing()
+                .to_string()
+                .contains("No title")
+        );
         for id in ["1", "2"] {
             let ids = ExternalIds {
                 tvdb: Some(id.into()),
