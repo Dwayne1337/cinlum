@@ -924,7 +924,7 @@ fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str
         detail.cast = cast;
     }
     let mut related = value["recommendations"].clone();
-    if let Some(rows) = related["results"].as_array_mut() {
+    if let Some(rows) = related.get_mut("results").and_then(Value::as_array_mut) {
         rows.retain(Value::is_object);
         for row in rows {
             if row.get("mediaType").is_none() && row.get("media_type").is_none() {
@@ -1333,6 +1333,16 @@ mod browse_tests {
             seed.external_ids.plex_guid
         );
         assert_eq!(detail.recommendations[0].id, "plex-id");
+        for malformed in [
+            json!([]),
+            json!("other"),
+            json!(42),
+            json!({"results":false}),
+        ] {
+            response["recommendations"] = malformed;
+            merge_seerr_detail(&mut detail, &seed, "movie", &response);
+            assert_eq!(detail.recommendations[0].id, "plex-id");
+        }
         response["recommendations"] = json!({"results":[{"id":43,"title":"Other"}]});
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
         assert_eq!(detail.recommendations[0].id, "43");

@@ -1104,26 +1104,28 @@ impl PlexClient {
                     }
                     continue;
                 }
-                if let Some(metas) = h["Metadata"].as_array() {
-                    if metas.len() >= 80
-                        || plex_flag(&h["more"])
-                        || h["totalSize"]
-                            .as_u64()
-                            .is_some_and(|total| total > metas.len() as u64)
-                    {
-                        complete = false;
-                    }
-                    for m in metas {
-                        let item = parse_plex_item(server, m);
-                        match item.media_type {
-                            MediaType::Movie => results.movies.push(item),
-                            MediaType::Show => results.shows.push(item),
-                            MediaType::Episode => results.episodes.push(item),
-                            MediaType::Artist | MediaType::Album | MediaType::Track => {
-                                results.music.push(item)
-                            }
-                            _ => {}
+                let metas = h["Metadata"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if metas.len() >= 80
+                    || plex_flag(&h["more"])
+                    || h["totalSize"]
+                        .as_u64()
+                        .is_some_and(|total| total > metas.len() as u64)
+                {
+                    complete = false;
+                }
+                for m in metas {
+                    let item = parse_plex_item(server, m);
+                    match item.media_type {
+                        MediaType::Movie => results.movies.push(item),
+                        MediaType::Show => results.shows.push(item),
+                        MediaType::Episode => results.episodes.push(item),
+                        MediaType::Artist | MediaType::Album | MediaType::Track => {
+                            results.music.push(item)
                         }
+                        _ => {}
                     }
                 }
             }
@@ -3056,6 +3058,38 @@ mod detail_loading_tests {
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].dvr_key, Some(1));
         fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn omitted_hub_metadata_still_checks_advertised_matches() {
+        let path = "GET /hubs/search?";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","more":1}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","totalSize":1},{"type":"show","Metadata":[{"ratingKey":"1","type":"show"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie"}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        assert!(
+            !client
+                .search_with_completion(&server, "Title")
+                .await
+                .unwrap()
+                .1
+        );
+        let (items, complete) = client
+            .search_with_completion(&server, "Title")
+            .await
+            .unwrap();
+        assert!(!complete);
+        assert_eq!(items.shows[0].id, "1");
+        assert!(
+            client
+                .search_with_completion(&server, "Title")
+                .await
+                .unwrap()
+                .1
+        );
+        task.await.unwrap();
     }
 
     #[tokio::test]

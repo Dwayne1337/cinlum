@@ -753,7 +753,8 @@ impl JellyfinClient {
         .join(",");
         let exact = async {
             if providers.is_empty() || server.server_type != ServerType::Jellyfin {
-                return (Vec::new(), true);
+                // A title search alone cannot exclude translated matches on Emby.
+                return (Vec::new(), providers.is_empty());
             }
             self.catalog_pages(
                 server,
@@ -1485,6 +1486,33 @@ mod authentication_tests {
             }
         });
         (server, task)
+    }
+
+    #[tokio::test]
+    async fn emby_title_search_preserves_matches_but_cannot_exclude_provider_ids() {
+        let path = "GET /Users/user/Items?SearchTerm=Title";
+        let empty = (path, 200, r#"{"Items":[],"TotalRecordCount":0}"#);
+        let (mut server, task) = responses(vec![
+            empty,
+            (
+                path,
+                200,
+                r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Title"}],"TotalRecordCount":1}"#,
+            ),
+            empty,
+        ])
+        .await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let mut ids: ExternalIds = serde_json::from_value(json!({"imdb":"tt42"})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert!(items.is_empty() && !complete);
+        let (items, complete) = client.catalog_candidates(&server, "Title", &ids).await;
+        assert_eq!(items[0].id, "1");
+        assert!(!complete);
+        ids.imdb = None;
+        assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
+        task.await.unwrap();
     }
 
     #[tokio::test]
