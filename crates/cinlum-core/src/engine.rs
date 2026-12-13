@@ -2671,6 +2671,7 @@ impl CinlumEngine {
         }
 
         let version = match version_id.as_deref() {
+            Some(id) if Self::implicit_source(&detail) == Some(id) => None,
             Some(id) => Some(detail.versions.iter().find(|v| v.id == id).ok_or_else(|| {
                 CinlumError::NotFound {
                     message: "This edition is no longer available.".into(),
@@ -2808,6 +2809,17 @@ impl CinlumEngine {
         Ok(merged)
     }
 
+    // With no MediaSources, Jellyfin and Emby expose the item itself as
+    // the source. Never reinterpret a missing explicit edition this way.
+    fn implicit_source(detail: &MediaDetail) -> Option<&str> {
+        (detail.versions.is_empty()
+            && matches!(
+                detail.item.server_type,
+                ServerType::Jellyfin | ServerType::Emby
+            ))
+        .then_some(detail.item.id.as_str())
+    }
+
     fn video_session(
         &self,
         server: &ServerConnection,
@@ -2868,8 +2880,8 @@ impl CinlumEngine {
         let version = detail
             .versions
             .iter()
-            .map(|v| &v.id)
-            .chain(std::iter::once(&detail.item.id))
+            .map(|v| v.id.as_str())
+            .chain(Self::implicit_source(&detail))
             .find(|id| {
                 let edition = crate::storage::scoped_download_id(
                     &context.id,
@@ -2879,7 +2891,7 @@ impl CinlumEngine {
                 );
                 crate::storage::matches_download_edition(&row, &edition)
             })
-            .cloned()
+            .map(str::to_owned)
             .ok_or_else(|| CinlumError::NotFound {
                 message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
             })?;
@@ -2949,6 +2961,19 @@ impl CinlumEngine {
                 message: "This edition is no longer available.".into(),
             });
         }
+        let owner = session
+            .progress_owner
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Download source has no provider account.".into(),
+            })?;
+        let current = self
+            .storage
+            .get_server_for_profile(&item.server_id, &profile.id)?;
+        if ProgressOwner::from(&current) != owner {
+            return Err(CinlumError::InvalidInput {
+                message: "The download account changed. Please retry.".into(),
+            });
+        }
         let dl_dir = self.download_directory(&profile)?;
         let headers: Vec<(String, String)> = session
             .headers
@@ -2960,11 +2985,7 @@ impl CinlumEngine {
             session.stream_url,
             headers,
             dl_dir,
-            session
-                .progress_owner
-                .ok_or_else(|| CinlumError::InvalidInput {
-                    message: "Download source has no provider account.".into(),
-                })?,
+            owner,
             &session.version_id,
         )
     }

@@ -697,6 +697,113 @@ fn late_sign_in_cannot_restore_a_deleted_profile_connection() {
     assert!(engine.storage.list_servers(&other.id).unwrap().is_empty());
 }
 
+async fn serve_movie_detail(
+    listener: &tokio::net::TcpListener,
+    explicit: bool,
+    on_metadata: impl FnOnce(),
+) {
+    use tokio::io::AsyncWriteExt;
+    let mut on_metadata = Some(on_metadata);
+    for (path, body) in [
+        (
+            "GET /Users/original/Items/movie ",
+            if explicit {
+                r#"{"Id":"movie","Type":"Movie","MediaSources":[{"Id":"other"}]}"#
+            } else {
+                r#"{"Id":"movie","Type":"Movie"}"#
+            },
+        ),
+        ("GET /Users/original/Items/movie/SpecialFeatures ", "[]"),
+        ("GET /Items/movie/Similar?", r#"{"Items":[]}"#),
+    ] {
+        let (mut socket, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(request.starts_with(path));
+        if let Some(action) = on_metadata.take() {
+            action();
+        }
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn implicit_source_round_trips_only_without_explicit_editions() {
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for kind in [ServerType::Jellyfin, ServerType::Emby] {
+        let mut connection = server(&profile.id, "original", kind);
+        connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(connection.clone()).unwrap();
+        for (explicit, version, valid) in [
+            (false, None, true),
+            (false, Some("movie"), true),
+            (false, Some("removed"), false),
+            (true, Some("movie"), false),
+        ] {
+            let (result, ()) = tokio::join!(
+                engine.start_playback_session(
+                    connection.id.clone(),
+                    "movie".into(),
+                    version.map(str::to_owned),
+                    TranscodeQuality::Original
+                ),
+                serve_movie_detail(&listener, explicit, || {}),
+            );
+            if valid {
+                assert_eq!(result.unwrap().version_id, "movie");
+            } else {
+                assert!(matches!(result, Err(CinlumError::NotFound { .. })));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn download_rechecks_provider_user_after_metadata_load() {
+    for user in ["other", "original"] {
+        let (_data, engine) = engine();
+        let profile = engine.profile_context().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = server(&profile.id, "original", ServerType::Jellyfin);
+        connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(connection.clone()).unwrap();
+        let item = crate::clients::plex::parse_plex_item(
+            &connection,
+            &serde_json::json!({"ratingKey":"movie","type":"movie"}),
+        );
+        let (result, ()) = tokio::join!(
+            engine.enqueue_download(item),
+            serve_movie_detail(&listener, false, || {
+                connection.user_id = Some(user.into());
+                connection.access_token = "refreshed".into();
+                engine.commit_sign_in(&profile, connection, None).unwrap();
+            }),
+        );
+        if user == "original" {
+            let queued = result.unwrap();
+            assert_eq!(queued.status, DownloadStatus::Queued);
+            engine.delete_download(queued.id).unwrap();
+        } else {
+            assert!(matches!(result, Err(CinlumError::InvalidInput { .. })));
+            assert!(engine.list_downloads().unwrap().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn plex_replay_preserves_original_duration_and_update_time_across_restart() {
     use tokio::io::AsyncWriteExt;
