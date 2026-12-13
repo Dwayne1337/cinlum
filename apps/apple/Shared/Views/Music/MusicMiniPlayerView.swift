@@ -204,7 +204,7 @@ struct MusicNowPlayingSheet: View {
                             }
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                Task { await music.playTracks(music.queue, startIndex: idx) }
+                                music.selectQueueEntry(idx)
                             }
                         }
                         .onDelete(perform: music.removeFromQueue)

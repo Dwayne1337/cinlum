@@ -41,14 +41,14 @@ extension MarkerKind {
 enum SkipMarkers {
     static func resolve(chapters: [Chapter], markers: [MediaMarker], durationMs: Int64, isEpisode: Bool) -> [MediaMarker] {
         let chapters = chapters.filter { $0.startMs >= 0 && ($0.endMs == 0 || $0.endMs > $0.startMs) }.sorted { $0.startMs < $1.startMs }
-        let runtime = max(durationMs, chapters.map(\.endMs).max() ?? 0)
+        let runtime = durationMs > 0 ? durationMs : (chapters.map(\.endMs).max() ?? 0)
         var result = markers.filter {
             $0.startMs >= 0 && $0.endMs > $0.startMs && (durationMs <= 0 || $0.startMs < durationMs)
         }
         let serverKinds = Set(result.map(\.kind))
         for (index, chapter) in chapters.enumerated() {
             let end = chapter.endMs > chapter.startMs ? chapter.endMs : (index + 1 < chapters.count ? chapters[index + 1].startMs : runtime)
-            guard end > chapter.startMs else { continue }
+            guard end > chapter.startMs, chapter.startMs < runtime else { continue }
             let length = end - chapter.startMs
             guard length >= 5_000 else { continue }
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

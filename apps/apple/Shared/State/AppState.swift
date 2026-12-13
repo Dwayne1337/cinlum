@@ -566,6 +566,7 @@ final class AppState: ObservableObject {
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
             if let item, item.mediaType == .track {
+                if activeVideoSession != nil { retireVideo() }
                 await musicPlayer.playTracks([item], startIndex: 0)
                 return
             }
@@ -621,6 +622,7 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
+                if activeVideoSession != nil { retireVideo() }
                 await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil)
                 return
             }

@@ -68,7 +68,8 @@ final class VideoPlayerEngine: ObservableObject {
     private var avSession: PlaybackSessionInfo?
     private var pendingHLS: URL?
     private var preferredURL: URL?
-    private var initialSeekPending = false
+    private var pendingSeekMs: Int64?
+    private var initialSeekPending: Bool { pendingSeekMs != nil }
     private var roomStart: (() -> RoomPlaybackStart?)?
     @Published private(set) var avAudio: AVMediaSelectionGroup?
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
@@ -270,7 +271,7 @@ final class VideoPlayerEngine: ObservableObject {
         avPlayer.volume = Float(volume)
         avPlayer.isMuted = isMuted
         hasNotifiedEnded = false
-        initialSeekPending = currentTimeMs > 0
+        pendingSeekMs = currentTimeMs > 0 ? currentTimeMs : nil
         usingHLS = url.pathExtension.lowercased() == "m3u8"
         backendName = usingHLS ? "AVFoundation · HLS" : "AVFoundation"
         guard let plex = PlexHLS(url, restarting: restarting) else {
@@ -303,15 +304,17 @@ final class VideoPlayerEngine: ObservableObject {
                 case .readyToPlay:
                     if let start = self.roomStart?() {
                         self.currentTimeMs = start.position
-                        self.initialSeekPending = start.position > 0
+                        self.pendingSeekMs = start.position > 0 ? start.position : nil
                         self.playbackSpeed = start.rate
                         self.isPlaying = start.playing
                     }
                     self.roomStart = nil
-                    if self.initialSeekPending {
-                        await self.avPlayer.seek(to: CMTime(value: self.currentTimeMs, timescale: 1000))
+                    // A second scrub can arrive while AVPlayer completes the first seek.
+                    while let target = self.pendingSeekMs {
+                        await self.avPlayer.seek(to: CMTime(value: target, timescale: 1000),
+                                                 toleranceBefore: .zero, toleranceAfter: .zero)
                         guard self.avPlayer.currentItem === item else { return }
-                        self.initialSeekPending = false
+                        if self.pendingSeekMs == target { self.pendingSeekMs = nil }
                     }
                     #if os(iOS)
                     if self.expectsVideo && !self.usingHLS && self.pendingHLS != nil,
@@ -695,6 +698,12 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
+        guard avSession != nil else { return }
+        roomStart = nil
+        guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {
+            pendingSeekMs = clamped
+            return
+        }
         avPlayer.seek(to: CMTime(value: clamped, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -875,6 +884,7 @@ final class VideoPlayerEngine: ObservableObject {
         mpvPollTimer?.invalidate()
         mpvPollTimer = nil
         clearAVObservers()
+        pendingSeekMs = nil
         avSession = nil
         roomStart = nil
         preferredURL = nil

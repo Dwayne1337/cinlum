@@ -3,6 +3,30 @@ import Foundation
 
 enum PlaybackFixtures {
     @MainActor
+    static func checkMusicHandoff(_ music: MusicPlayerEngine) async throws {
+        guard let track = music.currentTrack, let edition = music.offlineSession else {
+            fatalError("Expected the configured offline track")
+        }
+        precondition(music.isPlaying)
+        music.yieldToVideo()
+        precondition(!music.isPlaying && music.currentTrack == track)
+        music.releaseVideoTransport()
+        music.repeatMode = .one
+        music.nextTrack()
+        precondition(music.isPlaying && music.currentTimeMs == 0)
+        music.repeatMode = .all
+        music.nextTrack()
+        precondition(music.offlineSession == edition)
+        music.selectQueueEntry(0)
+        precondition(music.offlineSession == edition)
+        music.addToQueue(track)
+        music.selectQueueEntry(1)
+        precondition(music.offlineSession == nil)
+        music.repeatMode = .off
+        music.stop()
+    }
+
+    @MainActor
     static func run() async throws {
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
@@ -143,11 +167,6 @@ enum PlaybackFixtures {
         music.removeFromQueue(at: IndexSet(integer: 0))
         precondition(music.currentTrack == nil && !music.isPlaying)
 
-        music.addToQueue(track)
-        music.yieldToVideo()
-        await Task.yield()
-        precondition(music.currentTrack == track && !music.isPlaying)
-        music.releaseVideoTransport()
         var room = WatchTogetherRoomState(roomCode: "Room", formattedCode: "Room", relayName: "Relay", relayUrl: "",
             selfPeerId: "guest", isConnected: true, isHost: false, canControl: false, sharedControl: false,
             isLocked: false, phase: "paused", playbackRate: 1, localOffsetMs: 0, rttMs: nil, participants: [],
@@ -263,6 +282,11 @@ enum PlaybackFixtures {
                 durationMs: 120_000, isEpisode: false)
             precondition((detected.first?.kind == .credits) == title.hasSuffix("Credits"))
         }
+        let badEnd = [chapter("Scene", 0, 600_000), chapter("Credits", 100_000, 120_000),
+                      chapter("Credits", 150_000, 180_000)]
+        precondition(SkipMarkers.resolve(chapters: badEnd, markers: [], durationMs: 120_000,
+            isEpisode: false) == [MediaMarker(kind: .credits, startMs: 100_000, endMs: 120_000)])
+        precondition(SkipMarkers.resolve(chapters: badEnd, markers: [], durationMs: 0, isEpisode: false).isEmpty)
         let chapters = [chapter("Opening the case", 0, 90_000), chapter("Intro", .min, .max),
                         chapter("Credits", .max, 1), chapter("OP 1", 90_000, 150_000),
                         chapter("Credits", .max - 50_000, .max)]

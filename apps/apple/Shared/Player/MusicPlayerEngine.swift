@@ -51,7 +51,7 @@ final class MusicPlayerEngine: ObservableObject {
 
     func releaseVideoTransport() { videoOwnsTransport = false }
     private var mixID = UUID()
-    private var offlineSession: PlaybackSessionInfo?
+    private(set) var offlineSession: PlaybackSessionInfo?
     #if os(iOS)
     private let audio = VideoPlayerEngine()
     #else
@@ -86,6 +86,13 @@ final class MusicPlayerEngine: ObservableObject {
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
         await loadCurrentTrack()
+    }
+
+    func selectQueueEntry(_ index: Int) {
+        guard queue.indices.contains(index) else { return }
+        let sameEntry = index == currentIndex
+        currentIndex = index
+        scheduleLoad(keepOffline: sameEntry)
     }
 
     func playNext(_ track: MediaItem) {
@@ -289,16 +296,17 @@ final class MusicPlayerEngine: ObservableObject {
             #if os(iOS)
             if !audio.isPlaying { audio.togglePlayPause() }
             #else
+            guard installed != nil else { return }
             player.play()
+            isPlaying = true
             #endif
+            updateNowPlayingInfo()
             return
         }
         if currentIndex + 1 < queue.count {
-            currentIndex += 1
-            scheduleLoad()
+            selectQueueEntry(currentIndex + 1)
         } else if repeatMode == .all {
-            currentIndex = 0
-            scheduleLoad()
+            selectQueueEntry(0)
         } else {
             if isPlaying { togglePlayPause() }
             updateNowPlayingInfo()
@@ -311,8 +319,7 @@ final class MusicPlayerEngine: ObservableObject {
             return
         }
         if currentIndex > 0 {
-            currentIndex -= 1
-            scheduleLoad()
+            selectQueueEntry(currentIndex - 1)
         }
     }
 
