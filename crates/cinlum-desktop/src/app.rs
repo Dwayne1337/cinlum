@@ -90,7 +90,7 @@ impl Progress {
         })
     }
 
-    async fn submit(self, engine: &CinlumEngine) {
+    async fn submit(self, engine: Arc<CinlumEngine>) {
         let _ = engine
             .report_playback_progress(
                 self.owner,
@@ -100,6 +100,44 @@ impl Progress {
                 self.state.into(),
             )
             .await;
+    }
+}
+
+// Enqueue on the UI thread, before Tokio can reorder callbacks. There is only
+// one writer for audio and video, including transitions and the final quit.
+struct ProgressQueue {
+    sender: tokio::sync::mpsc::UnboundedSender<Progress>,
+    writer: tokio::task::JoinHandle<()>,
+}
+
+impl ProgressQueue {
+    fn new<F>(
+        runtime: &tokio::runtime::Handle,
+        mut submit: impl FnMut(Progress) -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send,
+    {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let writer = runtime.spawn(async move {
+            while let Some(report) = receiver.recv().await {
+                submit(report).await;
+            }
+        });
+        Self { sender, writer }
+    }
+
+    fn enqueue(&self, report: Progress) {
+        if self.sender.send(report).is_err() {
+            tracing::warn!("Playback progress writer stopped unexpectedly");
+        }
+    }
+
+    async fn finish(self) {
+        drop(self.sender);
+        if let Err(error) = self.writer.await {
+            tracing::warn!("Playback progress writer failed: {error}");
+        }
     }
 }
 
@@ -118,6 +156,7 @@ pub struct CinlumApp {
     pub engine: Arc<CinlumEngine>,
     pub images: Arc<ImageCache>,
     pub tokio: tokio::runtime::Handle,
+    progress_queue: Option<ProgressQueue>,
     pub focus_handle: FocusHandle,
     pub main_window: gpui::AnyWindowHandle,
 
@@ -362,8 +401,6 @@ impl CinlumApp {
             app.search_task = None;
             app.playback_generation = app.playback_generation.wrapping_add(1);
             app.audio_generation = app.audio_generation.wrapping_add(1);
-            let engine = Arc::clone(&app.engine);
-            let tk = app.tokio.clone();
             let video = app.active_video.take().and_then(|v| {
                 if let Some(player) = &v.player {
                     player.stop_immediately();
@@ -376,21 +413,24 @@ impl CinlumApp {
                 }
                 Progress::audio(&a, "stopped")
             });
+            app.submit_progress(video);
+            app.submit_progress(audio);
+            let queue = app.progress_queue.take();
             async move {
-                let _ = tk
-                    .spawn(async move {
-                        for report in [video, audio].into_iter().flatten() {
-                            report.submit(&engine).await;
-                        }
-                    })
-                    .await;
+                if let Some(queue) = queue {
+                    queue.finish().await;
+                }
             }
         });
 
+        let progress_engine = engine.clone();
+        let progress_queue =
+            ProgressQueue::new(&tokio, move |report| report.submit(progress_engine.clone()));
         let mut app = Self {
             engine,
             images,
             tokio,
+            progress_queue: Some(progress_queue),
             focus_handle: cx.focus_handle(),
             main_window: window.window_handle(),
             selection: Destination::Home,
@@ -681,11 +721,8 @@ impl CinlumApp {
     }
 
     fn submit_progress(&self, progress: Option<Progress>) {
-        if let Some(progress) = progress {
-            let engine = self.engine.clone();
-            self.tokio.spawn(async move {
-                progress.submit(&engine).await;
-            });
+        if let (Some(queue), Some(report)) = (&self.progress_queue, progress) {
+            queue.enqueue(report);
         }
     }
 
@@ -5855,5 +5892,84 @@ impl Render for CinlumApp {
                 el.child(modal)
             })
             .child(velorra::window_resize_handles(window))
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::{Progress, ProgressQueue};
+    use cinlum_core::ProgressOwner;
+    use std::time::Duration;
+    use tokio::sync::{mpsc, oneshot};
+
+    // Each simulated provider call stays in flight until the test releases it.
+    // Submit the entire sequence without yielding, as a single UI poll can do.
+    async fn assert_ordered(callbacks: &[(&str, &str, i64, &'static str)]) {
+        let (started, mut calls) = mpsc::unbounded_channel();
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), move |report| {
+            let (release, wait) = oneshot::channel();
+            started.send((report, release)).unwrap();
+            async move { wait.await.unwrap() }
+        });
+        for &(account, item, position, state) in callbacks {
+            queue.enqueue(Progress {
+                owner: ProgressOwner {
+                    profile_id: "local".into(),
+                    server_id: "server".into(),
+                    account: account.into(),
+                },
+                item: item.into(),
+                position,
+                duration: 60_000,
+                state,
+            });
+        }
+        let drain = tokio::spawn(queue.finish());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for &expected in callbacks {
+                let (report, release) = calls.recv().await.unwrap();
+                assert_eq!(
+                    (
+                        report.owner.account.as_str(),
+                        report.item.as_str(),
+                        report.position,
+                        report.state
+                    ),
+                    expected
+                );
+                tokio::task::yield_now().await;
+                assert!(
+                    calls.is_empty(),
+                    "a second progress write started before the first finished"
+                );
+                assert!(!drain.is_finished(), "quit skipped an outstanding write");
+                release.send(()).unwrap();
+            }
+            drain.await.unwrap();
+            assert!(calls.recv().await.is_none());
+        })
+        .await
+        .expect("progress queue did not drain");
+    }
+
+    #[tokio::test]
+    async fn audio_periodic_report_precedes_same_poll_eof_and_next_track() {
+        assert_ordered(&[
+            ("listener", "song", 60_000, "paused"),
+            ("listener", "song", 60_000, "stopped"),
+            ("listener", "next", 0, "playing"),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn video_transition_stop_precedes_replacement_and_quit_drains_final_stop() {
+        assert_ordered(&[
+            ("original", "episode", 10_000, "playing"),
+            ("original", "episode", 13_000, "stopped"),
+            ("replacement", "episode", 2_000, "playing"),
+            ("replacement", "episode", 3_000, "stopped"),
+        ])
+        .await;
     }
 }
