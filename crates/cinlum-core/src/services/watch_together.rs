@@ -244,6 +244,19 @@ struct PendingJoin<'a> {
     generation: u64,
     completed: bool,
 }
+impl PendingJoin<'_> {
+    fn finish(mut self, result: Result<WatchTogetherRoomState>) -> Result<WatchTogetherRoomState> {
+        let state = self.service.internals.lock().unwrap();
+        if state.generation != self.generation {
+            return Err(CinlumError::Auth {
+                message: "The room request was cancelled.".into(),
+            });
+        }
+        self.completed = result.is_ok();
+        result
+    }
+}
+
 impl Drop for PendingJoin<'_> {
     fn drop(&mut self) {
         if self.completed {
@@ -668,7 +681,7 @@ impl WatchTogetherService {
             });
         }
 
-        let mut pending = PendingJoin {
+        let pending = PendingJoin {
             service: self,
             generation,
             completed: false,
@@ -681,8 +694,7 @@ impl WatchTogetherService {
             .map_err(|_| CinlumError::Network {
                 message: "Handshake cancelled".into(),
             })?;
-        pending.completed = result.is_ok();
-        result
+        pending.finish(result)
     }
 
     pub(crate) fn notify(&self, kind: &str, message: &str) {
@@ -827,7 +839,11 @@ impl WatchTogetherService {
             return false;
         }
         state.player_state = player_state.to_owned();
-        state.match_state = match_state.map(str::to_owned);
+        // Older callers used "unmatched", which is not a v1 match state.
+        state.match_state = match_state.map(|value| match value {
+            "unmatched" => "unavailable".into(),
+            other => other.to_owned(),
+        });
         self.enqueue_status(current, &state)
     }
 
@@ -1357,11 +1373,12 @@ mod lifecycle_tests {
         assert!(service.current_state().is_none());
         assert!(apply_joined_snapshot(&service.internals, &relay, &snapshot, 0).is_none());
         apply_joined_snapshot(&service.internals, &relay, &snapshot, 1).unwrap();
-        drop(PendingJoin {
+        let retired = PendingJoin {
             service: &service,
             generation: 0,
             completed: false,
-        });
+        };
+        assert!(retired.finish(Ok(initial)).is_err());
         assert!(service.current_state().is_some());
     }
 
@@ -1513,6 +1530,7 @@ mod lifecycle_tests {
         assert!(service.report_status_if_current(Some(("K7MQ2X", 1)), "idle", Some("unmatched")));
         let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(status["player"], "idle");
+        assert_eq!(status["match"]["state"], "unavailable");
         assert_eq!(status["epoch"], 1);
         service.internals.lock().unwrap().local_offset_ms = 20;
         service.send_pause(50);

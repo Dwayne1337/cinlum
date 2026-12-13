@@ -4,12 +4,30 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+enum LinkSource {
+    SignIn(u64),
+    Edit(String),
+}
+
+impl LinkSource {
+    fn require_current(&self, session: &ProfileSession) -> Result<()> {
+        if let Self::SignIn(attempt) = self
+            && *attempt != session.plex_attempt
+        {
+            return Err(CinlumError::Auth {
+                message: "This Plex sign-in was replaced.".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct PlexLink {
     storage: std::sync::Weak<Storage>,
     local_profile: String,
     profile_revision: u64,
-    expected_link_revision: Option<String>,
+    source: LinkSource,
     committed: AtomicBool,
     owner: UserProfile,
     account_token: String,
@@ -29,14 +47,14 @@ impl PlexLink {
 #[uniffi::export(async_runtime = "tokio")]
 impl CinlumEngine {
     pub async fn poll_plex_link(&self, pin_id: i64) -> Result<Option<Arc<PlexLink>>> {
-        let context = self.pending_plex_context(pin_id)?;
+        let (context, attempt) = self.pending_plex_context(pin_id)?;
         let Some(token) = self.plex.poll_pin(pin_id).await? else {
             return Ok(None);
         };
         let link = self
-            .prepare_plex_link_for_context(context.clone(), token, None)
+            .prepare_plex_link_for_context(context.clone(), token, LinkSource::SignIn(attempt))
             .await?;
-        self.finish_plex_pin(pin_id, &context)?;
+        self.finish_plex_pin(pin_id, &context, attempt)?;
         Ok(Some(link))
     }
 
@@ -49,7 +67,7 @@ impl CinlumEngine {
         let context = self.profile_context()?;
         let (token, revision) = self.storage.link_account_session(&context.id, &owner_id)?;
         let link = self
-            .prepare_plex_link_for_context(context, token, Some(revision))
+            .prepare_plex_link_for_context(context, token, LinkSource::Edit(revision))
             .await?;
         if link.owner.id != owner_id {
             return Err(CinlumError::Auth {
@@ -80,6 +98,7 @@ impl CinlumEngine {
         {
             let session = self.profile_session.lock().unwrap();
             self.require_profile_context(&session, &context)?;
+            link.source.require_current(&session)?;
         }
         let member = link
             .members
@@ -122,6 +141,7 @@ impl CinlumEngine {
         }
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, &context)?;
+        link.source.require_current(&session)?;
         self.storage
             .commit_plex_link(crate::storage::PlexLinkUpdate {
                 local: &link.local_profile,
@@ -130,7 +150,10 @@ impl CinlumEngine {
                 member,
                 member_token: &token,
                 servers: &servers,
-                expected_revision: link.expected_link_revision.as_deref(),
+                expected_revision: match &link.source {
+                    LinkSource::SignIn(_) => None,
+                    LinkSource::Edit(revision) => Some(revision),
+                },
             })?;
         // Selection is serialized above. Failed PINs, network requests and
         // commits leave the handle retryable; success consumes it exactly once.
@@ -146,13 +169,13 @@ impl CinlumEngine {
         local_profile: String,
         account_token: String,
     ) -> Result<Arc<PlexLink>> {
-        let context = self.profile_context()?;
+        let (context, attempt) = self.begin_sign_in(SignInProvider::Plex)?;
         if context.id != local_profile {
             return Err(CinlumError::Auth {
                 message: "Your profile changed. Please try again.".into(),
             });
         }
-        self.prepare_plex_link_for_context(context, account_token, None)
+        self.prepare_plex_link_for_context(context, account_token, LinkSource::SignIn(attempt))
             .await
     }
 
@@ -160,7 +183,7 @@ impl CinlumEngine {
         &self,
         context: ProfileContext,
         account_token: String,
-        expected_link_revision: Option<String>,
+        source: LinkSource,
     ) -> Result<Arc<PlexLink>> {
         let owner = self.plex.account_identity(&account_token).await?;
         let members = self.plex.get_home_users(&account_token).await?;
@@ -171,11 +194,12 @@ impl CinlumEngine {
         }
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, &context)?;
+        source.require_current(&session)?;
         Ok(Arc::new(PlexLink {
             storage: Arc::downgrade(&self.storage),
             local_profile: context.id,
             profile_revision: context.revision,
-            expected_link_revision,
+            source,
             committed: AtomicBool::new(false),
             owner,
             account_token,

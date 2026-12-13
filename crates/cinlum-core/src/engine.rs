@@ -2359,7 +2359,7 @@ impl CinlumEngine {
         Ok(())
     }
 
-    fn pending_plex_context(&self, pin_id: i64) -> Result<ProfileContext> {
+    fn pending_plex_context(&self, pin_id: i64) -> Result<(ProfileContext, u64)> {
         let session = self.profile_session.lock().unwrap();
         let context = session
             .pending_plex_pin
@@ -2370,16 +2370,17 @@ impl CinlumEngine {
                 message: "This Plex sign-in expired. Please start again.".into(),
             })?;
         self.require_profile_context(&session, context)?;
-        Ok(context.clone())
+        Ok((context.clone(), session.plex_attempt))
     }
 
-    fn finish_plex_pin(&self, pin_id: i64, context: &ProfileContext) -> Result<()> {
+    fn finish_plex_pin(&self, pin_id: i64, context: &ProfileContext, attempt: u64) -> Result<()> {
         let mut session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, context)?;
-        if !session
-            .pending_plex_pin
-            .as_ref()
-            .is_some_and(|(pending, _)| *pending == pin_id)
+        if session.plex_attempt != attempt
+            || !session
+                .pending_plex_pin
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending == pin_id)
         {
             return Err(CinlumError::Auth {
                 message: "This Plex sign-in expired. Please start again.".into(),

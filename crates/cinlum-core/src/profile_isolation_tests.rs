@@ -74,7 +74,7 @@ fn selecting_the_current_profile_preserves_pending_authorization() {
         .unwrap();
     engine.switch_profile(context.id.clone(), None).unwrap();
     assert_eq!(
-        engine.pending_plex_context(7).unwrap().revision,
+        engine.pending_plex_context(7).unwrap().0.revision,
         context.revision
     );
 }
@@ -91,9 +91,10 @@ fn replacement_authorization_owns_completion() {
     let (_, newer) = engine.begin_sign_in(SignInProvider::Plex).unwrap();
     engine.remember_plex_pin(8, context.clone(), newer).unwrap();
     assert!(engine.remember_plex_pin(9, context.clone(), older).is_err());
-    assert!(engine.finish_plex_pin(7, &context).is_err());
+    assert!(engine.finish_plex_pin(7, &context, attempt).is_err());
     assert!(engine.pending_plex_context(8).is_ok());
-    engine.finish_plex_pin(8, &context).unwrap();
+    assert!(engine.finish_plex_pin(8, &context, older).is_err());
+    engine.finish_plex_pin(8, &context, newer).unwrap();
     assert!(engine.pending_plex_context(8).is_err());
 }
 

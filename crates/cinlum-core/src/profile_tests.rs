@@ -170,6 +170,10 @@ async fn fresh_plex_link_is_retryable_until_its_first_successful_selection() {
     let data = tempfile::tempdir().unwrap();
     let engine = engine(data.path(), &fixture.base);
     let profile = engine.active_profile().unwrap();
+    let stale = engine
+        .prepare_plex_link(profile.id.clone(), "owner".into())
+        .await
+        .unwrap();
     let link = engine
         .prepare_plex_link(profile.id, "owner".into())
         .await
@@ -191,6 +195,12 @@ async fn fresh_plex_link_is_retryable_until_its_first_successful_selection() {
     assert!(
         engine
             .select_plex_member(link, "child-uuid".into(), Some("1234".into()))
+            .await
+            .is_err()
+    );
+    assert!(
+        engine
+            .select_plex_member(stale, "owner-uuid".into(), Some("4321".into()))
             .await
             .is_err()
     );
