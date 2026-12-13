@@ -51,6 +51,38 @@ class WatchPartyTests(unittest.TestCase):
         guest.state()
         guest.command.assert_called_with("state", timeout=15)
 
+    def test_late_join_waits_for_meaningful_seek_from_paused_position(self):
+        host, guest = self.client("host"), self.client("guest")
+        positions = iter([(9400, False), (9400, False), (9600, False), (19400, True),
+                          (19400, False), (19400, False)])
+        actions = []
+        reads = 0
+
+        def command(action, **args):
+            nonlocal reads
+            if action != "state":
+                actions.append((reads, args["name"]))
+                return
+            reads += 1
+            state = self.playback(*next(positions))
+            state["app"]["watch_together"]["playback_rate"] = 1.25
+            return state
+
+        host.command.side_effect = command
+        guest.command.side_effect = lambda action, **args: actions.append((reads, action))
+        with mock.patch.object(party.time, "sleep"):
+            party.join_paused_host(host, guest, "room")
+        self.assertEqual(actions, [(0, "play_pause"), (1, "seek_forward"), (5, "speed_up"), (6, "wt_join")])
+        guest.command.assert_called_once_with("wt_join", code="room")
+
+    def test_failed_seek_never_joins_guest(self):
+        host, guest = self.client("host"), self.client("guest")
+        host.command.return_value = self.playback(13000, playing=False)
+        with mock.patch.object(party.time, "monotonic", side_effect=range(200)), \
+                mock.patch.object(party.time, "sleep"), self.assertRaisesRegex(AssertionError, "forward seek"):
+            party.join_paused_host(host, guest, "room")
+        guest.command.assert_not_called()
+
     def test_resume_requires_both_counters_to_advance_and_converge(self):
         host, guest = self.client("host"), self.client("guest")
         host.command.side_effect = [self.playback(p) for p in (1000, 1000, 1200, 1000, 3000, 3050)]

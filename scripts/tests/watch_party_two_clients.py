@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run two real desktop clients against an OWP relay and synthetic Plex media.
 
-Build: cargo build -p cinlum-desktop --features debug-bridge
+Build: cargo build --locked -p cinlum-desktop --features debug-bridge
 Run: python3 scripts/tests/watch_party_two_clients.py
 Requires ffmpeg and native libmpv. Uses public relays by default; --relay accepts
 an OWP-compatible relay URL. Leaves logs/results in a fresh directory under /tmp.
@@ -101,6 +101,21 @@ def wait_states(clients, predicate, label, timeout=25):
         time.sleep(min(.15, remaining))
     names = ', '.join(client.root.name for client in clients)
     raise AssertionError(f'{names}: {label}: {json.dumps(states)}')
+
+
+def join_paused_host(host, guest, code):
+    def paused(state):
+        return (ready(state) and state['watch_together']['phase'] == 'paused'
+                and not state['playback']['is_playing'])
+
+    host.command('player_action', name='play_pause')
+    before = host.wait(paused, 'host paused')['playback']['position_ms']
+    host.command('player_action', name='seek_forward')
+    host.wait(lambda s: paused(s) and s['playback']['position_ms'] > before + 7000,
+              'paused host completed forward seek')
+    host.command('player_action', name='speed_up')
+    host.wait(lambda s: s['watch_together']['playback_rate'] == 1.25, 'relay rate')
+    guest.command('wt_join', code=code)
 
 
 def wait_for_resume(host, guest):
@@ -268,13 +283,7 @@ def main():
         # Freeze the host at a nonzero position and non-default rate before late join.
         host.wait(lambda s: s['watch_together']['phase'] == 'playing' and s['playback']['is_playing'],
                   'host initial barrier released')
-        host.command('player_action', name='play_pause')
-        host.wait(lambda s: s['watch_together']['phase'] == 'paused' and not s['playback']['is_playing'],
-                  'host paused')
-        host.command('player_action', name='seek_forward')
-        host.command('player_action', name='speed_up')
-        host.wait(lambda s: s['watch_together']['playback_rate'] == 1.25, 'relay rate')
-        guest.command('wt_join', code=code)
+        join_paused_host(host, guest, code)
         guest.wait(ready, 'late-join decoded video')
         guest.wait(lambda s: not s['playback']['is_playing'] and s['playback']['speed'] == 1.25,
                    'late-join pause and speed')
