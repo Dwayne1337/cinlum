@@ -2287,6 +2287,7 @@ fn plex_identity_matches(identity: &Value, machine_id: &str) -> bool {
 fn plex_connection_key(server: &ServerConnection) -> String {
     // A cached route is evidence only for this expected machine and candidate set.
     serde_json::to_string(&(
+        &server.profile_id,
         &server.id,
         &server.machine_id,
         &server.base_url,
@@ -2497,6 +2498,9 @@ mod connection_validation_tests {
         }))
         .unwrap();
         let original = plex_connection_key(&server);
+        let mut changed = server.clone();
+        changed.profile_id = "other-profile".into();
+        assert_ne!(original, plex_connection_key(&changed));
         let mut changed = server.clone();
         changed.machine_id = "replacement-machine".into();
         assert_ne!(original, plex_connection_key(&changed));

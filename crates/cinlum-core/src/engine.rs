@@ -1810,9 +1810,7 @@ impl CinlumEngine {
         }
 
         let server = self.media_server(&server_id).await?;
-        let mut detail = self
-            .get_media_playback_detail(server_id.clone(), item_id)
-            .await?;
+        let mut detail = self.playback_detail_for_server(&server, &item_id).await?;
 
         // If the user hit Play on a Show or Season container, resolve its next unwatched (or first) Episode!
         if detail.item.media_type == MediaType::Show {
@@ -1822,18 +1820,14 @@ impl CinlumEngine {
                 .find(|s| s.index_number != Some(0) && !s.is_watched)
                 .or_else(|| detail.children.iter().find(|s| s.index_number != Some(0)))
                 .or_else(|| detail.children.first())
-                && let Ok(season_detail) = self
-                    .get_media_overview(server_id.clone(), season.id.clone())
-                    .await
+                && let Ok(season_detail) = self.overview_for_server(&server, &season.id).await
                 && let Some(ep) = season_detail
                     .children
                     .iter()
                     .find(|e| !e.is_watched)
                     .or_else(|| season_detail.children.first())
             {
-                detail = self
-                    .get_media_playback_detail(server_id.clone(), ep.id.clone())
-                    .await?;
+                detail = self.playback_detail_for_server(&server, &ep.id).await?;
             }
         } else if detail.item.media_type == MediaType::Season
             && let Some(ep) = detail
@@ -1842,9 +1836,7 @@ impl CinlumEngine {
                 .find(|e| !e.is_watched)
                 .or_else(|| detail.children.first())
         {
-            detail = self
-                .get_media_playback_detail(server_id.clone(), ep.id.clone())
-                .await?;
+            detail = self.playback_detail_for_server(&server, &ep.id).await?;
         }
 
         let version_id = version_id.or_else(|| {
@@ -1869,9 +1861,7 @@ impl CinlumEngine {
         if detail.item.media_type == MediaType::Episode
             && let (Some(parent_id), Some(cur_idx)) =
                 (&detail.item.parent_id, detail.item.index_number)
-            && let Ok(season) = self
-                .get_media_overview(server.id.clone(), parent_id.clone())
-                .await
+            && let Ok(season) = self.overview_for_server(&server, parent_id).await
         {
             session.next_item = season
                 .children
@@ -1888,11 +1878,17 @@ impl CinlumEngine {
         item_id: String,
     ) -> Result<MediaDetail> {
         let server = self.media_server(&server_id).await?;
+        self.playback_detail_for_server(&server, &item_id).await
+    }
+
+    async fn playback_detail_for_server(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
         match server.server_type {
-            ServerType::Plex => self.plex.get_playback_detail(&server, &item_id).await,
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin.get_detail(&server, &item_id).await
-            }
+            ServerType::Plex => self.plex.get_playback_detail(server, item_id).await,
+            _ => self.jellyfin.get_detail(server, item_id).await,
         }
     }
 
@@ -1902,11 +1898,17 @@ impl CinlumEngine {
         item_id: String,
     ) -> Result<MediaDetail> {
         let server = self.media_server(&server_id).await?;
+        self.overview_for_server(&server, &item_id).await
+    }
+
+    async fn overview_for_server(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
         match server.server_type {
-            ServerType::Plex => self.plex.get_overview(&server, &item_id).await,
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin.get_detail(&server, &item_id).await
-            }
+            ServerType::Plex => self.plex.get_overview(server, item_id).await,
+            _ => self.jellyfin.get_detail(server, item_id).await,
         }
     }
 }
