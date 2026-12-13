@@ -326,6 +326,9 @@ struct HomeLoadingCheck {
         } catch {
             precondition(state.videoReporter === reporter && state.activeVideoSession != nil)
         }
+        guard let original = state.activeVideoItem, let action = state.mediaAction(for: original) else {
+            fatalError("Missing original media action")
+        }
         reporter.report(12_000, 90_000, "playing")
         state.handleDeepLink(URL(string: "cinlum://open?profile=Guest")!)
         for _ in 0..<100 {
@@ -345,6 +348,13 @@ struct HomeLoadingCheck {
             isOwned: false, isOnline: true, profileId: guest.id
         ))
         state.refreshLocalState()
+        let staleWrite = await state.toggleWatched(original, action: action)
+        await state.enqueue(original, action: action)
+        precondition(!staleWrite && state.downloads.isEmpty)
+        do {
+            try await engine.toggleWatchlistForProfile(profileId: action.owner.profileId, ratingKey: "1", add: true)
+            fatalError("Guest accepted the previous profile's watchlist action")
+        } catch CinlumError.Auth { }
         reporter.report(15_000, 90_000, "stopped")
         await reporter.pending?.value
         await state.launchPlayback(serverId: "test-server", itemId: "1", quality: .original)

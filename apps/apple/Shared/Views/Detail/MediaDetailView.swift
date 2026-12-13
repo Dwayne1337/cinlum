@@ -350,8 +350,9 @@ struct MediaDetailView: View {
                 }
 
                 Button {
+                    guard let action = appState.mediaAction(for: item) else { return }
                     Task {
-                        guard await appState.toggleWatched(item) else { return }
+                        guard await appState.toggleWatched(item, action: action) else { return }
                         await refreshSource(item)
                     }
                 } label: {
@@ -360,8 +361,9 @@ struct MediaDetailView: View {
                 .buttonStyle(.bordered)
 
                 Button {
+                    guard let action = appState.mediaAction(for: item) else { return }
                     Task {
-                        await appState.enqueue(item, versionID: choice?.version.id)
+                        await appState.enqueue(item, action: action, versionID: choice?.version.id)
                     }
                 } label: {
                     Label("Download", systemImage: "arrow.down.circle")
@@ -378,10 +380,7 @@ struct MediaDetailView: View {
                     }
                     if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
                         Button("Add to Watchlist", systemImage: "bookmark") {
-                            Task {
-                                do { try await appState.engine.toggleWatchlist(ratingKey: key, add: true) }
-                                catch { appState.errorBanner = error.userFacingMessage }
-                            }
+                            appState.addToWatchlist(key)
                         }
                     }
                 } label: {

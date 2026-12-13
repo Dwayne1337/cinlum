@@ -886,6 +886,11 @@ async fn stale_library_actions_are_rejected_after_account_or_profile_replacement
             .await,
         Err(CinlumError::Auth { .. })
     ));
+    let item = crate::clients::plex::parse_plex_item(
+        &user,
+        &serde_json::json!({"ratingKey":"1","title":"Fixture","type":"movie"}),
+    );
+    assert_eq!(owner, engine.media_action_owner(user.clone()));
     engine.add_manual_server(user).unwrap();
     let other = engine
         .create_profile("Guest".into(), None, None, None)
@@ -893,6 +898,12 @@ async fn stale_library_actions_are_rejected_after_account_or_profile_replacement
     engine.switch_profile(other.id, None).unwrap();
     assert!(matches!(
         engine.mutation_server(&owner),
+        Err(CinlumError::Auth { .. })
+    ));
+    assert!(matches!(
+        engine
+            .enqueue_download_for_profile("default".into(), item, None)
+            .await,
         Err(CinlumError::Auth { .. })
     ));
     assert!(matches!(

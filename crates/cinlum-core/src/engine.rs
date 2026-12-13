@@ -886,6 +886,88 @@ impl CinlumEngine {
         Ok(synced)
     }
 
+    pub fn media_action_owner(&self, server: ServerConnection) -> ProgressOwner {
+        ProgressOwner::from(&server)
+    }
+
+    pub async fn set_watched_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<()> {
+        let _write = self.watch_writes.lock().await;
+        let server = self.mutation_server(&owner)?;
+        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
+        self.send_watched(&server, &item_id, watched).await?;
+        // Never clear a newer Stop staged during the provider request.
+        if let Some(id) = pending {
+            self.storage.delete_offline_watch_entry(id)?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_favorite_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        favorite: bool,
+    ) -> Result<()> {
+        let server = self.mutation_server(&owner)?;
+        match server.server_type {
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin
+                    .set_favorite(&server, &item_id, favorite)
+                    .await
+            }
+            ServerType::Plex => Err(CinlumError::InvalidInput {
+                message: "Plex does not support this favorite action.".into(),
+            }),
+        }?;
+        let _ = self
+            .storage
+            .expire_library_cache(&server.id, &server.profile_id);
+        Ok(())
+    }
+
+    pub async fn toggle_watchlist_for_profile(
+        &self,
+        profile_id: String,
+        rating_key: String,
+        add: bool,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let servers = self.storage.list_servers(&profile_id)?;
+        let plex = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "No Plex account connected for watchlist".into(),
+            })?;
+        let token = self
+            .plex_session(plex)?
+            .unwrap_or_else(|| plex.access_token.clone());
+        self.explore
+            .toggle_plex_watchlist(&token, &rating_key, add)
+            .await
+    }
+
+    pub async fn enqueue_download_for_profile(
+        &self,
+        profile_id: String,
+        item: MediaItem,
+        version_id: Option<String>,
+    ) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        if context.id != profile_id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        self.enqueue_for_profile(context, item, version_id, None)
+            .await
+    }
+
     pub async fn set_watched(
         &self,
         server_id: String,
@@ -1952,84 +2034,6 @@ impl CinlumEngine {
             });
         }
         Ok(server)
-    }
-
-    pub async fn set_watched_for_owner(
-        &self,
-        owner: ProgressOwner,
-        item_id: String,
-        watched: bool,
-    ) -> Result<()> {
-        let _write = self.watch_writes.lock().await;
-        let server = self.mutation_server(&owner)?;
-        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
-        self.send_watched(&server, &item_id, watched).await?;
-        // Never clear a newer Stop staged during the provider request.
-        if let Some(id) = pending {
-            self.storage.delete_offline_watch_entry(id)?;
-        }
-        Ok(())
-    }
-
-    pub async fn set_favorite_for_owner(
-        &self,
-        owner: ProgressOwner,
-        item_id: String,
-        favorite: bool,
-    ) -> Result<()> {
-        let server = self.mutation_server(&owner)?;
-        match server.server_type {
-            ServerType::Jellyfin | ServerType::Emby => {
-                self.jellyfin
-                    .set_favorite(&server, &item_id, favorite)
-                    .await
-            }
-            ServerType::Plex => Err(CinlumError::InvalidInput {
-                message: "Plex does not support this favorite action.".into(),
-            }),
-        }?;
-        let _ = self
-            .storage
-            .expire_library_cache(&server.id, &server.profile_id);
-        Ok(())
-    }
-
-    pub async fn toggle_watchlist_for_profile(
-        &self,
-        profile_id: String,
-        rating_key: String,
-        add: bool,
-    ) -> Result<()> {
-        self.require_active_profile(&profile_id)?;
-        let servers = self.storage.list_servers(&profile_id)?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
-        self.explore
-            .toggle_plex_watchlist(&token, &rating_key, add)
-            .await
-    }
-
-    pub async fn enqueue_download_for_profile(
-        &self,
-        profile_id: String,
-        item: MediaItem,
-        version_id: Option<String>,
-    ) -> Result<DownloadItem> {
-        let context = self.profile_context()?;
-        if context.id != profile_id {
-            return Err(CinlumError::Auth {
-                message: "Your profile changed. Please try again.".into(),
-            });
-        }
-        self.enqueue_for_profile(context, item, version_id, None)
-            .await
     }
 
     pub async fn admin_create_user_share_with_access(

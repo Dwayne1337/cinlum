@@ -185,13 +185,15 @@ struct MediaCardView: View {
                 Button("Play", systemImage: "play.fill", action: onPlay)
             }
             Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
+                guard let action = appState.mediaAction(for: item) else { return }
                 Task {
-                    guard await appState.toggleWatched(item) else { return }
+                    guard await appState.toggleWatched(item, action: action) else { return }
                     await appState.refreshAll()
                 }
             }
             Button("Download for Offline", systemImage: "arrow.down.circle") {
-                Task { await appState.enqueue(item) }
+                guard let action = appState.mediaAction(for: item) else { return }
+                Task { await appState.enqueue(item, action: action) }
             }
             if PlatformPasteboard.isSupported {
                 Divider()

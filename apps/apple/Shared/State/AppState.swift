@@ -626,23 +626,47 @@ final class AppState: ObservableObject {
         catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
     }
 
-    func toggleWatched(_ item: MediaItem) async -> Bool {
-        let revision = profileRevision
+    struct MediaAction {
+        let revision: UUID
+        let owner: ProgressOwner
+    }
+
+    // Capture at the button press. A Task can first run after another scene switches profiles.
+    func mediaAction(for item: MediaItem) -> MediaAction? {
+        guard let server = servers.first(where: { $0.id == item.serverId && $0.profileId == activeProfile?.id }) else {
+            errorBanner = "This server is no longer available."
+            return nil
+        }
+        return MediaAction(revision: profileRevision, owner: engine.mediaActionOwner(server: server))
+    }
+
+    func toggleWatched(_ item: MediaItem, action: MediaAction) async -> Bool {
+        guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
         do {
-            try await engine.setWatched(serverId: item.serverId, itemId: item.id, watched: !item.isWatched)
-            return revision == profileRevision
+            try await engine.setWatchedForOwner(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+            return action.revision == profileRevision
         } catch {
-            if revision == profileRevision { errorBanner = error.userFacingMessage }
+            if action.revision == profileRevision { errorBanner = error.userFacingMessage }
             return false
         }
     }
 
-    func enqueue(_ item: MediaItem, versionID: String? = nil) async {
-        let revision = profileRevision
+    func enqueue(_ item: MediaItem, action: MediaAction, versionID: String? = nil) async {
+        guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return }
         do {
-            _ = try await engine.enqueueDownloadVersion(item: item, versionId: versionID)
-            if revision == profileRevision { downloads = try engine.listDownloads() }
-        } catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+            _ = try await engine.enqueueDownloadForProfile(profileId: action.owner.profileId, item: item, versionId: versionID)
+            if action.revision == profileRevision { downloads = try engine.listDownloads() }
+        } catch { if action.revision == profileRevision { errorBanner = error.userFacingMessage } }
+    }
+
+    func addToWatchlist(_ key: String) {
+        guard let profile = activeProfile?.id else { return }
+        let revision = profileRevision
+        Task {
+            guard revision == profileRevision else { return }
+            do { try await engine.toggleWatchlistForProfile(profileId: profile, ratingKey: key, add: true) }
+            catch { if revision == profileRevision { errorBanner = error.userFacingMessage } }
+        }
     }
 
     func playMedia(_ item: MediaItem, versionId: String? = nil, forceQuality: TranscodeQuality? = nil, scene: UUID? = nil) async {
