@@ -4,6 +4,43 @@ use crate::app::CinlumApp;
 use crate::theme::Palette;
 use crate::views::{badge_pill, danger_icon_button, icon_only_button, secondary_button};
 
+fn suggestion_message(
+    failed: bool,
+    has_suggestions: bool,
+    has_servers: bool,
+) -> Option<&'static str> {
+    if failed {
+        Some("Could not refresh suggestions. Try Refresh again.")
+    } else if has_suggestions {
+        None
+    } else if has_servers {
+        Some("No suggestions available.")
+    } else {
+        Some("Connect a media server to browse suggestions and search your libraries.")
+    }
+}
+
+#[test]
+fn suggestion_failure_remains_visible_alongside_other_results() {
+    for has_suggestions in [true, false] {
+        assert!(
+            suggestion_message(true, has_suggestions, true)
+                .unwrap()
+                .contains("Could not refresh")
+        );
+    }
+    assert!(suggestion_message(false, true, true).is_none());
+    assert_eq!(
+        suggestion_message(false, false, true),
+        Some("No suggestions available.")
+    );
+    assert!(
+        suggestion_message(false, false, false)
+            .unwrap()
+            .starts_with("Connect")
+    );
+}
+
 pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let mut page = div()
         .size_full()
@@ -120,17 +157,17 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                     .text_color(p.text_subtle)
                     .child("Loading more suggestions…"),
             );
-        }
-        if !suggestions && !this.secondary.explore_loading {
-            content = content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
-                if this.secondary.suggestions_failed {
-                    "Could not refresh suggestions. Try Refresh again."
-                } else if this.servers.is_empty() {
-                    "Connect a media server to browse suggestions and search your libraries."
-                } else {
-                    "No suggestions available."
-                },
-            ));
+        } else if let Some(message) = suggestion_message(
+            this.secondary.suggestions_failed,
+            suggestions,
+            !this.servers.is_empty(),
+        ) {
+            content = content.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(p.text_muted)
+                    .child(message),
+            );
         }
     } else if this.secondary.search_loading && this.secondary.search_results.is_none() {
         content = content.child(div().text_size(px(13.0)).text_color(p.text_muted).child(
