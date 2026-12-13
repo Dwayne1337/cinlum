@@ -322,9 +322,16 @@ enum PlaybackFixtures {
         room.relayUrl = ""
         precondition(VideoAuthority(nil).permitsAdvance && !VideoAuthority(room).permitsAdvance)
         precondition(CompanionAction.permitsTransport(in: nil) { _ in false })
+        let follower = RoomTransport(room) { _ in true }
+        precondition(!follower.permitsChanges && follower.followsUpdates(sleepExpired: false))
+        precondition(!follower.followsUpdates(sleepExpired: true))
+        let personal = RoomTransport(room) { _ in false }
+        precondition(personal.permitsChanges && !personal.followsUpdates(sleepExpired: false))
         precondition(!CompanionAction.permitsTransport(in: room) { _ in true })
         room.canControl = true
         room.sharedControl = true
+        let controller = RoomTransport(room) { _ in true }
+        precondition(controller.permitsChanges && !controller.followsUpdates(sleepExpired: true))
         precondition(CompanionAction.permitsTransport(in: room) { epoch.isCurrent($0) })
         precondition(!CompanionAction.permitsTransport(in: room) { _ in false })
         precondition(!VideoAuthority(room).permitsAdvance)
@@ -369,6 +376,11 @@ enum PlaybackFixtures {
         room.cinlumServerId = "A"
         room.cinlumItemId = "local"
         precondition(!room.matches(movie, version: "sd") && room.matches(movie, version: "hd"))
+        room.currentKind = "video"
+        precondition(room.matches(movie, version: "hd"))
+        room.cinlumItemId = "other"
+        precondition(room.bestCopy(in: [movie]) == nil)
+        room.cinlumItemId = "local"
         room.currentKind = "episode"
         room.currentEpisode = 1
         movie.mediaType = .episode

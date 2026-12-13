@@ -44,6 +44,9 @@ final class VideoPlayerEngine: ObservableObject {
     @Published var activeMarker: MediaMarker?
     @Published var autoSkipCountdown: Int?
     @Published var sleepTimerMinutesRemaining: Int?
+    @Published private(set) var sleepExpired = false
+
+    func resumeAfterSleep() { sleepExpired = false }
     @Published var osdToast: String?
     @Published var playbackError: String?
     @Published var backendName: String = "AVFoundation"
@@ -532,6 +535,7 @@ final class VideoPlayerEngine: ObservableObject {
                     if !self.sleepAtEndOfVideo {
                         self.onEnded?()
                     } else {
+                        self.sleepExpired = true
                         self.showToast("Sleep Timer: Playback Stopped")
                     }
                 }
@@ -590,7 +594,10 @@ final class VideoPlayerEngine: ObservableObject {
                     self.currentTimeMs = self.durationMs
                     self.onProgressReport?(self.durationMs, self.durationMs, "stopped")
                     if !self.sleepAtEndOfVideo { self.onEnded?() }
-                    else { self.showToast("Sleep Timer: Playback Stopped") }
+                    else {
+                        self.sleepExpired = true
+                        self.showToast("Sleep Timer: Playback Stopped")
+                    }
                 }
             }.store(in: &avNotifications)
     }
@@ -885,6 +892,8 @@ final class VideoPlayerEngine: ObservableObject {
                 if rem <= 1 {
                     self.sleepTimer?.invalidate()
                     self.sleepTimerMinutesRemaining = nil
+                    self.sleepExpired = true
+                    self.roomStart = nil
                     if self.isPlaying { self.togglePlayPause() }
                     self.showToast("Sleep Timer: Paused")
                 } else {
@@ -937,6 +946,7 @@ final class VideoPlayerEngine: ObservableObject {
         usesMpvBackend = false
         #endif
         sleepAtEndOfVideo = false
+        sleepExpired = false
         sleepTimerMinutesRemaining = nil
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)

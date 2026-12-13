@@ -979,6 +979,10 @@ final class AppState: ObservableObject {
         return RoomPlaybackStart(room, duration: activeVideoItem?.durationMs ?? 0)
     }
 
+    func transport(in room: WatchTogetherRoomState?) -> RoomTransport {
+        RoomTransport(room, matches: isCurrentMedia)
+    }
+
     var canControlRoom: Bool {
         guard let room = engine.wtState(), room.isConnected, room.canControl else { return false }
         return isCurrentMedia(room)

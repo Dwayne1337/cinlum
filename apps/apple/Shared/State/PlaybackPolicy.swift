@@ -310,6 +310,22 @@ enum VideoAuthority: Equatable {
     }
 }
 
+/// Local media stays controllable while an unrelated room is connected.
+enum RoomTransport {
+    case local, controller, follower
+
+    init(_ room: WatchTogetherRoomState?, matches: (WatchTogetherRoomState) -> Bool) {
+        guard let room, room.isConnected, matches(room) else { self = .local; return }
+        self = room.canControl ? .controller : .follower
+    }
+
+    func followsUpdates(sleepExpired: Bool) -> Bool {
+        self != .local && !sleepExpired
+    }
+
+    var permitsChanges: Bool { self != .follower }
+}
+
 struct RoomPlaybackStart: Equatable {
     let position: Int64
     let rate: Double
@@ -353,6 +369,7 @@ extension WatchTogetherRoomState {
             if let version, let expected = cinlumVersionId { return version == expected }
             return true
         }
+        guard currentKind != "video" else { return false }
         if ids == .verified { return true }
         guard allowTitle, let title = currentTitle, !title.isEmpty,
               item.title.caseInsensitiveCompare(title) == .orderedSame else { return false }

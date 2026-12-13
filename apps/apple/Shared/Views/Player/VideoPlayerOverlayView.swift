@@ -25,6 +25,15 @@ struct VideoPlayerOverlayView: View {
     @State private var subtitleQuery = ""
     @State private var subtitleResults: [SubtitleSearchResult] = []
 
+    private var controlsDisabled: Bool {
+        !appState.transport(in: appState.watchTogetherState).permitsChanges
+    }
+
+    // Re-read the room when a gesture completes. A poll can lag a permission change.
+    private var mayChangeTransport: Bool {
+        appState.videoID == videoID && appState.transport(in: appState.engine.wtState()).permitsChanges
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -159,6 +168,7 @@ struct VideoPlayerOverlayView: View {
                     HStack {
                         Spacer()
                         Button {
+                            guard mayChangeTransport else { return }
                             player.skipActiveMarker()
                             broadcastSeek()
                         } label: {
@@ -174,6 +184,7 @@ struct VideoPlayerOverlayView: View {
                             .shadow(radius: 10)
                         }
                         .buttonStyle(.plain)
+                        .disabled(controlsDisabled)
                         .padding(.trailing, 32)
                         .padding(.bottom, showControls ? 130 : 36)
                         if player.autoSkipCountdown != nil {
@@ -305,7 +316,8 @@ struct VideoPlayerOverlayView: View {
             if appState.videoID == videoID { player.showToast(message) }
         }
         .onReceive(appState.roomUpdates) { room in
-            guard scenePhase != .background, appState.videoID == videoID, player.roomPhase == .ready else { return }
+            guard scenePhase != .background, appState.videoID == videoID, player.roomPhase == .ready,
+                  appState.transport(in: room).followsUpdates(sleepExpired: player.sleepExpired) else { return }
             let target = localTarget(room.positionMs, offset: room.localOffsetMs, duration: player.durationMs)
             if abs(target - max(0, player.currentTimeMs)) > 1500 { player.seek(toMs: target) }
             if player.playbackSpeed != room.playbackRate { player.setSpeed(room.playbackRate) }
@@ -421,7 +433,7 @@ struct VideoPlayerOverlayView: View {
                     }
                     .accessibilityLabel("Playback position")
                     .accessibilityValue(formatDurationMs(ms))
-                    .disabled(player.durationMs <= 0 || player.isBuffering)
+                    .disabled(controlsDisabled || player.durationMs <= 0 || player.isBuffering)
                     .tint(.white)
                     Text("−\(formatDurationMs(max(0, player.durationMs - ms)))")
                 }
@@ -456,6 +468,7 @@ struct VideoPlayerOverlayView: View {
                 Text(String(format: "%g×", player.playbackSpeed)).font(.subheadline.bold().monospacedDigit())
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.accessibilityLabel("Playback speed")
+            .disabled(controlsDisabled)
             if !player.currentChapters.isEmpty {
                 Spacer()
                 Button { showChaptersPopover = true } label: {
@@ -473,15 +486,16 @@ struct VideoPlayerOverlayView: View {
         }.font(.title3).frame(maxWidth: 480)
     }
 
+    #endif
+
     private func setSpeed(_ speed: Double) {
+        guard mayChangeTransport else { return }
         player.setSpeed(speed)
         if appState.videoID == videoID, appState.canControlRoom {
             appState.engine.wtSetRate(rate: speed)
         }
         scheduleControlsHide()
     }
-
-    #endif
 
     private var trackKey: String { "\(item.serverId)::\(item.id)::\(session.versionId)" }
 
@@ -647,16 +661,11 @@ struct VideoPlayerOverlayView: View {
                 CinlumSlider(
                     value: Binding(
                         get: { Double(player.currentTimeMs) },
-                        set: { newVal in
-                            let ms = Int64(newVal)
-                            player.seek(toMs: ms)
-                            if appState.videoID == videoID, appState.canControlRoom {
-                                appState.engine.wtSeek(positionMs: ms)
-                            }
-                        }
+                        set: { seekFromControls(to: Int64($0)) }
                     ),
                     range: 0...max(1, Double(player.durationMs))
                 )
+                .disabled(controlsDisabled)
                 .tint(CinlumTheme.accent(from: appState.settings.accentHex))
 
                 Text("-\(formatDurationMs(max(0, player.durationMs - player.currentTimeMs)))")
@@ -701,6 +710,7 @@ struct VideoPlayerOverlayView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(controlsDisabled)
             .accessibilityLabel("Back 10 seconds")
 
             Button {
@@ -713,6 +723,7 @@ struct VideoPlayerOverlayView: View {
                     .foregroundStyle(.black)
             }
             .buttonStyle(.plain)
+            .disabled(controlsDisabled && !player.sleepExpired)
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
             Button { seekFromControls(to: player.currentTimeMs + 10_000) } label: {
@@ -720,6 +731,7 @@ struct VideoPlayerOverlayView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(controlsDisabled)
             .accessibilityLabel("Forward 10 seconds")
 
             #if !os(iOS)
@@ -792,6 +804,7 @@ struct VideoPlayerOverlayView: View {
                             .padding(.vertical, 4)
                         }
                         .buttonStyle(.plain)
+                        .disabled(controlsDisabled)
                     }
                 }
             }
@@ -826,7 +839,7 @@ struct VideoPlayerOverlayView: View {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
                         Text(String(format: "%g×", value)).tag(value)
                     }
-                }.labelsHidden()
+                }.labelsHidden().disabled(controlsDisabled)
             }
             if player.usesMpvBackend {
                 Stepper("Audio delay  \(player.audioDelayMs) ms", value: Binding(
@@ -855,12 +868,10 @@ struct VideoPlayerOverlayView: View {
                 HStack(spacing: 6) {
                     ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { spd in
                         Button("\(String(format: "%g", spd))x") {
-                            player.setSpeed(spd)
-                            if appState.videoID == videoID, appState.canControlRoom {
-                                appState.engine.wtSetRate(rate: spd)
-                            }
+                            setSpeed(spd)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(controlsDisabled)
                     }
                 }
             }
@@ -987,6 +998,7 @@ struct VideoPlayerOverlayView: View {
     }
 
     private func seekFromControls(to ms: Int64) {
+        guard mayChangeTransport else { return }
         player.seek(toMs: ms)
         broadcastSeek()
         scheduleControlsHide()
@@ -999,6 +1011,15 @@ struct VideoPlayerOverlayView: View {
     }
 
     private func togglePlayback() {
+        guard appState.videoID == videoID else { return }
+        let transport = appState.transport(in: appState.engine.wtState())
+        if player.sleepExpired {
+            player.resumeAfterSleep()
+            // Explicit Play rejoins the current room on its next update. Even a
+            // controller must not change anyone else's transport on wake.
+            if transport != .local { return }
+        }
+        guard transport.permitsChanges else { return }
         player.togglePlayPause()
         guard appState.videoID == videoID, appState.canControlRoom else { return }
         if player.isPlaying {
