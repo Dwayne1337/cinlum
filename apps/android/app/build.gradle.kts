@@ -54,6 +54,8 @@ android {
 val buildCore by tasks.registering(Exec::class) {
     val script = repository.resolve("scripts/android-core.sh")
     inputs.files(script, repository.resolve("Cargo.lock"), repository.resolve("Cargo.toml"))
+    inputs.file(repository.resolve("rust-toolchain.toml"))
+    inputs.property("rustToolchain", providers.environmentVariable("RUSTUP_TOOLCHAIN").orElse(""))
     inputs.dir(repository.resolve("crates/cinlum-core"))
     inputs.dir(repository.resolve("crates/uniffi-bindgen"))
     inputs.property("abis", abis)
