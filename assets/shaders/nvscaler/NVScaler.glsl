@@ -184,6 +184,12 @@ vec4 GetInterpEdgeMap(const vec4 edge[2][2], float phase_frac_x, float phase_fra
 	return lerp(h0, h1, phase_frac_y);
 }
 
+// A fractional coordinate can round to 1.0 at a pixel boundary.
+int PhaseIndex(float phase)
+{
+	return clamp(int(phase * kPhaseCount), 0, kPhaseCount - 1);
+}
+
 float EvalPoly6(const float pxl[6], int phase_int)
 {
 	float y = 0.f;
@@ -303,7 +309,7 @@ float AddDirFilters(float p[6][6], float phase_x_frac, float phase_y_frac, int p
 				interp45Deg[i] = temp_interp45Deg[i];
 			}
 		}
-		f += EvalPoly6(interp45Deg, int(pphase_p45 * 64)) * w.z;
+		f += EvalPoly6(interp45Deg, PhaseIndex(pphase_p45)) * w.z;
 	}
 	
 	if (w.w > 0.0f)
@@ -347,7 +353,7 @@ float AddDirFilters(float p[6][6], float phase_x_frac, float phase_y_frac, int p
 				interp135Deg[i] = temp_interp135Deg[i];
 			}
 		}
-		f += EvalPoly6(interp135Deg, int(pphase_p135 * 64)) * w.w;
+		f += EvalPoly6(interp135Deg, PhaseIndex(pphase_p135)) * w.w;
 	}
 	return f;
 }
@@ -457,6 +463,7 @@ void hook()
 	groupMemoryBarrier();
 	barrier();
 
+	const ivec2 outputSize = imageSize(out_image);
 	// output coord within a tile
 	const ivec2 pos = ivec2(uint(threadIdx) % uint(NIS_BLOCK_WIDTH), uint(threadIdx) / uint(NIS_BLOCK_WIDTH));
 	// x coord inside the output image
@@ -468,12 +475,15 @@ void hook()
 	// fractional part
 	const float fx = srcX - floor(srcX);
 	// discretized phase
-	const int fx_int = int(fx * kPhaseCount);
+	const int fx_int = PhaseIndex(fx);
 
 	for (int k = 0; k < NIS_BLOCK_WIDTH * NIS_BLOCK_HEIGHT / NIS_THREAD_GROUP_SIZE; ++k)
 	{
 		// y coord inside the output image
 		const int dstY = dstBlockY + pos.y + k * (NIS_THREAD_GROUP_SIZE / NIS_BLOCK_WIDTH);
+		if (dstX < 0 || dstY < 0 || dstX >= outputSize.x || dstY >= outputSize.y)
+			continue;
+
 		// y coord inside the input image
 		const float srcY = (0.5f + dstY) * kScaleY - 0.5f;
 
@@ -482,7 +492,7 @@ void hook()
 		// fractional part
 		const float fy = srcY - floor(srcY);
 		// discretized phase
-		const int fy_int = int(fy * kPhaseCount);
+		const int fy_int = PhaseIndex(fy);
 
 		// generate weights for directional filters
 		const int startEdgeMapIdx = py * kEdgeMapPitch + px;

@@ -115,6 +115,26 @@ class ArtCNNTests(unittest.TestCase):
 class NVScalerTests(unittest.TestCase):
     source = (SHADERS / "nvscaler/NVScaler.glsl").read_text(encoding="utf-8")
 
+    def test_axis_and_diagonal_phases_stay_inside_both_filter_banks(self):
+        count = int(re.search(r"#define kPhaseCount\s+(\d+)", self.source)[1])
+        self.assertEqual(self.source.count(f"//!SIZE 2 {count}\n"), 2)
+        self.assertIn("return clamp(int(phase * kPhaseCount), 0, kPhaseCount - 1);", self.source)
+        self.assertCountEqual(re.findall(r"PhaseIndex\((\w+)\)", self.source),
+                              ["fx", "fy", "pphase_p45", "pphase_p135"])
+        for phase, expected in ((-0.02, 0), (0, 0), (.25, 16), (.999, 63), (1, 63)):
+            index = min(max(int(phase * count), 0), count - 1)
+            self.assertEqual(index, expected)
+            for bank in re.findall(r"//!FILTER NEAREST\n([0-9a-fA-F]+)", self.source):
+                struct.unpack_from("<8f", bytes.fromhex(bank), index * 8 * 4)
+
+    def test_partial_tiles_skip_outside_pixels_after_last_barrier(self):
+        output = self.source.rsplit("barrier();", 1)[1]
+        self.assertIn("outputSize = imageSize(out_image);", output)
+        guard = "if (dstX < 0 || dstY < 0 || dstX >= outputSize.x || dstY >= outputSize.y)"
+        self.assertLess(output.index("const int dstY"), output.index(guard))
+        self.assertTrue(output.split(guard)[1].lstrip().startswith("continue;"))
+        self.assertLess(output.index(guard), output.index("imageStore(out_image, ivec2(dstX, dstY), op)"))
+
     def test_rotated_output_uses_positive_extents_on_both_axes(self):
         for axis, source, target in (("x", 1280, 1920), ("y", 720, 1080)):
             define = re.search(rf"^#define kScale{axis.upper()} (.+)$", self.source, re.MULTILINE)
