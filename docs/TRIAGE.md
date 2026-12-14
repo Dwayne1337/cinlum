@@ -33,6 +33,9 @@ file. This is a review-size indicator, not an estimate of correctness or effort.
 
 Size is refreshed when a PR opens, reopens, changes its head or base, or changes
 draft status. Each branch push also refreshes open PRs targeting that branch.
+Sizing starts once the workflow and helper are installed on the default
+branch. Before that, a push introducing both files on a work branch reports
+a notice. The job never runs the work branch's copy of the helper.
 A maintainer can run the **PR Size** workflow from the Actions tab
 with `pr_number: 0` to refresh every open PR, or specify one PR number. Labels
 are replaced only within the size family; bug,

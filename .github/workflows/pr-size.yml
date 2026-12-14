@@ -41,4 +41,13 @@ jobs:
       - name: Apply size label without running PR code
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/pr_metadata.py size
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # A branch introducing this workflow can receive push events before
+          # either the workflow or its trusted helper exists on the default branch.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" &&
+                ! -e .github/workflows/pr-size.yml && ! -e scripts/pr_metadata.py ]]; then
+            echo "::notice::PR sizing starts once the workflow is installed on the default branch."
+            exit 0
+          fi
+          python3 scripts/pr_metadata.py size

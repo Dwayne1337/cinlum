@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -298,6 +299,32 @@ class LabelOperations(unittest.TestCase):
             self.assertEqual(META.targets(api, "push", event, "size"), [2, 3])
             self.assertEqual(META.targets(api, "push", dict(event, deleted=True), "size"), [])
             pages.assert_called_once_with("pulls?state=open&base=release%2Fv1%2Bfix")
+
+    def test_size_workflow_bootstraps_only_before_default_branch_installation(self):
+        workflow = (ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
+        command = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def run(event="push", branch="work"):
+                env = {"PATH": os.environ["PATH"], "DEFAULT_BRANCH": "main",
+                       "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch}
+                return subprocess.run(["bash", "-e", "-c", command], cwd=root, env=env,
+                                      capture_output=True, text=True)
+
+            initial = run()
+            self.assertEqual(initial.returncode, 0)
+            self.assertIn("::notice::", initial.stdout)
+            self.assertNotEqual(run(branch="main").returncode, 0)
+            self.assertNotEqual(run("pull_request_target").returncode, 0)
+            installed = root / ".github/workflows/pr-size.yml"
+            installed.parent.mkdir(parents=True)
+            installed.touch()
+            self.assertNotEqual(run().returncode, 0)
+            helper = root / "scripts/pr_metadata.py"
+            helper.parent.mkdir()
+            helper.write_text("import sys\nassert sys.argv[1:] == ['size']\nprint('classified')\n")
+            self.assertEqual(run().stdout.strip(), "classified")
 
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()
