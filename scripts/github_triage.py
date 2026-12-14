@@ -110,12 +110,14 @@ def latest_state(labels, events):
         event_id = event.get("id")
         if not isinstance(event_id, int) or isinstance(event_id, bool):
             continue
-        if action == "labeled" and name in STATES:
+        actor = (event.get("actor") or {}).get("login")
+        # A recovery POST restores the original decision. Its later event ID
+        # must not supersede a human edit made while the POST was in flight.
+        if action == "labeled" and name in STATES and actor != "github-actions[bot]":
             ranks[name] = max(event_id, ranks.get(name, -1))
         if action == "unlabeled" and name in STATES:
             # A DELETE has no compare-and-swap. An Actions cleanup that races
             # a reapplication must not count as a maintainer clearing the state.
-            actor = (event.get("actor") or {}).get("login")
             removals = workflow_deletes if actor == "github-actions[bot]" else cleared
             removals[name] = max(event_id, removals.get(name, -1))
         if action == "unlabeled" and name == "takeover":

@@ -228,7 +228,26 @@ class TriageTests(unittest.TestCase):
         for later in (event(4, "unlabeled", "takeover"), event(4, "unlabeled", "takeover:blocked"),
                       event(4, "labeled", "takeover:ready")):
             with self.subTest(later=later):
-                self.assertEqual(triage.plan(item(["takeover", "takeover:ready"]), history + [later])["add"], [])
+                remove = [] if later["event"] == "labeled" else ["takeover:ready"]
+                self.assertEqual(triage.plan(item(["takeover", "takeover:ready"]), history + [later]),
+                                 {"add": [], "remove": remove, "assign": False})
+
+    def test_human_status_during_recovery_post_outranks_restored_label(self):
+        bot = {"login": "github-actions[bot]"}
+
+        class DuringRecoveryAPI(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "POST" and path.endswith("/labels"):
+                    self.item["labels"].append({"name": "takeover:ready"})
+                    self.events.extend([event(3, "labeled", "takeover:ready"),
+                                        dict(event(4, "labeled", "takeover:blocked"), actor=bot)])
+                return super().request(method, path, payload)
+
+        api = DuringRecoveryAPI(item(["takeover"]), [event(1, "labeled", "takeover:blocked"),
+                                dict(event(2, "unlabeled", "takeover:blocked"), actor=bot)])
+        self.assertEqual(triage.reconcile(api, 7),
+                         {"add": ["takeover:blocked"], "remove": ["takeover:blocked"], "assign": False})
+        self.assertEqual(api.item["labels"], [{"name": "takeover"}, {"name": "takeover:ready"}])
 
     def test_reopen_routes_using_live_labels_without_an_event_label(self):
         workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text(encoding="utf-8")
