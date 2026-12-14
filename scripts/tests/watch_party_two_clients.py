@@ -132,6 +132,16 @@ def join_paused_host(host, guest, code):
     guest.command('wt_join', code=code)
 
 
+def verify_guest_seek(host, guest):
+    def confirmed(state):
+        return state['playback'].get('confirmed_position_ms')
+
+    before = confirmed(guest.wait(lambda s: confirmed(s) is not None, 'confirmed guest position'))
+    host.command('player_action', name='seek_forward')
+    guest.wait(lambda s: confirmed(s) is not None and confirmed(s) > before + 7000,
+               'host seek propagated')
+
+
 def wait_for_resume(host, guest):
     def playing(*states):
         return all(ready(s) and s['playback']['is_playing']
@@ -327,9 +337,7 @@ def main():
         host.command('player_action', name='play_pause')
         guest.wait(lambda s: not s['playback']['is_playing'], 'host pause propagated')
         passed('host pause propagated', host, guest)
-        before = guest.state()['playback']['position_ms']
-        host.command('player_action', name='seek_forward')
-        guest.wait(lambda s: s['playback']['position_ms'] > before + 7000, 'host seek propagated')
+        verify_guest_seek(host, guest)
         passed('host seek propagated', host, guest)
         host.command('player_action', name='speed_up')
         guest.wait(lambda s: s['playback']['speed'] == 1.5, 'rate propagated')

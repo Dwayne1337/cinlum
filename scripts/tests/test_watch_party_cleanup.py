@@ -115,6 +115,24 @@ class WatchPartyTests(unittest.TestCase):
             party.join_paused_host(host, guest, "room")
         guest.command.assert_not_called()
 
+    def test_guest_seek_requires_confirmed_baseline_and_more_than_seven_seconds(self):
+        host, guest = self.client("host"), self.client("guest")
+        guest.command.side_effect = [
+            self.seek_state(None, 9400, displayed=8000),
+            self.seek_state(9400, 9400, displayed=8000),
+            self.seek_state(None, 19400),
+            self.seek_state(9400, 19400),
+            self.seek_state(16400, 19400),
+            self.seek_state(16401, 19400),
+        ]
+        reads = []
+        host.command.side_effect = lambda *a, **kw: reads.append(guest.command.call_count)
+        with mock.patch.object(party.time, "sleep"):
+            party.verify_guest_seek(host, guest)
+        host.command.assert_called_once_with("player_action", name="seek_forward")
+        self.assertEqual(reads, [2])
+        self.assertEqual(guest.command.call_count, 6)
+
     def test_resume_requires_both_counters_to_advance_and_converge(self):
         host, guest = self.client("host"), self.client("guest")
         host.command.side_effect = [self.playback(p) for p in (1000, 1000, 1200, 1000, 3000, 3050)]
