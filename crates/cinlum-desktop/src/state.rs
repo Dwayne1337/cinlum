@@ -999,6 +999,15 @@ fn unverified_subtitle_tracks_never_complete_accepted_downloads() {
     }
 }
 
+// Fill sparse Plex rows while the enclosing season is still known. Once
+// adjacent seasons are combined, episode numbers alone are ambiguous.
+pub fn fill_episode_season(rows: &mut [MediaItem], season: Option<i32>) {
+    let season = season.or_else(|| rows.iter().find_map(|row| row.parent_index_number));
+    for row in rows {
+        row.parent_index_number = row.parent_index_number.or(season);
+    }
+}
+
 pub fn order_episode_queue(
     queue: &mut Vec<MediaItem>,
     playing: &MediaItem,
@@ -3053,6 +3062,24 @@ mod tests {
             assert_eq!(desktop[1].parent_index_number, Some(5));
             assert_eq!(core.unwrap().id, "5-6");
         }
+
+        let mut desktop = vec![episode(5, 3)];
+        let mut adjacent = vec![episode(6, 1)];
+        desktop[0].parent_index_number = None;
+        adjacent[0].parent_index_number = None;
+        fill_episode_season(&mut desktop, Some(5));
+        fill_episode_season(&mut adjacent, Some(6));
+        desktop.extend(adjacent);
+        let mut core = Some(episode(5, 4));
+        order_episode_queue(&mut desktop, &episode(5, 2), &mut core);
+        assert_eq!(core.unwrap().id, "5-3");
+        assert_eq!(
+            desktop
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["5-2", "5-3", "5-4", "6-1"]
+        );
     }
 
     #[test]

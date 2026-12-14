@@ -1,6 +1,6 @@
 use crate::{
     app::CinlumApp,
-    state::{PlayerPanel, SubtitleRefresh, VideoFit},
+    state::{PlayerPanel, SubtitleRefresh, VideoFit, fill_episode_season},
 };
 use cinlum_core::{MediaType, ScopedTrackPref, SkipMode, SubtitleSearchResult, TranscodeQuality};
 use gpui::{Context, Window, prelude::*};
@@ -466,7 +466,13 @@ impl CinlumApp {
         let sid = v.item.server_id.clone();
         let parent = v.item.parent_id.clone();
         let show = v.item.grandparent_id.clone();
-        let episode = v.item.media_type == MediaType::Episode;
+        let playing = (v.item.media_type == MediaType::Episode).then(|| v.item.clone());
+        let current_season = v.item.parent_index_number.or_else(|| {
+            v.session
+                .next_item
+                .as_ref()
+                .and_then(|next| next.parent_index_number)
+        });
         let bif_url = v.session.scrub_bif_url.clone();
         let session = v.video_requests.session();
         let engine = Arc::clone(&self.engine);
@@ -474,11 +480,15 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let task = tk.spawn(async move {
                 let mut queue = Vec::new();
-                if episode
+                if let Some(playing) = playing
                     && let Some(parent) = parent
                     && let Ok(season) = engine.get_media_overview(sid.clone(), parent.clone()).await
                 {
                     queue = season.children;
+                    if !queue.iter().any(|row| row.id == playing.id) {
+                        queue.push(playing);
+                    }
+                    fill_episode_season(&mut queue, season.item.index_number.or(current_season));
                     if let Some(show) = show
                         && let Ok(mut series) = engine.get_media_overview(sid.clone(), show).await
                     {
@@ -486,6 +496,7 @@ impl CinlumApp {
                         let Some(idx) = series.children.iter().position(|s| s.id == parent) else {
                             return queue;
                         };
+                        fill_episode_season(&mut queue, series.children[idx].index_number);
                         if idx > 0
                             && let Ok(previous) = engine
                                 .get_media_overview(
@@ -495,12 +506,24 @@ impl CinlumApp {
                                 .await
                         {
                             let mut items = previous.children;
+                            fill_episode_season(
+                                &mut items,
+                                previous
+                                    .item
+                                    .index_number
+                                    .or(series.children[idx - 1].index_number),
+                            );
                             items.extend(queue);
                             queue = items;
                         }
-                        if let Some(next) = series.children.get(idx + 1)
-                            && let Ok(next) = engine.get_media_overview(sid, next.id.clone()).await
+                        if let Some(entry) = series.children.get(idx + 1)
+                            && let Ok(mut next) =
+                                engine.get_media_overview(sid, entry.id.clone()).await
                         {
+                            fill_episode_season(
+                                &mut next.children,
+                                next.item.index_number.or(entry.index_number),
+                            );
                             queue.extend(next.children);
                         }
                     }
