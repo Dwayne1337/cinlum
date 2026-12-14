@@ -1344,7 +1344,21 @@ extension PlaybackFixtures {
         let detail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
                                  directors: [], extras: [], related: [], children: [], trackerScores: [])
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        let pending = state.reservePlayback(in: nil)!
+        var stale = room
+        stale.mediaEpoch += 1
+        await state.openRoomMedia(stale)
+        precondition(state.isCurrent(pending))
+        await state.openRoomMedia(room, scene: UUID())
+        precondition(state.isCurrent(pending))
+        let cancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await state.openRoomMedia(room)
+        }
+        await cancelled.value
+        precondition(state.isCurrent(pending))
         await state.openRoomMedia(room)
+        precondition(!state.isCurrent(pending))
         let attempted = await engine.responses.attempted
         precondition(attempted == ["B", "A"] && state.activeVideoItem == movie && state.errorBanner == nil)
         state.updateRoomPlayer(.ready, duration: 100_000, position: 0, video: state.videoID)
@@ -1487,8 +1501,8 @@ extension PlaybackFixtures {
             await feeds.refreshLiveTV()
             precondition(feeds.liveChannels == [fresh] && feeds.incompleteLineup)
             await engine.responses.finishLink(old)
-            _ = await earlier.value
-            precondition(feeds.liveChannels == [old, fresh] && feeds.incompleteLineup)
+            let merged = await earlier.value
+            precondition(feeds.liveChannels == [old, fresh] && feeds.incompleteLineup && merged == feeds.liveChannels)
             await engine.responses.setSecondLineup(nil)
         }
 
@@ -1499,8 +1513,34 @@ extension PlaybackFixtures {
         await state.refreshLiveTV() // the view publishes a newer, empty response
         precondition(!state.waitingForLineup && !state.incompleteLineup)
         await engine.responses.finishLink(channel)
-        try await wait { await engine.responses.tuned == channel }
-        precondition(state.liveChannels.isEmpty)
+        try await wait { state.errorBanner != nil }
+        precondition(state.liveChannels.isEmpty && state.errorBanner?.contains("unavailable") == true)
+        state.errorBanner = nil
+
+        for number in ["1", "missing"] {
+            let scene = UUID()
+            state.connectScene(scene)
+            let link = Task { await state.openLiveChannel(number, server: "A", scene: scene) }
+            try await wait { await engine.responses.waitingLineup != nil }
+            state.disconnectScene(scene)
+            await engine.responses.finishLink(channel)
+            await link.value
+            let tuned = await engine.responses.tuned
+            precondition(tuned == nil && state.errorBanner == nil)
+        }
+
+        var replacement = channel
+        replacement.dvrKey = 99
+        await engine.responses.setSecondLineup(LiveTvLineup(channels: [replacement], failedServerIds: [],
+            failedDvrKeys: [:], failedLineupIds: [:], failedTuners: []))
+        let link = Task { await state.openLiveChannel("1", server: "A", scene: nil) }
+        try await wait { await engine.responses.waitingLineup != nil }
+        await state.refreshLiveTV()
+        await engine.responses.finishLink(channel)
+        await link.value
+        let tuned = await engine.responses.tuned
+        precondition(tuned == replacement && state.liveChannels == [replacement])
+        state.errorBanner = nil
 
         let refresh = Task { await state.refreshAll() }
         try await wait { await engine.responses.waitingHome != nil }

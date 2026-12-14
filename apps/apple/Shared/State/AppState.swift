@@ -661,7 +661,7 @@ final class AppState: ObservableObject {
             publishedLineup = request
             incompleteLineup = lineup?.failedServerIds.isEmpty != true
         }
-        return lineup?.channels ?? []
+        return liveChannels
     }
 
     func setRemoteForeground(_ foreground: Bool) {
@@ -1186,10 +1186,10 @@ final class AppState: ObservableObject {
     }
 
     func openRoomMedia(_ room: WatchTogetherRoomState, scene: UUID? = nil) async {
-        let request = UUID()
-        launchID = request
         let epoch = RoomEpoch(room)
-        guard epoch.isCurrent(engine.wtState()) else { return }
+        guard !Task.isCancelled, epoch.isCurrent(engine.wtState()),
+              let intent = reservePlayback(in: scene) else { return }
+        let request = intent.id
         roomLaunchID = request
         defer { if roomLaunchID == request { roomLaunchID = nil } }
         if let sid = room.cinlumServerId, let iid = room.cinlumItemId,
@@ -1316,16 +1316,19 @@ final class AppState: ObservableObject {
             }
             await resolveLink(type: type, ids: ExternalIds(tmdb: tmdb, tvdb: tvdb, imdb: imdb, plexGuid: guid), scene: scene)
         case .tuneLiveChannel(let channel, let server, _, _):
-            selection = .liveTV
-            let request = UUID()
-            launchID = request
-            let lineup = await refreshLiveTV()
-            guard launchID == request, !Task.isCancelled else { return }
-            if let match = LiveTvChannel.matching(channel, server: server, in: lineup) {
-                await tune(match, scene: scene)
-            } else {
-                errorBanner = "This live channel is unavailable on the requested server."
-            }
+            await openLiveChannel(channel, server: server, scene: scene)
+        }
+    }
+
+    func openLiveChannel(_ channel: String, server: String?, scene: UUID?) async {
+        guard !Task.isCancelled, let intent = reservePlayback(in: scene) else { return }
+        selection = .liveTV
+        let lineup = await refreshLiveTV()
+        guard isCurrent(intent) else { return }
+        if let match = LiveTvChannel.matching(channel, server: server, in: lineup) {
+            await tune(match, scene: scene)
+        } else {
+            errorBanner = "This live channel is unavailable on the requested server."
         }
     }
 
