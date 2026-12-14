@@ -2032,14 +2032,19 @@ impl CinlumApp {
                 Ok((effective_scope, page)) => {
                     // Revisions belong to a profile/server pair and survive a route change.
                     let saved_at = now_seconds();
+                    let ticket = engine.reserve_library_refresh(&effective_scope, revision);
                     let snapshot = tokio::task::spawn_blocking(move || {
-                        let bytes = engine
-                            .save_cached_library_if_current(
-                                &effective_scope,
-                                &page,
-                                saved_at,
-                                revision,
-                            )
+                        let bytes = ticket
+                            .and_then(|ticket| match ticket {
+                                Some(ticket) => engine.save_cached_library_if_current(
+                                    &effective_scope,
+                                    &page,
+                                    saved_at,
+                                    revision,
+                                    ticket,
+                                ),
+                                None => Ok(None),
+                            })
                             .unwrap_or_else(|_| Some(page.items.len().saturating_mul(2048)))?;
                         Some(LoadEvent::Fresh(
                             effective_scope,

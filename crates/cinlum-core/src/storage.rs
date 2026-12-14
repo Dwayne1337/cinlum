@@ -421,6 +421,15 @@ impl Storage {
             position_ms INTEGER, started_at INTEGER NOT NULL);
             DELETE FROM resume_reads WHERE started_at < strftime('%s','now') - 86400;",
         )?;
+        // Reserving a key before dispatching a blocking save supersedes its
+        // previous ticket, even for equal timestamps or oversized snapshots.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS library_refreshes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            server_id TEXT NOT NULL, cache_key TEXT NOT NULL,
+            UNIQUE(profile_id, server_id, cache_key));",
+        )?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS library_cache (
             profile_id TEXT NOT NULL, server_id TEXT NOT NULL, cache_key TEXT NOT NULL,
             json TEXT NOT NULL, bytes INTEGER NOT NULL, saved_at INTEGER NOT NULL, accessed_at INTEGER NOT NULL,
@@ -891,6 +900,29 @@ impl Storage {
             .unwrap_or_default()
     }
 
+    pub(crate) fn reserve_library_refresh(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        revision: u64,
+    ) -> Result<Option<i64>> {
+        let revisions = self.library_revisions.lock().unwrap();
+        if revisions
+            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
+            .copied()
+            .unwrap_or_default()
+            != revision
+        {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let written = conn.execute(
+            "INSERT OR REPLACE INTO library_refreshes(profile_id,server_id,cache_key)
+            SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)",
+            params![scope.profile_id, scope.server_id, scope.key],
+        )?;
+        Ok((written != 0).then(|| conn.last_insert_rowid()))
+    }
+
     pub fn save_library_if_current(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
@@ -898,21 +930,26 @@ impl Storage {
         saved_at: i64,
         revision: u64,
     ) -> Result<Option<usize>> {
+        let Some(ticket) = self.reserve_library_refresh(scope, revision)? else {
+            return Ok(None);
+        };
         self.save_library_with_limit(
             scope,
             page,
             saved_at,
             revision,
+            ticket,
             crate::services::library_cache::MAX_DISK_BYTES,
         )
     }
 
-    fn save_library_with_limit(
+    pub(crate) fn save_library_with_limit(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
         page: &crate::LibraryPage,
         saved_at: i64,
         revision: u64,
+        ticket: i64,
         limit: usize,
     ) -> Result<Option<usize>> {
         // Serialization and parsing run outside the DB lock, on the caller's worker.
@@ -931,22 +968,30 @@ impl Storage {
         if current != revision {
             return Ok(None);
         }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        // Consume once in the same transaction as the upsert. If a replacement
+        // completed first its ticket is already gone, even after cache eviction.
+        if tx.execute("DELETE FROM library_refreshes WHERE id=?1 AND profile_id=?2 AND server_id=?3 AND cache_key=?4",
+            params![ticket,scope.profile_id,scope.server_id,scope.key])? == 0 {
+            return Ok(None);
+        }
         if bytes > limit {
             // Keep the previous rows for offline use, but force another refresh
             // next time. The revision lock also covers this invalidation.
-            self.conn.lock().unwrap().execute(
+            tx.execute(
                 "UPDATE library_cache SET saved_at=0
                  WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3 AND saved_at<=?4",
                 params![scope.profile_id, scope.server_id, scope.key, saved_at],
             )?;
+            tx.commit()?;
             return Ok(Some(bytes));
         }
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
         let written=tx.execute("INSERT INTO library_cache(profile_id,server_id,cache_key,json,bytes,saved_at,accessed_at)
             SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
             ON CONFLICT(profile_id,server_id,cache_key)
-            DO UPDATE SET json=excluded.json,bytes=excluded.bytes,saved_at=excluded.saved_at,accessed_at=excluded.accessed_at",
+            DO UPDATE SET json=excluded.json,bytes=excluded.bytes,saved_at=excluded.saved_at,accessed_at=excluded.accessed_at
+            WHERE library_cache.saved_at <= excluded.saved_at",
             params![scope.profile_id,scope.server_id,scope.key,json,bytes as i64,saved_at])?;
         if written == 0 {
             return Ok(None);
@@ -2174,6 +2219,45 @@ mod tests {
     }
 
     #[test]
+    fn same_second_library_refreshes_are_fenced_per_key_before_serialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cache.db");
+        let a = Storage::open(&db).unwrap();
+        let b = Storage::open(&db).unwrap();
+        let scope = LibraryCacheScope {
+            profile_id: a.active_profile().unwrap().id,
+            server_id: "server".into(),
+            key: "movies".into(),
+        };
+        let other = LibraryCacheScope {
+            key: "shows".into(),
+            ..scope.clone()
+        };
+        let page = LibraryPage {
+            items: vec![],
+            total_count: Some(0),
+        };
+        let reserve =
+            |s: &Storage, k: &LibraryCacheScope| s.reserve_library_refresh(k, 0).unwrap().unwrap();
+        let save = |s: &Storage, k: &LibraryCacheScope, ticket, limit| {
+            s.save_library_with_limit(k, &page, 100, 0, ticket, limit)
+                .unwrap()
+        };
+        let separate = reserve(&a, &other);
+        for (old_limit, new_limit) in [(1000, 1000), (0, 1000), (1000, 0)] {
+            let old = reserve(&a, &scope);
+            let fresh = reserve(&b, &scope);
+            assert!(save(&b, &scope, fresh, new_limit).is_some());
+            assert!(save(&a, &scope, old, old_limit).is_none());
+            assert_eq!(
+                a.cached_library(&scope).unwrap().unwrap().saved_at,
+                if new_limit == 0 { 0 } else { 100 }
+            );
+        }
+        assert!(save(&a, &other, separate, 1000).is_some());
+    }
+
+    #[test]
     fn library_cache_survives_read_only_access_and_expires_only_current_oversized_refreshes() {
         let storage = Storage::open(":memory:").unwrap();
         let scope = LibraryCacheScope {
@@ -2193,8 +2277,9 @@ mod tests {
         let bytes = storage.save_library(&scope, &page, 100).unwrap();
         let read = || storage.cached_library(&scope).unwrap().unwrap().saved_at;
         let oversized = |revision, time| {
+            let ticket = storage.reserve_library_refresh(&scope, revision).unwrap()?;
             storage
-                .save_library_with_limit(&scope, &page, time, revision, bytes - 1)
+                .save_library_with_limit(&scope, &page, time, revision, ticket, bytes - 1)
                 .unwrap()
         };
         assert_eq!(oversized(old, 101), None);

@@ -2724,15 +2724,30 @@ impl CinlumEngine {
         self.storage.library_cache_revision(scope)
     }
 
+    pub fn reserve_library_refresh(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        revision: u64,
+    ) -> Result<Option<i64>> {
+        self.storage.reserve_library_refresh(scope, revision)
+    }
+
     pub fn save_cached_library_if_current(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
         page: &LibraryPage,
         saved_at: i64,
         revision: u64,
+        ticket: i64,
     ) -> Result<Option<usize>> {
-        self.storage
-            .save_library_if_current(scope, page, saved_at, revision)
+        self.storage.save_library_with_limit(
+            scope,
+            page,
+            saved_at,
+            revision,
+            ticket,
+            crate::services::library_cache::MAX_DISK_BYTES,
+        )
     }
 
     pub fn get_cached_library(
