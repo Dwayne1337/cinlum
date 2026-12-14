@@ -469,7 +469,6 @@ impl CinlumApp {
         let episode = v.item.media_type == MediaType::Episode;
         let bif_url = v.session.scrub_bif_url.clone();
         let session = v.video_requests.session();
-        let generation = self.playback_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn(async move |weak, cx| {
@@ -510,10 +509,9 @@ impl CinlumApp {
             });
             if let Ok(mut queue) = task.await {
                 let _ = weak.update(cx, |app, cx| {
-                    if app.playback_generation != generation {
-                        return;
-                    }
-                    if let Some(v) = &mut app.active_video {
+                    if let Some(v) = &mut app.active_video
+                        && v.video_requests.is_current(session)
+                    {
                         crate::state::order_episode_queue(
                             &mut queue,
                             &v.item,

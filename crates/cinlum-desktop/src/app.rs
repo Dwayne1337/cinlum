@@ -77,6 +77,21 @@ struct Progress {
     state: &'static str,
 }
 
+fn audio_step_index(current: usize, len: usize, delta: isize) -> Option<usize> {
+    current
+        .checked_add_signed(delta)
+        .filter(|index| *index < len)
+}
+
+#[test]
+fn audio_steps_require_an_in_bounds_destination_before_finishing() {
+    assert_eq!(audio_step_index(0, 1, 1), None);
+    assert_eq!(audio_step_index(2, 3, 1), None);
+    assert_eq!(audio_step_index(0, 3, -1), None);
+    assert_eq!(audio_step_index(1, 3, 1), Some(2));
+    assert_eq!(audio_step_index(1, 3, -1), Some(0));
+}
+
 // Preparation and optimistic seeks are not observations of the playback clock.
 fn observe_timeline(confirmed: &mut Option<i64>, stats: &crate::mpv::MpvPlaybackStats) -> bool {
     let first = confirmed.is_none();
@@ -108,6 +123,60 @@ fn observe_video_clock(
         *ended = false;
     }
     started
+}
+
+// Transport commands update the controls optimistically. Publish only
+// transitions sampled from mpv, including remote and sleep timer changes.
+fn discord_transition(
+    published: &mut Option<bool>,
+    enabled: bool,
+    stats: &crate::mpv::MpvPlaybackStats,
+    confirmed: Option<i64>,
+    duration: i64,
+) -> Option<(bool, Option<i64>)> {
+    if !enabled || stats.eof_reached || stats.error.is_some() {
+        *published = None;
+        return None;
+    }
+    let position = confirmed?;
+    if *published == Some(stats.is_playing)
+        || (stats.is_playing && (!stats.running || stats.timeline_ms.is_none()))
+    {
+        return None;
+    }
+    *published = Some(stats.is_playing);
+    let remaining =
+        (stats.is_playing && duration > position).then(|| duration.saturating_sub(position) / 1000);
+    Some((stats.is_playing, remaining))
+}
+
+#[test]
+fn discord_follows_confirmed_pause_and_recomputes_resume_countdown() {
+    let mut state = None;
+    let mut stats = crate::mpv::MpvPlaybackStats {
+        is_playing: true,
+        running: true,
+        timeline_ms: Some(5_000),
+        ..Default::default()
+    };
+    let mut sample = |enabled, st: &crate::mpv::MpvPlaybackStats| {
+        discord_transition(&mut state, enabled, st, st.timeline_ms, 60_000)
+    };
+    assert_eq!(sample(true, &stats), Some((true, Some(55))));
+    stats.running = false;
+    assert_eq!(sample(true, &stats), None);
+    stats.is_playing = false;
+    assert_eq!(sample(true, &stats), Some((false, None)));
+    assert_eq!(sample(true, &stats), None);
+    stats.timeline_ms = Some(25_000);
+    stats.is_playing = true;
+    assert_eq!(sample(true, &stats), None);
+    stats.running = true;
+    assert_eq!(sample(true, &stats), Some((true, Some(35))));
+    assert_eq!(sample(false, &stats), None);
+    assert_eq!(sample(true, &stats), Some((true, Some(35))));
+    stats.eof_reached = true;
+    assert_eq!(sample(true, &stats), None);
 }
 
 fn consume_video_eof(confirmed: &mut Option<i64>, ended: &mut bool, duration: i64) -> Option<i64> {
@@ -1302,17 +1371,23 @@ impl CinlumApp {
             if observe_video_clock(&mut v.confirmed_ms, &mut v.ended_notified, &st) {
                 v.last_reported_ms = -1;
                 video_start = Progress::video(v, "started");
-                if st.running {
-                    self.engine.update_discord_presence(
-                        v.item.title.clone(),
-                        v.item
-                            .grandparent_title
-                            .clone()
-                            .or_else(|| v.item.subtitle.clone()),
-                        true,
-                        Some(v.duration_ms.saturating_sub(v.current_time_ms).max(0) / 1000),
-                    );
-                }
+            }
+            if let Some((playing, remaining)) = discord_transition(
+                &mut v.discord_playing,
+                self.settings.discord_rpc_enabled,
+                &st,
+                v.confirmed_ms,
+                v.duration_ms,
+            ) {
+                self.engine.update_discord_presence(
+                    v.item.title.clone(),
+                    v.item
+                        .grandparent_title
+                        .clone()
+                        .or_else(|| v.item.subtitle.clone()),
+                    playing,
+                    remaining,
+                );
             }
             // Report immediately when duration becomes known, then every 10s
             if v.confirmed_ms.is_some()
@@ -1500,8 +1575,8 @@ impl CinlumApp {
         }
         self.submit_progress(audio_start);
         self.submit_progress(audio_report);
-        if advance_audio {
-            self.audio_next(cx);
+        if advance_audio && !self.step_audio(1, cx) {
+            self.stop_audio(cx);
         }
     }
 
@@ -3371,6 +3446,7 @@ impl CinlumApp {
                             volume_bounds: Arc::new(Mutex::new(None)),
                             error,
                             confirmed_ms: None,
+                            discord_playing: None,
                             last_reported_ms: -1,
                             ended_notified: false,
                             active_skip: None,
@@ -3780,44 +3856,14 @@ impl CinlumApp {
     }
 
     pub fn video_seek_relative(&mut self, delta_secs: f64, cx: &mut Context<Self>) {
-        if !self.can_control_video() {
-            return;
-        }
-        if let Some(v) = &mut self.active_video
-            && !v.transitioning
+        let Some(v) = &self.active_video else { return };
+        let target = v
+            .current_time_ms
+            .saturating_add((delta_secs * 1000.0) as i64);
+        if self.video_seek_to_ms(target, cx)
+            && let Some(v) = &mut self.active_video
         {
-            let target = crate::playback::bounded_seek(
-                v.current_time_ms
-                    .saturating_add((delta_secs * 1000.0) as i64),
-                v.duration_ms,
-            );
-            v.dismissed_skips.clear();
-            v.auto_skip_started_epoch_ms = None;
-            v.current_time_ms = target;
-            if let Some(p) = &v.player {
-                p.command(&[
-                    "seek",
-                    &format!("{:.3}", target as f64 / 1000.0),
-                    "absolute",
-                ]);
-            }
-            Self::set_video_toast(
-                v,
-                if delta_secs >= 0.0 {
-                    format!("+{}s", delta_secs as i32)
-                } else {
-                    format!("{}s", delta_secs as i32)
-                },
-            );
-            if self
-                .secondary
-                .wt_state
-                .as_ref()
-                .is_some_and(|r| r.is_connected)
-            {
-                self.engine.wt_seek(target);
-            }
-            cx.notify();
+            Self::set_video_toast(v, format!("{:+}s", delta_secs as i32));
         }
     }
 
@@ -4091,22 +4137,21 @@ impl CinlumApp {
         self.step_audio(-1, cx);
     }
 
-    fn step_audio(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step_audio(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let Some(next) = self
             .active_audio
             .as_ref()
-            .and_then(|a| a.current_index.checked_add_signed(delta))
+            .and_then(|a| audio_step_index(a.current_index, a.queue.len(), delta))
         else {
-            return;
+            return false;
         };
         let Some(mut audio) = self.finish_audio_track(cx) else {
-            return;
+            return false;
         };
-        if next < audio.queue.len() {
-            audio.select_track(next);
-            self.active_audio = Some(audio);
-            self.load_current_audio_track(None, cx);
-        }
+        audio.select_track(next);
+        self.active_audio = Some(audio);
+        self.load_current_audio_track(None, cx);
+        true
     }
 
     pub fn stop_audio(&mut self, cx: &mut Context<Self>) {

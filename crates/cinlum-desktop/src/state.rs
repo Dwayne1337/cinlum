@@ -843,6 +843,7 @@ pub struct ActiveVideoState {
     pub volume_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub error: Option<String>,
     pub confirmed_ms: Option<i64>,
+    pub discord_playing: Option<bool>,
     pub last_reported_ms: i64,
     pub ended_notified: bool,
     pub active_skip: Option<ActiveSkipPrompt>,
@@ -1008,21 +1009,18 @@ pub fn order_episode_queue(
     {
         queue.push(playing.clone());
     }
+    if let Some(known) = next.as_ref()
+        && !queue.iter().any(|episode| episode.id == known.id)
+    {
+        queue.push(known.clone());
+    }
     queue.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
     let Some(index) = queue.iter().position(|episode| episode.id == playing.id) else {
         return;
     };
-    // Core already resolved the immediate episode in this season. Enrichment
-    // can omit it, so keep manual Next and automatic advance on the same row.
-    if let Some(known) = next.as_ref().filter(|item| item.id != playing.id) {
-        if queue.get(index + 1).is_none_or(|item| item.id != known.id) {
-            queue.retain(|item| item.id != known.id);
-            let current = queue.iter().position(|item| item.id == playing.id).unwrap();
-            queue.insert(current + 1, known.clone());
-        }
-    } else {
-        *next = queue.get(index + 1).cloned();
-    }
+    // Either read may be partial. Manual and automatic Next use the
+    // first successor in the union, even if core initially skipped it.
+    *next = queue.get(index + 1).cloned();
 }
 
 impl ActiveVideoState {
@@ -1269,7 +1267,15 @@ impl DetailViewState {
         }) else {
             return false;
         };
-        self.album_children.insert(key, detail.children);
+        // An empty response is a successful read, but must not prevent
+        // another lookup when the user selects this edition again.
+        if detail
+            .children
+            .iter()
+            .any(|item| item.media_type == cinlum_core::MediaType::Track)
+        {
+            self.album_children.insert(key, detail.children);
+        }
         true
     }
 
@@ -3001,6 +3007,14 @@ mod tests {
         order_episode_queue(&mut queue, &episode(1, 2), &mut next);
         assert_eq!(next.unwrap().id, "2-1");
 
+        for (mut desktop, expected) in [(vec![episode(1, 3)], "1-3"), (vec![], "1-4")] {
+            let mut core = Some(episode(1, 4));
+            order_episode_queue(&mut desktop, &episode(1, 2), &mut core);
+            assert_eq!(desktop[1].id, expected);
+            assert_eq!(core.unwrap().id, expected);
+            assert_eq!(desktop.last().unwrap().id, "1-4");
+        }
+
         let mut partial = vec![episode(1, 3), episode(1, 1)];
         let mut next = Some(episode(1, 3));
         order_episode_queue(&mut partial, &episode(1, 2), &mut next);
@@ -3066,7 +3080,10 @@ mod tests {
         recovered.children.clear();
         assert!(view.cache_album_tracks(key.clone(), Some(recovered.clone())));
         assert!(!view.can_download(&item));
-        assert_eq!(view.download_children(&item).unwrap().len(), 0);
+        assert!(view.download_children(&item).is_none());
+        recovered.children = vec![search_item("not a track")];
+        assert!(view.cache_album_tracks(key.clone(), Some(recovered.clone())));
+        assert!(view.download_children(&item).is_none());
         recovered.children = vec![MediaItem {
             id: "alternate".into(),
             ..song
