@@ -1694,13 +1694,13 @@ impl PlexClient {
         let mut lineups = std::collections::HashMap::new();
         let mut tuners = std::collections::HashSet::new();
         for dvr in &dvrs {
-            let lineup = dvr["lineup"].as_str().unwrap_or("").trim();
+            let lineup = dvr["lineup"].as_str().expect("validated DVR lineup").trim();
             let dvr_key = dvr["key"]
                 .as_u64()
                 .or_else(|| dvr["key"].as_str()?.parse().ok());
             // A missing or nonnumeric key cannot distinguish two tuners
             // on the same lineup. Emit that guide only once in this case.
-            if lineup.is_empty() || !tuners.insert((lineup, dvr_key)) {
+            if !tuners.insert((lineup, dvr_key)) {
                 continue;
             }
             // The request is scoped to the lineup, not the tuner. All DVRs
@@ -1747,11 +1747,6 @@ impl PlexClient {
                     lineup_id: Some(lineup.to_owned()),
                 });
             }
-        }
-        if !dvrs.is_empty() && tuners.is_empty() {
-            return Err(CinlumError::Protocol {
-                message: "No usable Plex DVR lineup.".into(),
-            });
         }
         let mut failed_server_ids = Vec::new();
         let mut failed_dvr_keys = std::collections::HashMap::new();
@@ -2711,9 +2706,15 @@ fn plex_tv_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
     match container.remove(field) {
         Some(Value::Array(rows))
             if size.is_none_or(|n| n == rows.len() as u64)
-                && rows.iter().all(Value::is_object)
-                && (field != "Channel"
-                    || rows.iter().all(|row| plex_channel_id(row).is_some())) =>
+                && rows.iter().all(|row| match field {
+                    // Cache retention needs the lineup as well as the DVR key.
+                    // An incomplete inventory cannot confirm removed tuners.
+                    "Dvr" => row["lineup"]
+                        .as_str()
+                        .is_some_and(|id| !id.trim().is_empty()),
+                    "Channel" => plex_channel_id(row).is_some(),
+                    _ => row.is_object(),
+                }) =>
         {
             Ok(rows)
         }
@@ -3356,6 +3357,10 @@ mod detail_loading_tests {
         assert_eq!(next.channels[0].id, "new");
         assert_eq!(next.channels[1].lineup_id.as_deref(), Some("B"));
         assert_eq!(next.channels[1].dvr_key, None);
+        assert!(matches!(
+            client.tune_channel(server, next.channels.remove(1)).await,
+            Err(CinlumError::NotFound { message }) if message.contains("numeric DVR") && !message.contains("Refresh")
+        ));
         fixture.await.unwrap();
     }
 
@@ -3451,6 +3456,16 @@ mod detail_loading_tests {
             (guide, "200 OK", r#"{"MediaContainer":{"Channel":[{}]}}"#),
             (list, "200 OK", "{}"),
             (list, "200 OK", r#"{"MediaContainer":{"Dvr":[{}]}}"#),
+            (
+                list,
+                "200 OK",
+                r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2}]}}"#,
+            ),
+            (
+                list,
+                "200 OK",
+                r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"lineup":"  "}]}}"#,
+            ),
             (list, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
             (list, "200 OK", r#"{"MediaContainer":{"Dvr":[]}}"#),
         ])
@@ -3462,7 +3477,7 @@ mod detail_loading_tests {
         let cached = engine.get_live_tv_lineup().await.unwrap().channels;
         assert_eq!(cached.len(), 2);
         assert_eq!(cached[0].id, "2.1");
-        for expected in [1, 1, 2, 2, 0, 0] {
+        for expected in [1, 1, 2, 2, 2, 2, 0, 0] {
             let mut next = engine.get_live_tv_lineup().await.unwrap();
             assert_eq!(next.failed_server_ids.contains(&server.id), expected > 0);
             next.retain_failed_channels(cached.clone());
@@ -3477,7 +3492,7 @@ mod detail_loading_tests {
     #[tokio::test]
     async fn each_dvr_keeps_its_channels_and_partial_failures_are_reported() {
         let (server, fixture) = plex_responses(vec![
-            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2},{"key":3,"lineup":"B"},{"key":"4","lineup":"C"}]}}"#),
+            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":3,"lineup":"B"},{"key":"4","lineup":"C"}]}}"#),
             ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"a"}]}}"#),
             ("GET /livetv/epg/channels?lineup=B ", "503 Unavailable", ""),
             ("GET /livetv/epg/channels?lineup=C ", "200 OK", r#"{"MediaContainer":{"Channel":[{"identifier":"c"},{"key":"a"}]}}"#),

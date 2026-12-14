@@ -13,7 +13,9 @@ impl PlexClient {
     ) -> Result<PreparedPlayback> {
         // The DVR list can be reordered between opening the guide and Play.
         let id = channel.dvr_key.ok_or_else(|| CinlumError::NotFound {
-            message: "This channel has no Plex DVR. Refresh the channel list.".into(),
+            message:
+                "This channel cannot be played because Plex did not provide a numeric DVR key."
+                    .into(),
         })?;
         let number = if channel.number.trim().is_empty() {
             let details = self
@@ -59,13 +61,18 @@ fn mapped_channel<'a>(container: &'a Value, guide: &str) -> Option<&'a str> {
     let mappings = container["ChannelMapping"]
         .as_array()
         .or_else(|| container["Dvr"][0]["ChannelMapping"].as_array())?;
-    mappings.iter().find(|row| {
-        plex_flag(&row["enabled"])
-            && (row["channelKey"].as_str() == Some(guide)
-                || row["lineupIdentifier"].as_str() == Some(guide))
-    })?["deviceIdentifier"]
-        .as_str()
-        .filter(|id| !id.trim().is_empty())
+    mappings.iter().find_map(|row| {
+        if !plex_flag(&row["enabled"])
+            || (row["channelKey"].as_str() != Some(guide)
+                && row["lineupIdentifier"].as_str() != Some(guide))
+        {
+            return None;
+        }
+        row["deviceIdentifier"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    })
 }
 
 fn live_playback(
@@ -130,4 +137,25 @@ fn live_playback(
             progress_owner: None,
         },
     })
+}
+
+#[test]
+fn channel_mapping_skips_unusable_matches_before_the_first_enabled_device() {
+    let rows = serde_json::json!([
+        {"enabled":true, "channelKey":"guide", "deviceIdentifier":"  "},
+        {"enabled":1, "lineupIdentifier":"guide"},
+        {"enabled":false, "channelKey":"guide", "deviceIdentifier":"1.0"},
+        {"enabled":true, "channelKey":"other", "deviceIdentifier":"1.1"},
+        {"enabled":"1", "lineupIdentifier":"guide", "deviceIdentifier":"2.1"},
+        {"enabled":true, "channelKey":"guide", "deviceIdentifier":"3.1"}
+    ]);
+    for container in [
+        serde_json::json!({"ChannelMapping":rows}),
+        serde_json::json!({"Dvr":[{"ChannelMapping":rows}]}),
+    ] {
+        assert_eq!(mapped_channel(&container, "guide"), Some("2.1"));
+        assert_eq!(mapped_channel(&container, "other"), Some("1.1"));
+        assert_eq!(mapped_channel(&container, ""), None);
+        assert_eq!(mapped_channel(&container, "missing"), None);
+    }
 }
