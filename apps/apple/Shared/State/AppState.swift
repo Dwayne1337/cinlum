@@ -17,6 +17,25 @@ enum CinlumStorage {
     }
 }
 
+/// The server sheet owns one cancellable sign-in attempt at a time.
+struct ServerAuthSession {
+    var plexPin: PlexPinAuth?
+    var plexLink: PlexLink?
+    var protectedMember: UserProfile?
+    var memberPIN = ""
+    var isPollingPlex = false
+    var scanTask: Task<Void, Never>?
+    var task: Task<Void, Never>?
+    var isConnecting = false
+    var quickConnect: QuickConnectState?
+
+    mutating func cancel() {
+        scanTask?.cancel()
+        task?.cancel()
+        self = Self()
+    }
+}
+
 private struct PlaybackSceneKey: EnvironmentKey {
     static let defaultValue: UUID? = nil
 }

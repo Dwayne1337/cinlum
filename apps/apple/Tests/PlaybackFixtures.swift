@@ -844,8 +844,18 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
 
     override func configureCompanionRemote(enabled: Bool, port: UInt16) throws -> String? { nil }
     override func saveSettings(settings: AppSettings) throws {}
+    var profileID = "A"
+    override func listProfiles() throws -> [UserProfile] { [try activeProfile()] }
+    override func linkedPlexAccounts() throws -> [LinkedPlexAccount] { [] }
+    override func listServers() throws -> [ServerConnection] { [] }
+    override func getCachedHome() throws -> [ServerHomeSnapshot] { [] }
+    override func getSettings() throws -> AppSettings { throw CinlumError.NotFound(message: "Use defaults") }
+    override func switchProfileAuthenticated(identifier: String, pin: String?) async throws -> UserProfile {
+        profileID = identifier
+        return try activeProfile()
+    }
     override func activeProfile() throws -> UserProfile {
-        UserProfile(id: "A", name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
+        UserProfile(id: profileID, name: "Fixture", avatarUrl: nil, plexHomeUuid: nil, isPinProtected: false, isActive: true)
     }
     var linkSearchFailed = false
     var linkSearchThrows = false
@@ -1341,6 +1351,20 @@ extension PlaybackFixtures {
             }
             fatalError("Timed out waiting for fixture")
         }
+
+        let authEngine = FeedFixtureEngine(noHandle: .init())
+        let owner = AppState(engine: authEngine, settings: AppState.defaultSettings())
+        owner.activeProfile = try authEngine.activeProfile()
+        let revision = owner.profileRevision
+        var auth = ServerAuthSession()
+        let poll = Task { try? await Task.sleep(for: .seconds(30)); return () }
+        auth.task = poll
+        auth.quickConnect = QuickConnectState(secret: "fixture", code: "123456", authenticated: false)
+        let observation = owner.$profileRevision.dropFirst().sink { _ in auth.cancel() }
+        try await owner.switchProfile(identifier: "B", pin: nil)
+        observation.cancel()
+        precondition(owner.profileRevision != revision && auth.quickConnect == nil && poll.isCancelled)
+        precondition(!owner.didConnectServer(revision: revision))
 
         for scenario in ["search", "searchThrows", "discovery", "page", "empty", "nested"] {
             let links = FeedFixtureEngine(noHandle: .init())

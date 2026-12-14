@@ -4,12 +4,8 @@ struct AddServerSheet: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
+    @State private var auth = ServerAuthSession()
     @State private var selectedTab = 0 // 0: Plex, 1: Jellyfin, 2: Emby
-    @State private var plexPin: PlexPinAuth?
-    @State private var plexLink: PlexLink?
-    @State private var protectedMember: UserProfile?
-    @State private var memberPIN = ""
-    @State private var isPollingPlex = false
 
     #if os(tvOS)
     private enum Field { case server, username, password, pin }
@@ -23,13 +19,9 @@ struct AddServerSheet: View {
     #else
     @State private var serverUrl = "http://localhost:8096"
     #endif
-    @State private var scanTask: Task<Void, Never>?
-    @State private var authTask: Task<Void, Never>?
-    @State private var isConnecting = false
     @State private var username = ""
     @State private var password = ""
     @State private var discovered: [DiscoveredServer] = []
-    @State private var quickConnect: QuickConnectState?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
@@ -41,6 +33,12 @@ struct AddServerSheet: View {
             compactSetup
             #endif
         }
+        .onChange(of: appState.profileRevision) { _, _ in
+            cancelAuth()
+            errorMessage = nil
+            statusMessage = nil
+            password = ""
+        }
         .onChange(of: selectedTab) { _, _ in
             cancelAuth()
             errorMessage = nil
@@ -51,13 +49,13 @@ struct AddServerSheet: View {
         .task {
             guard let account = appState.editingPlexAccount else { return }
             appState.editingPlexAccount = nil
-            isPollingPlex = true
-            authTask = Task {
-                defer { if !Task.isCancelled { isPollingPlex = false } }
+            auth.isPollingPlex = true
+            auth.task = Task {
+                defer { if !Task.isCancelled { auth.isPollingPlex = false } }
                 do {
                     let link = try await appState.engine.editPlexLink(ownerId: account.id)
                     try Task.checkCancellation()
-                    plexLink = link
+                    auth.plexLink = link
                 } catch {
                     if !Task.isCancelled { errorMessage = error.userFacingMessage }
                 }
@@ -67,16 +65,7 @@ struct AddServerSheet: View {
     }
 
     private func cancelAuth() {
-        scanTask?.cancel()
-        authTask?.cancel()
-        authTask = nil
-        plexPin = nil
-        plexLink = nil
-        protectedMember = nil
-        memberPIN = ""
-        quickConnect = nil
-        isPollingPlex = false
-        isConnecting = false
+        auth.cancel()
     }
 
     private var compactSetup: some View {
@@ -109,7 +98,7 @@ struct AddServerSheet: View {
 
     @ViewBuilder private var form: some View {
         if selectedTab == 0 {
-            if let link = plexLink {
+            if let link = auth.plexLink {
                 plexMembers(link)
             } else {
                 plexSection
@@ -128,7 +117,7 @@ struct AddServerSheet: View {
     private var plexSection: some View {
         #if os(tvOS)
         VStack(alignment: .leading, spacing: 32) {
-            if let pin = plexPin {
+            if let pin = auth.plexPin {
                 Text("Scan with your phone to sign in.")
                 if let image = QRCodeRenderer.makeImage(from: pin.authUrl) {
                     Image(platformImage: image).resizable().interpolation(.none)
@@ -139,9 +128,9 @@ struct AddServerSheet: View {
                 Text("Sign in on your phone to bring your Plex libraries and profiles to this Apple TV.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { startPlexAuth() } label: {
-                    Label(isPollingPlex ? "Getting code…" : "Sign in with Plex", systemImage: "qrcode")
+                    Label(auth.isPollingPlex ? "Getting code…" : "Sign in with Plex", systemImage: "qrcode")
                 }
-                .disabled(isPollingPlex)
+                .disabled(auth.isPollingPlex)
             }
         }
         #else
@@ -150,7 +139,7 @@ struct AddServerSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            if let pin = plexPin {
+            if let pin = auth.plexPin {
                 VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.regular)
@@ -204,8 +193,8 @@ struct AddServerSheet: View {
                     #endif
                 #endif
                 Button("Scan LAN") {
-                    scanTask?.cancel()
-                    scanTask = Task {
+                    auth.scanTask?.cancel()
+                    auth.scanTask = Task {
                         let servers = (try? await appState.engine.discoverLocalJellyfinServers()) ?? []
                         guard !Task.isCancelled else { return }
                         discovered = servers
@@ -250,22 +239,22 @@ struct AddServerSheet: View {
             #endif
 
             HStack(spacing: CinlumLayout.tv(8, 32)) {
-                Button(isConnecting ? "Connecting…" : "Connect") {
+                Button(auth.isConnecting ? "Connecting…" : "Connect") {
                     connectJellyfin(isEmby: isEmby)
                 }
                 .cinlumProminent()
-                .disabled(serverUrl.isEmpty || username.isEmpty || isConnecting || quickConnect != nil)
+                .disabled(serverUrl.isEmpty || username.isEmpty || auth.isConnecting || auth.quickConnect != nil)
 
                 if !isEmby {
                     Button("Quick Connect") {
                         startQuickConnect()
                     }
                     .buttonStyle(.bordered)
-                    .disabled(serverUrl.isEmpty || isConnecting || quickConnect != nil)
+                    .disabled(serverUrl.isEmpty || auth.isConnecting || auth.quickConnect != nil)
                 }
             }
 
-            if let qc = quickConnect {
+            if let qc = auth.quickConnect {
                 Button("Cancel Quick Connect") { cancelAuth() }
                 HStack {
                     Text("Quick Connect Code: \(qc.code)")
@@ -284,22 +273,22 @@ struct AddServerSheet: View {
             Text("Choose a profile for \(link.accountName())").font(.headline)
             Text("This profile stays connected alongside your other servers. Change it in Settings → Servers.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let member = protectedMember {
+            if let member = auth.protectedMember {
                 #if os(tvOS)
-                SecureField("PIN for \(member.name)", text: $memberPIN, prompt: prompt("PIN for \(member.name)", .pin))
+                SecureField("PIN for \(member.name)", text: $auth.memberPIN, prompt: prompt("PIN for \(member.name)", .pin))
                     .cinlumFieldStyle().focused($focusedField, equals: .pin)
                 #else
-                SecureField("PIN for \(member.name)", text: $memberPIN).cinlumFieldStyle()
+                SecureField("PIN for \(member.name)", text: $auth.memberPIN).cinlumFieldStyle()
                 #endif
                 HStack {
-                    Button("Unlock") { select(member, from: link) }.disabled(memberPIN.isEmpty)
-                    Button("Back") { protectedMember = nil; memberPIN = ""; errorMessage = nil }
+                    Button("Unlock") { select(member, from: link) }.disabled(auth.memberPIN.isEmpty)
+                    Button("Back") { auth.protectedMember = nil; auth.memberPIN = ""; errorMessage = nil }
                 }
             } else {
                 ForEach(link.profiles(), id: \.id) { member in
                     Button {
                         errorMessage = nil
-                        if member.isPinProtected { protectedMember = member }
+                        if member.isPinProtected { auth.protectedMember = member }
                         else { select(member, from: link) }
                     } label: {
                         HStack {
@@ -311,19 +300,19 @@ struct AddServerSheet: View {
                     }
                 }
             }
-            if isConnecting { ProgressView("Connecting…") }
+            if auth.isConnecting { ProgressView("Connecting…") }
         }
-        .disabled(isConnecting)
+        .disabled(auth.isConnecting)
     }
 
     private func select(_ member: UserProfile, from link: PlexLink) {
-        guard !isConnecting else { return }
-        isConnecting = true
+        guard !auth.isConnecting else { return }
+        auth.isConnecting = true
         errorMessage = nil
-        let pin = memberPIN.isEmpty ? nil : memberPIN
-        memberPIN = ""
+        let pin = auth.memberPIN.isEmpty ? nil : auth.memberPIN
+        auth.memberPIN = ""
         let revision = appState.profileRevision
-        authTask = Task {
+        auth.task = Task {
             do {
                 try await appState.engine.selectPlexMember(link: link, memberId: member.id, pin: pin)
                 guard appState.didConnectServer(revision: revision) else { return }
@@ -332,7 +321,7 @@ struct AddServerSheet: View {
                 guard revision == appState.profileRevision else { return }
                 appState.refreshLocalState()
                 guard !Task.isCancelled else { return }
-                isConnecting = false
+                auth.isConnecting = false
                 errorMessage = error.userFacingMessage
             }
         }
@@ -341,23 +330,24 @@ struct AddServerSheet: View {
     private func startPlexAuth() {
         cancelAuth()
         errorMessage = nil
-        authTask = Task {
+        auth.isPollingPlex = true
+        auth.task = Task {
             do {
-                isPollingPlex = true
+                try Task.checkCancellation()
                 let pin = try await appState.engine.plexStartPinAuth()
                 try Task.checkCancellation()
-                plexPin = pin
+                auth.plexPin = pin
                 #if !os(tvOS)
                 if let url = URL(string: pin.authUrl) { PlatformURL.open(url) }
                 #endif
                 for _ in 0..<180 {
-                    if !isPollingPlex || plexPin == nil { return }
+                    if !auth.isPollingPlex || auth.plexPin == nil { return }
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                     if let link = try await appState.engine.pollPlexLink(pinId: pin.pinId) {
                         try Task.checkCancellation()
-                        isPollingPlex = false
-                        plexPin = nil
-                        plexLink = link
+                        auth.isPollingPlex = false
+                        auth.plexPin = nil
+                        auth.plexLink = link
                         return
                     }
                 }
@@ -375,10 +365,10 @@ struct AddServerSheet: View {
         cancelAuth()
         errorMessage = nil
         let revision = appState.profileRevision
-        isConnecting = true
-        authTask = Task {
+        auth.isConnecting = true
+        auth.task = Task {
             // cancelAuth resets this flag itself. A cancelled task no longer owns the form.
-            defer { if !Task.isCancelled { isConnecting = false } }
+            defer { if !Task.isCancelled { auth.isConnecting = false } }
             do {
                 let srv = try await appState.engine.connectJellyfinOrEmby(
                     baseUrl: serverUrl,
@@ -403,18 +393,19 @@ struct AddServerSheet: View {
         cancelAuth()
         errorMessage = nil
         let address = serverUrl
-        isConnecting = true
+        auth.isConnecting = true
         let revision = appState.profileRevision
-        authTask = Task {
-            defer { if !Task.isCancelled { isConnecting = false } }
+        auth.task = Task {
+            defer { if !Task.isCancelled { auth.isConnecting = false } }
             do {
                 let qc = try await appState.engine.jellyfinStartQuickConnect(baseUrl: address)
                 try Task.checkCancellation()
                 guard revision == appState.profileRevision else { return }
-                isConnecting = false
-                quickConnect = qc
+                auth.isConnecting = false
+                auth.quickConnect = qc
                 for _ in 0..<60 {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard revision == appState.profileRevision else { return }
                     if let srv = try await appState.engine.jellyfinPollQuickConnect(baseUrl: address, secret: qc.secret) {
                         guard appState.didConnectServer(revision: revision) else { return }
                         statusMessage = "Connected via Quick Connect to \(srv.name)!"
