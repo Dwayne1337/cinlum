@@ -3787,6 +3787,50 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn first_tune_waits_for_the_mapped_channel_and_rejects_unready_playlists() {
+        let mapping = (
+            "GET /livetv/dvrs/3 ",
+            "200 OK",
+            r#"{"MediaContainer":{"ChannelMapping":[{"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}}"#,
+        );
+        let tune = "POST /livetv/dvrs/3/channels/2.1/tune?waitUntilTuned=1 ";
+        let (server, task) = plex_responses(vec![
+            mapping,
+            (tune, "200 OK", r#"{"MediaContainer":{"Metadata":[{"tuneStatus":"tuned","Media":[{"Part":[{"key":"/livetv/sessions/new/index.m3u8"}]}]}]}}"#),
+            mapping,
+            (tune, "200 OK", r#"{"MediaContainer":{"Metadata":[{"tuneStatus":"tuning","Media":[{"Part":[{"key":"/livetv/sessions/old/index.m3u8"}]}]}]}}"#),
+            mapping,
+            (tune, "200 OK", r#"{"MediaContainer":{"tuneStatus":"failed","Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/old/index.m3u8"}]}]}]}}"#),
+        ]).await;
+        let channel = LiveTvChannel {
+            id: "guide".into(),
+            server_id: server.id.clone(),
+            server_name: server.name.clone(),
+            number: "7".into(),
+            call_sign: "TEST".into(),
+            name: "News".into(),
+            thumb_url: None,
+            is_favorite: false,
+            current_program: None,
+            dvr_key: Some(3),
+            lineup_id: Some("A".into()),
+        };
+        let client = PlexClient::new("test".into());
+        let play = || client.tune_channel(server.clone(), channel.clone());
+        let first = play().await.unwrap();
+        assert!(
+            first
+                .session
+                .stream_url
+                .contains("/livetv/sessions/new/index.m3u8")
+        );
+        for _ in 0..2 {
+            assert!(matches!(play().await, Err(CinlumError::Protocol { .. })));
+        }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn tune_uses_enabled_device_mapping_even_with_a_display_number() {
         let mapping = (
             "GET /livetv/dvrs/3 ",
@@ -3796,7 +3840,7 @@ mod detail_loading_tests {
             {"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}}"#,
         );
         let tune = (
-            "POST /livetv/dvrs/3/channels/2.1/tune ",
+            "POST /livetv/dvrs/3/channels/2.1/tune?waitUntilTuned=1 ",
             "200 OK",
             r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/first.m3u8?x=1#fragment"},{"key":"/livetv/sessions/test/index.m3u8"}]}]}]}}"#,
         );
@@ -3816,7 +3860,7 @@ mod detail_loading_tests {
             mapping,
             tune,
             mapping,
-            ("POST /livetv/dvrs/3/channels/2.1/tune ", "200 OK",
+            ("POST /livetv/dvrs/3/channels/2.1/tune?waitUntilTuned=1 ", "200 OK",
              r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/only.m3u8?x=1#fragment"}]}]}]}}"#),
             (
                 "GET /livetv/dvrs/3 ",

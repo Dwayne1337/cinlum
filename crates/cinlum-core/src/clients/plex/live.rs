@@ -29,7 +29,7 @@ impl PlexClient {
         // Use the same verified route for the tune request and its playlist.
         server.base_url = route;
         let url = format!(
-            "{}/livetv/dvrs/{id}/channels/{}/tune",
+            "{}/livetv/dvrs/{id}/channels/{}/tune?waitUntilTuned=1",
             server.base_url.trim_end_matches('/'),
             urlencoding(number)
         );
@@ -72,7 +72,26 @@ fn live_playback(
     channel: LiveTvChannel,
     tuned: &Value,
 ) -> Result<PreparedPlayback> {
-    let metadata = &tuned["MediaContainer"]["Metadata"][0];
+    let container = &tuned["MediaContainer"];
+    let metadata = &container["Metadata"][0];
+    // Older DVR responses may supply only a playlist. An explicit pending
+    // or failed tune must never launch a stale consumer playlist.
+    for status in [container, metadata]
+        .into_iter()
+        .filter_map(|row| row.get("tuneStatus"))
+    {
+        if !plex_flag(status)
+            && !status.as_str().is_some_and(|s| {
+                ["tuned", "success", "ok"]
+                    .iter()
+                    .any(|ready| s.eq_ignore_ascii_case(ready))
+            })
+        {
+            return Err(CinlumError::Protocol {
+                message: "The Plex DVR did not finish tuning this channel.".into(),
+            });
+        }
+    }
     // Use the playlist supplied for this consumer. A media UUID alone
     // doesn't identify a consumer and must not be used as a library ID.
     let stream_url = metadata["Media"]
