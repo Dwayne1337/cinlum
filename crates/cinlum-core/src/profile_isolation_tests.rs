@@ -258,6 +258,51 @@ fn plex_edits_require_the_current_persisted_revision() {
 }
 
 #[test]
+fn disconnecting_one_of_two_plex_servers_invalidates_only_pending_edits() {
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let mut owner = profile.clone();
+    owner.id = "fixture-owner".into();
+    let first = server(&profile.id, "fixture-member", ServerType::Plex);
+    let mut second = first.clone();
+    second.id = "second-server".into();
+    second.machine_id = "second-machine".into();
+    let servers = [first, second];
+    let update = |expected_revision| {
+        engine.storage.commit_plex_link(PlexLinkUpdate {
+            local: &profile.id,
+            owner: &owner,
+            account_token: "fixture-account",
+            member: &owner,
+            member_token: "fixture-member",
+            servers: &servers,
+            expected_revision,
+        })
+    };
+    let revision = || {
+        engine
+            .storage
+            .link_account_session(&profile.id, &owner.id)
+            .unwrap()
+            .1
+    };
+    update(None).unwrap();
+    let pending = revision();
+    engine.remove_server(servers[0].id.clone()).unwrap();
+    assert!(matches!(
+        update(Some(&pending)),
+        Err(CinlumError::Auth { .. })
+    ));
+    let remaining = engine.list_servers().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, servers[1].id);
+    let fresh = revision();
+    assert_ne!(pending, fresh);
+    update(Some(&fresh)).unwrap();
+    assert_eq!(engine.list_servers().unwrap().len(), 2);
+}
+
+#[test]
 fn disconnected_plex_edits_stay_disconnected_until_a_fresh_sign_in() {
     let (_data, engine) = engine();
     let profile = engine.active_profile().unwrap();

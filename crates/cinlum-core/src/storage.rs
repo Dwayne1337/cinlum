@@ -1107,6 +1107,14 @@ impl Storage {
             params![server_id, profile_id],
         )?;
         conn.execute("DELETE FROM home_cache WHERE server_id = ?1 AND profile_id = (SELECT id FROM profiles WHERE is_active=1)", params![server_id])?;
+        // A pending member edit would rediscover the disconnected server.
+        // Invalidate only its account, before removing the ownership mapping.
+        conn.execute(
+            "UPDATE plex_links SET revision=?3 WHERE profile_id=?1 AND owner_id=(
+                SELECT linked_owner FROM servers WHERE profile_id=?1 AND id=?2
+            )",
+            params![profile_id, server_id, uuid::Uuid::new_v4().to_string()],
+        )?;
         conn.execute("DELETE FROM servers WHERE id = ?1 AND profile_id = (SELECT id FROM profiles WHERE is_active=1)", params![server_id])?;
         conn.execute("DELETE FROM plex_links WHERE profile_id=(SELECT id FROM profiles WHERE is_active=1)
             AND NOT EXISTS (SELECT 1 FROM servers WHERE profile_id=plex_links.profile_id AND linked_owner=plex_links.owner_id)", [])?;
