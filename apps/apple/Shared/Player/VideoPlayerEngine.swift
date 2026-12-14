@@ -99,9 +99,10 @@ final class VideoPlayerEngine: ObservableObject {
     private var audioStreams: [MediaStream] = []
     @Published private(set) var subtitleStreams: [MediaStream] = []
     @Published private var subtitleChoice = AVSubtitleChoice.automatic
+    let subtitlePreferenceChanged = PassthroughSubject<Void, Never>()
     var plexSubtitleID: String? { subtitleChoice.plexID }
     var subtitleIDForPersistence: String? {
-        subtitleChoice.persistedID(selected: selectedSubtitleId)
+        subtitleChoice.persistedID(selected: selectedSubtitleId, previous: preferredTracks?.subtitleStreamId)
     }
     private var lastReportedMs: Int64 = -1
     private var hasStarted = false
@@ -277,7 +278,9 @@ final class VideoPlayerEngine: ObservableObject {
 
     func retryPlayback() {
         isPlaying = true
-        if plexSubtitleID != nil { subtitleChoice = .off }
+        if subtitleChoice.retryWithoutPlex(saved: preferredTracks) {
+            subtitlePreferenceChanged.send()
+        }
         beginPlayback(restarting: true)
     }
 
@@ -296,7 +299,7 @@ final class VideoPlayerEngine: ObservableObject {
             showToast("Plex could not provide this subtitle.")
             return false
         }
-        subtitleChoice = stream.map { .plex($0.id) } ?? .off
+        subtitleChoice = stream.map { .pendingPlex($0.id) } ?? .off
         selectedSubtitleId = nil
         // startAVItem captures currentTimeMs and seeks before resuming,
         // retaining the current play/pause state and progress reporter.
@@ -395,9 +398,12 @@ final class VideoPlayerEngine: ObservableObject {
                     #endif
                     let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
                     let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
-                    guard self.avPlayer.currentItem === item else { return }
+                    guard self.avPlayer.currentItem === item, item.status == .readyToPlay else { return }
                     self.restoreAVTracks(item: item, audio: audio, subtitles: subtitles)
                     self.opened = true
+                    if self.subtitleChoice.confirmReload() {
+                        self.subtitlePreferenceChanged.send()
+                    }
                     if self.isPlaying {
                         self.avPlayer.rate = Float(self.playbackSpeed)
                     } else {

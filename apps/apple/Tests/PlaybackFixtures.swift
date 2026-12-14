@@ -1252,6 +1252,25 @@ extension PlaybackFixtures {
         precondition(route.reloadURL(burning: nil) == direct && route.hasFallback)
         precondition(route.takeFallback() == url && !route.hasFallback)
         let reload = route.reloadURL(burning: restoredChoice().plexID)!
+        // A failed replacement must not become the next launch's route, even
+        // if a delay or audio preference is saved during preparation.
+        pref.subtitleStreamId = "av-option:other"
+        var choice = AVSubtitleChoice.pendingPlex(subtitle.id)
+        pref.subtitleStreamId = choice.persistedID(selected: nil, previous: pref.subtitleStreamId)
+        precondition(!choice.retryWithoutPlex(saved: pref))
+        precondition(choice == .off && !choice.confirmReload())
+        precondition(restoredChoice() == .native("av-option:other"))
+        choice = .pendingPlex(subtitle.id)
+        precondition(choice.confirmReload() && !choice.confirmReload())
+        pref.subtitleStreamId = choice.persistedID(selected: nil)
+        choice = restoredChoice()
+        precondition(choice == .plex(subtitle.id))
+        precondition(choice.retryWithoutPlex(saved: pref))
+        pref.subtitleStreamId = choice.persistedID(selected: nil)
+        precondition(restoredChoice() == .off)
+        choice = .pendingPlex(subtitle.id)
+        choice = .off
+        precondition(!choice.confirmReload() && choice.persistedID(selected: "other") == nil)
         pref.subtitleStreamId = AVSubtitleChoice.off.persistedID(selected: "av-option:other")
         precondition(pref.subtitleStreamId == nil && restoredChoice() == .off)
         precondition(route.reloadURL(burning: restoredChoice().plexID) == url && route.takeFallback() == nil)

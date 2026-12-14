@@ -94,6 +94,7 @@ enum AVSubtitleChoice: Equatable {
     case automatic
     case off
     case native(String)
+    case pendingPlex(String)
     case plex(String)
 
     static func restore(_ pref: ScopedTrackPref?, session: PlaybackSessionInfo, route: AVPlaybackRoute) -> Self {
@@ -107,8 +108,24 @@ enum AVSubtitleChoice: Equatable {
     }
 
     var plexID: String? {
-        if case .plex(let id) = self { return id }
-        return nil
+        switch self {
+        case .plex(let id), .pendingPlex(let id): return id
+        default: return nil
+        }
+    }
+
+    mutating func confirmReload() -> Bool {
+        guard case .pendingPlex(let id) = self else { return false }
+        self = .plex(id)
+        return true
+    }
+
+    // Retry skips the failing transcode. Clear a previously saved route
+    // only if it was the one that failed, keeping other track choices.
+    mutating func retryWithoutPlex(saved: ScopedTrackPref?) -> Bool {
+        guard let id = plexID else { return false }
+        self = .off
+        return saved?.plexSubtitleID == id
     }
 
     var nativeID: String? {
@@ -116,8 +133,9 @@ enum AVSubtitleChoice: Equatable {
         return nil
     }
 
-    func persistedID(selected: String?) -> String? {
+    func persistedID(selected: String?, previous: String? = nil) -> String? {
         switch self {
+        case .pendingPlex: return previous
         case .plex(let id): return ScopedTrackPref.plexSubtitlePrefix + id
         case .off: return nil
         case .native(let id): return id

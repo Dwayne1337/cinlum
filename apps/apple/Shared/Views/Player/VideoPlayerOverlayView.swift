@@ -296,6 +296,7 @@ struct VideoPlayerOverlayView: View {
             )
             scheduleControlsHide()
         }
+        .onReceive(player.subtitlePreferenceChanged) { rememberTracks() }
         .onReceive(player.$currentTimeMs) { position in
             appState.sampleRoomPosition(position, video: videoID)
         }
@@ -565,7 +566,6 @@ struct VideoPlayerOverlayView: View {
                     ForEach(player.subtitleStreams.filter { $0.isExternal && $0.id != player.plexSubtitleID }, id: \.id) { stream in
                         Button("Reload with " + stream.displayTitle) {
                             guard player.reloadPlexSubtitles(stream) else { return }
-                            rememberTracks()
                             showTracksPopover = false
                         }
                     }
