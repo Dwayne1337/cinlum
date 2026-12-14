@@ -2289,6 +2289,30 @@ extension PlaybackFixtures {
         await engine.responses.finishTrack()
         try await waitForLoad()
         precondition(music.currentTimeMs == 1_000 && engine.requestedVersions.last == "second")
+        // Fail once before a session is available, then again in getSettings
+        // after choosing an offset. Both must retain a scrub across retries.
+        let prepared = engine.preparedTrack
+        engine.preparedTrack = nil
+        music.retry()
+        try await wait { await engine.responses.waitingTrack != nil }
+        await engine.responses.finishTrack()
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 1_000)
+        engine.preparedTrack = prepared
+        for position: Int64 in [1_000, 0, 27_000] {
+            if position != 1_000 { music.seek(toMs: position) }
+            music.retry()
+            try await wait { await engine.responses.waitingTrack != nil }
+            await engine.responses.finishTrack()
+            try await waitForLoad()
+            precondition(music.currentTimeMs == position && engine.requestedVersions.last == "second")
+        }
+        music.addToQueue(delayedTrack)
+        music.selectQueueEntry(1)
+        try await wait { await engine.responses.waitingTrack != nil }
+        await engine.responses.finishTrack()
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 15_000 && engine.requestedVersions.last! == nil)
 
         for position: Int64 in [1_000, 0, 27_000] {
             let preparing = Task { await state.playMedia(delayedTrack, scene: second) }

@@ -61,7 +61,7 @@ final class MusicPlayerEngine: ObservableObject {
 
     func disconnectScene(_ scene: UUID) {
         guard preparingScene == scene else { return }
-        retireTrack()
+        retireTrack(preservingSeek: true)
         resumeRequiresLoad = currentTrack != nil
     }
     private var resumeRequiresLoad = false
@@ -82,7 +82,7 @@ final class MusicPlayerEngine: ObservableObject {
         publishNowPlaying(nil)
         mixID = UUID()
         if preparingTrack {
-            retireTrack()
+            retireTrack(preservingSeek: true)
             resumeRequiresLoad = currentTrack != nil
         } else if isPlaying {
             togglePlayPause()
@@ -154,7 +154,7 @@ final class MusicPlayerEngine: ObservableObject {
         // A failed load uses retry() instead and retains its requested offset.
         if sameEntry { offlineSession?.resumePositionMs = 0 }
         currentIndex = index
-        scheduleLoad(keepOffline: sameEntry, startMs: sameEntry ? 0 : nil)
+        scheduleLoad(sameEntry ? .replay : .newEntry)
     }
 
     func playNext(_ track: MediaItem) {
@@ -232,23 +232,24 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
-    func retry() { scheduleLoad(keepOffline: true) }
+    func retry() { scheduleLoad(.retry) }
 
-    private func scheduleLoad(keepOffline: Bool = false, startMs: Int64? = nil) {
+    private enum LoadReason { case newEntry, replay, retry }
+
+    private func scheduleLoad(_ reason: LoadReason = .newEntry) {
         guard currentTrack != nil else { return }
         willPlay?()
-        if !keepOffline { offlineSession = nil }
-        retireTrack()
-        pendingSeekMs = startMs
+        if reason == .newEntry { offlineSession = nil }
+        retireTrack(preservingSeek: reason == .retry)
         preparingTrack = true
         let request = loadID
         Task {
             guard request == loadID else { return }
-            await loadCurrentTrack()
+            await loadCurrentTrack(replay: reason == .replay)
         }
     }
 
-    private func loadCurrentTrack(offlineResume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
+    private func loadCurrentTrack(replay: Bool = false, offlineResume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
         let requestID = loadID
         preparingTrack = true
         preparingScene = scene
@@ -256,7 +257,6 @@ final class MusicPlayerEngine: ObservableObject {
             if requestID == loadID {
                 preparingTrack = false
                 preparingScene = nil
-                pendingSeekMs = nil
             }
         }
         guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
@@ -281,7 +281,7 @@ final class MusicPlayerEngine: ObservableObject {
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
             // The resume threshold applies only to saved progress, never to an explicit scrub.
-            let start = pendingSeekMs ?? (session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
+            let start = pendingSeekMs ?? (!replay && session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
             currentTimeMs = start
             let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId,
                 itemID: track.id, provider: session.progressOwner), engine: engine)
@@ -340,6 +340,8 @@ final class MusicPlayerEngine: ObservableObject {
             isPlaying = true
             updateNowPlayingInfo()
             #endif
+            // A failed preparation can retry the same scrub, including an explicit zero.
+            pendingSeekMs = nil
         } catch {
             guard requestID == loadID, !Task.isCancelled else { return }
             isPlaying = false
@@ -441,7 +443,7 @@ final class MusicPlayerEngine: ObservableObject {
         #else
         let awaitingSession = preparingTrack && installed == nil
         #endif
-        if awaitingSession {
+        if awaitingSession || playbackError != nil || resumeRequiresLoad {
             pendingSeekMs = target
             currentTimeMs = target
             return
@@ -464,12 +466,12 @@ final class MusicPlayerEngine: ObservableObject {
         #endif
     }
 
-    private func retireTrack() {
+    private func retireTrack(preservingSeek: Bool = false) {
         loadID = UUID()
         lyricsTask?.cancel()
         lyricsTask = nil
         lyrics = .idle
-        pendingSeekMs = nil
+        if !preservingSeek { pendingSeekMs = nil }
         preparingTrack = false
         preparingScene = nil
         resumeRequiresLoad = false
@@ -489,7 +491,7 @@ final class MusicPlayerEngine: ObservableObject {
         lastReportedMs = -1
         #endif
         isPlaying = false
-        currentTimeMs = 0
+        currentTimeMs = pendingSeekMs ?? 0
         durationMs = 0
         if !videoOwnsTransport { publishNowPlaying(nil) }
     }
