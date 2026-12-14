@@ -1159,6 +1159,10 @@ impl LibraryViewState {
         self.server_id == server && self.library_id == library
     }
 
+    pub fn current_folder(&self) -> Option<String> {
+        self.folder_path.last().cloned()
+    }
+
     pub fn query(&self) -> cinlum_core::LibraryQuery {
         cinlum_core::LibraryQuery {
             server_id: self.server_id.clone(),
@@ -1171,7 +1175,7 @@ impl LibraryViewState {
             year: None,
             letter: None,
             folder_mode: self.folder_mode,
-            folder_id: self.folder_path.last().cloned(),
+            folder_id: self.current_folder(),
             offset: 0,
             limit: 2000,
         }
@@ -1181,11 +1185,11 @@ impl LibraryViewState {
 #[test]
 fn nested_library_folders_use_the_current_parent_and_restore_root() {
     let mut view = LibraryViewState {
+        server_id: "server".into(),
         library_id: "movies".into(),
         folder_mode: true,
         ..Default::default()
     };
-    view.server_id = "server".into();
     assert!(view.matches_library("server", "movies"));
     assert!(!view.matches_library("other", "movies"));
     assert!(!view.matches_library("server", "shows"));
@@ -1196,6 +1200,7 @@ fn nested_library_folders_use_the_current_parent_and_restore_root() {
         assert_eq!(query.library_id, "movies");
         assert!(query.folder_mode);
         assert_eq!(query.folder_id.as_deref(), parent);
+        assert_eq!(view.current_folder().as_deref(), parent);
         view.folder_path.pop();
     }
 }
@@ -1966,6 +1971,8 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     let mut c = b.clone();
     c.id = "c".into();
     stale.rows[0].items.push(c.clone());
+    // Simulate the first successful read. A is only present in the response.
+    data.explore_rows.clear();
     data.explore_loading = true;
     data.update_watchlist(b);
     c.in_watchlist = false;

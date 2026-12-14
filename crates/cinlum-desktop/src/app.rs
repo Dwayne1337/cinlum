@@ -2570,7 +2570,7 @@ impl CinlumApp {
         // invalidate work for the still-playing video if Shuffle returned empty.
         self.retire_shuffle();
         let intent = self.shuffle_intent();
-        let folder = self.library_view.folder_path.last().cloned();
+        let folder = self.library_view.current_folder();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {

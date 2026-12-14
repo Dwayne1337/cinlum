@@ -131,9 +131,11 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
     loop {
         let stats = player.poll_stats();
         assert!(stats.error.is_none(), "{stats:?}");
-        if let Some(frame) = player.render_next_frame() {
+        if stats.current_time_ms >= 1400
+            && let Some(frame) = player.render_next_frame()
+        {
             let (red, green) = center(&frame);
-            if stats.current_time_ms >= 1400 && green.saturating_sub(red) > 60 {
+            if green.saturating_sub(red) > 60 {
                 break;
             }
         }
@@ -236,6 +238,31 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         }
     };
     wait("FIRST SUBTITLE");
+
+    // Queue a replacement before draining the first sub-add reply. Failure
+    // of the latest request must leave both mpv and the UI on the original.
+    let confirmed = player.get_string("sid").unwrap();
+    let missing = fixture.path().join("missing.srt");
+    player.select_subtitle_track(None, second.to_str()).unwrap();
+    player
+        .select_subtitle_track(None, missing.to_str())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stats = player.poll_stats();
+        assert!(stats.error.is_none(), "{stats:?}");
+        assert_eq!(
+            player.get_string("sid").as_deref(),
+            Some(confirmed.as_str())
+        );
+        if let Some(success) = player.take_subtitle_result() {
+            assert!(!success);
+            assert_eq!(player.active_external_subtitle().as_deref(), first.to_str());
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing queued subtitle reply");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     player
         .load_video(&session, &settings, None, None, second.to_str(), false)
         .unwrap();
@@ -269,7 +296,6 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         Some("no"),
         "Off must cancel a queued sidecar"
     );
-    let missing = fixture.path().join("missing.srt");
     for during_open in [false, true] {
         if during_open {
             player
