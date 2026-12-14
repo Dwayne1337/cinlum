@@ -39,7 +39,7 @@ class PublicationTests(unittest.TestCase):
     def run_release(self, *, event="workflow_dispatch", public=True):
         publish.create_release(self.repo, self.repo.candidate, self.directory, event=event, publish=public)
 
-    def prepare_notes(self, *, oversized=True, stable=False):
+    def prepare_notes(self, *, oversized=True, stable=False, authors=None):
         self.repo = Repository(channel="stable" if stable else "nightly", platforms=list(channel.ALL_OS))
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dist"
         self.directory.mkdir()
@@ -50,8 +50,10 @@ class PublicationTests(unittest.TestCase):
                 (self.directory / asset["name"]).write_bytes(self.repo.contents[asset["id"]])
         identity = {"schema_version": 1, "certificate_sha256": "e" * 64,
                     "apk_sha256": release.digest(next(self.directory.glob("*.apk")))}
-        changes = "\n".join(f"* 日本語 change {i} by @author{i % 10} in https://github.com/owner/repo/pull/{i}"
-                            for i in range(2000 if oversized else 10))
+        if authors is None:
+            authors = [f"author{i % 10}" for i in range(2000 if oversized else 10)]
+        changes = "\n".join(f"* 日本語 change {i} by @{author} in https://github.com/owner/repo/pull/{i}"
+                            for i, author in enumerate(authors))
         full = notes.render(metadata, self.repo.repository, changes, metadata["source_nightly"]).encode()
         path = self.directory.parent / "release-notes.md"
         path.write_bytes(full)
@@ -97,6 +99,21 @@ class PublicationTests(unittest.TestCase):
                 self.repo.published.clear()
                 self.run_release(public=True)
                 self.assertEqual(self.repo.published, [item])
+
+    def test_oversized_contributor_list_fits_with_history_and_preserves_full_credits(self):
+        authors = [f"author{i:033d}" for i in range(3500)]
+        full = self.prepare_notes(authors=authors, stable=True)
+        body = self.repo.item["body"]
+        self.assertLessEqual(len(body), notes.BODY_LIMIT)
+        self.assertIn("3500 changes from 3500 contributors", body)
+        self.assertEqual(notes.listed_manifest(self.repo.item), self.repo.candidate)
+        inline = body.split("Thank you to ")[1].split(" and others.")[0].split(", ")
+        self.assertGreater(len(inline), 6)
+        self.assertLess(len(inline), len(authors))
+        self.assertEqual(inline, ["@" + name for name in authors[:len(inline)]])
+        self.assertLess(notes.BODY_LIMIT - len(body), len(authors[0]) + 3)
+        self.assertEqual((self.directory / notes.FULL_NOTES).read_bytes(), full)
+        self.assertIn("Thank you to @" + ", @".join(authors) + ".", full.decode())
 
     def test_pre_tag_checks_reject_oversized_or_edited_body_and_missing_or_changed_companion(self):
         for change in ("over limit", "edited", "missing", "resized", "digest"):

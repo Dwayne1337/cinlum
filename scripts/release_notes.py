@@ -356,9 +356,7 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "",
         lines += ["## Highlights", "", *changes[:6], "", "<details>", "<summary>All changes and new contributors</summary>", "", body, "", "</details>"]
     else:
         lines.append(body)
-    credits = ["@" + name for name in sorted(contributors, key=str.lower)] + sorted(git_authors, key=str.lower)
-    if credits:
-        lines += ["", "## Contributors", "", "Thank you to " + ", ".join(credits) + "."]
+    credit_position = len(lines)
     sha = metadata["commit"]
     source = f"https://github.com/{repository}/blob/{sha}"
     lines += [
@@ -389,6 +387,22 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "",
         f"- [Installation]({source}/docs/INSTALLING.md) · [Credits]({source}/CREDITS.md) · [Third-party notices]({source}/THIRD_PARTY_NOTICES.md)",
         "", "</details>", "",
     ]
+    credits = ["@" + name for name in sorted(contributors, key=str.lower)] + sorted(git_authors, key=str.lower)
+    if credits:
+        prefix = "\n## Contributors\n\nThank you to "
+        suffix = "."
+        if compact:
+            # Reserve all fixed text, the history footer and the newline added
+            # by inserting the section. Keep only complete contributor names.
+            fixed = indexed_notes("\n".join(lines).rstrip("\n"), metadata)
+            room = BODY_LIMIT - len(fixed) - len(prefix) - 1
+            length = sum(map(len, credits)) + 2 * (len(credits) - 1)
+            if length + len(suffix) > room:
+                suffix = " and others. See the complete release notes for all contributors."
+                while credits and length + len(suffix) > room:
+                    length -= len(credits.pop()) + 2
+        if credits:
+            lines.insert(credit_position, prefix + ", ".join(credits) + suffix)
     return "\n".join(lines)
 
 
@@ -403,9 +417,10 @@ def publication_notes(markdown: bytes, metadata: dict, repository: str) -> tuple
     companion = {"file": FULL_NOTES, "bytes": len(markdown), "sha256": hashlib.sha256(markdown).hexdigest()}
     # The expanded notes can contain the same PR in highlights and the full
     # list. render deduplicates by PR/commit URL when collecting credits.
-    summary = render(metadata, repository, full, metadata.get("source_nightly", ""), compact=True)
-    body = indexed_notes(summary.rstrip("\n"), {**metadata, "full_release_notes": companion})
-    notes_digest(body)  # Even the credits and history alone must fit.
+    indexed = {**metadata, "full_release_notes": companion}
+    summary = render(indexed, repository, full, metadata.get("source_nightly", ""), compact=True)
+    body = indexed_notes(summary.rstrip("\n"), indexed)
+    notes_digest(body)
     return body, companion
 
 
