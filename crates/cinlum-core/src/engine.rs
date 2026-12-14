@@ -565,21 +565,10 @@ impl CinlumEngine {
     }
 
     fn home_snapshot(&self, server: &ServerConnection) -> Result<ServerHomeSnapshot> {
-        let mut home = self
+        let cached = self
             .storage
-            .cached_home_for_profile(&server.id, &server.profile_id)?
-            .filter(|h| {
-                h.server.profile_id == server.profile_id
-                    && h.server.access_token == server.access_token
-            })
-            .unwrap_or(ServerHomeSnapshot {
-                server: server.clone(),
-                libraries: vec![],
-                hubs: vec![],
-                error: None,
-            });
-        home.server = server.clone();
-        Ok(home)
+            .cached_home_for_profile(&server.id, &server.profile_id)?;
+        Ok(Storage::home_for_connection(server, cached))
     }
 
     async fn library_sections(
@@ -617,15 +606,11 @@ impl CinlumEngine {
         } else {
             self.library_sections(&server).await.ok()
         };
-        let cached = self.home_snapshot(&server);
         let Some((mut sections, complete)) = live else {
-            return Ok((cached?.libraries, false));
+            return Ok((self.home_snapshot(&server)?.libraries, false));
         };
-        if let Ok(mut home) = cached {
-            if !complete {
-                sections.extend(omitted_sections(&sections, home.libraries));
-            }
-            if let Some(ticket) = ticket {
+        if let Some(ticket) = ticket {
+            let saved = self.storage.merge_home(&server, ticket, |mut home| {
                 if complete {
                     if home.error.as_deref() == Some(PARTIAL_LIBRARIES) {
                         home.error = None;
@@ -638,10 +623,22 @@ impl CinlumEngine {
                         !h.hub_key.starts_with("recent_library:") || current.contains(&h.id)
                     });
                 }
+                let retained = if complete {
+                    vec![]
+                } else {
+                    omitted_sections(&sections, home.libraries)
+                };
                 home.libraries = sections.clone();
-                // A failed cache write cannot change live discovery coverage.
-                let _ = self.storage.publish_home(&home, ticket);
+                home.libraries.extend(retained);
+                home
+            });
+            if let Ok(home) = saved {
+                return Ok((home.libraries, complete));
             }
+        }
+        // Unavailable storage cannot turn a successful provider read into a failure.
+        if !complete && let Ok(home) = self.home_snapshot(&server) {
+            sections.extend(omitted_sections(&sections, home.libraries));
         }
         Ok((sections, complete))
     }
@@ -651,74 +648,37 @@ impl CinlumEngine {
         let _guard = refresh.lock().await;
         let ticket = self.storage.begin_home_refresh();
         let server = self.ensure_reachable_server(server).await;
-        let mut home = self.home_snapshot(&server)?;
         if server.server_type == ServerType::Plex && !server.is_online {
+            let mut home = self.home_snapshot(&server)?;
             home.error = Some(format!(
                 "{} is offline or unreachable. Showing saved library content.",
                 server.name
             ));
             return Ok(home);
         }
-        let mut feed_error = None;
         let (libraries, hubs) = match server.server_type {
             ServerType::Plex => {
-                tokio::join!(self.library_sections(&server), self.plex.get_hubs(&server))
+                let (libraries, hubs) =
+                    tokio::join!(self.library_sections(&server), self.plex.get_hubs(&server));
+                (libraries, hubs.map(|hubs| (hubs, None)))
             }
             ServerType::Jellyfin | ServerType::Emby => {
                 let (libraries, refresh) = tokio::join!(
                     self.library_sections(&server),
                     self.jellyfin.get_hubs(&server)
                 );
-                let hubs = refresh.map(|mut refresh| {
-                    if let Some((key, error)) = refresh.failed_feed {
-                        feed_error = Some(error);
-                        if let Some(cached) = home.hubs.iter().find(|h| h.hub_key == key) {
-                            if key == "continue_watching" {
-                                refresh.hubs.insert(0, cached.clone());
-                            } else {
-                                refresh.hubs.push(cached.clone());
-                            }
-                        }
-                    }
-                    refresh.hubs
-                });
-                (libraries, hubs)
+                (libraries, refresh.map(|feed| (feed.hubs, feed.failed_feed)))
             }
         };
-        let libraries_loaded = libraries.is_ok();
-        let mut retained_sections = Vec::new();
-        let cached_library_hubs: Vec<_> = home
-            .hubs
-            .iter()
-            .filter(|h| h.hub_key.starts_with("recent_library:"))
-            .cloned()
-            .collect();
-        home.server.is_online = if server.server_type == ServerType::Plex {
+        let online = if server.server_type == ServerType::Plex {
             server.is_online
         } else {
             libraries.is_ok() || hubs.is_ok()
         };
-        // Section discovery can recover independently. Only its dedicated
-        // warning is cleared there, so a failed feed must take priority.
-        home.error = hubs
-            .as_ref()
-            .err()
-            .or(feed_error.as_ref())
-            .map(ToString::to_string);
-        let partial_libraries = !matches!(libraries, Ok((_, true)));
-        if let Ok((sections, complete)) = libraries {
-            if !complete {
-                retained_sections = omitted_sections(&sections, home.libraries);
-            }
-            home.libraries = sections;
-        }
-        if let Ok(hubs) = hubs {
-            home.hubs = hubs;
-        }
-        if libraries_loaded {
+        let results = if let Ok((sections, _)) = &libraries {
             use futures_util::{StreamExt, stream};
             let connection = &server;
-            let results = stream::iter(home.libraries.clone())
+            stream::iter(sections.clone())
                 .map(move |library| async move {
                     let result = match connection.server_type {
                         ServerType::Plex => {
@@ -736,64 +696,112 @@ impl CinlumEngine {
                 })
                 .buffered(4)
                 .collect::<Vec<_>>()
-                .await;
-            // Keep each library independently configurable, including empty libraries.
-            home.hubs.retain(|h| {
-                !h.hub_key.starts_with("recent_library:")
-                    && !(h.id.contains(":home.") && h.id.ends_with(".recent"))
-            });
-            for (library, result) in results {
-                match result {
-                    Ok(hub) => home.hubs.push(hub),
-                    Err(_) => {
-                        let id = format!("recent_library:{}:{}", server.id, library.id);
-                        let hub = cached_library_hubs
-                            .iter()
-                            .find(|h| h.id == id)
-                            .cloned()
-                            .unwrap_or(Hub {
-                                id: id.clone(),
-                                title: format!(
-                                    "Recently Added · {} — {}",
-                                    server.name, library.title
-                                ),
-                                hub_key: id,
-                                server_id: Some(server.id.clone()),
-                                items: vec![],
-                            });
-                        home.hubs.push(hub);
-                        if home.error.is_none() {
-                            home.error = Some(format!(
-                                "Recently added items from '{}' could not be refreshed. Try again when the library is available.",
-                                library.title
-                            ));
+                .await
+        } else {
+            vec![]
+        };
+        let merge = |mut home: ServerHomeSnapshot| {
+            home.server.is_online = online;
+            let mut feed_error = None;
+            let hubs = hubs.map(|(mut hubs, failed_feed)| {
+                if let Some((key, error)) = failed_feed {
+                    feed_error = Some(error);
+                    if let Some(cached) = home.hubs.iter().find(|h| h.hub_key == key) {
+                        if key == "continue_watching" {
+                            hubs.insert(0, cached.clone());
+                        } else {
+                            hubs.push(cached.clone());
                         }
                     }
                 }
-            }
-            for section in retained_sections {
-                let id = format!("recent_library:{}:{}", server.id, section.id);
-                if let Some(hub) = cached_library_hubs.iter().find(|h| h.id == id) {
-                    home.hubs.push(hub.clone());
+                hubs
+            });
+            let libraries_loaded = libraries.is_ok();
+            let mut retained_sections = Vec::new();
+            let cached_library_hubs: Vec<_> = home
+                .hubs
+                .iter()
+                .filter(|h| h.hub_key.starts_with("recent_library:"))
+                .cloned()
+                .collect();
+            // Section discovery can recover independently. Only its dedicated
+            // warning is cleared there, so a failed feed must take priority.
+            home.error = hubs
+                .as_ref()
+                .err()
+                .or(feed_error.as_ref())
+                .map(ToString::to_string);
+            let partial_libraries = !matches!(libraries, Ok((_, true)));
+            if let Ok((sections, complete)) = libraries {
+                if !complete {
+                    retained_sections = omitted_sections(&sections, home.libraries);
                 }
-                home.libraries.push(section);
+                home.libraries = sections;
             }
+            if let Ok(hubs) = hubs {
+                home.hubs = hubs;
+            }
+            if libraries_loaded {
+                // Keep each library independently configurable, including empty libraries.
+                home.hubs.retain(|h| {
+                    !h.hub_key.starts_with("recent_library:")
+                        && !(h.id.contains(":home.") && h.id.ends_with(".recent"))
+                });
+                for (library, result) in results {
+                    match result {
+                        Ok(hub) => home.hubs.push(hub),
+                        Err(_) => {
+                            let id = format!("recent_library:{}:{}", server.id, library.id);
+                            let hub = cached_library_hubs
+                                .iter()
+                                .find(|h| h.id == id)
+                                .cloned()
+                                .unwrap_or(Hub {
+                                    id: id.clone(),
+                                    title: format!(
+                                        "Recently Added · {} — {}",
+                                        server.name, library.title
+                                    ),
+                                    hub_key: id,
+                                    server_id: Some(server.id.clone()),
+                                    items: vec![],
+                                });
+                            home.hubs.push(hub);
+                            if home.error.is_none() {
+                                home.error = Some(format!(
+                                    "Recently added items from '{}' could not be refreshed. Try again when the library is available.",
+                                    library.title
+                                ));
+                            }
+                        }
+                    }
+                }
+                for section in retained_sections {
+                    let id = format!("recent_library:{}:{}", server.id, section.id);
+                    if let Some(hub) = cached_library_hubs.iter().find(|h| h.id == id) {
+                        home.hubs.push(hub.clone());
+                    }
+                    home.libraries.push(section);
+                }
+            } else {
+                for hub in cached_library_hubs {
+                    if !home.hubs.iter().any(|h| h.id == hub.id) {
+                        home.hubs.push(hub);
+                    }
+                }
+            }
+            // Section-only discovery can clear this warning, but cannot repair
+            // a failed feed. Give any feed error priority in the cached banner.
+            if partial_libraries && home.error.is_none() {
+                home.error = Some(PARTIAL_LIBRARIES.into());
+            }
+            home
+        };
+        if online {
+            self.storage.merge_home(&server, ticket?, merge)
         } else {
-            for hub in cached_library_hubs {
-                if !home.hubs.iter().any(|h| h.id == hub.id) {
-                    home.hubs.push(hub);
-                }
-            }
+            Ok(merge(self.home_snapshot(&server)?))
         }
-        // Section-only discovery can clear this warning, but cannot repair
-        // a failed feed. Give any feed error priority in the cached banner.
-        if partial_libraries && home.error.is_none() {
-            home.error = Some(PARTIAL_LIBRARIES.into());
-        }
-        if home.server.is_online {
-            self.storage.publish_home(&home, ticket?)?;
-        }
-        Ok(home)
     }
 }
 
@@ -3925,7 +3933,13 @@ mod home_tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
                 let body = if req.contains("/Views ") {
-                    format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#)
+                    match section {
+                        "failed" => "{}".to_owned(),
+                        "partial" => {
+                            r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+                        }
+                        _ => format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#),
+                    }
                 } else {
                     r#"{"Items":[]}"#.to_owned()
                 };
@@ -3979,6 +3993,34 @@ mod home_tests {
                     first.home_snapshot(&source).unwrap().libraries[0].id,
                     latest
                 );
+            }
+            // Home starts later, but its missing rows are not newer evidence.
+            // Discovery commits while the Home feeds are still outstanding.
+            for (status, count, ids) in [
+                ("failed", 3, vec!["fresh"]),
+                ("partial", 4, vec!["extra", "next"]),
+            ] {
+                let fresh = *ids.last().unwrap();
+                let discovery = first.discover_sections(source.clone());
+                tokio::pin!(discovery);
+                assert!(futures_util::poll!(&mut discovery).is_pending());
+                let home = second.home_for_server(newer.clone());
+                tokio::pin!(home);
+                assert!(futures_util::poll!(&mut home).is_pending());
+                let (live, ()) = tokio::join!(discovery, respond(&slow, 1, fresh));
+                assert!(live.unwrap().1);
+                let (result, ()) = tokio::join!(home, respond(&fast, count, status));
+                for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
+                    assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
+                    assert_eq!(
+                        snapshot
+                            .libraries
+                            .iter()
+                            .map(|s| s.id.as_str())
+                            .collect::<Vec<_>>(),
+                        ids
+                    );
+                }
             }
         })
         .await

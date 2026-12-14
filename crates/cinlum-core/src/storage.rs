@@ -1,7 +1,7 @@
 use crate::error::{CinlumError, Result};
 use crate::models::{
     AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, ProgressOwner, RecentWatchRoom,
-    ScopedTrackPref, ServerConnection, ServerType, SyncRule, UserProfile,
+    ScopedTrackPref, ServerConnection, ServerHomeSnapshot, ServerType, SyncRule, UserProfile,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -871,7 +871,14 @@ impl Storage {
         server_id: &str,
         profile_id: &str,
     ) -> Result<Option<crate::models::ServerHomeSnapshot>> {
-        let conn = self.conn.lock().unwrap();
+        Self::read_home(&self.conn.lock().unwrap(), server_id, profile_id)
+    }
+
+    fn read_home(
+        conn: &Connection,
+        server_id: &str,
+        profile_id: &str,
+    ) -> Result<Option<ServerHomeSnapshot>> {
         let json: Option<String> = conn
             .query_row(
                 "SELECT json FROM home_cache WHERE server_id = ?1 AND profile_id = ?2",
@@ -883,7 +890,8 @@ impl Storage {
     }
 
     pub fn save_home(&self, home: &crate::models::ServerHomeSnapshot) -> Result<()> {
-        self.publish_home(home, self.begin_home_refresh()?)
+        let ticket = self.begin_home_refresh()?;
+        Self::publish_home(&self.conn.lock().unwrap(), home, ticket)
     }
 
     // Reserve before any provider await. One bounded counter orders all
@@ -897,12 +905,43 @@ impl Storage {
         )?)
     }
 
-    pub(crate) fn publish_home(
+    // Network requests finish before this transaction begins. A newer ticket
+    // orders live results, but missing rows must come from the latest commit.
+    pub(crate) fn merge_home(
         &self,
-        home: &crate::models::ServerHomeSnapshot,
+        server: &ServerConnection,
         ticket: i64,
-    ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        merge: impl FnOnce(ServerHomeSnapshot) -> ServerHomeSnapshot,
+    ) -> Result<ServerHomeSnapshot> {
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let cached = Self::read_home(&tx, &server.id, &server.profile_id)?;
+        let home = merge(Self::home_for_connection(server, cached));
+        Self::publish_home(&tx, &home, ticket)?;
+        tx.commit()?;
+        Ok(home)
+    }
+
+    pub(crate) fn home_for_connection(
+        server: &ServerConnection,
+        cached: Option<ServerHomeSnapshot>,
+    ) -> ServerHomeSnapshot {
+        let mut home = cached
+            .filter(|h| {
+                h.server.profile_id == server.profile_id
+                    && h.server.access_token == server.access_token
+            })
+            .unwrap_or_else(|| ServerHomeSnapshot {
+                server: server.clone(),
+                libraries: vec![],
+                hubs: vec![],
+                error: None,
+            });
+        home.server = server.clone();
+        home
+    }
+
+    fn publish_home(conn: &Connection, home: &ServerHomeSnapshot, ticket: i64) -> Result<()> {
         conn.execute(
             "INSERT INTO home_cache (profile_id, server_id, json, ticket)
             SELECT profile_id,id,?3,?5 FROM servers WHERE profile_id=?1 AND id=?2 AND access_token=?4
