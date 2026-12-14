@@ -134,6 +134,8 @@ class DesktopPackagingTests(unittest.TestCase):
         }]}))
         (project / "licenses/apple").mkdir()
         apple = json.loads((ROOT / "licenses/apple/dependencies.json").read_text(encoding="utf-8"))
+        for notice in apple["files"]:
+            shutil.copy2(ROOT / notice["path"], project / notice["path"])
         (project / "licenses/apple/dependencies.json").write_text(json.dumps({**apple, "frameworks": []}))
         (project / "apps/apple").mkdir(parents=True)
         (project / "apps/apple/project.yml").write_text(
@@ -347,6 +349,35 @@ class DesktopPackagingTests(unittest.TestCase):
         self.assertTrue((notices / "velorra/licenses/nested/component.txt").is_file())
         self.assertEqual((notices / "Inter-OFL.txt").read_bytes(),
                          (project / "assets/typography/licenses/Inter-OFL.txt").read_bytes())
+
+    def test_invalid_flat_notice_leaves_both_trees_and_prior_files_intact(self):
+        project, env = self.fixture_project("Linux")
+        self.assert_ok(self.run_project(project, env))
+        notices = project / "target/ci/licenses"
+        retained = [notices / relative for relative in ("licenses/old", "velorra/old", "LICENSE")]
+        for path in retained:
+            path.write_text("previous")
+        last = notices / "Inter-OFL.txt"
+        last.unlink()
+        for kind in ("directory", "link", "dangling link", "fifo"):
+            if kind == "fifo" and not hasattr(os, "mkfifo"):
+                continue
+            with self.subTest(kind=kind):
+                if kind == "directory":
+                    last.mkdir()
+                elif kind == "fifo":
+                    os.mkfifo(last)
+                else:
+                    last.symlink_to(retained[0] if kind == "link" else notices / "missing")
+                result = self.run_project(project, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Refusing to replace non-regular notice file", result.stderr)
+                for path in retained:
+                    self.assertEqual(path.read_text(), "previous")
+                if kind == "directory":
+                    last.rmdir()
+                else:
+                    last.unlink()
 
     def test_unknown_or_linked_notice_destination_leaves_both_trees_intact(self):
         project, env = self.fixture_project("Linux")

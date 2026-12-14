@@ -32,7 +32,7 @@ class CreditsSourceLayoutTests(unittest.TestCase):
             for name in CREDITS.PROJECT_FILES:
                 (root / name).write_text("notice")
             with mock.patch.object(CREDITS, "ROOT", root), mock.patch.object(CREDITS, "LICENSES", licenses), \
-                    mock.patch.object(CREDITS, "verify_android_inputs"):
+                    mock.patch.object(CREDITS, "verify_android_inputs"), mock.patch.object(CREDITS, "verify_apple_inputs"):
                 for alias in (root, source, source.parent, source / "nested"):
                     with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "separate staging"):
                         CREDITS.bundle(alias)
@@ -92,6 +92,43 @@ class CreditsSourceLayoutTests(unittest.TestCase):
                             CREDITS.bundle(destination)
                         self.assertFalse(destination.exists())
                     (licenses / field).write_bytes(b"valid")
+
+    def test_generation_and_bundling_require_intact_apple_archive(self):
+        manifest = CREDITS.LICENSES / "apple/dependencies.json"
+        files = json.loads(manifest.read_bytes())["files"]
+        self.assertEqual({entry["path"] for entry in files},
+                         {f"licenses/apple/{name}" for name in (
+                             "FFmpeg-COPYING.LGPLv2.1", "FFmpeg-COPYING.LGPLv3", "FFmpeg-LICENSE.md",
+                             "MPVKit-LGPL-3.0.txt", "MPVKit-Package.swift")})
+        read_bytes, iterdir = Path.read_bytes, Path.iterdir
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "bundle"
+            for entry in files:
+                target = CREDITS.ROOT / entry["path"]
+                for missing in (True, False):
+                    with self.subTest(path=target.name, missing=missing), \
+                            mock.patch.object(Path, "iterdir", lambda p: (f for f in iterdir(p) if not missing or f != target)), \
+                            mock.patch.object(Path, "read_bytes", lambda p: b"changed" if not missing and p == target else read_bytes(p)):
+                        with self.assertRaisesRegex(ValueError, "Apple notice"):
+                            CREDITS.generate()
+                        with self.assertRaisesRegex(ValueError, "Apple notice"):
+                            CREDITS.bundle(destination)
+                        self.assertFalse(destination.exists())
+
+    def test_apple_notice_inventory_must_be_complete_and_unique(self):
+        manifest = CREDITS.LICENSES / "apple/dependencies.json"
+        data = json.loads(manifest.read_bytes())
+        files = data.pop("files")
+        read = Path.read_text
+        for invalid in (None, [], files[:-1], files + files[:1]):
+            contents = json.dumps(data if invalid is None else {**data, "files": invalid})
+
+            def changed(path, *args, **kwargs):
+                return contents if path == manifest else read(path, *args, **kwargs)
+
+            with self.subTest(files=invalid), mock.patch.object(Path, "read_text", changed), \
+                    self.assertRaisesRegex(ValueError, "Apple notice"):
+                CREDITS.verify_apple_inputs()
 
     def test_missing_provenance_manifest_stops_verification(self):
         for relative in ("asset-sources.json", "standard/sources.json", "rust-std/source.json",

@@ -4,6 +4,28 @@
   "ffmpeg_revision": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
   "source_scope": "Pinned MPVKit package and immutable upstream build-recipe revisions. Not a complete corresponding-source certification for prebuilt frameworks.",
   "publication_policy": "Cinlum GitHub Releases do not publish iOS/tvOS binaries until all framework sources and relink inputs have been verified. CI compiles and tests Apple targets.",
+  "files": [
+    {
+      "path": "licenses/apple/FFmpeg-COPYING.LGPLv2.1",
+      "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+    },
+    {
+      "path": "licenses/apple/FFmpeg-COPYING.LGPLv3",
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+    },
+    {
+      "path": "licenses/apple/FFmpeg-LICENSE.md",
+      "sha256": "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
+    },
+    {
+      "path": "licenses/apple/MPVKit-LGPL-3.0.txt",
+      "sha256": "ea8af5e789cb2d4e9b10bce3874982ade163b749b6bfbdb32e2df21c4d106de1"
+    },
+    {
+      "path": "licenses/apple/MPVKit-Package.swift",
+      "sha256": "58c3991fc0f8dd668da6aaeab3fd2e10aa386c8f1dae527b0997e90833e046c0"
+    }
+  ],
   "frameworks": [
     {
       "framework": "Libcrypto",

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -202,12 +203,30 @@ def verify_static_inputs():
             if toolchain.get("toolchain", {}).get("channel") != manifest["rust_version"]:
                 raise ValueError("Refresh the Rust standard-library notices for the pinned toolchain")
     verify_android_inputs()
+    verify_apple_inputs()
+
+
+def verify_apple_inputs():
     path = LICENSES / "apple/dependencies.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if mpvkit_revision((ROOT / "apps/apple/project.yml").read_text(encoding="utf-8")) != manifest["mpvkit_revision"]:
         raise ValueError("MPVKit pin changed; refresh Apple provenance and notices")
     if ffmpeg_revision((ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8")) != manifest["ffmpeg_revision"]:
         raise ValueError("FFmpeg pin changed; refresh Apple provenance and notices")
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        raise ValueError("Missing Apple notice inventory")
+    # Match the entire archive, including the package recipe. Only read files
+    # found here, and require exactly one manifest entry for each one.
+    archived = {item.relative_to(ROOT).as_posix(): item for item in path.parent.iterdir() if item != path}
+    for entry in files:
+        relative = entry.get("path") if isinstance(entry, dict) else None
+        source = archived.pop(relative, None) if isinstance(relative, str) else None
+        if (source is None or source.is_symlink() or not source.is_file()
+                or sha256(source.read_bytes()) != entry.get("sha256")):
+            raise ValueError(f"Missing, duplicate or changed Apple notice: {relative}")
+    if archived:
+        raise ValueError(f"Unlisted Apple notice: {min(archived)}")
 
 
 def verify_android_inputs():
@@ -330,6 +349,7 @@ def check_notice_tree(path, markers):
 
 def bundle(destination, *, desktop=None, velorra=None):
     verify_android_inputs()
+    verify_apple_inputs()
     if bool(desktop) != bool(velorra):
         raise ValueError("Desktop packaging requires resolved Velorra notices")
     if destination.is_symlink():
@@ -348,6 +368,17 @@ def bundle(destination, *, desktop=None, velorra=None):
         trees["velorra"] = VELORRA_FILES
     for name, markers in trees.items():
         check_notice_tree(destination / name, markers)
+    files = [ROOT / name for name in PROJECT_FILES]
+    if desktop == "portable":
+        files.append(ROOT / "assets/typography/licenses/Inter-OFL.txt")
+    for source in files:
+        target = destination / source.name
+        try:
+            mode = target.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"Refusing to replace non-regular notice file: {target}")
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination, prefix=".notices-") as directory:
         stage = Path(directory)
@@ -358,9 +389,6 @@ def bundle(destination, *, desktop=None, velorra=None):
             for name in VELORRA_FILES:
                 shutil.copy2(velorra / name, dependency / name)
             shutil.copytree(velorra / "licenses", dependency / "licenses")
-        files = [ROOT / name for name in PROJECT_FILES]
-        if desktop == "portable":
-            files.append(ROOT / "assets/typography/licenses/Inter-OFL.txt")
         for source in files:
             shutil.copy2(source, stage / source.name)
         for name in trees:
