@@ -1211,6 +1211,166 @@ async fn stale_library_actions_are_rejected_after_account_or_profile_replacement
     ));
 }
 
+async fn respond_to_manual_change(listener: &tokio::net::TcpListener, method: &str, status: &str) {
+    use tokio::io::AsyncWriteExt;
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+    assert!(
+        request.starts_with(&format!("{method} /Users/A/PlayedItems/1 ")),
+        "{request}"
+    );
+    socket
+        .write_all(
+            format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(user.clone()).unwrap();
+        let owner = ProgressOwner::from(&user);
+        let old = engine
+            .storage
+            .stage_watch_timeline(&owner, "1", 20, false, Some(100))
+            .unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_cleanup BEFORE DELETE ON offline_watch_queue
+            BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END;",
+        )
+        .unwrap();
+        let (result, ()) = tokio::join!(
+            engine.set_watched_for_owner(owner.clone(), "1".into(), true),
+            respond_to_manual_change(&listener, "POST", "204 No Content")
+        );
+        assert!(matches!(
+            result,
+            Err(CinlumError::WatchedChangeAccepted { .. })
+        ));
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "1").unwrap(),
+            Some((true, Some(old), true))
+        );
+        drop(engine);
+        let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+        assert_eq!(reopened.sync_offline_watch_states().await.unwrap(), 0);
+        db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+        assert_eq!(reopened.sync_offline_watch_states().await.unwrap(), 1);
+        assert!(
+            reopened
+                .storage
+                .item_watch_update_id(&user, "1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .storage
+                .manual_watch_items("default")
+                .unwrap()
+                .is_empty()
+        );
+        let (result, ()) = tokio::join!(
+            reopened.set_watched_for_owner(owner.clone(), "1".into(), false),
+            respond_to_manual_change(&listener, "DELETE", "403 Forbidden")
+        );
+        assert!(
+            result.is_err() && !matches!(result, Err(CinlumError::WatchedChangeAccepted { .. }))
+        );
+        assert!(
+            reopened
+                .storage
+                .manual_watch_items("default")
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await
+    .expect("manual acknowledgement recovery must not send stale progress");
+}
+
+#[tokio::test]
+async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery() {
+    use tokio::io::AsyncWriteExt;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for newer in [false, true] {
+            let (data, engine) = engine();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut user = server("default", "A", ServerType::Jellyfin);
+            user.base_url = format!("http://{}", listener.local_addr().unwrap());
+            engine.add_manual_server(user.clone()).unwrap();
+            let owner = ProgressOwner::from(&user);
+            let old = engine
+                .storage
+                .stage_watch_timeline(&owner, "1", 20, false, Some(100))
+                .unwrap();
+            let task = tokio::spawn({
+                let engine = engine.clone();
+                let owner = owner.clone();
+                async move { engine.set_watched_for_owner(owner, "1".into(), false).await }
+            });
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("DELETE /Users/A/PlayedItems/1 "));
+            assert_eq!(
+                engine.storage.manual_watch_change(&owner, "1").unwrap(),
+                Some((false, Some(old), false))
+            );
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            let _ = socket.shutdown().await;
+            if newer {
+                engine
+                    .storage
+                    .stage_watch_timeline(&owner, "1", 80, false, Some(100))
+                    .unwrap();
+            }
+            drop(engine);
+            let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+            let (count, ()) = tokio::join!(
+                reopened.sync_offline_watch_states(),
+                respond_to_manual_change(&listener, "DELETE", "503 Unavailable")
+            );
+            assert_eq!(count.unwrap(), 0);
+            let serve = async {
+                respond_to_manual_change(&listener, "DELETE", "204 No Content").await;
+                if newer {
+                    let event =
+                        watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+                            .await;
+                    assert_eq!(event["PositionTicks"], 800000);
+                }
+            };
+            let (count, ()) = tokio::join!(reopened.sync_offline_watch_states(), serve);
+            assert_eq!(count.unwrap(), if newer { 2 } else { 1 });
+            assert!(
+                reopened
+                    .storage
+                    .manual_watch_items("default")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                reopened
+                    .storage
+                    .take_offline_watch_queue("default")
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    })
+    .await
+    .expect("replay must respect manual changes and their checkpoint boundary");
+}
+
 #[tokio::test]
 async fn desktop_stop_persists_while_a_provider_write_is_pending() {
     use tokio::io::AsyncWriteExt;

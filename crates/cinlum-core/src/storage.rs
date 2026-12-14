@@ -300,6 +300,14 @@ impl Storage {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS manual_watch_changes (
+                profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                server_id TEXT NOT NULL, account TEXT NOT NULL, item_id TEXT NOT NULL,
+                watched INTEGER NOT NULL, checkpoint_id INTEGER,
+                accepted INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(profile_id,server_id,account,item_id)
+            );
+
             CREATE TABLE IF NOT EXISTS scoped_track_prefs (
                 profile_id TEXT NOT NULL,
                 item_key TEXT NOT NULL,
@@ -1981,6 +1989,80 @@ impl Storage {
         Ok(())
     }
 
+    // The delivery lock serializes manual requests across processes. Checkpoints
+    // are still free to replace one another while the provider request is in flight.
+    pub(crate) fn journal_watched_change(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        watched: bool,
+        pending: Option<i64>,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![owner.profile_id,owner.server_id,owner.account,item,watched,pending],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn manual_watch_items(&self, profile: &str) -> Result<Vec<(ProgressOwner, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT server_id,account,item_id FROM manual_watch_changes WHERE profile_id=?1",
+        )?;
+        Ok(stmt
+            .query_map([profile], |row| {
+                Ok((
+                    ProgressOwner {
+                        profile_id: profile.to_owned(),
+                        server_id: row.get(0)?,
+                        account: row.get(1)?,
+                    },
+                    row.get(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn manual_watch_change(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<(bool, Option<i64>, bool)>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT watched,checkpoint_id,accepted FROM manual_watch_changes
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                params![owner.profile_id, owner.server_id, owner.account, item],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn finish_manual_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        accepted: bool,
+    ) -> Result<()> {
+        let sql = if accepted {
+            "UPDATE manual_watch_changes SET accepted=1
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
+        } else {
+            "DELETE FROM manual_watch_changes
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
+        };
+        self.conn.lock().unwrap().execute(
+            sql,
+            params![owner.profile_id, owner.server_id, owner.account, item],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn acknowledge_watched_change(
         &self,
         owner: &ProgressOwner,
@@ -1997,13 +2079,16 @@ impl Storage {
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(id) = current {
-            if current != pending {
-                return Ok(());
+        if current.is_none() || current == pending {
+            if let Some(id) = current {
+                tx.execute("DELETE FROM offline_watch_queue WHERE id=?1", [id])?;
             }
-            tx.execute("DELETE FROM offline_watch_queue WHERE id=?1", [id])?;
+            Self::update_resume_reads(&tx, owner, item, 0)?;
         }
-        Self::update_resume_reads(&tx, owner, item, 0)?;
+        tx.execute(
+            "DELETE FROM manual_watch_changes WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+            params![owner.profile_id,owner.server_id,owner.account,item],
+        )?;
         tx.commit()?;
         Ok(())
     }

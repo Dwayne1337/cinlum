@@ -1203,9 +1203,28 @@ impl CinlumEngine {
         // writes. No concurrent replay can restore a superseded position.
         let _write = self.watch_writer().await?;
         self.require_active_profile(&profile_id)?;
-        let entries = self.offline_watch_replay(&profile_id)?;
         let mut synced = 0;
+        // A crash between provider acceptance and local cleanup must never
+        // cause an older checkpoint to overwrite the user's explicit choice.
+        for (owner, item) in self.storage.manual_watch_items(&profile_id)? {
+            if let Some(server) = self.playback_server(&owner)?
+                && self
+                    .recover_watched_change(&server, &owner, &item)
+                    .await
+                    .is_ok()
+            {
+                synced += 1;
+            }
+        }
+        let entries = self.offline_watch_replay(&profile_id)?;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
+            if self
+                .storage
+                .manual_watch_change(&(&server).into(), &item_id)?
+                .is_some()
+            {
+                continue;
+            }
             if server.server_type == ServerType::Plex
                 && self.plex.resolve_working_url(&server).await.is_none()
             {
@@ -2462,11 +2481,51 @@ impl CinlumEngine {
         } = change;
         let _write = self.watch_writer().await?;
         let server = self.mutation_server(&owner)?;
-        self.send_watched(&server, &item_id, watched).await?;
-        // An earlier Stop may already have been acknowledged. A later one
-        // can be staged while this action waits in the FIFO or on the network.
+        self.recover_watched_change(&server, &owner, &item_id)
+            .await?;
+        self.mutation_server(&owner)?;
         self.storage
-            .acknowledge_watched_change(&owner, &item_id, pending)
+            .journal_watched_change(&owner, &item_id, watched, pending)?;
+        if let Err(error) = self.send_watched(&server, &item_id, watched).await {
+            self.storage
+                .finish_manual_request(&owner, &item_id, false)?;
+            return Err(error);
+        }
+        self.finish_watched_change(&owner, &item_id, pending).map_err(|error|
+            CinlumError::WatchedChangeAccepted {
+                message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
+            })
+    }
+
+    fn finish_watched_change(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        pending: Option<i64>,
+    ) -> Result<()> {
+        self.storage
+            .acknowledge_watched_change(owner, item, pending)
+            .inspect_err(|_| {
+                // If cleanup alone failed, avoid repeating a confirmed request.
+                // If this write also fails, recovery can repeat the idempotent
+                // set/unset operation from the original durable record.
+                let _ = self.storage.finish_manual_request(owner, item, true);
+            })
+    }
+
+    async fn recover_watched_change(
+        &self,
+        server: &ServerConnection,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<()> {
+        if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
+            if !accepted {
+                self.send_watched(server, item, watched).await?;
+            }
+            self.finish_watched_change(owner, item, pending)?;
+        }
+        Ok(())
     }
 
     /// Desktop persists each callback in order before handing it to the network
@@ -2562,6 +2621,8 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
+        self.recover_watched_change(&server, &owner, &item_id)
+            .await?;
         while let Some(next) = self.storage.item_watch_update_id(&server, &item_id)? {
             if next == id {
                 let result = self
