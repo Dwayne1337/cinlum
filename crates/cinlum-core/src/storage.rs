@@ -197,8 +197,6 @@ pub struct Storage {
     download_lock_dir: Option<PathBuf>,
     download_claims: Mutex<HashMap<String, Weak<DownloadClaim>>>,
     conn: Mutex<Connection>,
-    // Revisions only cover in-flight fetches in this process, across all queries for the server.
-    library_revisions: Mutex<std::collections::HashMap<(String, String), u64>>,
 }
 
 impl Storage {
@@ -424,7 +422,11 @@ impl Storage {
         // Reserving a key before dispatching a blocking save supersedes its
         // previous ticket, even for equal timestamps or oversized snapshots.
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS library_refreshes (
+            "CREATE TABLE IF NOT EXISTS library_revisions (
+            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            server_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            PRIMARY KEY(profile_id, server_id));
+            CREATE TABLE IF NOT EXISTS library_refreshes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
             server_id TEXT NOT NULL, cache_key TEXT NOT NULL,
@@ -485,7 +487,6 @@ impl Storage {
             download_lock_dir,
             download_claims: Mutex::default(),
             conn: Mutex::new(conn),
-            library_revisions: Mutex::default(),
         };
         storage.ensure_default_profile()?;
         // Linked Plex server IDs already scope owner, Home member and machine.
@@ -892,12 +893,26 @@ impl Storage {
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
     ) -> u64 {
-        self.library_revisions
-            .lock()
-            .unwrap()
-            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
-            .copied()
-            .unwrap_or_default()
+        self.conn.lock().unwrap().query_row(
+            "SELECT COALESCE((SELECT revision FROM library_revisions WHERE profile_id=?1 AND server_id=?2),0)",
+            params![scope.profile_id,scope.server_id],|row| row.get::<_,i64>(0)
+        ).unwrap_or(-1) as u64
+    }
+
+    // The generation covers the fetch. Retiring tickets covers the subsequent
+    // blocking saves. Both must commit with the mutation, across connections.
+    fn invalidate_library_refreshes(tx: &Connection, profile: &str, server: &str) -> Result<()> {
+        tx.execute(
+            "INSERT INTO library_revisions(profile_id,server_id,revision)
+            SELECT ?1,?2,1 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
+            ON CONFLICT(profile_id,server_id) DO UPDATE SET revision=revision+1",
+            params![profile, server],
+        )?;
+        tx.execute(
+            "DELETE FROM library_refreshes WHERE profile_id=?1 AND server_id=?2",
+            params![profile, server],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn reserve_library_refresh(
@@ -905,20 +920,12 @@ impl Storage {
         scope: &crate::services::library_cache::LibraryCacheScope,
         revision: u64,
     ) -> Result<Option<i64>> {
-        let revisions = self.library_revisions.lock().unwrap();
-        if revisions
-            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
-            .copied()
-            .unwrap_or_default()
-            != revision
-        {
-            return Ok(None);
-        }
         let conn = self.conn.lock().unwrap();
         let written = conn.execute(
             "INSERT OR REPLACE INTO library_refreshes(profile_id,server_id,cache_key)
-            SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)",
-            params![scope.profile_id, scope.server_id, scope.key],
+            SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
+            AND COALESCE((SELECT revision FROM library_revisions WHERE profile_id=?1 AND server_id=?2),0)=?4",
+            params![scope.profile_id, scope.server_id, scope.key,revision as i64],
         )?;
         Ok((written != 0).then(|| conn.last_insert_rowid()))
     }
@@ -960,25 +967,18 @@ impl Storage {
         }
         let json = serde_json::to_string(page)?;
         let bytes = json.len();
-        let revisions = self.library_revisions.lock().unwrap();
-        let current = revisions
-            .get(&(scope.profile_id.clone(), scope.server_id.clone()))
-            .copied()
-            .unwrap_or_default();
-        if current != revision {
-            return Ok(None);
-        }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         // Consume once in the same transaction as the upsert. If a replacement
         // completed first its ticket is already gone, even after cache eviction.
-        if tx.execute("DELETE FROM library_refreshes WHERE id=?1 AND profile_id=?2 AND server_id=?3 AND cache_key=?4",
-            params![ticket,scope.profile_id,scope.server_id,scope.key])? == 0 {
+        if tx.execute("DELETE FROM library_refreshes WHERE id=?1 AND profile_id=?2 AND server_id=?3 AND cache_key=?4
+            AND COALESCE((SELECT revision FROM library_revisions WHERE profile_id=?2 AND server_id=?3),0)=?5",
+            params![ticket,scope.profile_id,scope.server_id,scope.key,revision as i64])? == 0 {
             return Ok(None);
         }
         if bytes > limit {
             // Keep the previous rows for offline use, but force another refresh
-            // next time. The revision lock also covers this invalidation.
+            // next time. The same transaction also covers this invalidation.
             tx.execute(
                 "UPDATE library_cache SET saved_at=0
                  WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3 AND saved_at<=?4",
@@ -1023,23 +1023,15 @@ impl Storage {
     }
 
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
-        let mut revisions = self.library_revisions.lock().unwrap();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM library_refreshes WHERE server_id=?1 AND profile_id=?2",
-            params![server_id, profile_id],
-        )?;
+        Self::invalidate_library_refreshes(&tx, profile_id, server_id)?;
         tx.execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
         tx.commit()?;
-        let current = revisions
-            .entry((profile_id.into(), server_id.into()))
-            .or_default();
-        *current = current.wrapping_add(1);
         Ok(())
     }
 
@@ -1101,9 +1093,6 @@ impl Storage {
             servers,
             expected_revision,
         } = update;
-        // A pending library save must either finish before eviction or observe
-        // a new revision. Keep the same lock order as remove_server.
-        let mut revisions = self.library_revisions.lock().unwrap();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let active: bool = tx.query_row(
@@ -1133,7 +1122,7 @@ impl Storage {
             .query_map(params![local, owner.id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         affected.extend(servers.iter().map(|server| server.id.clone()));
-        for table in ["home_cache", "library_cache", "library_refreshes"] {
+        for table in ["home_cache", "library_cache"] {
             tx.execute(
                 &format!(
                     "DELETE FROM {table} WHERE profile_id=?1 AND server_id IN
@@ -1153,11 +1142,10 @@ impl Storage {
                 VALUES(?1,?2,'plex',?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![server.id,server.name,server.base_url,serde_json::to_string(&server.alternate_urls)?,server.access_token,member.id,server.machine_id,server.is_owned,local,owner.id])?;
         }
-        tx.commit()?;
         for server_id in affected {
-            let revision = revisions.entry((local.into(), server_id)).or_default();
-            *revision = revision.wrapping_add(1);
+            Self::invalidate_library_refreshes(&tx, local, &server_id)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1297,18 +1285,13 @@ impl Storage {
     }
 
     pub fn remove_server(&self, server_id: &str) -> Result<()> {
-        // Match save_library_if_current's lock order through commit and invalidation.
-        let mut revisions = self.library_revisions.lock().unwrap();
         let mut db = self.conn.lock().unwrap();
         let conn = db.transaction()?;
         let profile_id: String =
             conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
                 row.get(0)
             })?;
-        conn.execute(
-            "DELETE FROM library_refreshes WHERE server_id=?1 AND profile_id=?2",
-            params![server_id, profile_id],
-        )?;
+        Self::invalidate_library_refreshes(&conn, &profile_id, server_id)?;
         conn.execute(
             "DELETE FROM library_cache WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
@@ -1326,8 +1309,6 @@ impl Storage {
         conn.execute("DELETE FROM plex_links WHERE profile_id=(SELECT id FROM profiles WHERE is_active=1)
             AND NOT EXISTS (SELECT 1 FROM servers WHERE profile_id=plex_links.profile_id AND linked_owner=plex_links.owner_id)", [])?;
         conn.commit()?;
-        let revision = revisions.entry((profile_id, server_id.into())).or_default();
-        *revision = revision.wrapping_add(1);
         Ok(())
     }
 
@@ -2269,10 +2250,19 @@ mod tests {
         // and cause the desktop to retry indefinitely. Tickets establish order.
         a.save_library(&other, &page, 99).unwrap();
         assert_eq!(b.cached_library(&other).unwrap().unwrap().saved_at, 99);
+        let before_fetch = a.library_cache_revision(&other);
         let before_expiry = reserve(&a, &other);
         b.expire_library_cache(&other.server_id, &other.profile_id)
             .unwrap();
         assert!(save(&a, &other, before_expiry, 1000).is_none());
+        assert_eq!(
+            a.reserve_library_refresh(&other, before_fetch).unwrap(),
+            None
+        );
+        let fresh = a.library_cache_revision(&other);
+        assert_ne!(before_fetch, fresh);
+        assert_eq!(fresh, b.library_cache_revision(&other));
+        assert!(a.reserve_library_refresh(&other, fresh).unwrap().is_some());
         assert_eq!(a.cached_library(&other).unwrap().unwrap().saved_at, 0);
     }
 
