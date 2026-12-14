@@ -354,6 +354,25 @@ class VersionGateTests(unittest.TestCase):
                 self.assertEqual(version.base_version(self.root), "3.0.0")
                 self.check()
 
+    def test_github_output_cannot_alias_the_not_yet_created_stamp(self):
+        stamp = self.root / "release-version.json"
+        before = self.mirror_state()
+        args = ("stamp", "--channel", "stable", "--sha", "a" * 40,
+                "--build", "101", "--base-version", "3.0.1", "--github-output")
+        for path in (stamp, self.root / "apps" / ".." / stamp.name):
+            with self.subTest(path=path), mock.patch.dict(os.environ, GITHUB_OUTPUT=str(path)), \
+                    mock.patch.object(version, "install_edits") as stage:
+                with self.assertRaisesRegex(ValueError, "separate from version files"):
+                    self.run_cli(*args)
+                stage.assert_not_called()
+                self.assertFalse(stamp.exists())
+                self.assertEqual(self.mirror_state(), before)
+        output = self.root / "github-output"
+        with mock.patch.dict(os.environ, GITHUB_OUTPUT=str(output)):
+            self.run_cli(*args)
+        self.assertIn("version=3.0.1\n", output.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(stamp.read_bytes())["version"], "3.0.1")
+
     def test_bad_late_marker_preserves_all_mirrors_and_stamp(self):
         gradle = self.root / "apps/android/app/build.gradle.kts"
         original = gradle.read_text(encoding="utf-8")
@@ -381,17 +400,18 @@ class VersionGateTests(unittest.TestCase):
         marker = "# UTF-8: Māori — 日本語\n"
         cargo.write_text(cargo.read_text(encoding="utf-8") + marker, encoding="utf-8")
         (self.root / "VERSION").write_text("3.1.0\n", encoding="utf-8")
-        read_text, write_text = Path.read_text, Path.write_text
+        read_text, temporary_file = Path.read_text, tempfile.NamedTemporaryFile
 
         def windows_read(path, *args, **kwargs):
             kwargs.setdefault("encoding", "cp1252")
             return read_text(path, *args, **kwargs)
 
-        def windows_write(path, data, *args, **kwargs):
+        def windows_stage(*args, **kwargs):
             kwargs.setdefault("encoding", "cp1252")
-            return write_text(path, data, *args, **kwargs)
+            return temporary_file(*args, **kwargs)
 
-        with mock.patch.object(Path, "read_text", windows_read), mock.patch.object(Path, "write_text", windows_write):
+        with mock.patch.object(Path, "read_text", windows_read), \
+                mock.patch.object(tempfile, "NamedTemporaryFile", windows_stage):
             version.sync("3.1.0", root=self.root)
             self.check()
         self.assertIn(marker, cargo.read_text(encoding="utf-8"))

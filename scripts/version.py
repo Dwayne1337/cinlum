@@ -287,8 +287,11 @@ def stamp(metadata: dict, root: Path = ROOT, *, output: str | None = None) -> No
     stamp_path = root / "release-version.json"
     if stamp_path.exists():
         raise ValueError("Checkout is already stamped. Use a fresh source checkout.")
-    if output is not None and Path(output).exists() and any(Path(output).samefile(path) for path in edits):
-        raise ValueError("GitHub output must be separate from version files")
+    if output is not None:
+        destination = Path(output)
+        if (destination.resolve() == stamp_path.resolve()
+                or destination.exists() and any(destination.samefile(path) for path in edits)):
+            raise ValueError("GitHub output must be separate from version files")
     edits[stamp_path] = json.dumps(metadata, indent=2) + "\n"
     with install_edits(edits) as staged:
         check(root, staged=staged)

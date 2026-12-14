@@ -290,7 +290,7 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(channel=channel), tempfile.TemporaryDirectory() as root, contextlib.chdir(root), \
                     mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(publish, "FinalizationRepository", return_value=self.repo), \
-                    mock.patch.object(publish.subprocess, "check_output", return_value=manifest["commit"]):
+                    mock.patch.object(publish.subprocess, "check_output", return_value=manifest["commit"]) as head:
                 self.directory = Path("dist")
                 self.directory.mkdir()
                 self.write_files()
@@ -298,6 +298,14 @@ class PublicationTests(unittest.TestCase):
                              if key not in {"artifacts", "release_notes_sha256", "android_signing_certificate_sha256"}}
                 Path("release-version.json").write_text(json.dumps(candidate), encoding="utf-8")
                 self.gh.reset_mock()
+                head.return_value = "d" * 40
+                with mock.patch.object(publish, "validate_manifest_signer") as signer, \
+                        self.assertRaisesRegex(ValueError, "Publication metadata differs"):
+                    publish.main()
+                head.assert_called_once_with(["git", "rev-parse", "HEAD"], text=True)
+                signer.assert_not_called()
+                self.gh.assert_not_called()
+                head.return_value = manifest["commit"]
                 with mock.patch.object(publish, "validate_manifest_signer", side_effect=ValueError("signer")), \
                         self.assertRaisesRegex(ValueError, "signer"):
                     publish.main()

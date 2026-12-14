@@ -288,6 +288,7 @@ class ReleaseNotesTests(unittest.TestCase):
             result = notes.gh_api("repos/example/cinlum/pulls", paginate=True)
         self.assertEqual([item["number"] for item in result], [1, 2])
         self.assertIn("--paginate", run.call_args.args[0])
+        self.assertIn("--slurp", run.call_args.args[0])
         with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout='{"body":"notes"}')) as run:
             notes.gh_api("repos/example/cinlum/releases/generate-notes", {"tag_name": "v3.0.0"})
         self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"tag_name": "v3.0.0"})
