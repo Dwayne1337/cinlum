@@ -744,6 +744,17 @@ pub struct RecentWatchRoom {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
+pub struct MetadataEditFields {
+    pub title: Option<String>,
+    pub sort_title: Option<String>,
+    pub summary: Option<String>,
+    pub tagline: Option<String>,
+    pub year: Option<i32>,
+    pub content_rating: Option<String>,
+    pub genres: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct MetadataEditPayload {
     pub title: String,
     pub sort_title: Option<String>,

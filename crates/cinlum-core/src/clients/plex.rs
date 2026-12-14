@@ -1505,39 +1505,38 @@ impl PlexClient {
         &self,
         server: &ServerConnection,
         item_id: &str,
-        payload: &MetadataEditPayload,
+        payload: &MetadataEditFields,
     ) -> Result<()> {
-        // Editors send the current genres with title-only changes. Do not
-        // write or lock the title if a genre replacement was also requested.
-        let current = self
-            .get_json(
-                server,
-                &format!("/library/metadata/{}", urlencoding(item_id)),
-            )
-            .await?;
-        let metadata = current["MediaContainer"]["Metadata"]
-            .as_array()
-            .and_then(|items| items.first())
-            .ok_or_else(|| CinlumError::NotFound {
-                message: "The Plex item is no longer available.".into(),
-            })?;
-        let genres = metadata["Genre"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|g| g["tag"].as_str());
-        if !genres.eq(payload.genres.iter().map(String::as_str)) {
-            return Err(CinlumError::InvalidInput {
+        // Legacy clients submit the entire list. Sparse edits omit untouched genres.
+        if let Some(proposed) = &payload.genres {
+            let current = self
+                .get_json(
+                    server,
+                    &format!("/library/metadata/{}", urlencoding(item_id)),
+                )
+                .await?;
+            let metadata = current["MediaContainer"]["Metadata"]
+                .as_array()
+                .and_then(|items| items.first())
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The Plex item is no longer available.".into(),
+                })?;
+            let genres = metadata["Genre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g["tag"].as_str());
+            if !genres.eq(proposed.iter().map(String::as_str)) {
+                return Err(CinlumError::InvalidInput {
                 message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
             });
+            }
         }
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
-        let mut qs = vec![
-            format!("id={}", item_id),
-            format!("title.value={}", urlencoding(&payload.title)),
-            "title.locked=1".into(),
-        ];
+        let mut qs = vec![format!("id={}", urlencoding(item_id))];
+        if let Some(title) = &payload.title {
+            qs.push(format!("title.value={}", urlencoding(title)));
+            qs.push("title.locked=1".into());
+        }
         if let Some(st) = &payload.sort_title {
             qs.push(format!("titleSort.value={}", urlencoding(st)));
         }
@@ -1553,7 +1552,17 @@ impl PlexClient {
         if let Some(cr) = &payload.content_rating {
             qs.push(format!("contentRating.value={}", urlencoding(cr)));
         }
-        let url = format!("{}/library/metadata/{}?{}", base, item_id, qs.join("&"));
+        if qs.len() == 1 {
+            return Ok(());
+        }
+        let route = self.verified_base(server).await?;
+        let base = route.trim_end_matches('/');
+        let url = format!(
+            "{}/library/metadata/{}?{}",
+            base,
+            urlencoding(item_id),
+            qs.join("&")
+        );
         let response = self
             .http
             .put(&url)
@@ -3798,26 +3807,73 @@ mod detail_loading_tests {
         ])
         .await;
         let client = PlexClient::new("test".into());
-        let mut edit = MetadataEditPayload {
-            title: "Film".into(),
+        let mut edit = MetadataEditFields {
+            title: Some("Film".into()),
             sort_title: None,
             summary: None,
             tagline: None,
             year: None,
             content_rating: None,
-            genres: vec!["Drama".into()],
+            genres: Some(vec!["Drama".into()]),
         };
         assert!(matches!(
             client.edit_metadata(&server, "1", &edit).await,
             Err(CinlumError::InvalidInput { .. })
         ));
-        edit.genres.clear();
+        edit.genres = Some(vec![]);
         assert!(matches!(
             client.edit_metadata(&server, "1", &edit).await,
             Err(CinlumError::InvalidInput { .. })
         ));
-        edit.genres.push("Comedy".into());
+        edit.genres = Some(vec!["Comedy".into()]);
         client.edit_metadata(&server, "1", &edit).await.unwrap();
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn summary_edit_never_locks_or_replaces_a_concurrently_changed_title() {
+        let (server, fixture) = plex_responses(vec![
+            (
+                "GET /library/metadata/1 ",
+                "200 OK",
+                r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"Old"}]}}"#,
+            ),
+            (
+                "GET /library/metadata/1 ",
+                "200 OK",
+                r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"Changed"}]}}"#,
+            ),
+            (
+                "PUT /library/metadata/1?id=1&summary.value=Edited HTTP/",
+                "200 OK",
+                "",
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        for title in ["Old", "Changed"] {
+            let item = client
+                .get_json(&server, "/library/metadata/1")
+                .await
+                .unwrap();
+            assert_eq!(item["MediaContainer"]["Metadata"][0]["title"], title);
+        }
+        client
+            .edit_metadata(
+                &server,
+                "1",
+                &MetadataEditFields {
+                    title: None,
+                    sort_title: None,
+                    summary: Some("Edited".into()),
+                    tagline: None,
+                    year: None,
+                    content_rating: None,
+                    genres: None,
+                },
+            )
+            .await
+            .unwrap();
         fixture.await.unwrap();
     }
 

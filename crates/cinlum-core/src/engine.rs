@@ -1326,6 +1326,28 @@ impl CinlumEngine {
         item_id: String,
         payload: MetadataEditPayload,
     ) -> Result<()> {
+        self.edit_metadata_fields(
+            server_id,
+            item_id,
+            MetadataEditFields {
+                title: Some(payload.title),
+                sort_title: payload.sort_title,
+                summary: payload.summary,
+                tagline: payload.tagline,
+                year: payload.year,
+                content_rating: payload.content_rating,
+                genres: Some(payload.genres),
+            },
+        )
+        .await
+    }
+
+    pub async fn edit_metadata_fields(
+        &self,
+        server_id: String,
+        item_id: String,
+        payload: MetadataEditFields,
+    ) -> Result<()> {
         let server = self.media_server(&server_id).await?;
         match server.server_type {
             ServerType::Plex => self.plex.edit_metadata(&server, &item_id, &payload).await,
