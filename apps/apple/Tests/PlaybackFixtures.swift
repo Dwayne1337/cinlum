@@ -763,6 +763,16 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
             waitingSecond?.resume()
             waitingSecond = nil
         }
+        var waitingLyrics: CheckedContinuation<[LyricsLine], Error>?
+        func lyrics() async throws -> [LyricsLine] {
+            try await withCheckedThrowingContinuation { waitingLyrics = $0 }
+        }
+        func finishLyrics(_ lines: [LyricsLine]?) {
+            if let lines { waitingLyrics?.resume(returning: lines) }
+            else { waitingLyrics?.resume(throwing: CinlumError.Network(message: "Lyrics unavailable")) }
+            waitingLyrics = nil
+        }
+
         var waitingTrack: CheckedContinuation<Void, Never>?
         func prepareTrack() async { await withCheckedContinuation { waitingTrack = $0 } }
         func finishTrack() {
@@ -962,6 +972,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
     override func getInstantMix(serverId: String, itemId: String) async throws -> [MediaItem] {
         await responses.album().children
+    }
+    override func getTrackLyrics(serverId: String, itemId: String) async throws -> [LyricsLine] {
+        if itemId == "lyrics" { return try await responses.lyrics() }
+        return []
     }
     var preparedTrack: PlaybackSessionInfo?
     override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
@@ -1702,6 +1716,36 @@ extension PlaybackFixtures {
         engine.queuedRows[0].status = .completed
         state.refreshDownloads()
         precondition(state.downloads[0].status == .completed && !state.downloads[0].canPause)
+        var lyricTrack = track
+        lyricTrack.id = "lyrics"
+        let music = state.musicPlayer
+        await state.playMedia(lyricTrack, scene: second)
+        try await wait { await engine.responses.waitingLyrics != nil }
+        precondition(music.lyrics == .loading)
+        await engine.responses.finishLyrics(nil)
+        try await wait { music.lyrics == .failed }
+        music.seek(toMs: 5_000)
+        music.loadLyrics()
+        try await wait { await engine.responses.waitingLyrics != nil }
+        precondition(music.lyrics == .loading && music.currentTimeMs == 5_000)
+        await engine.responses.finishLyrics([])
+        try await wait { music.lyrics == .loaded([]) }
+        precondition(music.currentTrack == lyricTrack && music.currentTimeMs == 5_000)
+        let lines = [LyricsLine(timestampMs: 1_000, text: "Fixture line")]
+        await state.playMedia(lyricTrack, scene: second)
+        try await wait { await engine.responses.waitingLyrics != nil }
+        await engine.responses.finishLyrics(lines)
+        try await wait { music.lyrics == .loaded(lines) }
+        await state.playMedia(lyricTrack, scene: second)
+        try await wait { await engine.responses.waitingLyrics != nil }
+        await state.playMedia(track, scene: second)
+        try await wait { music.lyrics == .loaded([]) }
+        await engine.responses.finishLyrics(lines)
+        await Task.yield()
+        precondition(music.lyrics == .loaded([]))
+        music.stop()
+        precondition(music.lyrics == .idle)
+
         var delayedTrack = track
         delayedTrack.id = "delayed-track"
         engine.preparedTrack = offline

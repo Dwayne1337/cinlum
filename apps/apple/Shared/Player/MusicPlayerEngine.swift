@@ -16,7 +16,13 @@ final class MusicPlayerEngine: ObservableObject {
     @Published var volume: Double = 0.85
     @Published var isShuffled = false
     @Published var repeatMode: RepeatMode = .off
-    @Published var lyrics: [LyricsLine] = []
+    enum LyricsState: Equatable {
+        case idle, loading, failed
+        case loaded([LyricsLine])
+    }
+
+    @Published private(set) var lyrics: LyricsState = .idle
+    private var lyricsTask: Task<Void, Never>?
     @Published var showNowPlayingSheet = false
     @Published var playbackError: String? {
         didSet {
@@ -156,7 +162,6 @@ final class MusicPlayerEngine: ObservableObject {
             retireTrack()
             currentIndex = queue.count - 1
             offlineSession = nil
-            lyrics = []
             playbackError = nil
             resumeRequiresLoad = true
         } else if removedCurrent {
@@ -231,7 +236,7 @@ final class MusicPlayerEngine: ObservableObject {
         }
         guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
         durationMs = track.durationMs
-        lyrics = []
+        loadLyrics()
         playbackError = nil
         do {
             var session: PlaybackSessionInfo
@@ -310,16 +315,28 @@ final class MusicPlayerEngine: ObservableObject {
             isPlaying = true
             updateNowPlayingInfo()
             #endif
-            // Load lyrics asynchronously
-            Task {
-                if let lines = try? await engine.getTrackLyrics(serverId: track.serverId, itemId: track.id) {
-                    if self.loadID == requestID { self.lyrics = lines }
-                }
-            }
         } catch {
             guard requestID == loadID, !Task.isCancelled else { return }
             isPlaying = false
             playbackError = error.userFacingMessage
+        }
+    }
+
+    func loadLyrics() {
+        guard let engine, let track = currentTrack, let owner = profileID,
+              (try? engine.activeProfile().id) == owner, lyrics != .loading else { return }
+        let request = loadID
+        lyrics = .loading
+        lyricsTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result: LyricsState
+            do {
+                result = .loaded(try await engine.getTrackLyrics(serverId: track.serverId, itemId: track.id))
+            } catch {
+                result = .failed
+            }
+            guard let self, self.loadID == request, !Task.isCancelled else { return }
+            self.lyrics = result
         }
     }
 
@@ -424,6 +441,9 @@ final class MusicPlayerEngine: ObservableObject {
 
     private func retireTrack() {
         loadID = UUID()
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        lyrics = .idle
         pendingSeekMs = nil
         preparingTrack = false
         preparingScene = nil
@@ -455,7 +475,6 @@ final class MusicPlayerEngine: ObservableObject {
         queue = []
         currentIndex = 0
         playbackError = nil
-        lyrics = []
         showNowPlayingSheet = false
     }
 

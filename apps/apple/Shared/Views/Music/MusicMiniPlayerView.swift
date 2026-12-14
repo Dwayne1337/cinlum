@@ -176,12 +176,22 @@ struct MusicNowPlayingSheet: View {
 
                 // Right: Lyrics or Queue
                 if selectedTab == 0 {
-                    if music.lyrics.isEmpty {
+                    switch music.lyrics {
+                    case .idle:
+                        Button("Load Lyrics", action: music.loadLyrics)
+                    case .loading:
+                        ProgressView("Loading Lyrics…")
+                    case .failed:
+                        VStack {
+                            Text("Couldn’t load lyrics.")
+                            Button("Retry", action: music.loadLyrics)
+                        }
+                    case .loaded(let lines) where lines.isEmpty:
                         ContentUnavailableView("No Lyrics Available", systemImage: "music.mic", description: Text("Your server did not provide lyrics for this track."))
-                    } else {
+                    case .loaded(let lines):
                         ScrollView {
                             VStack(alignment: .leading, spacing: 10) {
-                                ForEach(Array(music.lyrics.enumerated()), id: \.offset) { _, line in
+                                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                                     let isActive = line.timestampMs.map { abs($0 - music.currentTimeMs) < 3500 } ?? false
                                     Text(line.text)
                                         .font(.system(size: isActive ? 18 : 15, weight: isActive ? .bold : .regular))
