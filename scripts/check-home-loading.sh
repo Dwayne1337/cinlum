@@ -18,6 +18,8 @@ swiftc -O -parse-as-library \
     apps/apple/Shared/Player/SkipMarkers.swift \
     apps/apple/Shared/Theme/CinlumTheme.swift \
     apps/apple/Shared/Theme/PlatformBridge.swift \
+    apps/apple/Shared/Views/Downloads/DownloadUpdates.swift \
+    apps/apple/Tests/DownloadUpdateFixtures.swift \
     apps/apple/Tests/PlaybackFixtures.swift \
     scripts/tests/home_loading.swift -o target/home-loading-check
 python3 - <<'PY'

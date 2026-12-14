@@ -154,6 +154,7 @@ struct HomeLoadingCheck {
                 precondition(configuration(invalid) == nil, "Invalid fixture configuration accepted")
             }
         }
+        try await DownloadUpdateFixtures.run()
         try await PlaybackFixtures.run()
         // A Plex decision must refer to the exact playlist session, including
         // the selected version and percent-encoded metadata path.

@@ -12,18 +12,7 @@ struct DownloadsView: View {
         let revision = appState.profileRevision
         Task {
             defer { appState.finishDownloadAction(row) }
-            guard revision == appState.profileRevision else { return }
-            do {
-                if restart {
-                    _ = try await appState.engine.restartDownload(downloadId: row.id)
-                } else {
-                    _ = try await appState.engine.resumeDownload(downloadId: row.id)
-                }
-                guard revision == appState.profileRevision else { return }
-                appState.downloads = try appState.engine.listDownloads()
-            } catch {
-                if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
-            }
+            await appState.retryDownload(row, restart: restart, revision: revision)
         }
     }
 
@@ -186,10 +175,8 @@ struct DownloadsView: View {
                                     }
                                     Spacer()
                                     Button(role: .destructive) {
-                                        do {
-                                            try appState.engine.removeSyncRule(ruleId: rule.id)
-                                            appState.refreshSyncRules()
-                                        } catch { appState.errorBanner = error.userFacingMessage }
+                                        do { try appState.deleteSyncRule(rule) }
+                                        catch { appState.errorBanner = error.userFacingMessage }
                                     } label: {
                                         Image(systemName: "trash")
                                             .foregroundStyle(.red.opacity(0.85))

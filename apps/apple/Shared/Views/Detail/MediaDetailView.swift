@@ -24,6 +24,7 @@ struct MediaDetailView: View {
         return sources.first { $0.item.serverId == serverId && $0.item.id == itemId }?.item ?? previewItem
     }
     @State private var showSyncRuleSheet = false
+    @State private var syncRuleWarning: String?
 
     private var versions: [PlaybackVersion] { PlaybackVersion.choices(for: sources) }
     private var selected: PlaybackVersion? {
@@ -143,9 +144,14 @@ struct MediaDetailView: View {
                 Task { await refreshSource(target) }
             }
         }
-        .sheet(isPresented: $showSyncRuleSheet) {
+        .sheet(isPresented: $showSyncRuleSheet, onDismiss: {
+            if let syncRuleWarning {
+                appState.errorBanner = syncRuleWarning
+                self.syncRuleWarning = nil
+            }
+        }) {
             if let item {
-                CreateSyncRuleSheet(item: item)
+                CreateSyncRuleSheet(item: item, refreshWarning: $syncRuleWarning)
             }
         }
     }
@@ -669,6 +675,7 @@ struct EditMetadataSheet: View {
 
 struct CreateSyncRuleSheet: View {
     let item: MediaItem
+    @Binding var refreshWarning: String?
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var saveError: String?
@@ -707,8 +714,7 @@ struct CreateSyncRuleSheet: View {
                         enabled: true
                     )
                     do {
-                        try appState.engine.upsertSyncRule(rule: rule)
-                        appState.refreshSyncRules()
+                        refreshWarning = try appState.createSyncRule(rule)
                         dismiss()
                     } catch { saveError = error.userFacingMessage }
                 }
