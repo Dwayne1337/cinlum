@@ -2423,6 +2423,11 @@ fn shared_servers(xml: &str) -> Option<SharedServers> {
     {
         let attr = |name: &str| share.attribute(name).unwrap_or_default().to_owned();
         let user_id = share.attribute("userID").filter(|id| !id.is_empty())?;
+        // A duplicate user would collapse two records into a single
+        // access decision and make the inventory ambiguous.
+        if map.contains_key(user_id) {
+            return None;
+        }
         map.insert(
             user_id.into(),
             ParsedSharedServer {
@@ -2442,6 +2447,12 @@ fn shared_servers(xml: &str) -> Option<SharedServers> {
             },
         );
     }
+    if root.has_tag_name("MediaContainer")
+        && let Some(size) = root.attribute("size")
+        && size.parse::<usize>().ok()? != map.len()
+    {
+        return None;
+    }
     Some(map)
 }
 
@@ -2459,6 +2470,33 @@ fn cloud_section_identifiers_are_independent_of_existing_shares() {
         parse_shared_servers_xml(&format!(r#"<SharedServer userID="7">{xml}</SharedServer>"#));
     assert_eq!(shares["7"].sections[0].title, "Film/TV");
     assert!(validate_share_sections(&[]).is_err());
+}
+
+#[test]
+fn shared_server_inventory_requires_the_declared_number_of_records() {
+    for invalid in [
+        r#"<MediaContainer size="1"/>"#,
+        r#"<MediaContainer size="invalid"/>"#,
+        r#"<MediaContainer size="0"><SharedServer userID="7"/></MediaContainer>"#,
+        r#"<MediaContainer size="2"><SharedServer userID="7"/></MediaContainer>"#,
+        r#"<MediaContainer size="1"><SharedServer userID="7"/><SharedServer userID="7"/></MediaContainer>"#,
+    ] {
+        assert!(shared_servers(invalid).is_none());
+    }
+    assert!(
+        shared_servers(r#"<MediaContainer size="0"/>"#)
+            .unwrap()
+            .is_empty()
+    );
+    let shares = shared_servers(
+        r#"<MediaContainer size="2">
+        <SharedServer userID="7"><Section id="5"/></SharedServer>
+        <SharedServer userID="8"/>
+    </MediaContainer>"#,
+    )
+    .unwrap();
+    assert_eq!(shares.len(), 2);
+    assert_eq!(shares["7"].sections[0].section_id, 5);
 }
 
 #[test]
