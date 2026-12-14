@@ -257,6 +257,15 @@ struct SeerrTarget: Hashable {
         // address used for configuration and explicit HTTP consent checks.
         var base = settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.last == "/" { base.removeLast() }
+        if var url = URLComponents(string: base), let scheme = url.scheme?.lowercased(),
+           let host = url.host, !host.isEmpty {
+            url.scheme = scheme
+            url.host = host.lowercased()
+            if (scheme == "https" && url.port == 443) || (scheme == "http" && url.port == 80) {
+                url.port = nil
+            }
+            base = url.string ?? base
+        }
         reservation = Reservation(address: base, apiKey: settings.seerrApiKey ?? "", type: type, tmdb: tmdb)
     }
 }

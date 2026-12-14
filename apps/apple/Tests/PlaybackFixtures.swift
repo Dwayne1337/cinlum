@@ -1537,6 +1537,22 @@ extension PlaybackFixtures {
         shared.seerrAddress = " " + target.reservation.address + "// "
         let secondProfile = SeerrTarget(profile: "B", settings: shared, type: .movie, tmdb: 42)
         precondition(target != secondProfile && !state.beginSeerrRequest(secondProfile))
+        shared.seerrAddress = "HTTP://FIXTURE.invalid:80/"
+        precondition(!state.beginSeerrRequest(SeerrTarget(profile: "B", settings: shared, type: .movie, tmdb: 42)))
+        precondition(!shared.allowsSeerrHTTP && !shared.sameSeerrConfiguration(as: state.settings))
+        var secure = shared
+        secure.seerrAddress = "https://SEERR.example:443/Case/"
+        let secureTarget = SeerrTarget(profile: "A", settings: secure, type: .movie, tmdb: 42)
+        precondition(state.beginSeerrRequest(secureTarget))
+        secure.seerrAddress = "https://seerr.example/Case"
+        precondition(!state.beginSeerrRequest(SeerrTarget(profile: "B", settings: secure, type: .movie, tmdb: 42)))
+        for address in ["https://seerr.example/case", "https://seerr.example:9443/Case"] {
+            secure.seerrAddress = address
+            let distinct = SeerrTarget(profile: "B", settings: secure, type: .movie, tmdb: 42)
+            precondition(state.beginSeerrRequest(distinct))
+            state.finishSeerrRequest(distinct)
+        }
+        state.finishSeerrRequest(secureTarget)
         var proxy = shared
         proxy.seerrAddress = target.reservation.address + "/proxy/"
         var otherKey = shared
