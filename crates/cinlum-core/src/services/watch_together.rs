@@ -210,10 +210,16 @@ impl ClockTracker {
         {
             let rtt = (now - t0).max(0);
             let est_offset = server_time_ms.saturating_sub(t0.saturating_add(rtt / 2));
-            if self.best_rtt_ms.map(|b| rtt <= b + 20).unwrap_or(true) {
-                self.best_rtt_ms = Some(rtt);
-                self.offset_ms = Some(est_offset);
-            }
+            self.record_sample(rtt, est_offset);
+        }
+    }
+
+    fn record_sample(&mut self, rtt: i64, offset: i64) {
+        // Refresh from a near-best sample without raising the tolerance floor.
+        let best = self.best_rtt_ms.map_or(rtt, |old| old.min(rtt));
+        self.best_rtt_ms = Some(best);
+        if rtt <= best.saturating_add(20) {
+            self.offset_ms = Some(offset);
         }
     }
 
@@ -937,7 +943,7 @@ impl WatchTogetherService {
         }
 
         let session = self.session.lock().unwrap();
-        let mut state = self.internals.lock().unwrap();
+        let state = self.internals.lock().unwrap();
         let current = session
             .as_ref()
             .filter(|s| s.generation == state.generation);
@@ -975,11 +981,9 @@ impl WatchTogetherService {
             }
             Err(mpsc::error::TrySendError::Closed(_)) => return Err(disconnected()),
         }
-        let identity = (room.room_code.clone(), room.relay_url.clone());
-        state.player_state = "ready".into();
-        state.match_state = "matched";
-        state.enqueue_status(current.map(|s| &s.outbound));
-        Ok(Some(identity))
+        // The relay can still decline this command. Only the player can
+        // confirm a match once a snapshot announces the new media epoch.
+        Ok(Some((room.room_code.clone(), room.relay_url.clone())))
     }
 
     pub fn clear_media(&self) {
@@ -1932,7 +1936,7 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn media_enqueue_returns_only_the_accepted_room_and_converts_position() {
         let (service, server) = connected_fixture().await;
-        let (tx, mut rx) = mpsc::channel(2);
+        let (tx, mut rx) = mpsc::channel(1);
         service.session.lock().unwrap().as_mut().unwrap().outbound = tx;
         let provider = crate::models::ServerConnection {
             id: "fixture".into(),
@@ -1995,11 +1999,19 @@ mod lifecycle_tests {
         assert!(publish(&episode, target()).is_err());
         assert!(rx.try_recv().is_err());
         episode.grandparent_title = Some(" Series ".into());
+        assert!(service.report_status_if_current(Some(target()), "loading", Some("mismatched")));
+        rx.try_recv().unwrap();
         assert!(publish(&episode, target()).unwrap().is_some());
         assert!(publish(&episode, target()).unwrap().is_none()); // full, can retry
         let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(frame["media"]["series"]["title"], "Series");
-        rx.try_recv().unwrap();
+        assert!(rx.try_recv().is_err());
+        {
+            let state = service.internals.lock().unwrap();
+            assert_eq!(state.player_state, "loading");
+            assert_eq!(state.match_state, "mismatched");
+            assert!(!state.status_pending);
+        }
         for (offset, expected) in [(0, 50), (20, 30), (100, 0), (-10, 60)] {
             service.internals.lock().unwrap().local_offset_ms = offset;
             assert_eq!(
@@ -2009,20 +2021,30 @@ mod lifecycle_tests {
             assert!(service.set_media(&item, None, 100).is_none());
             let frame: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
             assert_eq!(frame["positionMs"], expected);
-            rx.try_recv().unwrap(); // accompanying status
+            assert!(rx.try_recv().is_err());
         }
         apply_room_snapshot(
             &service.internals,
             &service.events,
-            &json!({"epoch":2,"rev":2,"phase":"paused","participants":[{"peerId":"self","host":true}]}),
+            &json!({"epoch":2,"rev":2,"phase":"paused","media":{"kind":"movie","title":"Test"},"participants":[{"peerId":"self","host":true}]}),
             0,
         );
         assert!(publish(&item, target()).is_err());
+        assert!(!service.report_status_if_current(Some(target()), "ready", Some("matched")));
         service.set_offset(150);
         let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(status["epoch"], 2);
         assert_eq!(status["player"], "idle");
         assert_eq!(status["match"]["state"], "unavailable");
+        let current = PublicationTarget {
+            epoch: 2,
+            ..target()
+        };
+        assert!(service.report_status_if_current(Some(current), "ready", Some("matched")));
+        let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(status["epoch"], 2);
+        assert_eq!(status["player"], "ready");
+        assert_eq!(status["match"]["state"], "matched");
         service.leave_room();
         server.await.unwrap();
     }
@@ -2302,6 +2324,24 @@ mod lifecycle_tests {
             .unwrap();
         assert!(messages.iter().any(|message| message == "end"));
         assert!(!messages.iter().any(|message| message == "play"));
+    }
+
+    #[test]
+    fn clock_offset_tolerance_stays_anchored_to_the_minimum_rtt() {
+        let mut clock = ClockTracker::default();
+        for (rtt, offset, best, accepted) in [
+            (30, 1, 30, 1),
+            (50, 2, 30, 2),
+            (51, 3, 30, 2),
+            (70, 4, 30, 2),
+            (10, 5, 10, 5),
+            (30, 6, 10, 6),
+            (31, 7, 10, 6),
+        ] {
+            clock.record_sample(rtt, offset);
+            assert_eq!(clock.best_rtt_ms, Some(best));
+            assert_eq!(clock.offset_ms, Some(accepted));
+        }
     }
 
     #[test]
