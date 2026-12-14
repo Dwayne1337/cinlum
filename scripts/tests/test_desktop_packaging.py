@@ -118,7 +118,10 @@ class DesktopPackagingTests(unittest.TestCase):
             manifest.parent.mkdir(parents=True, exist_ok=True)
             manifest.write_text(json.dumps({"files": [], "rust_version": "fixture"}))
         (project / "rust-toolchain.toml").write_text('channel = "fixture"')
-        (project / "licenses/android-dependencies.json").write_text('{"packages": []}')
+        (project / "licenses/android-dependencies.json").write_text(json.dumps({"packages": [{
+            "group": "fixture", "name": "component", "version": "1", "licenses": [{"name": "MIT"}],
+            "scopes": ["releaseRuntimeClasspath"], "notices": [], "source_metadata": [],
+        }]}))
         (project / "licenses/apple").mkdir()
         apple = json.loads((ROOT / "licenses/apple/dependencies.json").read_text(encoding="utf-8"))
         (project / "licenses/apple/dependencies.json").write_text(json.dumps({**apple, "frameworks": []}))

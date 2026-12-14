@@ -93,10 +93,10 @@ impl Drop for ResumeRead {
 
 const PARTIAL_LIBRARIES: &str = "Some libraries could not be refreshed. Please try again.";
 
-fn artwork_route<'a>(
-    url: &'a url::Url,
+fn artwork_route(
+    url: &url::Url,
     servers: Vec<ServerConnection>,
-) -> Option<(ServerConnection, &'a str)> {
+) -> Option<(ServerConnection, &str)> {
     servers
         .into_iter()
         .filter(|s| {
