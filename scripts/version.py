@@ -98,8 +98,30 @@ def mirror_edits(version: str, build: int, base: str | None, root: Path) -> dict
     return edits
 
 
+def restore_original(path: Path, original: bytes, mode: int) -> None:
+    # Never truncate before writing. A failed open or first write must leave
+    # the installed file intact. Retry a transient failure from the beginning.
+    for attempt in range(2):
+        try:
+            with path.open("r+b" if path.exists() else "xb", buffering=0) as handle:
+                remaining = memoryview(original)
+                while remaining:
+                    written = handle.write(remaining)
+                    if not written:
+                        raise OSError("No progress writing original contents")
+                    remaining = remaining[written:]
+                handle.truncate(len(original))
+            path.chmod(mode)
+            if path.read_bytes() != original:
+                raise OSError("Restored contents differ from the original")
+            return
+        except OSError:
+            if attempt:
+                raise
+
+
 @contextlib.contextmanager
-def install_edits(edits: dict[Path, str | None], *, output: str | None = None):
+def install_edits(edits: dict[Path, str | None]):
     # Stage only new contents beside their destinations so each rename is
     # atomic. Keep original bytes in memory until all checks and outputs finish.
     originals = {}
@@ -123,22 +145,20 @@ def install_edits(edits: dict[Path, str | None], *, output: str | None = None):
             if path in originals:
                 staged[path].chmod(originals[path][1])
 
-        destination = open(output, "a", encoding="utf-8") if output else contextlib.nullcontext()
-        with destination as handle:
-            for path, content in edits.items():
-                if content is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    os.replace(staged[path], path)
-                installed.append(path)
-            yield handle
+        # Validate the staged files and close any workflow output before
+        # replacing even the first original. Only installation can need repair.
+        yield staged
+        for path, content in edits.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                os.replace(staged[path], path)
+            installed.append(path)
     except BaseException as error:
         for path in reversed(installed):
             try:
                 if path in originals:
-                    original, mode = originals[path]
-                    path.write_bytes(original)
-                    path.chmod(mode)
+                    restore_original(path, *originals[path])
                 else:
                     path.unlink(missing_ok=True)
             except OSError as restore_error:
@@ -154,11 +174,17 @@ def sync(version: str, build: int = 1, base: str | None = None, root: Path = ROO
         pass
 
 
-def check(root: Path = ROOT) -> None:
-    base = base_version(root)
+def check(root: Path = ROOT, *, staged: dict[Path, Path] | None = None) -> None:
+    def mirror(relative: str) -> Path:
+        path = root / relative
+        return path if staged is None else staged[path]
+
+    base = validate_base(mirror("VERSION").read_text(encoding="utf-8").strip())
     stamp_path = root / "release-version.json"
+    if staged is not None:
+        stamp_path = staged.get(stamp_path)
     stamp = None
-    if stamp_path.exists():
+    if stamp_path is not None and stamp_path.exists():
         stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
         if not isinstance(stamp, dict):
             raise ValueError("Release stamp must be a JSON object")
@@ -172,25 +198,25 @@ def check(root: Path = ROOT) -> None:
     build = stamp["build"] if stamp is not None else 1
     if stamp is not None and stamp["base_version"] != base:
         raise ValueError("Release stamp base differs from VERSION")
-    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    cargo = tomllib.loads(mirror("Cargo.toml").read_text(encoding="utf-8"))
     if cargo["workspace"]["package"]["version"] != version:
         raise ValueError("Cargo.toml version differs from VERSION/stamp")
-    lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+    lock = tomllib.loads(mirror("Cargo.lock").read_text(encoding="utf-8"))
     for name in WORKSPACE_PACKAGES:
         versions = [p["version"] for p in lock["package"] if p["name"] == name]
         if versions != [version]:
             raise ValueError(f"Cargo.lock {name} differs from VERSION/stamp")
-    xcode = (root / "apps/apple/project.yml").read_text(encoding="utf-8")
+    xcode = mirror("apps/apple/project.yml").read_text(encoding="utf-8")
     if re.findall(r'MARKETING_VERSION: "([^"]+)"', xcode) != [base, base]:
         raise ValueError("Apple marketing versions differ from VERSION")
     if re.findall(r'CURRENT_PROJECT_VERSION: "([^"]+)"', xcode) != [str(build), str(build)]:
         raise ValueError("Apple build numbers differ from expected build")
-    gradle = (root / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
+    gradle = mirror("apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
     if re.findall(r'versionName = "([^"]+)"', gradle) != [version]:
         raise ValueError("Android version differs from VERSION/stamp")
     if re.findall(VERSION_CODE, gradle, re.MULTILINE) != [str(build)]:
         raise ValueError("Android versionCode differs from expected build")
-    desktop = (root / "scripts/build-desktop.sh").read_text(encoding="utf-8")
+    desktop = mirror("scripts/build-desktop.sh").read_text(encoding="utf-8")
     for key, expected in (("CFBundleShortVersionString", base), ("CFBundleVersion", str(build))):
         actual = re.findall(rf"<key>{key}</key>\s*<string>([^<]+)</string>", desktop)
         if actual != [expected]:
@@ -247,7 +273,9 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
 
 def write_output(metadata: dict, handle) -> None:
     for key, value in metadata.items():
-        handle.write(f"{key}={output_value(value)}\n")
+        line = f"{key}={output_value(value)}\n"
+        if handle.write(line) != len(line):
+            raise OSError("Incomplete GitHub output write")
 
 
 def stamp(metadata: dict, root: Path = ROOT, *, output: str | None = None) -> None:
@@ -259,11 +287,14 @@ def stamp(metadata: dict, root: Path = ROOT, *, output: str | None = None) -> No
     stamp_path = root / "release-version.json"
     if stamp_path.exists():
         raise ValueError("Checkout is already stamped. Use a fresh source checkout.")
+    if output is not None and Path(output).exists() and any(Path(output).samefile(path) for path in edits):
+        raise ValueError("GitHub output must be separate from version files")
     edits[stamp_path] = json.dumps(metadata, indent=2) + "\n"
-    with install_edits(edits, output=output) as handle:
-        check(root)
-        if handle is not None:
-            write_output(metadata, handle)
+    with install_edits(edits) as staged:
+        check(root, staged=staged)
+        if output is not None:
+            with open(output, "a", encoding="utf-8") as handle:
+                write_output(metadata, handle)
 
 
 def main() -> None:
@@ -293,8 +324,8 @@ def main() -> None:
         check(args.root)
     elif args.command == "set":
         edits = mirror_edits(validate_base(args.version), 1, None, args.root)
-        with install_edits({**edits, args.root / "release-version.json": None}):
-            check(args.root)
+        with install_edits({**edits, args.root / "release-version.json": None}) as staged:
+            check(args.root, staged=staged)
     else:
         metadata = describe(args.channel, args.build, args.sha, args.date, args.root,
                             base=args.base_version, source_nightly=args.source_nightly,

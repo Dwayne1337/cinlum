@@ -292,20 +292,26 @@ class VersionGateTests(unittest.TestCase):
         install.assert_not_called()
         self.assertEqual(self.mirror_state(), before)
 
-    def test_output_write_and_close_failures_restore_checkout(self):
+    def test_output_write_and_close_failures_never_install_edits(self):
         before = self.mirror_state()
         args = ("stamp", "--channel", "stable", "--sha", "a" * 40,
                 "--build", "101", "--base-version", "3.0.1", "--github-output")
-        for operation in ("write", "close"):
+        for operation in ("write", "short", "close"):
             destination = mock.MagicMock()
             if operation == "write":
                 destination.__enter__.return_value.write.side_effect = OSError("write")
+            elif operation == "short":
+                destination.__enter__.return_value.write.return_value = 0
             else:
+                destination.__enter__.return_value.write.side_effect = len
                 destination.__exit__.side_effect = OSError("close")
             with self.subTest(operation=operation), mock.patch.dict(os.environ, GITHUB_OUTPUT="fixture"), \
                     mock.patch.object(version, "open", return_value=destination, create=True), \
-                    contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, operation):
+                    mock.patch.object(version.os, "replace") as install, \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(OSError, "Incomplete" if operation == "short" else operation):
                 self.run_cli(*args)
+            install.assert_not_called()
             self.assertEqual(self.mirror_state(), before)
         output = self.root / "outputs"
         with mock.patch.dict(os.environ, GITHUB_OUTPUT=str(output)), contextlib.redirect_stdout(io.StringIO()):
@@ -313,8 +319,33 @@ class VersionGateTests(unittest.TestCase):
         self.assertIn("source_version=3.0.0", output.read_text(encoding="utf-8"))
         self.check()
 
+    def test_install_failure_retries_a_transient_restore_and_reports_persistent_failure(self):
+        first, second, last = (self.root / name for name in ("first", "second", "last"))
+        for path in (first, second, last):
+            path.write_bytes(b"old")
+        replace, original_open = os.replace, Path.open
+        failures = {first: 1, second: 2}
+
+        def fail_last(source, target):
+            if target == last:
+                raise OSError("installation failed")
+            replace(source, target)
+
+        def flaky_open(path, mode="r", **kwargs):
+            if mode == "r+b" and failures[path]:
+                failures[path] -= 1
+                raise OSError("restore failed")
+            return original_open(path, mode, **kwargs)
+
+        with mock.patch.object(version.os, "replace", side_effect=fail_last), \
+                mock.patch.object(Path, "open", flaky_open), self.assertRaisesRegex(OSError, "installation") as error:
+            with version.install_edits({path: "new contents" for path in (first, second, last)}):
+                pass
+        self.assertEqual(error.exception.__notes__, [f"Could not restore {second}: restore failed"])
+        self.assertEqual([path.read_bytes() for path in (first, second, last)], [b"old", b"new contents", b"old"])
+
     def test_stamp_checks_output_before_modifying_sources(self):
-        for output in ("", str(self.root)):
+        for output in ("", str(self.root), str(self.root / "VERSION")):
             with self.subTest(output=output), mock.patch.dict(os.environ, GITHUB_OUTPUT=output):
                 with self.assertRaises((ValueError, OSError)):
                     self.run_cli("stamp", "--channel", "stable", "--sha", "a" * 40,
