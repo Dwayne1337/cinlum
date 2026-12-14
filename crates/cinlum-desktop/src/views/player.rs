@@ -403,7 +403,7 @@ pub fn render_video_player(
             )
         })
         // 4. Cinematic Skip Intro / Recap / Opening / Credits pill
-        .when_some(v.active_skip.clone(), |el, prompt| {
+        .when_some(v.visible_skip(), |el, prompt| {
             let label = match prompt.auto_skip_countdown {
                 Some(sec) if sec > 0 => format!("{} ({sec}s)", prompt.label),
                 _ => prompt.label.clone(),

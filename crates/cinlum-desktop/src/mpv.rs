@@ -1205,7 +1205,7 @@ impl MpvPlayer {
         let _ = self.try_command(args);
     }
 
-    fn try_command(&self, args: &[&str]) -> anyhow::Result<()> {
+    pub(crate) fn try_command(&self, args: &[&str]) -> anyhow::Result<()> {
         self.command_with_reply(args, u64::from(args.first() == Some(&"loadfile")))
     }
 

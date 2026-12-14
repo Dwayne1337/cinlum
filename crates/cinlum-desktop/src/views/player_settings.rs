@@ -512,7 +512,7 @@ pub fn render_panel(
                 let result = result.clone();
                 rows.push(popover_row(
                     format!("online-sub-{}", result.id),
-                    if v.subtitle_downloads.needs_refresh(&result.download_key) {
+                    if v.video_requests.needs_refresh(&result.download_key) {
                         format!("Retry refresh · {}", result.title)
                     } else {
                         result.title.clone()

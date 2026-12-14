@@ -2999,6 +2999,7 @@ impl CinlumApp {
                     server_id: item.server_id.clone(),
                     item_id: item.id.clone(),
                     position_ms: None,
+                    requested_quality: None,
                     playing: true,
                     volume: v.volume,
                     muted: v.is_muted,
@@ -3022,7 +3023,6 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let sid = item.server_id.clone();
         let iid = item.id.clone();
-        let quality = self.settings.transcode_quality;
         let settings = self.settings.clone();
         let generation = self.playback_generation;
         let restore = self
@@ -3030,6 +3030,10 @@ impl CinlumApp {
             .take()
             .filter(|r| r.server_id == sid && r.item_id == iid)
             .or(continuation);
+        let quality = restore
+            .as_ref()
+            .and_then(|r| r.replacement_quality(&sid, &iid))
+            .unwrap_or(settings.transcode_quality);
 
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
@@ -3226,7 +3230,7 @@ impl CinlumApp {
                             bif_preview: None,
                             online_subtitles: vec![],
                             subtitle_criteria: None,
-                            subtitle_downloads: crate::state::SubtitleDownloads::new(generation),
+                            video_requests: crate::state::VideoRequests::new(generation),
                             subtitle_search_busy: false,
                             subtitle_search_complete: false,
                             subtitle_search_error: None,
@@ -3390,9 +3394,23 @@ impl CinlumApp {
             mut video,
             mut restore,
         } = opening;
+        let activated_quality = restore
+            .as_ref()
+            .and_then(|r| r.replacement_quality(&video.item.server_id, &video.item.id));
         crate::playback::order_chapters(&mut video.session.chapters);
         // Sleep may have been changed or cancelled while the stream was loading.
         if let Some(previous) = &self.active_video {
+            if activated_quality.is_some()
+                && video.item.id == previous.item.id
+                && video.item.server_id == previous.item.server_id
+            {
+                video.next_up_cancelled = previous.next_up_cancelled;
+                // Marker keys include the kind and exact source interval, so
+                // only matching intervals affect the replacement edition.
+                video
+                    .cancelled_auto_skip
+                    .clone_from(&previous.cancelled_auto_skip);
+            }
             video.sleep_deadline = previous.sleep_deadline;
             video.sleep_at_end = previous.sleep_at_end;
             if let Some(target) = &mut restore {
@@ -3455,6 +3473,10 @@ impl CinlumApp {
 
         video.current_frame = previous_frame;
         self.active_video = Some(video);
+        if let Some(quality) = activated_quality {
+            self.settings.transcode_quality = quality;
+            self.persist_settings(cx);
+        }
         self.initialize_player_controls(restore, window, cx);
         if self
             .active_video
@@ -3602,38 +3624,43 @@ impl CinlumApp {
         cx.notify();
     }
 
-    pub fn video_seek_to_ms(&mut self, target_ms: i64, cx: &mut Context<Self>) {
-        if !self.can_control_video() {
-            return;
-        }
-        if let Some(v) = &mut self.active_video
-            && !v.transitioning
-        {
-            let target = crate::playback::bounded_seek(target_ms, v.duration_ms);
-            v.dismissed_skips.clear();
-            v.auto_skip_started_epoch_ms = None;
-            v.current_time_ms = target;
-            if let Some(p) = &v.player {
-                p.command(&[
+    pub fn video_seek_to_ms(&mut self, target_ms: i64, cx: &mut Context<Self>) -> bool {
+        let permitted = self.can_control_video();
+        let Some(v) = &mut self.active_video else {
+            return false;
+        };
+        let Some(player) = &v.player else {
+            return false;
+        };
+        let target = crate::playback::bounded_seek(target_ms, v.duration_ms);
+        if !crate::playback::accept_seek(permitted, v.transitioning, v.error.is_some(), || {
+            player
+                .try_command(&[
                     "seek",
                     &format!("{:.3}", target as f64 / 1000.0),
                     "absolute",
-                ]);
-            }
-            v.osd_toast = None;
-            v.toast_expires_at = None;
-            v.show_controls = true;
-            v.last_interaction = Instant::now();
-            if self
-                .secondary
-                .wt_state
-                .as_ref()
-                .is_some_and(|r| r.is_connected)
-            {
-                self.engine.wt_seek(target);
-            }
-            cx.notify();
+                ])
+                .is_ok()
+        }) {
+            return false;
         }
+        v.dismissed_skips.clear();
+        v.auto_skip_started_epoch_ms = None;
+        v.current_time_ms = target;
+        v.osd_toast = None;
+        v.toast_expires_at = None;
+        v.show_controls = true;
+        v.last_interaction = Instant::now();
+        if self
+            .secondary
+            .wt_state
+            .as_ref()
+            .is_some_and(|r| r.is_connected)
+        {
+            self.engine.wt_seek(target);
+        }
+        cx.notify();
+        true
     }
 
     pub fn video_seek_relative(&mut self, delta_secs: f64, cx: &mut Context<Self>) {
@@ -3768,12 +3795,11 @@ impl CinlumApp {
             .active_video
             .as_ref()
             .and_then(|v| v.active_skip.clone())
+            && self.video_seek_to_ms(prompt.target_ms, cx)
+            && let Some(v) = &mut self.active_video
         {
-            self.video_seek_to_ms(prompt.target_ms, cx);
-            if let Some(v) = &mut self.active_video {
-                v.active_skip = None;
-                Self::set_video_toast(v, format!("Skipped ({})", prompt.label));
-            }
+            v.active_skip = None;
+            Self::set_video_toast(v, format!("Skipped ({})", prompt.label));
         }
     }
 

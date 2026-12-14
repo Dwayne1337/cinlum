@@ -321,6 +321,30 @@ impl BifIndex {
     }
 }
 
+pub fn accept_seek(
+    permitted: bool,
+    transitioning: bool,
+    failed: bool,
+    submit: impl FnOnce() -> bool,
+) -> bool {
+    permitted && !transitioning && !failed && submit()
+}
+
+#[test]
+fn rejected_seeks_do_not_acknowledge_skip() {
+    for flags in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        assert!(!accept_seek(flags.0, flags.1, flags.2, || panic!(
+            "blocked seek submitted"
+        )));
+    }
+    assert!(!accept_seek(true, false, false, || false));
+    assert!(accept_seek(true, false, false, || true));
+}
+
 pub fn bounded_seek(target: i64, duration: i64) -> i64 {
     if duration > 0 {
         target.clamp(0, duration)

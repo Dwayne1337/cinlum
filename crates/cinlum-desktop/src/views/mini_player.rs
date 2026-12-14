@@ -386,7 +386,7 @@ pub fn render_mini_player(
                     ))),
             )
         })
-        .when_some(video.active_skip.as_ref(), |el, skip| {
+        .when_some(video.visible_skip(), |el, skip| {
             let label = skip.auto_skip_countdown.map_or_else(
                 || skip.label.clone(),
                 |seconds| format!("{} ({seconds}s)", skip.label),
@@ -395,13 +395,7 @@ pub fn render_mini_player(
                 div()
                     .absolute()
                     .right(px(30.0))
-                    .bottom(px(
-                        if skip.auto_skip_countdown.is_some() && controls_visible {
-                            36.0
-                        } else {
-                            7.0
-                        },
-                    ))
+                    .bottom(px(skip.mini_inset()))
                     .flex()
                     .items_center()
                     .gap_1()

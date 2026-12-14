@@ -232,6 +232,7 @@ pub struct PlaybackRestore {
     pub server_id: String,
     pub item_id: String,
     pub position_ms: Option<i64>,
+    pub requested_quality: Option<TranscodeQuality>,
     pub playing: bool,
     pub volume: f64,
     pub muted: bool,
@@ -244,6 +245,11 @@ pub struct PlaybackRestore {
 }
 
 impl PlaybackRestore {
+    pub fn replacement_quality(&self, server: &str, item: &str) -> Option<TranscodeQuality> {
+        self.requested_quality
+            .filter(|_| self.server_id == server && self.item_id == item)
+    }
+
     pub fn refresh_transport(
         &mut self,
         transport: crate::state::TransitionTransport,
@@ -263,6 +269,7 @@ fn stream_replacement_keeps_controls_changed_during_preparation() {
         server_id: "s".into(),
         item_id: "i".into(),
         position_ms: Some(1250),
+        requested_quality: Some(TranscodeQuality::P720Mbps4),
         playing: true,
         volume: 0.8,
         muted: false,
@@ -273,6 +280,16 @@ fn stream_replacement_keeps_controls_changed_during_preparation() {
         subtitle_delay_ms: 0,
         subtitle_position: 100,
     };
+    let saved = TranscodeQuality::Original;
+    assert_eq!(
+        restore.replacement_quality("s", "i").unwrap_or(saved),
+        TranscodeQuality::P720Mbps4
+    );
+    assert_eq!(
+        restore.replacement_quality("s", "other").unwrap_or(saved),
+        saved
+    );
+    assert!(restore.replacement_quality("other", "i").is_none());
     let mut transport = crate::state::TransitionTransport::default();
     transport.set(false);
     restore.refresh_transport(transport, true, 0.25, true);
@@ -430,6 +447,7 @@ impl CinlumApp {
         let show = v.item.grandparent_id.clone();
         let episode = v.item.media_type == MediaType::Episode;
         let bif_url = v.session.scrub_bif_url.clone();
+        let session = v.video_requests.session();
         let generation = self.playback_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -521,8 +539,8 @@ impl CinlumApp {
                     })
                     .await;
                 let _ = weak.update(cx, |app, _| {
-                    if app.playback_generation == generation
-                        && let Some(v) = &mut app.active_video
+                    if let Some(v) = &mut app.active_video
+                        && v.video_requests.is_current(session)
                     {
                         v.bif = index.ok().flatten();
                     }
@@ -715,6 +733,7 @@ impl CinlumApp {
             server_id: v.item.server_id.clone(),
             item_id: v.item.id.clone(),
             position_ms: Some(v.current_time_ms),
+            requested_quality: Some(quality),
             playing: v.is_playing,
             volume: v.volume,
             muted: v.is_muted,
@@ -727,8 +746,6 @@ impl CinlumApp {
         });
         let item = v.item.clone();
         let version = version.or_else(|| Some(v.session.version_id.clone()));
-        self.settings.transcode_quality = quality;
-        self.persist_settings(cx);
         self.play_item(item, version, window, cx);
     }
 
@@ -978,7 +995,7 @@ impl CinlumApp {
                 &language
             }
         ));
-        let session = v.subtitle_downloads.session();
+        let session = v.video_requests.session();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.notify();
@@ -997,7 +1014,7 @@ impl CinlumApp {
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if let Some(v) = &mut app.active_video
-                    && v.subtitle_downloads.is_current(session)
+                    && v.video_requests.is_current(session)
                 {
                     v.subtitle_search_busy = false;
                     match result {
@@ -1032,10 +1049,10 @@ impl CinlumApp {
         let iid = v.item.id.clone();
         let version = v.session.version_id.clone();
         let key = subtitle.download_key;
-        let refresh_only = v.subtitle_downloads.needs_refresh(&key);
+        let refresh_only = v.video_requests.needs_refresh(&key);
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let session = v.subtitle_downloads.session();
+        let session = v.video_requests.session();
         cx.notify();
         cx.spawn(async move |weak, cx| {
             if !refresh_only {
@@ -1046,10 +1063,10 @@ impl CinlumApp {
                 }).await;
                 let accepted = weak.update(cx, |app,cx| {
                     let Some(v) = &mut app.active_video else {return false;};
-                    if !v.subtitle_downloads.is_current(session) {return false;}
+                    if !v.video_requests.is_current(session) {return false;}
                     match result {
                         Ok(Ok(_)) => {
-                            v.subtitle_downloads.accepted(key);
+                            v.video_requests.accepted(key);
                             return true;
                         }
                         Ok(Err(e)) => v.subtitle_search_error = Some(e.to_string()),
@@ -1067,7 +1084,7 @@ impl CinlumApp {
             }).await;
             let _ = weak.update(cx, |app,cx| {
                 let Some(v) = &mut app.active_video else { return; };
-                if !v.subtitle_downloads.is_current(session) { return; }
+                if !v.video_requests.is_current(session) { return; }
                 v.subtitle_search_busy = false;
                 if v.transitioning {
                     v.subtitle_search_error = Some("Subtitle downloaded. Retry refresh when playback resumes.".into());

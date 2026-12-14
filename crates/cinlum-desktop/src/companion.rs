@@ -163,7 +163,9 @@ impl CinlumApp {
                 }
                 match action(&command, v.is_playing, v.current_time_ms, v.duration_ms) {
                     Some(Action::Toggle) => self.video_toggle_play_pause(cx),
-                    Some(Action::Seek(target)) => self.video_seek_to_ms(target, cx),
+                    Some(Action::Seek(target)) => {
+                        self.video_seek_to_ms(target, cx);
+                    }
                     None => {}
                 }
             } else if let Some(a) = &mut self.active_audio

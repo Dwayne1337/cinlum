@@ -671,6 +671,37 @@ pub struct ActiveSkipPrompt {
     pub auto_skip_countdown: Option<u16>,
 }
 
+impl ActiveSkipPrompt {
+    pub fn visible<'a>(prompt: Option<&'a Self>, error: Option<&str>) -> Option<&'a Self> {
+        prompt.filter(|_| error.is_none())
+    }
+    pub fn mini_inset(&self) -> f32 {
+        if self.auto_skip_countdown.is_some() {
+            36.0
+        } else {
+            7.0
+        }
+    }
+}
+
+#[test]
+fn countdown_clears_the_transport_bar_and_hides_on_failure() {
+    let mut prompt = ActiveSkipPrompt {
+        label: "Skip".into(),
+        target_ms: 1000,
+        kind: MarkerKind::Intro,
+        mode: SkipMode::AutoSkip,
+        auto_skip_countdown: Some(5),
+    };
+    assert!(ActiveSkipPrompt::visible(Some(&prompt), None).is_some());
+    assert!(ActiveSkipPrompt::visible(Some(&prompt), Some("Playback failed")).is_none());
+    assert_eq!(prompt.mini_inset(), 36.0);
+    prompt.auto_skip_countdown = Some(1);
+    assert_eq!(prompt.mini_inset(), 36.0);
+    prompt.auto_skip_countdown = None;
+    assert_eq!(prompt.mini_inset(), 7.0);
+}
+
 #[allow(dead_code)]
 pub struct ActiveVideoState {
     pub pending_publication: Option<RoomPublication>,
@@ -718,7 +749,7 @@ pub struct ActiveVideoState {
     pub bif_preview: Option<Arc<RenderImage>>,
     pub online_subtitles: Vec<cinlum_core::SubtitleSearchResult>,
     pub subtitle_criteria: Option<String>,
-    pub subtitle_downloads: SubtitleDownloads,
+    pub video_requests: VideoRequests,
     pub subtitle_search_busy: bool,
     pub subtitle_search_complete: bool,
     pub subtitle_search_error: Option<String>,
@@ -767,7 +798,7 @@ pub struct ActiveAudioState {
 }
 
 #[derive(Default)]
-pub struct SubtitleDownloads {
+pub struct VideoRequests {
     session: u64,
     pending: HashSet<String>,
 }
@@ -778,7 +809,7 @@ pub enum SubtitleRefresh {
     NewTracks,
 }
 
-impl SubtitleDownloads {
+impl VideoRequests {
     // A replacement attempt advances playback_generation before we know
     // whether it will succeed. Only a new player retires these requests.
     pub fn new(session: u64) -> Self {
@@ -834,12 +865,12 @@ fn subtitle_stream(id: &str) -> cinlum_core::MediaStream {
 }
 
 #[test]
-fn failed_player_replacement_keeps_the_accepted_subtitle_request() {
-    let mut surviving = SubtitleDownloads::new(1);
-    let request = surviving.session();
-    let replacement = SubtitleDownloads::new(2);
-    assert!(!replacement.is_current(request));
-    assert!(surviving.is_current(request));
+fn failed_player_replacement_keeps_bif_and_subtitle_requests() {
+    let mut surviving = VideoRequests::new(1);
+    let replacement = VideoRequests::new(2);
+    let bif_request = surviving.session();
+    assert!(surviving.is_current(bif_request));
+    assert!(!replacement.is_current(bif_request));
     surviving.accepted("first".into());
     assert!(surviving.needs_refresh("first"));
     assert!(!replacement.needs_refresh("first"));
@@ -865,7 +896,7 @@ fn subtitle_refresh_installs_removals_and_updates_without_new_ids() {
 
 #[test]
 fn unverified_subtitle_tracks_never_complete_accepted_downloads() {
-    let mut downloads = SubtitleDownloads::default();
+    let mut downloads = VideoRequests::default();
     downloads.accepted("first".into());
     let mut tracks = vec![subtitle_stream("old")];
     let list = |ids: &[&str]| ids.iter().map(|id| subtitle_stream(id)).collect();
@@ -921,6 +952,10 @@ pub fn order_episode_queue(
 }
 
 impl ActiveVideoState {
+    pub fn visible_skip(&self) -> Option<&ActiveSkipPrompt> {
+        ActiveSkipPrompt::visible(self.active_skip.as_ref(), self.error.as_deref())
+    }
+
     pub fn supports_subtitle_search(&self) -> bool {
         self.item.server_type == cinlum_core::ServerType::Plex
             && !self.session.is_offline
