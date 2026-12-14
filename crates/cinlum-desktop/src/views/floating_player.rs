@@ -15,30 +15,77 @@ struct SkipIdentity {
     key: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptAction {
+    Cancel,
+    Skip,
+}
+
+impl PromptAction {
+    fn shortcut(key: &str, countdown: bool) -> Option<Self> {
+        match key {
+            "c" if countdown => Some(Self::Cancel),
+            "s" => Some(Self::Skip),
+            _ => None,
+        }
+    }
+}
+
 impl SkipIdentity {
-    fn matches(&self, session: u64, key: Option<&str>) -> bool {
-        self.session == session && key == Some(self.key.as_str())
+    fn permits(
+        &self,
+        action: PromptAction,
+        session: u64,
+        key: Option<&str>,
+        transitioning: bool,
+    ) -> bool {
+        self.session == session
+            && key == Some(self.key.as_str())
+            && (action == PromptAction::Cancel || !transitioning)
     }
 
-    fn current(&self, app: &CinlumApp) -> bool {
-        app.active_video.as_ref().is_some_and(|v| {
-            !v.transitioning
-                && v.visible_skip().is_some()
-                && self.matches(v.video_requests.session(), v.active_skip_key.as_deref())
-        })
+    fn perform(&self, action: PromptAction, app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
+        let Some(v) = &app.active_video else { return };
+        let Some(skip) = v.visible_skip() else { return };
+        if !self.permits(
+            action,
+            v.video_requests.session(),
+            v.active_skip_key.as_deref(),
+            v.transitioning,
+        ) {
+            return;
+        }
+        match action {
+            PromptAction::Cancel if skip.auto_skip_countdown.is_some() => {
+                app.video_cancel_auto_skip(false, cx)
+            }
+            PromptAction::Cancel => {}
+            PromptAction::Skip => app.video_skip_active_marker(cx),
+        }
     }
 }
 
 #[test]
 fn pip_prompt_requires_both_session_and_source_marker() {
+    use PromptAction::*;
     let identity = SkipIdentity {
         session: 8,
         key: "Intro:0:10000".into(),
     };
-    assert!(identity.matches(8, Some("Intro:0:10000")));
-    assert!(!identity.matches(9, Some("Intro:0:10000")));
-    assert!(!identity.matches(8, Some("Credits:0:10000")));
-    assert!(!identity.matches(8, None));
+    let key = Some(identity.key.as_str());
+    for action in [Cancel, Skip] {
+        assert!(identity.permits(action, 8, key, false));
+        assert!(!identity.permits(action, 9, key, false));
+        assert!(!identity.permits(action, 8, Some("Credits:0:10000"), false));
+        assert!(!identity.permits(action, 8, None, false));
+    }
+    assert!(identity.permits(Cancel, 8, key, true));
+    assert!(!identity.permits(Cancel, 9, key, true));
+    assert!(!identity.permits(Skip, 8, key, true));
+    assert_eq!(PromptAction::shortcut("c", true), Some(Cancel));
+    assert_eq!(PromptAction::shortcut("c", false), None);
+    assert_eq!(PromptAction::shortcut("s", false), Some(Skip));
+    assert_eq!(PromptAction::shortcut("space", true), None);
 }
 
 pub struct FloatingPlayer {
@@ -65,6 +112,8 @@ impl FloatingPlayer {
         cx: &mut Context<Self>,
     ) -> Self {
         velorra::configure_floating_window(window);
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         // The small window owns the frame pump. The hidden main window still polls
         // playback status, but never renders or uploads a second copy of the video.
         cx.spawn_in(window, async move |weak, cx| {
@@ -141,7 +190,7 @@ impl FloatingPlayer {
             fit,
             show_controls: true,
             last_interaction: Instant::now(),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
         }
     }
 
@@ -197,6 +246,21 @@ impl Render for FloatingPlayer {
             }),
         )
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if !event.keystroke.modifiers.modified()
+                && this.error.is_none()
+                && let Some((identity, prompt)) = &this.skip
+                && let Some(action) = PromptAction::shortcut(
+                    &event.keystroke.key,
+                    prompt.auto_skip_countdown.is_some(),
+                )
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.app
+                        .update(cx, |app, cx| identity.perform(action, app, cx));
+                }
+                return;
+            }
             match event.keystroke.key.as_str() {
                 "space" => this
                     .app
@@ -314,13 +378,11 @@ impl Render for FloatingPlayer {
                                     .id("pip-cancel-skip")
                                     .p(px(8.))
                                     .cursor_pointer()
-                                    .child("Cancel")
+                                    .child("Cancel (C)")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
-                                            if cancel.current(app) {
-                                                app.video_cancel_auto_skip(false, cx);
-                                            }
+                                            cancel.perform(PromptAction::Cancel, app, cx);
                                         });
                                     })),
                             )
@@ -330,13 +392,11 @@ impl Render for FloatingPlayer {
                                 .id("pip-skip")
                                 .p(px(8.))
                                 .cursor_pointer()
-                                .child(label)
+                                .child(format!("{label} (S)"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.app.update(cx, |app, cx| {
-                                        if seek.current(app) {
-                                            app.video_skip_active_marker(cx);
-                                        }
+                                        seek.perform(PromptAction::Skip, app, cx);
                                     });
                                 })),
                         ),

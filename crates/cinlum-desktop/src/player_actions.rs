@@ -1274,6 +1274,11 @@ impl CinlumApp {
                                     });
                                 }
                             }));
+                        // Closure can precede observer installation while open_window awaits.
+                        if handle.read(cx).is_err() {
+                            app.video_return_from_pip(cx);
+                            return;
+                        }
                         if let Some(frame) = app
                             .active_video
                             .as_ref()

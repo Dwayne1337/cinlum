@@ -7,6 +7,67 @@ use crate::views::{
     secondary_icon_button, toggle_switch,
 };
 
+#[derive(Clone, PartialEq, Eq)]
+struct RoomControls {
+    relay: String,
+    code: String,
+    peer: String,
+    connected: bool,
+    host: bool,
+    locked: bool,
+    shared: bool,
+}
+
+impl RoomControls {
+    fn from_room(room: &cinlum_core::WatchTogetherRoomState) -> Self {
+        Self {
+            relay: room.relay_url.clone(),
+            code: room.room_code.clone(),
+            peer: room.self_peer_id.clone(),
+            connected: room.is_connected,
+            host: room.is_host,
+            locked: room.is_locked,
+            shared: room.shared_control,
+        }
+    }
+
+    fn current(&self, app: &mut CinlumApp, cx: &mut Context<CinlumApp>) -> bool {
+        if app.engine.wt_state().as_ref().map(Self::from_room).as_ref() == Some(self) {
+            return true;
+        }
+        app.sync_wt_state(cx);
+        false
+    }
+}
+
+#[test]
+fn room_controls_expire_on_role_reconnect_room_or_toggle_changes() {
+    let room: cinlum_core::WatchTogetherRoomState = serde_json::from_value(serde_json::json!({
+        "room_code":"ABCDEF","formatted_code":"ABC-DEF","relay_name":"test","relay_url":"ws://test",
+        "self_peer_id":"host","is_connected":true,"is_host":true,"can_control":true,
+        "shared_control":false,"is_locked":false,"phase":"playing","playback_rate":1.0,
+        "local_offset_ms":0,"current_duration_ms":0,"participants":[],"is_playing":true,"position_ms":0
+    })).unwrap();
+    let captured = RoomControls::from_room(&room);
+    let mut current = room.clone();
+    current.position_ms += 1;
+    assert!(captured == RoomControls::from_room(&current));
+    let changes: &[fn(&mut cinlum_core::WatchTogetherRoomState)] = &[
+        |r| r.is_host = false,
+        |r| r.is_connected = false,
+        |r| r.room_code.push('1'),
+        |r| r.relay_url.push('1'),
+        |r| r.self_peer_id.push('1'),
+        |r| r.is_locked = true,
+        |r| r.shared_control = true,
+    ];
+    for change in changes {
+        let mut current = room.clone();
+        change(&mut current);
+        assert!(captured != RoomControls::from_room(&current));
+    }
+}
+
 pub fn render_watch_together(
     this: &CinlumApp,
     p: Palette,
@@ -36,6 +97,9 @@ pub fn render_watch_together(
         );
 
     if let Some(room) = &this.secondary.wt_state {
+        let controls = RoomControls::from_room(room);
+        let lock = controls.clone();
+        let control = controls.clone();
         let code_copy = room.room_code.clone();
         let locked = room.is_locked;
         let allow_all = room.shared_control;
@@ -46,6 +110,8 @@ pub fn render_watch_together(
             .participants
             .iter()
             .map(|peer| {
+                let transfer = controls.clone();
+                let kick = controls.clone();
                 let peer_id = peer.peer_id.clone();
                 let peer_id_kick = peer.peer_id.clone();
                 div()
@@ -87,6 +153,9 @@ pub fn render_watch_together(
                                     "Make Host",
                                     p,
                                     move |app, _, cx| {
+                                        if !transfer.current(app, cx) {
+                                            return;
+                                        }
                                         app.engine.wt_transfer_host(peer_id.clone());
                                         app.sync_wt_state(cx);
                                     },
@@ -97,6 +166,9 @@ pub fn render_watch_together(
                                     "Kick",
                                     p,
                                     move |app, _, cx| {
+                                        if !kick.current(app, cx) {
+                                            return;
+                                        }
                                         app.engine.wt_kick_participant(peer_id_kick.clone());
                                         app.sync_wt_state(cx);
                                     },
@@ -181,6 +253,9 @@ pub fn render_watch_together(
                                         if locked { "Unlock" } else { "Lock" },
                                         p,
                                         move |app, _, cx| {
+                                            if !lock.current(app, cx) {
+                                                return;
+                                            }
                                             app.engine.wt_toggle_lock(!locked);
                                             app.sync_wt_state(cx);
                                         },
@@ -195,6 +270,9 @@ pub fn render_watch_together(
                                         },
                                         p,
                                         move |app, _, cx| {
+                                            if !control.current(app, cx) {
+                                                return;
+                                            }
                                             app.engine.wt_set_shared_control(!allow_all);
                                             app.sync_wt_state(cx);
                                         },
@@ -206,6 +284,9 @@ pub fn render_watch_together(
                                     if is_host { "End Party" } else { "Leave Room" },
                                     p,
                                     move |app, _, cx| {
+                                        if !controls.current(app, cx) {
+                                            return;
+                                        }
                                         app.leave_room(is_host, cx);
                                     },
                                     cx,

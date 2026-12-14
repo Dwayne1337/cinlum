@@ -329,6 +329,8 @@ pub fn room_view_changed(
         return old.is_some() != new.is_some();
     };
     a.room_code != b.room_code
+        || a.relay_url != b.relay_url
+        || a.self_peer_id != b.self_peer_id
         || a.is_connected != b.is_connected
         || a.is_host != b.is_host
         || a.can_control != b.can_control
