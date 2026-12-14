@@ -2434,6 +2434,27 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_openers_preserve_scoped_home_rows_without_tickets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("home.db");
+        // Start after the older unscoped-server migration, which must
+        // discard its unaffiliated Home data.
+        drop(Storage::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE home_cache DROP COLUMN ticket;
+             INSERT INTO home_cache VALUES ('default','server','{}');",
+        )
+        .unwrap();
+        open_concurrently(&path);
+        let legacy: (String, i64) = db.query_row(
+            "SELECT json,ticket FROM home_cache WHERE profile_id='default' AND server_id='server'",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(legacy, ("{}".into(), 0));
+    }
+
+    #[test]
     fn companion_remote_configuration_stays_on_the_receiving_device() {
         let storage = Storage::open(":memory:").unwrap();
         let profile = storage.active_profile().unwrap().id;

@@ -3999,11 +3999,11 @@ mod home_tests {
         )
         .unwrap();
         let provider = async {
-            for call in 0..6 {
+            for call in 0..7 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                 let views = request.contains("/Views ");
-                if call < 2 {
+                if call < 3 {
                     assert!(views, "Unexpected feed request during discovery");
                 }
                 let body = if views {
@@ -4022,6 +4022,15 @@ mod home_tests {
                 assert!(result.complete);
                 assert_eq!(result.sections[0].id, "movies");
             }
+            db.execute_batch(
+                "CREATE TRIGGER reject_ticket BEFORE INSERT ON home_refresh_sequence
+                 BEGIN SELECT RAISE(ABORT,'no ticket'); END;",
+            )
+            .unwrap();
+            let result = engine.get_library_discovery().await.unwrap();
+            assert!(result.complete);
+            assert_eq!(result.sections[0].id, "movies");
+            db.execute_batch("DROP TRIGGER reject_ticket").unwrap();
             assert!(engine.get_cached_home().unwrap().is_empty());
             let error = engine.get_server_home(server.id).await.unwrap_err();
             assert!(error.to_string().contains("cache unavailable"), "{error}");
