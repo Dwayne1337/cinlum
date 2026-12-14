@@ -58,6 +58,27 @@ fn guid_namespace(guid: &str) -> Option<(&str, &str)> {
     }
 }
 
+// These legacy agents append the metadata language to the same item ID.
+// Ignore that qualifier for conflict detection only. Other parameters and
+// unknown namespaces may be part of the identity.
+fn guid_identity(guid: &str) -> &str {
+    if let Some((id, query)) = guid.split_once('?')
+        && let Some((agent, item)) = id.split_once("://")
+        && matches!(
+            agent,
+            "com.plexapp.agents.imdb"
+                | "com.plexapp.agents.themoviedb"
+                | "com.plexapp.agents.thetvdb"
+        )
+        && !item.is_empty()
+        && query.starts_with("lang=")
+        && !query.contains(['&', '#'])
+    {
+        return id;
+    }
+    guid
+}
+
 /// External identities take precedence; title/year is a fallback for older libraries.
 pub fn matches_title(
     kind: MediaType,
@@ -82,7 +103,7 @@ pub fn matches_title(
         .filter(|s| !s.is_empty())
         .zip(other.plex_guid.as_deref().filter(|s| !s.is_empty()));
     if let Some((a, b)) = plex
-        && a != b
+        && guid_identity(a) != guid_identity(b)
         && guid_namespace(a).is_some_and(|ns| Some(ns) == guid_namespace(b))
     {
         return false;
@@ -118,6 +139,39 @@ mod tests {
         assert_eq!(preferred_version(&versions).unwrap().id, "uhd");
         assert_eq!(resolution_rank(Some("2160p")), resolution_rank(Some("4K")));
         assert!(preferred_version(&[]).is_none());
+    }
+
+    #[test]
+    fn legacy_agent_languages_do_not_conflict_with_shared_standard_ids() {
+        let mut candidate: MediaItem = serde_json::from_value(serde_json::json!({
+            "id":"local", "server_id":"plex", "server_name":"Plex", "server_type":"Plex",
+            "media_type":"Movie", "title":"Titel", "year":2011,
+            "duration_ms":0, "view_offset_ms":0, "is_watched":false, "is_favorite":false, "genres":[],
+            "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+            "external_ids":{"imdb":"tt1"}, "alternate_copies":[],
+        })).unwrap();
+        for agent in [
+            "com.plexapp.agents.imdb",
+            "com.plexapp.agents.themoviedb",
+            "com.plexapp.agents.thetvdb",
+            "unknown",
+            "plex",
+        ] {
+            let base = format!("{agent}://movie/1");
+            candidate.external_ids.plex_guid = Some(format!("{base}?lang=de"));
+            let matches = |guid: String, imdb: &str| {
+                let mut ids = candidate.external_ids.clone();
+                ids.plex_guid = Some(guid);
+                ids.imdb = Some(imdb.into());
+                matches_title(MediaType::Movie, &ids, "Title", Some(2011), &candidate)
+            };
+            let known = agent.starts_with("com.plexapp.agents.");
+            assert_eq!(matches(format!("{base}?lang=en"), "tt1"), known);
+            assert_eq!(matches(base.clone(), "tt1"), known);
+            assert!(!matches(format!("{base}?lang=en"), "tt2"));
+            assert!(!matches(format!("{agent}://movie/2?lang=en"), "tt1"));
+            assert!(!matches(format!("{base}?edition=2"), "tt1"));
+        }
     }
 
     #[test]

@@ -100,12 +100,19 @@ fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
             }
             name
         }
-        MediaType::Season => normalized(
-            item.grandparent_title
-                .as_deref()
-                .or(item.parent_title.as_deref())
-                .unwrap_or_default(),
-        ),
+        MediaType::Season => {
+            let Some(name) = [
+                item.grandparent_title.as_deref(),
+                item.parent_title.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(normalized)
+            .find(|name| !name.is_empty()) else {
+                return (keys, None);
+            };
+            name
+        }
         _ => String::new(),
     };
     (
@@ -135,18 +142,24 @@ pub(crate) fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) -> boo
 
 fn fill_missing_ids(first: &mut MediaItem, later: &MediaItem) {
     // ExternalIds has one Plex slot. Prefer an episode ID to its series ID.
-    let prefer_episode = is_series_guid(first) && !is_series_guid(later);
+    let series = is_series_guid(later);
+    let prefer_episode = is_series_guid(first) && !series;
+    // A series GUID identifies an episode only with its original coordinates.
+    let can_copy_guid = !series
+        || (later.parent_index_number.is_some()
+            && later.index_number.is_some()
+            && first.parent_index_number == later.parent_index_number
+            && first.index_number == later.index_number);
     let ids = &mut first.external_ids;
     let other = &later.external_ids;
     let present = |id: &Option<String>| id.as_ref().is_some_and(|id| !id.is_empty());
-    if prefer_episode && present(&other.plex_guid) {
+    if can_copy_guid && (prefer_episode || !present(&ids.plex_guid)) && present(&other.plex_guid) {
         ids.plex_guid.clone_from(&other.plex_guid);
     }
     let pairs = [
         (&mut ids.imdb, &other.imdb),
         (&mut ids.tmdb, &other.tmdb),
         (&mut ids.tvdb, &other.tvdb),
-        (&mut ids.plex_guid, &other.plex_guid),
     ];
     for (a, b) in pairs {
         if !present(a) && present(b) {
@@ -391,6 +404,65 @@ mod tests {
             server_id: None,
             items,
         }
+    }
+
+    #[test]
+    fn season_fallback_requires_a_nonempty_series_but_preserves_strong_matches() {
+        let mut a = item("a", "1", "Season 1", "season");
+        a.index_number = Some(1);
+        let mut b = a.clone();
+        b.server_id = "b".into();
+        let merge = |a: &MediaItem, b: &MediaItem| {
+            deduplicate_continue_watching(vec![a.clone(), a.clone(), b.clone()])
+        };
+        assert_eq!(merge(&a, &b).len(), 2);
+        for row in [&mut a, &mut b] {
+            row.grandparent_title = Some(" ".into());
+            row.parent_title = Some("---".into());
+        }
+        assert_eq!(merge(&a, &b).len(), 2);
+        for row in [&mut a, &mut b] {
+            row.external_ids.plex_guid = Some("plex://season/1".into());
+        }
+        assert_eq!(merge(&a, &b)[0].alternate_copies.len(), 1);
+        for row in [&mut a, &mut b] {
+            row.external_ids.plex_guid = None;
+            row.parent_title = Some("Series".into());
+        }
+        assert_eq!(merge(&a, &b).len(), 1);
+        b.parent_title = Some("Other".into());
+        assert_eq!(merge(&a, &b).len(), 2);
+    }
+
+    #[test]
+    fn series_guid_follows_its_episode_coordinates_even_on_physical_repeats() {
+        let mut first = item("a", "1", "Pilot", "episode");
+        first.parent_index_number = Some(1);
+        first.index_number = Some(1);
+        let mut wrong = first.clone();
+        wrong.external_ids.plex_guid = Some("plex://show/wrong".into());
+        wrong.external_ids.imdb = Some("tt1".into());
+        let mut matching = first.clone();
+        matching.external_ids.plex_guid = Some("plex://show/right".into());
+        for coords in [(Some(2), Some(1)), (Some(1), Some(2)), (None, Some(1))] {
+            (wrong.parent_index_number, wrong.index_number) = coords;
+            let mut merged = first.clone();
+            assert!(merge_missing_ids(&mut merged, &wrong));
+            assert_eq!(merged.external_ids.imdb, wrong.external_ids.imdb);
+            assert!(merged.external_ids.plex_guid.is_none());
+            let rows =
+                deduplicate_continue_watching(vec![first.clone(), wrong.clone(), matching.clone()]);
+            assert_eq!(
+                rows[0].external_ids.plex_guid,
+                matching.external_ids.plex_guid
+            );
+        }
+        wrong.external_ids.plex_guid = Some("plex://episode/exact".into());
+        assert!(merge_missing_ids(&mut matching, &wrong));
+        assert_eq!(
+            matching.external_ids.plex_guid,
+            wrong.external_ids.plex_guid
+        );
     }
 
     #[test]

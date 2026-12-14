@@ -142,10 +142,12 @@ fn play_type_defaults_only_when_absent() {
         ));
     }
     for value in ["episode", "", "%20", "unknown&type=movie"] {
-        assert!(matches!(
-            parse_deep_link(&format!("cinlum://play?tmdb=42&type={value}")),
-            Err(CinlumError::InvalidInput { .. })
-        ));
+        for target in ["tmdb=42", "server=local&id=42"] {
+            assert!(matches!(
+                parse_deep_link(&format!("cinlum://play?{target}&type={value}")),
+                Err(CinlumError::InvalidInput { message }) if message.contains("movie or show")
+            ));
+        }
     }
 }
 
