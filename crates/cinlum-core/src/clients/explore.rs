@@ -324,10 +324,14 @@ impl ExploreClient {
             }
         })?;
         let url = format!("{}/api/v1/request", base_url.trim_end_matches('/'));
-        let media_type = if payload.media_type == MediaType::Show {
-            "tv"
-        } else {
-            "movie"
+        let media_type = match payload.media_type {
+            MediaType::Movie => "movie",
+            MediaType::Show => "tv",
+            _ => {
+                return Err(crate::error::CinlumError::InvalidInput {
+                    message: "Seerr requests must be for a movie or show.".into(),
+                });
+            }
         };
         let mut body = json!({
             "mediaType": media_type,
@@ -622,9 +626,13 @@ fn parse_seerr_results(resp: &Value) -> Vec<CatalogItem> {
                     let is_tv = r["mediaType"].as_str().or(r["media_type"].as_str()) == Some("tv");
                     let poster = r["posterPath"]
                         .as_str()
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
                         .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
                     let backdrop = r["backdropPath"]
                         .as_str()
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
                         .map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p));
                     let status = r["mediaInfo"]["status"].as_i64().map(|s| match s {
                         5 => "Available".into(),
@@ -1511,7 +1519,7 @@ mod browse_tests {
             }
             task.await.unwrap();
         }
-        let payload = SeerrRequestPayload {
+        let mut payload = SeerrRequestPayload {
             tmdb_id: 42,
             media_type: MediaType::Show,
             seasons: vec![],
@@ -1520,19 +1528,22 @@ mod browse_tests {
             root_folder: None,
             is_4k: false,
         };
-        assert!(matches!(
-            client
-                .seerr_request(
-                    &AppSettings {
-                        seerr_url: Some("https://seerr.example".into()),
-                        seerr_api_key: Some("fixture".into()),
-                        ..Default::default()
-                    },
-                    &payload
-                )
-                .await,
-            Err(crate::error::CinlumError::InvalidInput { .. })
-        ));
+        for kind in [MediaType::Show, MediaType::Episode, MediaType::Unknown] {
+            payload.media_type = kind;
+            assert!(matches!(
+                client
+                    .seerr_request(
+                        &AppSettings {
+                            seerr_url: Some("https://seerr.example".into()),
+                            seerr_api_key: Some("fixture".into()),
+                            ..Default::default()
+                        },
+                        &payload
+                    )
+                    .await,
+                Err(crate::error::CinlumError::InvalidInput { .. })
+            ));
+        }
     }
 
     #[test]
@@ -1572,6 +1583,8 @@ mod browse_tests {
         detail.item.external_ids.imdb = Some("tt1".into());
         detail.item.external_ids.tvdb = Some("2".into());
         detail.item.summary = Some("Plex summary".into());
+        detail.item.poster_url = Some("plex-poster".into());
+        detail.item.backdrop_url = Some("plex-backdrop".into());
         detail.item.year = Some(1999);
         detail.item.rating = Some(8.5);
         merge_seerr_detail(
@@ -1589,13 +1602,15 @@ mod browse_tests {
         for sparse in [
             json!({"id":42,"title":"Movie","overview":null,"releaseDate":"","voteAverage":null}),
             json!({"id":42,"title":"Movie","overview":"  ","releaseDate":"0000","voteAverage":0}),
-            json!({"id":42,"title":"Movie"}),
+            json!({"id":42,"title":"Movie","posterPath":"","backdropPath":"  "}),
             json!({"id":42,"title":"Movie",
             "genres":[{"name":" "}], "credits":{"cast":[{},{"id":2,"name":""}]},
             "externalIds":{"imdbId":null,"tvdbId":null}}),
         ] {
             merge_seerr_detail(&mut detail, &seed, "movie", &sparse);
             assert_eq!(detail.item.summary.as_deref(), Some("Plex summary"));
+            assert_eq!(detail.item.poster_url.as_deref(), Some("plex-poster"));
+            assert_eq!(detail.item.backdrop_url.as_deref(), Some("plex-backdrop"));
             assert_eq!(detail.item.year, Some(1999));
             assert_eq!(detail.item.rating, Some(8.5));
             assert_eq!(detail.genres, ["Drama"]);
@@ -1605,11 +1620,20 @@ mod browse_tests {
         }
         assert!(detail.metadata_error.is_none());
         let mut response = json!({"id":42,"title":"Movie","mediaInfo":{"status":2},"externalIds":{"imdbId":"tt42"},
+            "posterPath":"/poster.jpg","backdropPath":"/art.jpg",
             "overview":"New summary","releaseDate":"2024-01-02","voteAverage":9.0,
             "credits":{"cast":[{"id":3,"name":"New"}]}});
         merge_seerr_detail(&mut detail, &seed, "movie", &response);
         assert_eq!(detail.item.seerr_status.as_deref(), Some("Pending"));
         assert_eq!(detail.item.summary.as_deref(), Some("New summary"));
+        assert_eq!(
+            detail.item.poster_url.as_deref(),
+            Some("https://image.tmdb.org/t/p/w500/poster.jpg")
+        );
+        assert_eq!(
+            detail.item.backdrop_url.as_deref(),
+            Some("https://image.tmdb.org/t/p/w1280/art.jpg")
+        );
         assert_eq!(detail.item.year, Some(2024));
         assert_eq!(detail.item.rating, Some(9.0));
         assert_eq!(detail.cast[0].name, "New");
