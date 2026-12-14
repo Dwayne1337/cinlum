@@ -68,6 +68,16 @@ class AndroidSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bytes/hash differ"):
             SOURCE.collect(self.archive, self.root)
 
+    def test_same_length_corrupt_download_is_never_installed(self):
+        changed = bytearray(self.payload)
+        changed[0] ^= 1
+        with mock.patch.object(SOURCE.urllib.request, "urlopen", return_value=io.BytesIO(changed)) as request:
+            with self.assertRaisesRegex(ValueError, "bytes/hash differ"):
+                SOURCE.collect(self.archive, self.root)
+            request.assert_called_once()
+        self.assertFalse((self.root / self.archive["sha256"]).exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_unsafe_bundle_paths_are_rejected(self):
         for value in ("../private", "/absolute", "C:/private", "native\\outside"):
             with self.subTest(value=value), self.assertRaises(ValueError):
