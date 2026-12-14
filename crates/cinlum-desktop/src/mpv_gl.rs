@@ -156,6 +156,8 @@ impl GlTarget {
     pub fn read(&self, bytes: &mut [u8]) -> anyhow::Result<()> {
         check_readback(self.width, self.height, bytes.len())?;
         unsafe {
+            // Isolate this readback from previous libmpv calls on the context.
+            while glGetError() != 0 {}
             glBindFramebuffer(0x8D40, self.framebuffer);
             glPixelStorei(0x0D05, 1);
             glReadPixels(
@@ -168,6 +170,8 @@ impl GlTarget {
                 bytes.as_mut_ptr() as *mut c_void,
             );
             glFinish();
+            let error = glGetError();
+            anyhow::ensure!(error == 0, "OpenGL readback failed (0x{error:04x})");
         }
         Ok(())
     }
@@ -201,6 +205,19 @@ impl Drop for GlTarget {
             CGLDestroyContext(self.context);
         }
     }
+}
+
+#[test]
+#[ignore = "requires a macOS OpenGL context"]
+fn incomplete_framebuffer_readback_is_rejected() {
+    let mut target = GlTarget::new().unwrap();
+    target.target(2, 2).unwrap();
+    let mut pixels = [0; 16];
+    target.read(&mut pixels).unwrap();
+    unsafe {
+        glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, 0, 0);
+    }
+    assert!(target.read(&mut pixels).is_err());
 }
 
 #[test]

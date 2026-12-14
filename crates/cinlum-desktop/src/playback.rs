@@ -294,7 +294,9 @@ pub fn skip_markers(
         })
         .filter(|m| m.start_ms >= 0 && m.end_ms > m.start_ms)
         .collect();
-    let server_kinds: Vec<_> = result.iter().map(|m| m.kind).collect();
+    let server_kinds = result
+        .iter()
+        .fold(0u32, |bits, m| bits | (1 << m.kind as u32));
     for (i, c) in chapters.iter().enumerate() {
         let source_end_ms = if c.end_ms > c.start_ms {
             c.end_ms
@@ -343,7 +345,7 @@ pub fn skip_markers(
             None
         };
         if let Some(kind) = kind
-            && !server_kinds.contains(&kind)
+            && server_kinds & (1 << kind as u32) == 0
         {
             result.push(SkipInterval {
                 source_end_ms,
@@ -597,6 +599,31 @@ mod tests {
         assert_eq!(markers[1].kind, MarkerKind::Credits);
         assert_eq!(markers[1].end_ms, 3_064_096);
     }
+    #[test]
+    fn repeated_server_kinds_keep_all_intervals_and_suppress_only_matching_chapters() {
+        let intros: Vec<_> = (0..100)
+            .rev()
+            .map(|i| MediaMarker {
+                kind: MarkerKind::Intro,
+                start_ms: i * 100,
+                end_ms: i * 100 + 50,
+            })
+            .collect();
+        let intervals = skip_markers(
+            &[
+                chapter("Intro", 20_000, 30_000),
+                chapter("Credits", 90_000, 0),
+            ],
+            &intros,
+            100_000,
+            true,
+        );
+        assert_eq!(intervals.len(), 101);
+        assert_eq!(intervals[0].start_ms, 0);
+        assert_eq!(intervals[99].start_ms, 9900);
+        assert_eq!(intervals[100].kind, MarkerKind::Credits);
+    }
+
     #[test]
     fn skip_intervals_respect_duration_and_extreme_chapter_offsets() {
         let marker = MediaMarker {

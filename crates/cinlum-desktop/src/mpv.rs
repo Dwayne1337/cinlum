@@ -411,13 +411,16 @@ impl SubtitleCommands {
 
     fn finish(&mut self, serial: u64, select: impl FnOnce() -> bool) {
         if let Some((_, url)) = self.waiting.take_if(|(id, _)| *id == serial) {
+            // Retire a superseded sub-add without changing sid. The event loop
+            // submits the queued selection as soon as waiting is empty.
+            if self.queued.is_some() {
+                return;
+            }
             let success = select();
             if success {
                 self.active = Some(url);
             }
-            if self.queued.is_none() {
-                self.result = Some(success);
-            }
+            self.result = Some(success);
         }
     }
 }
@@ -425,17 +428,20 @@ impl SubtitleCommands {
 #[test]
 fn subtitle_replies_are_single_use_and_scoped_to_the_latest_selection() {
     let mut commands = SubtitleCommands::default();
+    commands.replace(Some("confirmed.srt"));
+    let confirmed = commands.begin().unwrap().0;
+    commands.finish(confirmed, || true);
     commands.replace(Some("first.srt"));
     let first = commands.begin().unwrap().0;
     commands.replace(Some("second.srt"));
     assert!(commands.begin().is_none());
-    commands.finish(first, || true);
+    commands.finish(first, || panic!("superseded request changed sid"));
     let second = commands.begin().unwrap().0;
     assert_eq!(commands.result, None);
     commands.finish(second, || false);
     commands.finish(second, || true);
     assert_eq!(commands.result.take(), Some(false));
-    assert_eq!(commands.active.as_deref(), Some("first.srt"));
+    assert_eq!(commands.active.as_deref(), Some("confirmed.srt"));
     commands.replace(Some("third.srt"));
     let third = commands.begin().unwrap().0;
     commands.finish(third, || true);

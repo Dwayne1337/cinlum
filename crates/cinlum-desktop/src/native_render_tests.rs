@@ -18,7 +18,7 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=red:s=64x64:r=10",
+                "color=c=red:s=64x64:r=10:d=1[r];color=c=lime:s=64x64:r=10:d=3[g];[r][g]concat=n=2:v=1:a=0",
                 "-t",
                 "4",
                 "-c:v",
@@ -118,16 +118,28 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
     assert_eq!(resized.size(0).width.0, 640);
     assert_eq!(resized.size(0).height.0, 360);
 
-    player.command(&["seek", "1.5", "absolute"]);
+    let center = |frame: &gpui::RenderImage| {
+        let size = frame.size(0);
+        let index = ((size.height.0 / 2 * size.width.0 + size.width.0 / 2) * 4) as usize;
+        let bytes = frame.as_bytes(0).unwrap();
+        (bytes[index + 2], bytes[index + 1]) // BGRA
+    };
+    let (red, green) = center(&resized);
+    assert!(red.saturating_sub(green) > 60, "expected red before seek");
+    player.command(&["seek", "1.5", "absolute+exact"]);
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let stats = player.poll_stats();
-        if stats.current_time_ms >= 1400 && player.render_next_frame().is_some() {
-            break;
+        assert!(stats.error.is_none(), "{stats:?}");
+        if let Some(frame) = player.render_next_frame() {
+            let (red, green) = center(&frame);
+            if stats.current_time_ms >= 1400 && green.saturating_sub(red) > 60 {
+                break;
+            }
         }
         assert!(
             Instant::now() < deadline,
-            "seeking while paused must deliver a new frame"
+            "seeking while paused must deliver the green frame"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
