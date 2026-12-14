@@ -7,6 +7,7 @@ recorded in licenses/upstream-sources.json before this check can pass.
 """
 
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -143,6 +144,42 @@ def generate():
     return generated, len(packages)
 
 
+def mpvkit_revision(project):
+    """Read the plain block mappings used by XcodeGen, without requiring PyYAML."""
+    lines = [line.rstrip() for line in project.splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    for key in ("packages", "MPVKit", "revision"):
+        # Only direct children can define this key. Reject duplicate mappings
+        # or unsupported syntax instead of falling back to a text search.
+        indent = min((len(line) - len(line.lstrip()) for line in lines), default=0)
+        children = [i for i, line in enumerate(lines) if len(line) - len(line.lstrip()) == indent]
+        matches = []
+        for i in children:
+            name, separator, value = lines[i].partition(":")
+            if separator and name.strip() in (key, f'"{key}"', f"'{key}'"):
+                matches.append((i, value.strip()))
+        if len(matches) != 1:
+            return None
+        start, value = matches[0]
+        if key == "revision":
+            match = re.fullmatch(r"""(["']?)([0-9a-f]{40})\1(?:\s+#.*)?""", value)
+            return match[2] if match else None
+        if value and not value.startswith("#"):
+            return None
+        end = next((i for i in children if i > start), len(lines))
+        lines = lines[start + 1:end]
+
+
+def ffmpeg_revision(script):
+    tree = ast.parse(script)
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                   and node.targets[0].id == "REVISION"]
+    if len(assignments) == 1 and isinstance(assignments[0].value, ast.Constant):
+        return assignments[0].value.value
+    return None
+
+
 def verify_static_inputs():
     for manifest_name in ("asset-sources.json", "standard/sources.json", "rust-std/source.json", "tooling/sources.json"):
         path = LICENSES / manifest_name
@@ -154,15 +191,15 @@ def verify_static_inputs():
             if sha256(source.read_bytes()) != item["sha256"]:
                 raise ValueError(f"Changed notice/source input: {item['path']}; update its provenance manifest")
         if manifest_name == "rust-std/source.json":
-            toolchain = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
-            if f'channel = "{manifest["rust_version"]}"' not in toolchain:
+            toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+            if toolchain.get("toolchain", {}).get("channel") != manifest["rust_version"]:
                 raise ValueError("Refresh the Rust standard-library notices for the pinned toolchain")
     verify_android_inputs()
     path = LICENSES / "apple/dependencies.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest["mpvkit_revision"] not in (ROOT / "apps/apple/project.yml").read_text(encoding="utf-8"):
+    if mpvkit_revision((ROOT / "apps/apple/project.yml").read_text(encoding="utf-8")) != manifest["mpvkit_revision"]:
         raise ValueError("MPVKit pin changed; refresh Apple provenance and notices")
-    if manifest["ffmpeg_revision"] not in (ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8"):
+    if ffmpeg_revision((ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8")) != manifest["ffmpeg_revision"]:
         raise ValueError("FFmpeg pin changed; refresh Apple provenance and notices")
 
 

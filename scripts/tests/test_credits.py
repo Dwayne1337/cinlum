@@ -19,6 +19,30 @@ SPEC.loader.exec_module(CREDITS)
 
 
 class CreditsSourceLayoutTests(unittest.TestCase):
+    def test_only_active_provenance_pins_count(self):
+        for relative, error, replacement in (
+                ("rust-toolchain.toml", "Rust standard-library", '[toolchain]\nchannel = "changed"'),
+                ("apps/apple/project.yml", "MPVKit", "packages:\n  MPVKit:\n    revision: " + "1" * 40),
+                ("scripts/apple-codecs.py", "FFmpeg", 'REVISION = "' + "1" * 40 + '"')):
+            path = CREDITS.ROOT / relative
+            commented = "\n".join("# " + line for line in path.read_text(encoding="utf-8").splitlines())
+            read = Path.read_text
+
+            def changed(source, *args, **kwargs):
+                return commented + "\n" + replacement if source == path else read(source, *args, **kwargs)
+
+            with self.subTest(path=relative), mock.patch.object(Path, "read_text", changed), \
+                    self.assertRaisesRegex(ValueError, error):
+                CREDITS.verify_static_inputs()
+
+    def test_xcodegen_pin_is_scoped_to_the_direct_package_setting(self):
+        expected = "a" * 40
+        project = (f"packages:\n  Other:\n    revision: {'b' * 40}\n  MPVKit: # active\n"
+                   f"    revision: '{expected}' # selected\n    nested:\n      revision: {'c' * 40}\n")
+        self.assertEqual(CREDITS.mpvkit_revision(project), expected)
+        self.assertIsNone(CREDITS.mpvkit_revision(project + "    revision: " + "d" * 40))
+        self.assertIsNone(CREDITS.mpvkit_revision(project.replace("MPVKit:", "Different:")))
+
     def test_bundle_checks_android_notices_and_source_metadata_before_copying(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
