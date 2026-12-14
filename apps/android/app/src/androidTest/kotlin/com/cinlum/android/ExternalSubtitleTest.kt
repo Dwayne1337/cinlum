@@ -1,11 +1,19 @@
 package com.cinlum.android
 
+import android.graphics.Rect
 import android.util.Base64
+import android.view.View
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,15 +34,76 @@ class ExternalSubtitleTest {
         return "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
-    @Test fun optionsOfferTheExternalSrtAlongsideTheEmbeddedMp4Track() {
-        // Two seconds of generated black video with an embedded French mov_text track.
+    private fun subtitleSession(): PlaybackSessionInfo {
+        // Two seconds of generated 4:3 black video with an embedded French mov_text track.
         val video = fixture("subtitles.mp4", MimeTypes.VIDEO_MP4)
         val external = MediaStream("2", 2, StreamKind.SUBTITLE, "srt", "External English",
             "English", "en", false, false, false, true, fixture("english.srt", MimeTypes.APPLICATION_SUBRIP),
             null, null, null, null)
-        val session = PlaybackSessionInfo(video, null, "mp4", true, false, emptyList(), "1",
+        return PlaybackSessionInfo(video, null, "mp4", true, false, emptyList(), "1",
             emptyList(), listOf(external), emptyList(), emptyList(), 0L, null, null, progressOwner = null)
-        val source = session.playerItem(video)
+    }
+
+    @Test fun externalSrtStaysInsideWideViewportInFillAndFit() {
+        val session = subtitleSession()
+        val gestures = compose.runOnUiThread { VideoGestures(compose.activity) }
+        val player = compose.runOnUiThread { ExoPlayer.Builder(compose.activity).build() }
+        try {
+            compose.runOnUiThread {
+                gestures.video.useController = false
+                gestures.video.player = player
+                compose.activity.setContent {
+                    AndroidView({ gestures }, Modifier.requiredSize(256.dp, 144.dp))
+                }
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setPreferredTextLanguage("en").build()
+                // Hold the first cue while the video is resized.
+                player.addListener(object : Player.Listener {
+                    override fun onCues(cueGroup: CueGroup) {
+                        if (cueGroup.cues.isNotEmpty()) player.pause()
+                    }
+                })
+                player.setMediaItem(session.playerItem(session.streamUrl))
+                player.prepare()
+                player.play()
+            }
+            compose.waitUntil(20_000) {
+                compose.runOnUiThread {
+                    player.videoSize.width > 0 &&
+                        player.currentCues.cues.any { it.text.toString() == "External English" }
+                }
+            }
+            for ((fit, zoom) in listOf(VideoFit.FILL to 1f, VideoFit.FILL to 1.5f, VideoFit.FIT to 1f)) {
+                compose.runOnUiThread { gestures.render(fit, zoom) }
+                compose.runOnIdle {
+                    val frame = gestures.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+                    if (fit == VideoFit.FILL) assertTrue(frame.height > gestures.height)
+                    else assertTrue(frame.width < gestures.width)
+                    assertEquals(zoom, frame.scaleX)
+                    assertEquals(zoom, frame.scaleY)
+                    val subtitles = requireNotNull(gestures.video.subtitleView)
+                    val visible = Rect()
+                    assertTrue(subtitles.isShown)
+                    assertEquals(1f, subtitles.scaleX)
+                    assertEquals(1f, subtitles.scaleY)
+                    assertTrue(subtitles.getLocalVisibleRect(visible))
+                    assertEquals(Rect(0, 0, gestures.width, gestures.height), visible)
+                    assertEquals(gestures.width, subtitles.width)
+                    assertEquals(gestures.height, subtitles.height)
+                    assertTrue(player.currentCues.cues.any { it.text.toString() == "External English" })
+                }
+            }
+        } finally {
+            compose.runOnUiThread {
+                gestures.video.player = null
+                player.release()
+            }
+        }
+    }
+
+    @Test fun optionsOfferTheExternalSrtAlongsideTheEmbeddedMp4Track() {
+        val session = subtitleSession()
+        val source = session.playerItem(session.streamUrl)
         val config = requireNotNull(source.localConfiguration).subtitleConfigurations.single()
         assertEquals(MimeTypes.APPLICATION_SUBRIP, config.mimeType)
         assertEquals("en", config.language)

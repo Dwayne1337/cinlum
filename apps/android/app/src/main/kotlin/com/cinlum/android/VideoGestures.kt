@@ -3,6 +3,7 @@ package com.cinlum.android
 import android.content.Context
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -45,10 +46,6 @@ class VideoGestures(context: Context) : FrameLayout(context) {
             scaleX = scale
             scaleY = scale
         }
-        video.subtitleView?.apply {
-            scaleX = 1f / scale
-            scaleY = 1f / scale
-        }
     }
 
     private var startDistance = 0f
@@ -72,6 +69,15 @@ class VideoGestures(context: Context) : FrameLayout(context) {
     })
 
     init {
+        // Fill can lay out the content frame beyond the viewport even at 1x.
+        // Keep Media3's cue handling and styling, but position cues within the player.
+        val subtitles = video.subtitleView
+        val overlay = video.overlayFrameLayout
+        if (subtitles != null && overlay != null) {
+            (subtitles.parent as ViewGroup).removeView(subtitles)
+            overlay.addView(subtitles, LayoutParams(-1, -1))
+        }
+
         // PlayerView receives only streams its child controls didn't consume.
         // Always return false so PlayerView still handles performClick and accessibility.
         video.setOnTouchListener { _, event ->
