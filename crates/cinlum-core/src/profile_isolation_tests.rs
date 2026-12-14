@@ -1430,7 +1430,7 @@ async fn desktop_stop_persists_while_a_provider_write_is_pending() {
 }
 
 #[tokio::test]
-async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
+async fn rejoin_forwards_creation_choice_and_records_only_confirmed_media() {
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message;
@@ -1452,13 +1452,18 @@ async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
                         .send(Message::Text(
                             json!({
                                 "type":"joined", "code":"K7MQ2X", "you":{"peerId":"self"},
-                                "room":{"epoch":1, "rev":1, "phase":"paused", "participants":[]}
+                                "room":{"epoch":1, "rev":1, "phase":"paused", "participants":[{"peerId":"self","host":true}]}
                             })
                             .to_string()
                             .into(),
                         ))
                         .await
                         .unwrap();
+                } else if message["type"] == "setMedia" && !create {
+                    socket.send(Message::Text(json!({
+                        "type":"room","epoch":2,"rev":2,"phase":"paused",
+                        "media":message["media"],"participants":[{"peerId":"self","host":true}]
+                    }).to_string().into())).await.unwrap();
                 } else if message["type"] == "leave" {
                     break;
                 }
@@ -1504,7 +1509,38 @@ async fn rejoin_forwards_creation_choice_and_records_only_queued_media() {
                 )
                 .is_err()
         );
-        assert!(engine.wt_set_media(movie.clone(), None, 0));
+        if create {
+            movie.title = "Unconfirmed".into();
+            let state = engine.wt_state().unwrap();
+            assert!(
+                engine
+                    .wt_set_media_for_epoch(
+                        state.room_code,
+                        state.relay_url,
+                        state.self_peer_id,
+                        state.media_epoch,
+                        movie.clone(),
+                        None,
+                        0
+                    )
+                    .unwrap()
+            );
+        } else {
+            assert!(engine.wt_set_media(movie.clone(), None, 0));
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while engine.wt_state().unwrap().media_epoch != 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("relay must confirm the new movie");
+        }
+        assert_eq!(
+            engine.wt_list_recent_rooms().unwrap()[0]
+                .last_title
+                .as_deref(),
+            Some("Accepted")
+        );
         engine.wt_leave_room();
     }
     movie.title = "Rejected".into();

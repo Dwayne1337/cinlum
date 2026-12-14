@@ -247,7 +247,10 @@ impl PublicationTarget<'_> {
     }
 }
 
+type RoomHistory = Box<dyn Fn(Option<&str>) -> Result<()> + Send>;
+
 struct SessionInternals {
+    history: Option<RoomHistory>,
     generation: u64,
     state: Option<WatchTogetherRoomState>,
     epoch: i64,
@@ -264,6 +267,7 @@ struct SessionInternals {
 impl Default for SessionInternals {
     fn default() -> Self {
         Self {
+            history: None,
             generation: 0,
             state: None,
             epoch: 0,
@@ -475,6 +479,32 @@ impl WatchTogetherService {
 
     pub(crate) fn is_current_generation(&self, generation: u64) -> bool {
         self.internals.lock().unwrap().generation == generation
+    }
+
+    // Install the writer with the same lock used for snapshots and leave.
+    // The relay can already have advanced since the handshake completed.
+    pub(crate) fn track_history(
+        &self,
+        generation: u64,
+        joined_title: Option<&str>,
+        save: RoomHistory,
+    ) -> bool {
+        let mut state = self.internals.lock().unwrap();
+        if state.generation != generation {
+            return false;
+        }
+        let title = state
+            .state
+            .as_ref()
+            .map_or(joined_title, |room| room.current_title.as_deref());
+        if save(title).is_err() {
+            self.notify(
+                "warning",
+                "Connected, but could not save this room to history.",
+            );
+        }
+        state.history = Some(save);
+        true
     }
 
     pub(crate) fn begin_room(&self) -> u64 {
@@ -1336,6 +1366,19 @@ fn apply_room_snapshot(
     let Some(next_state) = projected_state(&mut lock) else {
         return;
     };
+    if new_epoch
+        && let Some(title) = next_state
+            .current_title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        && let Some(save) = &lock.history
+        && save(Some(title)).is_err()
+    {
+        push_event(
+            &mut events_ref.lock().unwrap(),
+            notice("warning", "Could not save this title to room history."),
+        );
+    }
     let mut events = events_ref.lock().unwrap();
     if new_epoch {
         push_event(

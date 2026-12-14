@@ -2023,14 +2023,9 @@ impl CinlumEngine {
         position_ms: i64,
     ) -> bool {
         let _session = self.profile_session.lock().unwrap();
-        let Some((code, relay)) =
-            self.watch_together
-                .set_media(&item, version_id.as_deref(), position_ms)
-        else {
-            return false;
-        };
-        self.record_shared_title(&code, &relay, &item);
-        true
+        self.watch_together
+            .set_media(&item, version_id.as_deref(), position_ms)
+            .is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2051,25 +2046,10 @@ impl CinlumEngine {
             peer: &self_peer_id,
             epoch: media_epoch,
         };
-        let Some((code, relay)) = self.watch_together.publish_media(
-            &item,
-            version_id.as_deref(),
-            position_ms,
-            Some(target),
-        )?
-        else {
-            return Ok(false);
-        };
-        self.record_shared_title(&code, &relay, &item);
-        Ok(true)
-    }
-
-    fn record_shared_title(&self, code: &str, relay: &str, item: &MediaItem) {
-        if let Ok(profile) = self.storage.active_profile() {
-            let _ =
-                self.storage
-                    .upsert_recent_watch_room(&profile.id, code, Some(&item.title), relay);
-        }
+        Ok(self
+            .watch_together
+            .publish_media(&item, version_id.as_deref(), position_ms, Some(target))?
+            .is_some())
     }
 
     pub fn wt_clear_media(&self) {
@@ -3642,18 +3622,18 @@ impl CinlumEngine {
     ) -> Result<()> {
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, context)?;
-        if !self.wt_request_current(generation) {
+        let storage = self.storage.clone();
+        let profile = context.id.clone();
+        let code = code.to_owned();
+        let relay = relay.to_owned();
+        if !self.watch_together.track_history(
+            generation,
+            title,
+            Box::new(move |confirmed| {
+                storage.upsert_recent_watch_room(&profile, &code, confirmed, &relay)
+            }),
+        ) {
             return Err(cancelled_room_request());
-        }
-        if self
-            .storage
-            .upsert_recent_watch_room(&context.id, code, title, relay)
-            .is_err()
-        {
-            self.watch_together.notify(
-                "warning",
-                "Connected, but could not save this room to history.",
-            );
         }
         Ok(())
     }
