@@ -21,18 +21,16 @@ where
     use crate::MediaType::*;
     let mut offset = 0;
     let mut expected = None;
-    let mut starts = HashSet::new();
+    let mut seen = PageHistory::default();
     let mut selected = None;
     let mut playable = 0;
     while Some(offset) != expected {
         let page = fetch(i32::try_from(offset).map_err(|_| changed_library())?).await?;
         validate_late_count(&mut expected, offset, &page)?;
-        let Some(first) = page.items.first() else {
+        if page.items.is_empty() {
             break;
-        };
-        if !starts.insert(first.id.clone()) {
-            return Err(changed_library());
         }
+        seen.validate(&page.items, None)?;
         offset += page.items.len();
         for item in page.items {
             if matches!(
@@ -62,6 +60,8 @@ where
 {
     use rand::seq::SliceRandom;
     let first = fetch(0).await?;
+    let mut seen = PageHistory::default();
+    seen.validate(&first.items, None)?;
     let mut selected = first.items;
     let stride = selected.len();
     if let Some(total) = first.total_count {
@@ -81,24 +81,21 @@ where
                 {
                     return Err(changed_library());
                 }
+                seen.validate(&page.items, None)?;
                 selected = page.items;
             }
         }
     } else if stride > 0 {
-        // With no count, use weighted reservoir sampling. Only keep one
-        // selected page and a page-start ID per request to detect loops.
-        let mut seen = HashSet::from([selected[0].id.clone()]);
+        // With no count, weight each distinct page by its actual length.
         let mut count = stride;
         let mut expected = None;
         while expected != Some(count) {
             let page = fetch(i32::try_from(count).map_err(|_| changed_library())?).await?;
             validate_late_count(&mut expected, count, &page)?;
-            let Some(first) = page.items.first() else {
+            if page.items.is_empty() {
                 break;
-            };
-            if !seen.insert(first.id.clone()) {
-                return Err(changed_library());
             }
+            seen.validate(&page.items, None)?;
             count += page.items.len();
             if draw(count) < page.items.len() {
                 selected = page.items;
@@ -402,6 +399,53 @@ mod tests {
                 result.first().map(|m| m.id.as_str()),
                 playable.then_some("3")
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn shuffle_rejects_noninitial_overlaps_with_or_without_counts() {
+        for total in [Some(4), None] {
+            let fetch = |offset| async move {
+                Ok(match offset {
+                    0 => page(0, 2, total),
+                    2 => {
+                        let mut next = page(2, 4, total);
+                        next.items[1].id = "1".into();
+                        next
+                    }
+                    _ => page(4, 4, total),
+                })
+            };
+            assert!(matches!(
+                shuffle_folder(fetch, |_| 0).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+            assert!(matches!(
+                shuffle_page(fetch, |_| 2).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn uncounted_shuffle_weights_distinct_pages_by_actual_length() {
+        for (draw, expected) in [(0, 1), (1, 3)] {
+            let selected = shuffle_page(
+                |offset| async move {
+                    Ok(match offset {
+                        0 => page(0, 3, None),
+                        3 => page(3, 4, None),
+                        _ => page(4, 4, None),
+                    })
+                },
+                |count| {
+                    assert_eq!(count, 4);
+                    draw
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(selected.len(), expected);
         }
     }
 
