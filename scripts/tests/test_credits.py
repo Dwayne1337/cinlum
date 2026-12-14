@@ -19,6 +19,32 @@ SPEC.loader.exec_module(CREDITS)
 
 
 class CreditsSourceLayoutTests(unittest.TestCase):
+    def test_notice_replacement_rejects_source_aliases_and_preserves_output_on_copy_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / "external/licenses"
+            source.mkdir(parents=True)
+            licenses = root / "licenses"
+            licenses.symlink_to(source, target_is_directory=True)
+            destination = root / "bundle"
+            for name in ("android-dependencies.json", "rust-dependencies.json"):
+                (source / name).write_text("{}")
+            for name in CREDITS.PROJECT_FILES:
+                (root / name).write_text("notice")
+            with mock.patch.object(CREDITS, "ROOT", root), mock.patch.object(CREDITS, "LICENSES", licenses), \
+                    mock.patch.object(CREDITS, "verify_android_inputs"):
+                for alias in (root, source, source.parent, source / "nested"):
+                    with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "separate staging"):
+                        CREDITS.bundle(alias)
+                CREDITS.bundle(destination)
+                old = destination / "licenses/old.txt"
+                old.write_text("last complete output")
+                (root / "TRADEMARKS.md").unlink()
+                with self.assertRaises(FileNotFoundError):
+                    CREDITS.bundle(destination)
+                self.assertEqual(old.read_text(), "last complete output")
+                self.assertEqual(list(destination.glob(".notices-*")), [])
+
     def test_only_active_provenance_pins_count(self):
         for relative, error, replacement in (
                 ("rust-toolchain.toml", "Rust standard-library", '[toolchain]\nchannel = "changed"'),

@@ -10,6 +10,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -321,7 +322,8 @@ def check_notice_tree(path, markers):
         raise ValueError(f"Refusing to replace linked notice directory: {path}")
     if not path.exists():
         return
-    if (not path.is_dir() or path.is_mount() or (path / ".git").exists() or (path / "Cargo.toml").exists()
+    # Path.is_mount() does not support Windows on Python 3.11.
+    if (not path.is_dir() or os.path.ismount(path) or (path / ".git").exists() or (path / "Cargo.toml").exists()
             or (any(path.iterdir()) and not all((path / name).is_file() for name in markers))):
         raise ValueError(f"Refusing to replace unrecognized notice directory: {path}")
 
@@ -333,8 +335,9 @@ def bundle(destination, *, desktop=None, velorra=None):
     if destination.is_symlink():
         raise ValueError("Choose a separate staging directory for the notice bundle")
     destination = destination.resolve()
-    sources = [LICENSES] + ([velorra] if velorra else [])
-    if (any(destination.is_relative_to(source) or source.is_relative_to(destination) for source in sources)
+    sources = [LICENSES.resolve()] + ([velorra.resolve()] if velorra else [])
+    if (ROOT.is_relative_to(destination)
+            or any(destination.is_relative_to(source) or source.is_relative_to(destination) for source in sources)
             or (destination / "Cargo.toml").exists() or (destination / ".git").exists()):
         raise ValueError("Choose a separate staging directory for the notice bundle")
 
