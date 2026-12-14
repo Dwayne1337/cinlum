@@ -678,11 +678,7 @@ impl DownloadManager {
                     message: "The download queue is full. Wait for a download to finish.".into(),
                 });
             }
-            if retry == Some(RetryMode::Restart) {
-                self.storage.register_restart(&dl)?;
-            } else {
-                self.storage.upsert_download(&dl)?;
-            }
+            self.storage.upsert_download(&dl)?;
             self.pending_completions.lock().unwrap().remove(&dl.id);
             active.insert(dl.id.clone(), tx);
         }
@@ -725,6 +721,9 @@ impl DownloadManager {
 
             let fingerprint = source_fingerprint(&dl, &stream_url, &headers);
             let mut previous = match storage.download_resume_state(&dl.id, &dl.profile_id) {
+                // Restart ignores the validator for the first request. The
+                // old prefix remains resumable until a valid replacement opens.
+                Ok(_) if retry == Some(RetryMode::Restart) => None,
                 Ok(previous) => previous.filter(|state| {
                     state.source_fingerprint == fingerprint
                         && valid_etag(&state.etag)
@@ -817,7 +816,7 @@ impl DownloadManager {
                     }
                     Ok(r) if r.status().is_success() => r,
                     Ok(r) => {
-                        if r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+                        if requested_offset > 0 && r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
                             let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                         }
                         dl.status = DownloadStatus::Failed;
@@ -842,7 +841,9 @@ impl DownloadManager {
                 ) {
                     Ok(plan) => plan,
                     Err(error) => {
-                        let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        if requested_offset > 0 {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                        }
                         dl.status = DownloadStatus::Failed;
                         dl.error_message = Some(error.to_string());
                         save_worker_status(&storage, &dl, &rx).await;
@@ -853,7 +854,10 @@ impl DownloadManager {
                     match open_download_destination(&path, plan.offset, resume, rx.clone()).await {
                         Ok(f) => f,
                         Err(e) => {
-                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                            if requested_offset > 0 {
+                                let _ =
+                                    storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                            }
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(e.to_string());
                             save_worker_status(&storage, &dl, &rx).await;
@@ -879,6 +883,9 @@ impl DownloadManager {
                         etag: etag.clone(),
                         total_bytes,
                     });
+                // A fresh destination is now empty. Replace or clear the old
+                // validator before writing any new bytes. An interruption here
+                // leaves no prefix that could be resumed with a stale validator.
                 if let Err(error) =
                     storage.set_download_resume_state(&dl.id, &dl.profile_id, resume_state.as_ref())
                 {
@@ -1104,7 +1111,7 @@ mod lifecycle_tests {
 
     struct Server {
         url: String,
-        ready: Option<oneshot::Receiver<()>>,
+        ready: Option<oneshot::Receiver<String>>,
         task: JoinHandle<()>,
     }
 
@@ -1134,7 +1141,7 @@ mod lifecycle_tests {
                 if !response.is_empty() {
                     socket.write_all(response).await.unwrap();
                 }
-                let _ = ready.send(());
+                let _ = ready.send(String::from_utf8_lossy(&request[..used]).to_ascii_lowercase());
                 // Deliberately keep both headers and bodies capable of stalling.
                 std::future::pending::<()>().await;
             });
@@ -1145,11 +1152,11 @@ mod lifecycle_tests {
             }
         }
 
-        async fn wait_ready(&mut self) {
+        async fn wait_ready(&mut self) -> String {
             tokio::time::timeout(Duration::from_secs(2), self.ready.take().unwrap())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
         }
     }
 
@@ -1444,11 +1451,77 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn restart_clears_even_a_matching_validator_before_queueing() {
+    async fn restart_keeps_validator_until_replacement_and_omits_range_headers() {
+        for (response, replaces) in [
+            (b"".as_slice(), false),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false),
+            (
+                b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n",
+                false,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nETag: \"b\"\r\n\r\nnew",
+                true,
+            ),
+        ] {
+            let (dir, storage, manager) = setup();
+            let mut dl = item(dir.path(), &storage, "restart");
+            dl.status = DownloadStatus::Failed;
+            let path = dl.local_path.as_ref().unwrap();
+            std::fs::write(path, b"old").unwrap();
+            storage.upsert_download(&dl).unwrap();
+            let mut server = Server::new(response).await;
+            storage
+                .set_download_resume_state(
+                    &dl.id,
+                    &dl.profile_id,
+                    Some(&DownloadResumeState {
+                        source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
+                        final_url_digest: final_url_digest(&server.url),
+                        etag: "\"a\"".into(),
+                        total_bytes: 6,
+                    }),
+                )
+                .unwrap();
+            let validator = || {
+                storage
+                    .download_resume_state(&dl.id, &dl.profile_id)
+                    .unwrap()
+                    .unwrap()
+                    .etag
+            };
+            let queued = manager
+                .register_download(
+                    dl.clone(),
+                    server.url.clone(),
+                    vec![],
+                    Some(RetryMode::Restart),
+                )
+                .unwrap();
+            assert_eq!(queued.id, dl.id);
+            assert_eq!(validator(), "\"a\"");
+            let request = server.wait_ready().await;
+            assert!(!request.contains("range:"));
+            if response.is_empty() {
+                manager.pause_checked(&dl.id, &dl.profile_id).unwrap();
+            }
+            wait_idle(&manager).await;
+            if replaces {
+                assert_eq!(std::fs::read(path).unwrap(), b"new");
+                assert_eq!(validator(), "\"b\"");
+            } else {
+                assert_eq!(std::fs::read(path).unwrap(), b"old");
+                assert_eq!(validator(), "\"a\"");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_never_writes_new_bytes_under_an_old_validator() {
         let (dir, storage, manager) = setup();
-        let mut dl = item(dir.path(), &storage, "restart");
-        dl.status = DownloadStatus::Failed;
-        std::fs::write(dl.local_path.as_ref().unwrap(), b"old").unwrap();
+        let dl = item(dir.path(), &storage, "validator");
+        let path = dl.local_path.as_ref().unwrap();
+        std::fs::write(path, b"old").unwrap();
         storage.upsert_download(&dl).unwrap();
         let server = Server::new(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew").await;
         storage
@@ -1463,7 +1536,13 @@ mod lifecycle_tests {
                 }),
             )
             .unwrap();
-        let queued = manager
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_clear BEFORE DELETE ON download_resume
+            BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        manager
             .register_download(
                 dl.clone(),
                 server.url.clone(),
@@ -1471,15 +1550,12 @@ mod lifecycle_tests {
                 Some(RetryMode::Restart),
             )
             .unwrap();
-        assert_eq!(queued.id, dl.id);
-        assert!(
-            storage
-                .download_resume_state(&dl.id, &dl.profile_id)
-                .unwrap()
-                .is_none()
-        );
         wait_idle(&manager).await;
-        assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"new");
+        assert_eq!(
+            storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+            DownloadStatus::Failed
+        );
+        assert!(std::fs::read(path).unwrap().is_empty());
     }
 
     #[tokio::test]
