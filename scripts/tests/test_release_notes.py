@@ -21,6 +21,8 @@ SHA = "a" * 40
 OLD = "b" * 40
 FUTURE = "c" * 40
 STABLE = {"channel": "stable", "version": "3.0.0", "tag": "v3.0.0", "commit": SHA, "build": 101}
+BASELINED = dict(STABLE, previous_tag="v2.9.0", previous_commit=OLD)
+TAG_REF = {"object": {"type": "commit", "sha": OLD}}
 NIGHTLY = dict(STABLE, channel="nightly", version="3.0.0-nightly.20261212.101", tag="v3.0.0-nightly.20261212.101")
 
 
@@ -41,14 +43,27 @@ def pull(number, sha=SHA, *, labels=(), login="alice", merged=True):
 class ReleaseNotesTests(unittest.TestCase):
     def test_api_receives_exact_source_and_explicit_same_channel_baseline(self):
         body = "## What's Changed\n\n* Playback fix by @alice in https://github.com/example/cinlum/pull/42\n\n## New Contributors\n\n* @alice made their first contribution in https://github.com/example/cinlum/pull/42"
-        api = mock.Mock(return_value={"body": body})
-        result = notes.changelog(STABLE, REPO, "v2.9.0", api=api)
+        api = mock.Mock(side_effect=[TAG_REF, {"body": body}, TAG_REF])
+        result = notes.changelog(BASELINED, REPO, "v2.9.0", api=api)
         self.assertIn(body, result)
         self.assertIn("/compare/v2.9.0...v3.0.0", result)
-        api.assert_called_once_with("repos/example/cinlum/releases/generate-notes", {
+        api.assert_any_call("repos/example/cinlum/releases/generate-notes", {
             "tag_name": "v3.0.0", "target_commitish": SHA,
             "previous_tag_name": "v2.9.0", "configuration_file_path": ".github/release.yml",
         })
+
+    def test_stable_notes_require_the_frozen_commit_before_and_after_generation(self):
+        moved = {"object": {"type": "commit", "sha": SHA}}
+        for responses in ([moved], [TAG_REF, {"body": "changes"}, moved]):
+            api = mock.Mock(side_effect=responses)
+            with self.subTest(responses=responses), self.assertRaisesRegex(ValueError, "baseline changed"):
+                notes.changelog(BASELINED, REPO, "v2.9.0", api=api)
+            self.assertEqual(api.call_count, len(responses))
+        for previous in ("", "v2.8.0"):
+            with self.assertRaisesRegex(ValueError, "selected baseline"):
+                notes.validate(BASELINED, REPO, previous, NIGHTLY["tag"])
+        with self.assertRaisesRegex(ValueError, "selected baseline"):
+            notes.validate(dict(STABLE, previous_tag="v2.9.0"), REPO, "v2.9.0", NIGHTLY["tag"])
 
     def test_first_stable_enumerates_selected_history_instead_of_auto_selecting_nightly(self):
         api = mock.Mock(return_value=[
@@ -183,7 +198,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertNotIn("Promoted from tested nightly", result)
 
     def test_source_and_workflow_provenance_are_distinct(self):
-        metadata = dict(STABLE, workflow_commit=FUTURE)
+        metadata = dict(BASELINED, workflow_commit=FUTURE)
         notes.validate(metadata, REPO, "v2.9.0", NIGHTLY["tag"])
         result = notes.render(metadata, REPO, "## What's Changed", NIGHTLY["tag"])
         self.assertIn(f"Source: [{SHA[:12]}](https://github.com/{REPO}/commit/{SHA})", result)
@@ -248,16 +263,16 @@ class ReleaseNotesTests(unittest.TestCase):
                 notes.validate(metadata, REPO, "", NIGHTLY["tag"])
 
     def test_empty_generated_notes_still_link_complete_comparison(self):
-        result = notes.changelog(STABLE, REPO, "v2.9.0", api=lambda *args: {"body": ""})
+        result = notes.changelog(NIGHTLY, REPO, "v2.9.0", api=lambda *args: {"body": ""})
         self.assertIn("No merged pull requests", result)
         self.assertIn("/compare/v2.9.0...v3.0.0", result)
 
     def test_existing_full_changelog_is_not_duplicated(self):
-        result = notes.changelog(STABLE, REPO, "v2.9.0", api=lambda *args: {"body": "**Full Changelog**: https://example.invalid/compare"})
+        result = notes.changelog(NIGHTLY, REPO, "v2.9.0", api=lambda *args: {"body": "**Full Changelog**: https://example.invalid/compare"})
         self.assertEqual(result.count("Full Changelog"), 1)
 
     def test_invalid_metadata_and_cross_channel_baseline_fail_before_api_use(self):
-        notes.validate(STABLE, REPO, "v2.9.0", NIGHTLY["tag"])
+        notes.validate(BASELINED, REPO, "v2.9.0", NIGHTLY["tag"])
         notes.validate(NIGHTLY, REPO, "v2.9.0", "")
         for metadata, repository, previous, nightly in (
             (STABLE, "bad/repo/injection", "", ""),

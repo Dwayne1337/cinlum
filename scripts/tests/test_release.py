@@ -93,7 +93,7 @@ class VersionGateTests(unittest.TestCase):
     def test_promoted_candidate_preserves_source_and_advances_version_without_changing_main(self):
         data = version.describe("stable", 902, "a" * 40, "20261212", self.root,
                                 base="3.0.1", source_nightly="v3.0.1-nightly.20261212.801",
-                                previous_tag="v3.0.0", workflow_sha="b" * 40)
+                                previous_tag="v3.0.0", previous_commit="c" * 40, workflow_sha="b" * 40)
         with contextlib.redirect_stdout(io.StringIO()):
             version.stamp(data, self.root)
         self.check()
@@ -101,6 +101,7 @@ class VersionGateTests(unittest.TestCase):
         self.assertEqual(data["source_version"], "3.0.0")
         self.assertEqual(data["commit"], "a" * 40)
         self.assertEqual(data["workflow_commit"], "b" * 40)
+        self.assertEqual(json.loads((self.root / "release-version.json").read_bytes())["previous_commit"], "c" * 40)
         self.assertEqual(data["source_nightly"], "v3.0.1-nightly.20261212.801")
 
     def test_missing_tar_filter_stops_before_source_packaging(self):
@@ -166,6 +167,8 @@ class VersionGateTests(unittest.TestCase):
     def test_candidate_metadata_rejects_mismatched_nightly_and_version_rollback(self):
         for kwargs in ({"base": "2.9.9"}, {"base": "3.0.01"},
                        {"source_nightly": "v9.0.0-nightly.20261212.101"},
+                       {"previous_tag": "v2.9.9"}, {"previous_commit": "c" * 40},
+                       {"previous_tag": "v2.9.9", "previous_commit": "main"},
                        {"source_nightly": "main"}, {"previous_tag": "v3.0.0\nunsafe"},
                        {"workflow_sha": "main"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):

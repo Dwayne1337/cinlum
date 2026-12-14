@@ -249,6 +249,23 @@ class PublicationTests(unittest.TestCase):
                     self.run_release(public=public)
                     self.assertEqual(self.repo.published, [self.repo.item] if public else [])
 
+    def test_stable_rechecks_baseline_commit_after_upload(self):
+        self.directory = self.directory / "stable"
+        self.directory.mkdir()
+        baseline = {"previous_tag": "v2.9.9", "previous_commit": "b" * 40}
+        self.repo = Repository(channel="stable", manifest_updates=baseline)
+        self.repo.add_published(channel="stable", base="2.9.9", build=99, identifier=9)
+        self.write_files()
+
+        def upload(*args):
+            if args[:2] == ("release", "upload"):
+                self.repo.tags[baseline["previous_tag"]] = "a" * 40
+
+        self.gh.side_effect = upload
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            self.run_release()
+        self.assertEqual(self.repo.published, [])
+
     def test_confirmed_publication_needs_no_display_request_and_patch_failure_propagates(self):
         def no_view(*args):
             if args[:2] == ("release", "view"):

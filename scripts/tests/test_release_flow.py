@@ -118,6 +118,7 @@ class ReleaseFlowTests(unittest.TestCase):
             ("channel", "channel"), ("build", "build"), ("sha", "commit"),
             ("date", "date"), ("base-version", "base_version"),
             ("source-nightly", "source_nightly"), ("previous-tag", "previous_tag"),
+            ("previous-commit", "previous_commit"),
             ("workflow-sha", "workflow_commit"), ("platforms", "platforms"),
             ("source-nightly-platforms", "source_nightly_platforms"),
             ("source-nightly-identity", "source_nightly_identity"),
@@ -130,6 +131,7 @@ class ReleaseFlowTests(unittest.TestCase):
         self.assertEqual(stamped["source_nightly_platforms"], json.loads(outputs["source_nightly_platforms"]))
         self.assertEqual(stamped["source_nightly_identity"], json.loads(outputs["source_nightly_identity"]))
         self.assertEqual(stamped["commit"], outputs["commit"])
+        self.assertEqual(stamped["previous_commit"], outputs["previous_commit"])
         self.assertEqual(stamped["workflow_commit"], outputs["workflow_commit"])
         return stamped
 

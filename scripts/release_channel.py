@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 
-from release_notes import history_manifest
+from release_notes import history_manifest, resolve_tag_commit
 from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
@@ -156,21 +156,9 @@ class GitHubRepository:
         return self.api(f"repos/{self.repository}/git/ref/tags/{tag}", missing_ok=True) is not None
 
     def tag_sha(self, tag: str) -> str:
-        if tag in self._tags:
-            return self._tags[tag]
-        reference = self.api(f"repos/{self.repository}/git/ref/tags/{tag}")
-        value = reference["object"]
-        for _ in range(8):
-            sha = value.get("sha", "")
-            if not SHA.fullmatch(sha):
-                break
-            if value.get("type") == "commit":
-                self._tags[tag] = sha
-                return sha
-            if value.get("type") != "tag":
-                break
-            value = self.api(f"repos/{self.repository}/git/tags/{sha}")["object"]
-        raise ValueError(f"Release tag {tag} does not resolve to a Git commit")
+        if tag not in self._tags:
+            self._tags[tag] = resolve_tag_commit(self.repository, tag, self.api)
+        return self._tags[tag]
 
     def is_ancestor(self, older: str, newer: str) -> bool:
         result = subprocess.run(["git", "merge-base", "--is-ancestor", older, newer],
@@ -330,23 +318,20 @@ def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
     return {MANIFEST, CHECKSUMS} <= uploaded
 
 
-def previous_tag(releases: list[dict], channel: str, commit: str, repository,
-                 new_tag: str, platforms: list[str] | None = None) -> str:
+def previous_baseline(releases: list[dict], channel: str, commit: str, repository,
+                      new_tag: str, platforms: list[str] | None = None) -> tuple[str, str]:
     platforms = validate_platforms(list(ALL_OS) if platforms is None else platforms)
     new_version = parsed_tag(new_tag, channel)
-    for release in published(releases, channel):
-        tag = release["tag_name"]
-        if parsed_tag(tag, channel) >= new_version:
-            continue
-        if (covers_platforms(release, repository, platforms)
-                and repository.is_ancestor(repository.tag_sha(tag), commit)):
-            return tag
-    if channel == "nightly":
-        for release in published(releases, "stable"):
-            if (covers_platforms(release, repository, platforms)
-                    and repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit)):
-                return release["tag_name"]
-    return ""
+    for history in (("nightly", "stable") if channel == "nightly" else ("stable",)):
+        for release in published(releases, history):
+            tag = release["tag_name"]
+            if history == channel and parsed_tag(tag, channel) >= new_version:
+                continue
+            if covers_platforms(release, repository, platforms):
+                previous_commit = repository.tag_sha(tag)
+                if repository.is_ancestor(previous_commit, commit):
+                    return tag, previous_commit
+    return "", ""
 
 
 def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.datetime) -> str:
@@ -415,7 +400,7 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         "date": date, "website": "https://cinlum.com", "workflow_commit": sha,
         "platforms": selected_platforms, "source_nightly_platforms": [], "source_nightly_identity": {},
         "base_version": "", "version": "", "tag": "",
-        "source_nightly": "", "previous_tag": "", "should_release": False, "reason": "",
+        "source_nightly": "", "previous_tag": "", "previous_commit": "", "should_release": False, "reason": "",
     }
     if event == "schedule" and pause_nightly:
         return {**candidate, "reason": "Automatic nightlies are paused by PAUSE_NIGHTLY"}
@@ -461,7 +446,7 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         raise ValueError(f"Tag {tag} already exists; published tags and assets are never overwritten")
     candidate.update(base_version=base, version=version, tag=tag, should_release=True,
                      reason="Published nightly selected for stable promotion" if channel == "stable" else "Main snapshot selected for nightly")
-    candidate["previous_tag"] = previous_tag(
+    candidate["previous_tag"], candidate["previous_commit"] = previous_baseline(
         releases, channel, candidate["commit"], repository, tag, candidate["platforms"],
     )
     return candidate
@@ -520,7 +505,9 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
                          if release["tag_name"] == source_tag), None)
         if selected is None:
             raise ValueError("The tested nightly is no longer a published prerelease")
-        if candidate.get("source_nightly_identity") != nightly_identity(selected):
+        if not candidate.get("source_nightly_identity"):
+            raise ValueError("Missing tested nightly identity. Start a fresh build.")
+        if candidate["source_nightly_identity"] != nightly_identity(selected):
             raise ValueError("The tested nightly changed after selection; start a fresh release run")
         verified = verify_nightly(selected, repository, workflow_commit)
         if (verified["commit"] != commit or verified["base_version"] != base
@@ -558,8 +545,8 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
             raise ValueError("A newer release build has already been published; start a fresh release run")
 
     if channel == "stable":
-        baseline = previous_tag(releases, channel, commit, repository, tag, release_platforms(candidate))
-        if candidate.get("previous_tag") != baseline:
+        baseline = previous_baseline(releases, channel, commit, repository, tag, release_platforms(candidate))
+        if (candidate.get("previous_tag"), candidate.get("previous_commit", "")) != baseline:
             raise ValueError("Stable release notes baseline changed. Prepare a fresh draft with updated notes.")
 
 
@@ -579,7 +566,8 @@ def write_result(candidate: dict, output: Path, github_output: bool = False) -> 
             handle.write("## Release selection\n\n" + candidate["reason"] + "\n\n")
             if candidate["should_release"]:
                 for label, key in (("Channel", "channel"), ("Version", "version"), ("Source commit", "commit"),
-                                   ("Tested nightly", "source_nightly"), ("Changes since", "previous_tag")):
+                                   ("Tested nightly", "source_nightly"), ("Changes since", "previous_tag"),
+                                   ("Baseline commit", "previous_commit")):
                     handle.write(f"- {label}: `{candidate[key] or 'first release'}`\n")
                 handle.write("- Platforms: " + ", ".join(release_platforms(candidate)) + "\n")
 

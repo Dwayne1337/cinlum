@@ -57,6 +57,22 @@ def gh_api(path: str, payload: dict | None = None, *, paginate: bool = False):
     return data
 
 
+def resolve_tag_commit(repository: str, tag: str, api) -> str:
+    """Peel lightweight and annotated release tags to their source commits."""
+    reference = api(f"repos/{repository}/git/ref/tags/{tag}")
+    value = reference["object"]
+    for _ in range(8):
+        sha = value.get("sha", "")
+        if not SHA.fullmatch(sha):
+            break
+        if value.get("type") == "commit":
+            return sha
+        if value.get("type") != "tag":
+            break
+        value = api(f"repos/{repository}/git/tags/{sha}")["object"]
+    raise ValueError(f"Release tag {tag} does not resolve to a Git commit")
+
+
 def git(*args: str, root: Path = ROOT) -> str:
     return subprocess.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8",
@@ -84,6 +100,12 @@ def validate(metadata: dict, repository: str, previous_tag: str, source_nightly:
         accepted = STABLE.fullmatch(previous_tag) or (channel == "nightly" and NIGHTLY.fullmatch(previous_tag))
         if not accepted or previous_tag == metadata["tag"]:
             raise ValueError("Previous release must be an earlier tag in the correct channel")
+    if channel == "stable":
+        frozen = metadata.get("previous_commit", "")
+        if (previous_tag != metadata.get("previous_tag", "")
+                or (previous_tag and not SHA.fullmatch(frozen))
+                or (not previous_tag and frozen != "")):
+            raise ValueError("Stable notes require the selected baseline tag and commit")
     if source_nightly and (channel != "stable" or not NIGHTLY.fullmatch(source_nightly)):
         raise ValueError("Only stable releases can name a source nightly")
 
@@ -228,12 +250,22 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
 def changelog(metadata: dict, repository: str, previous_tag: str, *, api=gh_api, run_git=git) -> str:
     if not previous_tag:
         return first_release_body(repository, metadata["commit"], api=api, run_git=run_git)
+
+    def check_baseline():
+        # GitHub generates notes by tag name. Check the live ref on both sides
+        # of that request, even if it moves back before publication.
+        if (metadata["channel"] == "stable"
+                and resolve_tag_commit(repository, previous_tag, api) != metadata.get("previous_commit")):
+            raise ValueError("Stable release notes baseline changed. Prepare fresh notes.")
+
+    check_baseline()
     response = api(f"repos/{repository}/releases/generate-notes", {
         "tag_name": metadata["tag"],
         "target_commitish": metadata["commit"],
         "previous_tag_name": previous_tag,
         "configuration_file_path": ".github/release.yml",
     })
+    check_baseline()
     if not isinstance(response, dict) or not isinstance(response.get("body"), str):
         raise ValueError("GitHub returned invalid generated release notes")
     body = response["body"].strip()

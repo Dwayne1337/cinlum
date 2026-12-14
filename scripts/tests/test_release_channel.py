@@ -142,6 +142,7 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(actual["version"], "3.0.0")
         self.assertEqual(actual["source_nightly"], candidate["tag_name"])
         self.assertEqual(actual["previous_tag"], "v2.9.9")
+        self.assertEqual(actual["previous_commit"], A)
         self.assertEqual(actual["build"], 999)
         self.assertTrue(actual["should_release"])
 
@@ -751,7 +752,7 @@ class PublicationTests(unittest.TestCase):
             asset[field] = 100 if field == "id" else "sha256:" + "b" * 64
             with self.subTest(index=index, field=field), self.assertRaisesRegex(ValueError, "changed after selection"):
                 CHANNEL.validate_publication(repository, self.candidate)
-        with self.assertRaisesRegex(ValueError, "changed after selection"):
+        with self.assertRaisesRegex(ValueError, "fresh build"):
             CHANNEL.validate_publication(self.repository, dict(self.candidate, source_nightly_identity={}))
         self.repository.data[0]["assets"].reverse()
         self.repository.data[0]["assets"][0]["download_count"] = 100
@@ -789,7 +790,14 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "baseline changed.*fresh draft"):
             CHANNEL.validate_publication(self.repository, self.candidate)
         self.assertNotIn(self.candidate["tag"], self.repository.tags)
-        CHANNEL.validate_publication(self.repository, {**self.candidate, "previous_tag": older["tag_name"]})
+        frozen = dict(self.candidate, previous_tag=older["tag_name"])
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            CHANNEL.validate_publication(self.repository, frozen)
+        frozen["previous_commit"] = A
+        CHANNEL.validate_publication(self.repository, frozen)
+        self.repository.tags[older["tag_name"]] = B
+        with self.assertRaisesRegex(ValueError, "baseline changed"):
+            CHANNEL.validate_publication(self.repository, frozen)
 
     def test_stable_cannot_be_overtaken_while_building(self):
         newer = stable("3.0.0", B)

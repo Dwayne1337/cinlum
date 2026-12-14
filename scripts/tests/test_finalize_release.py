@@ -178,10 +178,28 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(repository.item, before)
 
     def test_matching_stable_baseline_preserves_inspected_notes(self):
-        repository = Repository(channel="stable", manifest_updates={"previous_tag": "v2.9.9"})
+        repository = Repository(channel="stable", manifest_updates={"previous_tag": "v2.9.9", "previous_commit": B})
         repository.add_published(channel="stable", base="2.9.9", build=150, identifier=9)
         self.finish(repository)
         self.assertEqual(repository.published[0]["body"], "Reviewed changes and contributors")
+
+    def test_stable_baseline_retargeted_to_another_ancestor_during_verification(self):
+        repository = Repository(channel="stable", manifest_updates={"previous_tag": "v2.9.9", "previous_commit": B})
+        repository.add_published(channel="stable", base="2.9.9", build=150, identifier=9)
+
+        def retarget(*_):
+            repository.tags["v2.9.9"] = A
+
+        with self.assertRaisesRegex(ValueError, "baseline changed.*fresh draft"):
+            self.finish(repository, verify=retarget)
+        self.assertEqual(repository.published, [])
+
+    def test_stable_draft_without_a_source_identity_requires_a_fresh_build(self):
+        repository = Repository(channel="stable", manifest_updates={"source_nightly_identity": {}})
+        with self.assertRaisesRegex(ValueError, "fresh build"):
+            self.finish(repository)
+        self.assertEqual(repository.downloaded, [FINALIZE.MANIFEST])
+        self.assertEqual(repository.published, [])
 
     def test_check_only_does_not_publish(self):
         repository = Repository()
