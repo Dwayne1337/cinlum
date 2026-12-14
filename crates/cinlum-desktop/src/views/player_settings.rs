@@ -730,29 +730,8 @@ pub fn render_panel(
             ));
         }
         PlayerPanel::Shortcuts => {
-            let bindings = &this.settings.hotkeys;
-            for binding in bindings
-                .iter()
-                .filter(|binding| crate::playback::active_binding(bindings, binding))
-            {
-                rows.push(value_label(
-                    p,
-                    &binding.action.replace('_', " "),
-                    &format!(
-                        "{}{}",
-                        if binding.modifiers.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{} + ", binding.modifiers.join(" + "))
-                        },
-                        binding.key
-                    ),
-                ));
-            }
-            for &(_, _, action, _) in crate::playback::PLAYER_FALLBACKS {
-                if let Some(label) = crate::playback::fallback_hint(bindings, action) {
-                    rows.push(value_label(p, &action.replace('_', " "), label));
-                }
+            for (action, keys) in crate::playback::player_shortcuts(&this.settings.hotkeys) {
+                rows.push(value_label(p, &action, &keys));
             }
             rows.push(note(p, "Esc closes menus before exiting playback."));
         }

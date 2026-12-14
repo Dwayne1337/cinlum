@@ -1175,8 +1175,12 @@ impl MpvPlayer {
         }
     }
     pub fn supports_shader_preset(&self, preset: &str) -> bool {
+        Self::preset_available(self.supports_shaders(), preset)
+    }
+
+    pub fn preset_available(gpu: bool, preset: &str) -> bool {
         // The only GPU target is CGL (OpenGL 4.1), without compute shaders.
-        self.supports_shaders() && preset != "nvscaler"
+        gpu && preset != "nvscaler"
     }
 
     pub fn set_shader_paths(&self, paths: &[String]) -> anyhow::Result<()> {

@@ -777,14 +777,12 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
 
 fn shader_choices(preset: &str, supported: bool) -> (String, Vec<(&'static str, SettingValue)>) {
     let mut options = vec![("Off", SettingValue::Shader("none"))];
-    if supported {
-        options.extend([
+    options.extend([
             ("Anime4K Fast", SettingValue::Shader("anime4k_fast")),
             ("Anime4K High Quality", SettingValue::Shader("anime4k_hq")),
             ("ArtCNN", SettingValue::Shader("artcnn")),
             ("NVIDIA Image Scaling", SettingValue::Shader("nvscaler")),
-        ]);
-    }
+        ].into_iter().filter(|(_, value)| matches!(value, SettingValue::Shader(id) if crate::mpv::MpvPlayer::preset_available(supported, id))));
     let label = options
         .iter()
         .find_map(|(label, value)| {
@@ -802,7 +800,14 @@ fn software_only_shader_choices_keep_saved_presets_visible_but_unavailable() {
     assert!(matches!(choices[0].1, SettingValue::Shader("none")));
     assert_eq!(shader_choices("none", false).0, "Off");
     assert_eq!(shader_choices("artcnn", true).0, "ArtCNN");
-    assert_eq!(shader_choices("none", true).1.len(), 5);
+    let (label, choices) = shader_choices("nvscaler", true);
+    assert!(label.contains("unavailable"));
+    assert_eq!(choices.len(), 4);
+    assert!(
+        choices
+            .iter()
+            .all(|(_, value)| !matches!(value, SettingValue::Shader("nvscaler")))
+    );
 }
 
 fn render_playback_defaults(
@@ -812,8 +817,15 @@ fn render_playback_defaults(
 ) -> AnyElement {
     let s = &this.settings;
     let d = s.playback_defaults.normalized();
-    let (shader_label, shader_options) =
-        shader_choices(&s.shader_preset, cfg!(target_os = "macos"));
+    let (shader_label, shader_options) = shader_choices(
+        &s.shader_preset,
+        this.active_video
+            .as_ref()
+            .and_then(|v| v.player.as_ref())
+            .map_or(cfg!(target_os = "macos"), |player| {
+                player.supports_shaders()
+            }),
+    );
     let percent = |value: f64| format!("{}%", (value * 100.0).round() as i32);
     let playback_rows = vec![
         setting_number(
@@ -1294,12 +1306,8 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
 }
 
 fn render_hotkeys(this: &CinlumApp, p: Palette) -> AnyElement {
-    let rows: Vec<AnyElement> = this
-        .settings
-        .hotkeys
-        .iter()
-        .filter(|binding| binding.action != "file_info")
-        .map(|hk| {
+    let rows: Vec<AnyElement> = crate::playback::player_shortcuts(&this.settings.hotkeys)
+        .map(|(action, keys)| {
             div()
                 .flex()
                 .items_center()
@@ -1309,13 +1317,9 @@ fn render_hotkeys(this: &CinlumApp, p: Palette) -> AnyElement {
                     div()
                         .text_size(px(13.0))
                         .text_color(p.text)
-                        .child(SharedString::from(hk.action.replace('_', " "))),
+                        .child(SharedString::from(action)),
                 )
-                .child(badge_pill(
-                    hk.key.clone(),
-                    p.elevated,
-                    crate::theme::accent_ink(p),
-                ))
+                .child(badge_pill(keys, p.elevated, crate::theme::accent_ink(p)))
                 .into_any_element()
         })
         .collect();

@@ -172,6 +172,9 @@ pub fn player_action<'a>(
     if let Some(binding) = configured_binding(bindings, key, modifiers) {
         return Some(&binding.action);
     }
+    if modifiers.control || modifiers.alt || modifiers.platform {
+        return None;
+    }
     if key == "+" {
         return Some("zoom_in");
     }
@@ -198,6 +201,27 @@ pub fn fallback_hint(
     )
     .is_none()
     .then_some(label)
+}
+
+pub fn player_shortcuts(
+    bindings: &[cinlum_core::HotkeyBinding],
+) -> impl Iterator<Item = (String, String)> {
+    let custom = bindings
+        .iter()
+        .filter(|binding| active_binding(bindings, binding))
+        .map(|binding| {
+            let keys = binding
+                .modifiers
+                .iter()
+                .chain(std::iter::once(&binding.key))
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" + ");
+            (binding.action.replace('_', " "), keys)
+        });
+    custom.chain(PLAYER_FALLBACKS.iter().filter_map(|&(_, _, action, _)| {
+        fallback_hint(bindings, action).map(|label| (action.replace('_', " "), label.to_owned()))
+    }))
 }
 
 pub fn zoom_help(bindings: &[cinlum_core::HotkeyBinding]) -> String {
@@ -496,6 +520,34 @@ mod tests {
         }
     }
     #[test]
+    fn modified_fallbacks_require_an_explicit_binding() {
+        for modifier in ["ctrl", "alt", "cmd"] {
+            let binding = cinlum_core::HotkeyBinding {
+                key: "n".into(),
+                modifiers: vec![modifier.into()],
+                action: "mute".into(),
+            };
+            let mut mods = binding_modifiers(&binding);
+            assert_eq!(player_action(&[], "+", mods), None);
+            assert_eq!(player_action(&[], "n", mods), None);
+            assert_eq!(player_action(&[binding], "n", mods), Some("mute"));
+            mods.shift = true;
+            assert_eq!(player_action(&[], "left", mods), None);
+            assert_eq!(player_action(&[], "+", mods), None);
+        }
+        let shifted = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(player_action(&[], "+", shifted), Some("zoom_in"));
+        assert_eq!(player_action(&[], "n", shifted), None);
+        assert_eq!(
+            player_action(&[], "left", shifted),
+            Some("previous_chapter")
+        );
+    }
+
+    #[test]
     fn shortcut_hints_follow_custom_binding_precedence_and_modifiers() {
         let mut bindings = cinlum_core::AppSettings::default().hotkeys;
         assert!(zoom_help(&bindings).contains("0 to reset"));
@@ -529,6 +581,11 @@ mod tests {
         assert!(!zoom_help(&bindings).contains("+ to zoom"));
         assert!(!zoom_help(&bindings).contains("0 to reset"));
         assert!(zoom_help(&bindings).contains("− to zoom"));
+        let rows: Vec<_> = player_shortcuts(&bindings).collect();
+        assert!(rows.contains(&("mute".into(), "Shift + Left".into())));
+        assert!(rows.contains(&("next chapter".into(), "Shift + →".into())));
+        assert!(!rows.contains(&("next episode".into(), "N".into())));
+        assert!(!rows.contains(&("screenshot".into(), "Shift + S".into())));
         let reset = bindings.iter().find(|b| b.action == "zoom_reset").unwrap();
         assert!(!active_binding(&bindings, reset));
     }
