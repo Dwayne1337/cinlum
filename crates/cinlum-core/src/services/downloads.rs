@@ -1172,10 +1172,19 @@ impl DownloadManager {
         } else {
             registry.require_idle(download_id)?;
         }
-        self.storage
-            .remove_retired_download(download_id, profile_id, &registry)?;
-        self.pending_completions.lock().unwrap().remove(download_id);
-        Ok(())
+        let result = self
+            .storage
+            .remove_retired_download(download_id, profile_id, &registry);
+        // An unlink can succeed even if committing the row deletion fails.
+        let mut pending = self.pending_completions.lock().unwrap();
+        if result.is_ok()
+            || pending
+                .get(download_id)
+                .is_some_and(|verified| !verified.file_is_current())
+        {
+            pending.remove(download_id);
+        }
+        result
     }
 }
 
@@ -2311,6 +2320,25 @@ mod lifecycle_tests {
         check(false);
     }
 
+    fn remember_completion(manager: &DownloadManager, row: &DownloadItem) {
+        let path = Path::new(row.local_path.as_ref().unwrap());
+        std::fs::write(path, b"done").unwrap();
+        let writer = std::fs::File::options().write(true).open(path).unwrap();
+        let (_, stamp) = close_download(writer, path).unwrap();
+        let mut completed = row.clone();
+        completed.status = DownloadStatus::Completed;
+        completed.downloaded_bytes = 4;
+        completed.total_bytes = 4;
+        completed.progress = 1.0;
+        manager.pending_completions.lock().unwrap().insert(
+            row.id.clone(),
+            VerifiedCompletion {
+                item: completed,
+                stamp: stamp.unwrap(),
+            },
+        );
+    }
+
     #[test]
     fn partial_profile_cleanup_releases_removed_stamps_and_recovers_survivors() {
         let (dir, storage, manager) = setup();
@@ -2322,22 +2350,7 @@ mod lifecycle_tests {
             row.profile_id = profile_id.into();
             row.status = DownloadStatus::Failed;
             storage.upsert_download(&row).unwrap();
-            let path = Path::new(row.local_path.as_ref().unwrap());
-            std::fs::write(path, b"done").unwrap();
-            let writer = std::fs::File::options().write(true).open(path).unwrap();
-            let (_, stamp) = close_download(writer, path).unwrap();
-            let mut completed = row.clone();
-            completed.status = DownloadStatus::Completed;
-            completed.downloaded_bytes = 4;
-            completed.total_bytes = 4;
-            completed.progress = 1.0;
-            manager.pending_completions.lock().unwrap().insert(
-                row.id.clone(),
-                VerifiedCompletion {
-                    item: completed,
-                    stamp: stamp.unwrap(),
-                },
-            );
+            remember_completion(&manager, &row);
             row
         };
         let removed = pending("a-removed", &profile.id);
@@ -2484,8 +2497,8 @@ mod lifecycle_tests {
         let mut dl = item(dir.path(), &storage, "one");
         dl.status = DownloadStatus::Completed;
         let path = dl.local_path.as_ref().unwrap();
-        std::fs::write(path, b"media").unwrap();
         storage.upsert_download(&dl).unwrap();
+        remember_completion(&manager, &dl);
         let database = dir.path().join("downloads.sqlite3");
         let db = rusqlite::Connection::open(&database).unwrap();
         // Fail at COMMIT, after the unlink. Also block immediate reconciliation
@@ -2498,6 +2511,7 @@ mod lifecycle_tests {
         ).unwrap();
         assert!(manager.cancel_and_delete(&dl.id, &dl.profile_id).is_err());
         assert!(!Path::new(path).exists());
+        assert!(manager.pending_completions.lock().unwrap().is_empty());
         assert!(storage.owns_download(&dl.id, &dl.profile_id).unwrap());
         let markers = || {
             db.query_row("SELECT count(*) FROM pending_profile_cleanup", [], |row| {
@@ -2512,6 +2526,43 @@ mod lifecycle_tests {
         let reopened = Storage::open(database).unwrap();
         assert!(reopened.list_downloads(&dl.profile_id).unwrap().is_empty());
         assert_eq!(markers(), 0);
+    }
+
+    #[test]
+    fn failed_single_deletion_keeps_only_current_completion_handles() {
+        let (dir, storage, manager) = setup();
+        let db = rusqlite::Connection::open(dir.path().join("downloads.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON downloads
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+        for changed in [false, true] {
+            let mut row = item(
+                dir.path(),
+                &storage,
+                if changed { "changed" } else { "current" },
+            );
+            row.status = DownloadStatus::Failed;
+            storage.upsert_download(&row).unwrap();
+            remember_completion(&manager, &row);
+            if changed {
+                std::fs::write(row.local_path.as_ref().unwrap(), b"different").unwrap();
+            }
+            assert!(manager.cancel_and_delete(&row.id, &row.profile_id).is_err());
+            assert_eq!(
+                manager
+                    .pending_completions
+                    .lock()
+                    .unwrap()
+                    .contains_key(&row.id),
+                !changed
+            );
+            assert_eq!(
+                manager.recover_completion(&row).unwrap().is_some(),
+                !changed
+            );
+        }
     }
 
     #[test]
