@@ -46,6 +46,18 @@ pub fn preferred_version(versions: &[MediaVersion]) -> Option<&MediaVersion> {
         .map(|(_, version)| version)
 }
 
+// Legacy agent GUIDs put the namespace in the scheme. Modern Plex
+// GUIDs also distinguish the media kind (plex://movie/, plex://show/, …).
+fn guid_namespace(guid: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = guid.split_once("://")?;
+    if scheme == "plex" {
+        let (kind, _) = rest.split_once('/')?;
+        Some((scheme, kind))
+    } else {
+        Some((scheme, ""))
+    }
+}
+
 /// External identities take precedence; title/year is a fallback for older libraries.
 pub fn matches_title(
     kind: MediaType,
@@ -62,10 +74,21 @@ pub fn matches_title(
         (&ids.imdb, &other.imdb),
         (&ids.tmdb, &other.tmdb),
         (&ids.tvdb, &other.tvdb),
-        (&ids.plex_guid, &other.plex_guid),
     ];
     let present = |v: &Option<String>| v.as_ref().is_some_and(|s| !s.is_empty());
-    let matched = pairs.iter().any(|(a, b)| present(a) && a == b);
+    let plex = ids
+        .plex_guid
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .zip(other.plex_guid.as_deref().filter(|s| !s.is_empty()));
+    if let Some((a, b)) = plex
+        && a != b
+        && guid_namespace(a).is_some_and(|ns| Some(ns) == guid_namespace(b))
+    {
+        return false;
+    }
+    let matched =
+        pairs.iter().any(|(a, b)| present(a) && a == b) || plex.is_some_and(|(a, b)| a == b);
     let conflicting = pairs
         .iter()
         .any(|(a, b)| present(a) && present(b) && a != b);
@@ -115,7 +138,25 @@ mod tests {
         ));
         let mut another = candidate.clone();
         another.external_ids.tmdb = Some("111".into());
+        another.external_ids.plex_guid = Some("plex://movie/123".into());
         let mut conflict = another.external_ids.clone();
+        conflict.plex_guid = Some("com.plexapp.agents.imdb://tt1270798".into());
+        assert!(matches_title(
+            MediaType::Movie,
+            &conflict,
+            "X-Men: First Class",
+            Some(2011),
+            &another
+        ));
+        let mut other_plex = conflict.clone();
+        other_plex.plex_guid = Some("plex://movie/456".into());
+        assert!(!matches_title(
+            MediaType::Movie,
+            &other_plex,
+            &another.title,
+            Some(2011),
+            &another
+        ));
         conflict.tmdb = Some("222".into());
         assert!(!matches_title(
             MediaType::Movie,
@@ -124,6 +165,7 @@ mod tests {
             Some(2011),
             &another
         ));
+        another.external_ids.plex_guid = None;
         another.title = "über".into();
         another.external_ids.imdb = None;
         another.external_ids.tmdb = None;

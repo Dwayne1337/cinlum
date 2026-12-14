@@ -8,6 +8,30 @@ fn normalized(s: &str) -> String {
         .collect()
 }
 
+fn is_series_guid(item: &MediaItem) -> bool {
+    item.media_type == MediaType::Episode
+        && item
+            .external_ids
+            .plex_guid
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && !id.starts_with("plex://episode/"))
+}
+
+// Keep series evidence separate from episode evidence, including when a
+// third copy bridges a group with both kinds of GUID.
+fn identities(item: &MediaItem) -> [Option<&str>; 5] {
+    let ids = &item.external_ids;
+    let [imdb, tmdb, tvdb, plex] = [&ids.imdb, &ids.tmdb, &ids.tvdb, &ids.plex_guid]
+        .map(|id| id.as_deref().filter(|s| !s.is_empty()));
+    if is_series_guid(item) {
+        let series =
+            plex.filter(|_| item.parent_index_number.is_some() && item.index_number.is_some());
+        [imdb, tmdb, tvdb, None, series]
+    } else {
+        [imdb, tmdb, tvdb, plex, None]
+    }
+}
+
 fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
     if item.media_type == MediaType::Track {
         // Physical repeats were already merged. Film IDs and a shared title
@@ -31,23 +55,15 @@ fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
         _ => format!("{:?}", item.media_type),
     };
     let mut keys = Vec::new();
-    for (provider, id) in [
-        ("imdb", &item.external_ids.imdb),
-        ("tmdb", &item.external_ids.tmdb),
-        ("tvdb", &item.external_ids.tvdb),
-        ("plex", &item.external_ids.plex_guid),
-    ] {
-        if let Some(id) = id.as_ref().filter(|s| !s.is_empty()) {
-            // ProviderIds and Guid refer to the item itself. An explicit Plex
-            // series GUID still needs indexes to identify an episode.
-            let id_scope = if item.media_type != MediaType::Episode {
-                &scope
-            } else if provider != "plex" || id.starts_with("plex://episode/") {
+    for (provider, id) in ["imdb", "tmdb", "tvdb", "plex", "series"]
+        .into_iter()
+        .zip(identities(item))
+    {
+        if let Some(id) = id {
+            let id_scope = if item.media_type == MediaType::Episode && provider != "series" {
                 "Episode"
-            } else if item.parent_index_number.is_some() && item.index_number.is_some() {
-                &scope
             } else {
-                continue;
+                &scope
             };
             keys.push(format!("{id_scope}:{provider}:{id}"));
         }
@@ -84,28 +100,37 @@ pub(crate) fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) -> boo
     if first.media_type != later.media_type {
         return false;
     }
+    if identities(first)
+        .iter()
+        .zip(identities(later))
+        .any(|(a, b)| a.is_some() && b.is_some() && *a != b)
+    {
+        return false;
+    }
+    fill_missing_ids(first, later);
+    true
+}
+
+fn fill_missing_ids(first: &mut MediaItem, later: &MediaItem) {
+    // ExternalIds has one Plex slot. Prefer an episode ID to its series ID.
+    let prefer_episode = is_series_guid(first) && !is_series_guid(later);
     let ids = &mut first.external_ids;
     let other = &later.external_ids;
+    let present = |id: &Option<String>| id.as_ref().is_some_and(|id| !id.is_empty());
+    if prefer_episode && present(&other.plex_guid) {
+        ids.plex_guid.clone_from(&other.plex_guid);
+    }
     let pairs = [
         (&mut ids.imdb, &other.imdb),
         (&mut ids.tmdb, &other.tmdb),
         (&mut ids.tvdb, &other.tvdb),
         (&mut ids.plex_guid, &other.plex_guid),
     ];
-    // A conflicting provider means the later row cannot supply reliable aliases.
-    let present = |id: &Option<String>| id.as_ref().is_some_and(|id| !id.is_empty());
-    if pairs
-        .iter()
-        .any(|(a, b)| present(a) && present(b) && **a != **b)
-    {
-        return false;
-    }
     for (a, b) in pairs {
         if !present(a) && present(b) {
             a.clone_from(b);
         }
     }
-    true
 }
 
 fn add_copy(existing: &mut MediaItem, copy: ServerCopyRef) {
@@ -147,14 +172,7 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
         }
         i
     }
-    let mut identities: Vec<_> = items
-        .iter()
-        .map(|item| {
-            let ids = &item.external_ids;
-            [&ids.imdb, &ids.tmdb, &ids.tvdb, &ids.plex_guid]
-                .map(|id| id.as_deref().filter(|s| !s.is_empty()))
-        })
-        .collect();
+    let mut identities: Vec<_> = items.iter().map(identities).collect();
     // Resolve strong aliases first. Track every ID on the root so a row
     // missing one provider cannot bridge two conflicting groups.
     let mut aliases: HashMap<String, Vec<usize>> = HashMap::new();
@@ -182,7 +200,7 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
             }
             let target = a.min(b);
             parents[a.max(b)] = target;
-            for k in 0..4 {
+            for k in 0..identities[target].len() {
                 identities[target][k] = identities[a][k].or(identities[b][k]);
             }
             joined = true;
@@ -198,6 +216,7 @@ pub fn deduplicate_continue_watching(items: Vec<MediaItem>) -> Vec<MediaItem> {
         let group = root(&mut parents, i);
         if let Some(&idx) = groups.get(&group) {
             let existing = &mut result[idx];
+            fill_missing_ids(existing, &item);
             add_copy(
                 existing,
                 ServerCopyRef {
@@ -494,6 +513,7 @@ mod tests {
     fn aliases_bridge_translated_titles_and_partial_external_ids() {
         let mut a = item("a", "1", "Translated title", "movie");
         a.external_ids.imdb = Some("tt1".into());
+        a.view_offset_ms = 1234;
         let mut b = item("b", "1", "Original title", "movie");
         b.external_ids.tmdb = Some("1".into());
         let mut bridge = b.clone();
@@ -501,7 +521,18 @@ mod tests {
         bridge.external_ids.imdb = Some("tt1".into());
         let merged = deduplicate_continue_watching(vec![a, b, bridge]);
         assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].alternate_copies.len(), 2);
+        assert_eq!(merged[0].title, "Translated title");
+        assert_eq!(merged[0].view_offset_ms, 1234);
+        assert_eq!(merged[0].external_ids.imdb.as_deref(), Some("tt1"));
+        assert_eq!(merged[0].external_ids.tmdb.as_deref(), Some("1"));
+        assert_eq!(
+            merged[0]
+                .alternate_copies
+                .iter()
+                .map(|copy| (copy.server_id.as_str(), copy.item_id.as_str()))
+                .collect::<Vec<_>>(),
+            [("b", "1"), ("b", "2")]
+        );
     }
 
     #[test]
@@ -534,6 +565,34 @@ mod tests {
         let merged = deduplicate_continue_watching(vec![a, b]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].alternate_copies.len(), 1);
+    }
+
+    #[test]
+    fn series_guids_do_not_override_exact_episode_ids() {
+        let mut a = item("a", "1", "Pilot", "episode");
+        let mut b = item("b", "2", "Première", "episode");
+        a.external_ids.plex_guid = Some("plex://show/a".into());
+        b.external_ids.plex_guid = Some("plex://show/b".into());
+        a.external_ids.imdb = Some("tt1".into());
+        b.external_ids.imdb = a.external_ids.imdb.clone();
+        assert_eq!(
+            deduplicate_continue_watching(vec![a.clone(), b.clone()]).len(),
+            1
+        );
+        b.external_ids.plex_guid = Some("plex://episode/1".into());
+        let mut c = b.clone();
+        c.server_id = "c".into();
+        c.external_ids.plex_guid = Some("plex://episode/2".into());
+        let rows = deduplicate_continue_watching(vec![a.clone(), b.clone(), c]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].external_ids.plex_guid, b.external_ids.plex_guid);
+        for row in [&mut a, &mut b] {
+            row.external_ids.imdb = None;
+            row.external_ids.plex_guid = Some("plex://show/shared".into());
+            row.parent_index_number = Some(1);
+            row.index_number = Some(2);
+        }
+        assert_eq!(deduplicate_continue_watching(vec![a, b]).len(), 1);
     }
 
     #[test]
