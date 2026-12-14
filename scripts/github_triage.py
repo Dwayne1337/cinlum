@@ -139,6 +139,10 @@ def takeover_labels(labels, events):
     if ranks:
         latest = max(ranks, key=ranks.get)
         if cleared.get(latest, -1) > ranks[latest]:
+            # A status queues the PR even if it was cleared before the bot
+            # added the umbrella. Clearing a status cannot undo cancellation.
+            if ranks[latest] > removed:
+                queue.add("takeover")
             return queue
         # Recover only the newest decision, even on a later pass if GitHub
         # delivered the workflow's removal event after our post-delete read.

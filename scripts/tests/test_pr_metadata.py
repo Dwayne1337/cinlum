@@ -164,11 +164,11 @@ class TrustPolicy(unittest.TestCase):
 
     def test_label_uses_default_policy_not_proposed_registry_or_event_author(self):
         api = FakeGitHub()
-        api.pull["head"]["sha"] = NEW_HEAD
+        api.revision = "d" * 40  # Distinct from both the PR base and head.
         META.label_vouch(api, 1, definitions(META.VOUCH_LABELS))
-        reads = [endpoint for method, endpoint, _ in api.calls if method == "GET"]
-        self.assertIn("contents/.github/VOUCHED.td?ref=" + BASE, reads)
-        self.assertNotIn("contents/.github/VOUCHED.td?ref=" + NEW_HEAD, reads)
+        reads = [endpoint for method, endpoint, _ in api.calls
+                 if method == "GET" and endpoint.startswith("contents/.github/VOUCHED.td")]
+        self.assertEqual(reads, ["contents/.github/VOUCHED.td?ref=" + api.revision])
         self.assertEqual(api.current_labels, {"needs-dwayne", "size:XXL", "vouch:trusted"})
 
     def test_invalid_policy_performs_no_label_mutations(self):
@@ -324,7 +324,9 @@ class LabelOperations(unittest.TestCase):
             helper = root / "scripts/pr_metadata.py"
             helper.parent.mkdir()
             helper.write_text("import sys\nassert sys.argv[1:] == ['size']\nprint('classified')\n")
-            self.assertEqual(run().stdout.strip(), "classified")
+            classified = run()
+            self.assertEqual(classified.returncode, 0, classified.stderr)
+            self.assertEqual(classified.stdout.strip(), "classified")
 
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()

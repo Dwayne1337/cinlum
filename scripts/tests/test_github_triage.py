@@ -1,5 +1,6 @@
 import contextlib
 import copy
+from functools import partial
 import io
 import importlib.util
 import json
@@ -133,6 +134,19 @@ class TriageTests(unittest.TestCase):
                    event(3, "unlabeled", "takeover:ready")]
         self.assertEqual(triage.plan(item(["takeover", "takeover:blocked"]), history),
                          {"add": [], "remove": [], "assign": False})
+
+    def test_status_cleared_before_bot_queues_pr_retains_only_the_queue(self):
+        status = "takeover:needs-dwayne"
+        history = [event(1, "unlabeled", "takeover"), event(2, "labeled", status),
+                   event(4, "unlabeled", status)]
+        api = MemoryAPI(item(["bug"]), reversed(history))
+        self.assertEqual(triage.reconcile(api, 7), {"add": ["takeover"], "remove": [], "assign": False})
+        self.assertEqual(triage.reconcile(api, 7), {"add": [], "remove": [], "assign": False})
+        for cancellation in (3, 5):
+            with self.subTest(cancellation=cancellation):
+                cancelled = history + [event(cancellation, "unlabeled", "takeover")]
+                self.assertEqual(triage.plan(item(["bug"]), reversed(cancelled)),
+                                 {"add": [], "remove": [], "assign": False})
 
     def test_a_state_joins_the_takeover_queue(self):
         result = triage.plan(item(["takeover:blocked"]), [event(4, "labeled", "takeover:blocked")])
@@ -354,19 +368,28 @@ class TriageTests(unittest.TestCase):
         self.assertTrue(triage.STATES.issubset({entry["name"] for entry in labels}))
         self.assertEqual(len(labels), len({entry["name"].casefold() for entry in labels}))
 
-    def test_bad_catalog_fails_before_any_api_write(self):
+    def test_sync_validates_the_entire_catalog_before_any_api_write(self):
         labels = triage.read_catalog()
-        for changed in (
-            labels + [dict(labels[0])],
-            [dict(labels[0], color="not-a-color")] + labels[1:],
-            [dict(labels[0], description="x" * 101)] + labels[1:],
-            [entry for entry in labels if entry["name"] != "needs-dwayne"],
-        ):
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / "labels.json"
+        api = mock.Mock(spec=triage.GitHub)
+        api.pages.return_value = []
+        with mock.patch.object(triage, "GitHub", return_value=api), \
+                mock.patch.object(triage.sys, "argv", ["github_triage.py", "--sync-labels"]), \
+                contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "labels.json"
+            for changed in (
+                labels + [dict(labels[0])],
+                [dict(labels[0], color="not-a-color")] + labels[1:],
+                [dict(labels[0], description="x" * 101)] + labels[1:],
+                [entry for entry in labels if entry["name"] != "needs-dwayne"],
+            ):
                 path.write_text(json.dumps(changed), encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    triage.read_catalog(path)
+                with mock.patch.object(triage, "read_catalog", partial(triage.read_catalog, path)), \
+                        self.assertRaises(ValueError):
+                    triage.main()
+                api.request.assert_not_called()
+
+            triage.main()
+            self.assertEqual(api.request.call_args_list, [mock.call("POST", "/labels", entry) for entry in labels])
 
     def test_repository_cannot_inject_an_api_host_or_path(self):
         for repository in ("https://attacker.invalid/repo", "owner/repo/../../user", "-H X:y", "o/r?x=1"):
