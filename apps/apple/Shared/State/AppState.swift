@@ -217,6 +217,7 @@ final class AppState: ObservableObject {
     private var pendingOffset: RoomEpoch?
     private var roomLaunchID: UUID?
     private var pendingPublication: RoomPublication?
+    private(set) var roomSharingWarning: String?
     private var roomPlayerPhase: RoomPlayerPhase = .opening
     private var pendingPosition: Int64 = 0
     let roomUpdates = PassthroughSubject<RoomUpdate, Never>()
@@ -1026,13 +1027,13 @@ final class AppState: ObservableObject {
                     offline: session.isOffline ? session : nil, resume: resume, scene: scene)
                 return
             }
+            var sharingWarning: String?
             if roomEpoch == nil, let room, room.isConnected, room.isHost, resolvedItem.mediaType == .episode {
                 do {
                     resolvedItem.grandparentTitle = try roomEpisodeSeries(item: resolvedItem)
                 } catch {
-                    if activeVideoSession != nil { playerMessages.send(error.userFacingMessage) }
-                    else { errorBanner = error.userFacingMessage }
-                    return
+                    // The new overlay will present this after the previous player retires.
+                    sharingWarning = error.userFacingMessage
                 }
             }
             if activeVideoSession != nil {
@@ -1061,6 +1062,7 @@ final class AppState: ObservableObject {
                 self.engine.updateDiscordPresence(title: item.title, subtitle: item.grandparentTitle ?? item.subtitle,
                     isPlaying: playing, remainingSecs: remaining)
             }
+            roomSharingWarning = sharingWarning
             activeVideoDetail = prepared.detail
             activeVideoItem = resolvedItem
             activeVideoSession = session
@@ -1072,7 +1074,7 @@ final class AppState: ObservableObject {
             pendingPosition = session.resumePositionMs
             // Plex tuner sessions cannot be opened through a guest's ordinary item lookup.
             let localTune = resolvedItem.mediaType == .channel && resolvedItem.serverType == .plex
-            if let wt = room, wt.isConnected, !localTune {
+            if let wt = room, wt.isConnected, !localTune, sharingWarning == nil {
                 if wt.isHost && roomEpoch == nil {
                     pendingPublication = RoomPublication(epoch: RoomEpoch(wt), video: videoID)
                     reconcileRoomPlayer()
@@ -1128,6 +1130,7 @@ final class AppState: ObservableObject {
         pendingOffset = nil
         videoID = UUID()
         videoReporter = nil
+        roomSharingWarning = nil
         pendingPublication = nil
         matchedEpoch = nil
         activeVideoSession = nil
@@ -1249,7 +1252,8 @@ final class AppState: ObservableObject {
     }
 
     private func isCurrentMedia(_ room: WatchTogetherRoomState) -> Bool {
-        guard pendingPublication == nil, let item = activeVideoItem, let session = activeVideoSession else { return false }
+        guard pendingPublication == nil, roomSharingWarning == nil,
+              let item = activeVideoItem, let session = activeVideoSession else { return false }
         return room.matches(item, version: session.versionId, allowTitle: matchedEpoch == RoomEpoch(room))
     }
 
@@ -1278,8 +1282,7 @@ final class AppState: ObservableObject {
     private func searchRoomCopy(_ room: WatchTogetherRoomState, request: UUID, scene: UUID?) async {
         let epoch = RoomEpoch(room)
         guard launchID == request, playbackScenes.accepts(scene), !Task.isCancelled, epoch.isCurrent(engine.wtState()) else { return }
-        let query = room.currentTitle ?? room.currentExternalIds?.imdb ?? ""
-        guard !query.isEmpty else { reportMismatch(epoch); return }
+        guard let query = room.mediaSearchQuery else { reportMismatch(epoch); return }
         let results: SearchResults?
         if let server = room.cinlumServerId, let item = room.cinlumItemId {
             results = try? await engine.searchRoomCopies(query: query, failedServer: server, failedItem: item)
@@ -1462,7 +1465,7 @@ final class AppState: ObservableObject {
                         self.reconcileRoomPlayer()
                     }
                     self.sendRoomUpdate(room)
-                } else if previous != epoch && !room.isHost && room.currentTitle != nil {
+                } else if previous != epoch && !room.isHost && room.hasRoomMedia {
                     self.reportMismatch(epoch)
                 }
             }

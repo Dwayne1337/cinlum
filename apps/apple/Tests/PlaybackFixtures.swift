@@ -1545,18 +1545,26 @@ extension PlaybackFixtures {
         episode.item.serverType = .plex
         episode.item.grandparentTitle = nil
         episode.item.subtitle = "Season 1"
-        var messages = [String]()
-        let observer = state.playerMessages.sink { messages.append($0) }
-        await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
-        await state.playMedia(episode.item)
-        observer.cancel()
-        precondition(state.videoID == previous && state.activeVideoItem == movie)
-        precondition(messages.last?.contains("series title") == true && engine.publications.count == 2)
+        // Use a readable local file. The fixture installs the session without decoding.
+        let local = URL(fileURLWithPath: #filePath)
+        let download = DownloadItem(id: "offline-episode", serverId: episode.item.serverId, itemId: episode.item.id,
+            title: episode.item.title, subtitle: episode.item.subtitle, mediaType: .episode, thumbUrl: nil,
+            status: .completed, progress: 1, downloadedBytes: 100, totalBytes: 100, localPath: local.path,
+            errorMessage: nil, profileId: "A", versionId: "local", durationMs: 100_000, progressOwner: nil)
+        engine.queuedRows = [download]
+        let originalRoom = engine.room
+        await state.launchPlayback(serverId: download.serverId, itemId: download.itemId, downloadID: download.id)
+        precondition(state.videoID != previous && state.activeVideoItem?.id == download.itemId)
+        precondition(state.activeVideoSession?.isOffline == true && state.activeVideoSession?.streamUrl == local.absoluteString)
+        precondition(state.roomSharingWarning?.contains("series title") == true && state.errorBanner == nil)
+        state.updateRoomPlayer(.ready, duration: 100_000, position: 0, video: state.videoID)
+        precondition(engine.publications.count == 2 && engine.room == originalRoom && state.transport(in: engine.room) == .local)
         episode.item.serverType = .jellyfin
         episode.item.subtitle = "Example Series"
         await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
         await state.playMedia(episode.item)
         precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
+        precondition(state.roomSharingWarning == nil)
         activity(.paused, 25_000, 100_000)
         precondition(engine.activity == nil)
         state.videoReporter?.activity?(.playing, 0, 100_000)
@@ -1648,6 +1656,28 @@ extension PlaybackFixtures {
         let detail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
                                  directors: [], extras: [], related: [], children: [], trackerScores: [])
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        var untitled = room
+        untitled.currentTitle = nil
+        untitled.currentExternalIds = nil
+        untitled.cinlumServerId = movie.serverId
+        untitled.cinlumItemId = movie.id
+        untitled.cinlumVersionId = session.versionId
+        precondition(untitled.hasRoomMedia && untitled.mediaDisplayTitle == "Untitled media")
+        let direct = FeedFixtureEngine(noHandle: .init())
+        direct.room = untitled
+        let local = AppState(engine: direct, settings: AppState.defaultSettings())
+        local.activeProfile = state.activeProfile
+        local.servers = state.servers
+        await direct.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        await local.openRoomMedia(untitled)
+        let directAttempts = await direct.responses.attempted
+        precondition(directAttempts == [movie.serverId] && local.activeVideoItem == movie && local.errorBanner == nil)
+        untitled.cinlumItemId = nil
+        untitled.currentTitle = " "
+        precondition(!untitled.hasRoomMedia)
+        untitled.currentTitle = "Example"
+        precondition(untitled.hasRoomMedia && untitled.mediaDisplayTitle == "Example")
+
         let pending = state.reservePlayback(in: nil)!
         var stale = room
         stale.mediaEpoch += 1

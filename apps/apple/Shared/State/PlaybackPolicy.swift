@@ -601,6 +601,23 @@ struct RoomPlaybackStart: Equatable {
 }
 
 extension WatchTogetherRoomState {
+    private var mediaTitle: String? {
+        guard let title = currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+        return title
+    }
+
+    var mediaDisplayTitle: String { mediaTitle ?? "Untitled media" }
+
+    var mediaSearchQuery: String? {
+        if let mediaTitle { return mediaTitle }
+        guard let imdb = currentExternalIds?.imdb, !imdb.isEmpty else { return nil }
+        return imdb
+    }
+
+    var hasRoomMedia: Bool {
+        (cinlumServerId != nil && cinlumItemId != nil) || mediaSearchQuery != nil
+    }
+
     func matches(_ item: MediaItem, version: String? = nil, allowTitle: Bool = false) -> Bool {
         let ids = currentExternalIds?.compare(to: item.externalIds) ?? .unavailable
         guard ids != .conflict else { return false }

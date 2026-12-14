@@ -227,7 +227,7 @@ struct WatchTogetherView: View {
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)))
 
             // Now Watching in Room
-            if let title = room.currentTitle {
+            if room.hasRoomMedia {
                 HStack(spacing: 16) {
                     Image(systemName: "film.fill")
                         .font(.title2)
@@ -237,7 +237,7 @@ struct WatchTogetherView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Now Watching in Room").font(.caption).foregroundStyle(.secondary)
-                        Text(title).font(.headline)
+                        Text(room.mediaDisplayTitle).font(.headline)
                         Text("\(formatDurationMs(room.positionMs)) / \(formatDurationMs(room.currentDurationMs)) • \(String(format: "%.2gx", room.playbackRate))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)

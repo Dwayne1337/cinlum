@@ -295,6 +295,7 @@ struct VideoPlayerOverlayView: View {
                     }
                 }
             )
+            if let warning = appState.roomSharingWarning { player.showToast(warning) }
             scheduleControlsHide()
         }
         .onReceive(player.subtitlePreferenceChanged) { rememberTracks() }
