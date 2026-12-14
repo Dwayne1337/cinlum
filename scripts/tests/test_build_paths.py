@@ -49,6 +49,31 @@ class BuildPathTests(unittest.TestCase):
                                         capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.splitlines(), [expected, ":app:assembleDebug", "--offline"])
 
+    def test_test_script_reports_apple_results_only_on_darwin(self):
+        script = self.project / "scripts/test.sh"
+        shutil.copyfile(SCRIPTS / script.name, script)
+        for system in ("iOS", "tvOS"):
+            source = self.project / "apps/apple" / system / "Fixture.swift"
+            source.parent.mkdir(parents=True)
+            source.touch()
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("dirname", "mkdir", "find", "sort"):
+            (tools / name).symlink_to(shutil.which(name))
+        for name in ("cargo", "uname", "xcrun", "xcodebuild", "swiftc", "build-desktop.sh", "check-home-loading.sh"):
+            stub = (script.parent if name.endswith(".sh") else tools) / name
+            stub.write_text('#!/bin/bash\necho "${0##*/}" >> "$LOG"\nif [[ ${0##*/} == uname ]]; then echo "$OS"; fi\n')
+            stub.chmod(0o755)
+        for platform, expected in (("Darwin", "passed"), ("Linux", "skipped")):
+            log = self.root / platform
+            result = subprocess.run(["/bin/bash", str(script)], cwd=self.root, capture_output=True,
+                                    text=True, env={"PATH": str(tools), "OS": platform, "LOG": str(log)})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(log.read_text().splitlines().count("swiftc"), 2 if platform == "Darwin" else 0)
+            self.assertIn("Rust workspace tests and GPUI desktop build passed", result.stdout)
+            self.assertIn(f"iOS/tvOS Swift checks {expected}", result.stdout)
+            self.assertEqual(result.stdout.count("iOS/tvOS Swift checks"), 1)
+
     @unittest.skipUnless(shutil.which("pwsh"), "Requires PowerShell")
     def test_powershell_reads_cargo_output_when_invoked_outside_project(self):
         script = self.project / "scripts/build-desktop.ps1"

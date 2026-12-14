@@ -62,6 +62,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
         -import-objc-header apps/apple/Shared/Generated/cinlum_coreFFI.h \
         -I apps/apple/Shared/Generated \
         "${TVOS_FILES[@]}"
+    echo "==> iOS/tvOS Swift checks passed!"
+else
+    echo "==> iOS/tvOS Swift checks skipped (requires macOS)."
 fi
 
-echo "==> All Rust tests, GPUI desktop build, and iOS/tvOS Swift checks passed!"
+echo "==> Rust workspace tests and GPUI desktop build passed!"

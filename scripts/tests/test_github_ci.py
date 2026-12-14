@@ -81,15 +81,21 @@ class AndroidAudit(unittest.TestCase):
             self.assertEqual(result, {"example:fixture:1.2.3": set()})
 
     def test_preserves_advisories_across_pagination(self):
+        inventory = {"format_version": 1, "packages": [
+            {"group": "example", "name": "a", "version": "1", "id": "example:a:1"},
+            {"group": "example", "name": "b", "version": "2", "id": "example:b:2"},
+        ]}
         requests = []
         def query(queries):
             requests.append(queries)
             if len(requests) == 1:
-                return {"results": [{"vulns": [{"id": "FIXTURE-1"}], "next_page_token": "next"}]}
-            return {"results": [{"vulns": [{"id": "FIXTURE-2"}]}]}
-        self.assertEqual(ANDROID_AUDIT.audit(self.inventory, query),
-                         {"example:fixture:1.2.3": {"FIXTURE-1", "FIXTURE-2"}})
-        self.assertEqual(requests[1][0]["page_token"], "next")
+                return {"results": [{"vulns": [{"id": "A1"}]},
+                                    {"vulns": [{"id": "B1"}], "next_page_token": "next"}]}
+            return {"results": [{"vulns": [{"id": "B2"}]}]}
+        self.assertEqual(ANDROID_AUDIT.audit(inventory, query),
+                         {"example:a:1": {"A1"}, "example:b:2": {"B1", "B2"}})
+        self.assertEqual(requests[1:], [[{"package": {"ecosystem": "Maven", "name": "example:b"},
+                                         "version": "2", "page_token": "next"}]])
 
 
 class TestResults(unittest.TestCase):
