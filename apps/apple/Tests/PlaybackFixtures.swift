@@ -345,6 +345,25 @@ enum PlaybackFixtures {
         precondition(action("seek_forward") == .seek(9_000) && action("seek_backward") == .seek(0))
         precondition(localTarget(10_000, offset: 3000, duration: 90_000) == 13_000)
         precondition(localTarget(.max, offset: 1, duration: 20_000) == 20_000)
+        // Companion Play can arrive after AVFoundation becomes ready but
+        // before track restoration. Autoplay speed changes share the same gate.
+        var playing = false
+        var speed = 1.0
+        func transport(opened: Bool, ready: Bool = true, seeking: Bool = false) -> AVTransportIntent {
+            AVTransportIntent(opened: opened, ready: ready, seeking: seeking, playing: playing, speed: speed)
+        }
+        if CompanionAction.resolve("play", playing: playing, position: 0, duration: 100) == .toggle {
+            playing.toggle()
+        }
+        precondition(playing && transport(opened: false) == .waiting)
+        speed = 1.75
+        precondition(transport(opened: false) == .waiting)
+        precondition(transport(opened: true, ready: false) == .waiting)
+        precondition(transport(opened: true, seeking: true) == .waiting)
+        precondition(transport(opened: true) == .play(1.75))
+        playing = false
+        precondition(transport(opened: false) == .waiting && transport(opened: true) == .pause)
+
         let english = NativeTrack(key: "en", language: "en-US", forced: false)
         let german = NativeTrack(key: "de", language: "de", forced: false)
         let streamEN = MediaStream(id: "main", index: 4, kind: .audio, codec: "aac", displayTitle: "English",
@@ -391,18 +410,30 @@ enum PlaybackFixtures {
             subtitles.fileLoaded(submit: submit)
             precondition(submissions.count == 1 && submissions[0].0 == choice && submissions[0].1 > 1)
             precondition(selected == embedded)
-            subtitles.finish(reply: submissions[0].1, success: true)
+            subtitles.finish(reply: submissions[0].1, success: true, submit: submit)
             precondition(selected == choice)
             select(startupSub)
             select(replacementSub)
-            subtitles.finish(reply: submissions[1].1, success: true)
-            subtitles.finish(reply: submissions[2].1, success: false)
-            subtitles.finish(reply: submissions[2].1, success: true)
-            precondition(selected == choice && failures == 1)
+            precondition(submissions.count == 2 && submissions[1].0 == startupSub)
+            subtitles.finish(reply: submissions[0].1, success: false, submit: submit)
+            precondition(submissions.count == 2 && failures == 0)
+            subtitles.finish(reply: submissions[1].1, success: true, submit: submit)
+            precondition(selected == startupSub && submissions.count == 3 && submissions[2].0 == replacementSub)
+            subtitles.finish(reply: submissions[2].1, success: false, submit: submit)
+            subtitles.finish(reply: submissions[2].1, success: true, submit: submit)
+            precondition(selected == startupSub && failures == 1)
             subtitles.select(startupSub, submit: { _, _ in false }) { success in
                 if success { selected = startupSub } else { failures += 1 }
             }
-            precondition(selected == choice && failures == 2)
+            precondition(selected == startupSub && failures == 2)
+            select(off)
+            select(embedded)
+            select(replacementSub)
+            subtitles.finish(reply: submissions[3].1, success: true) { _, _ in false }
+            precondition(selected == off && failures == 4 && submissions.count == 4)
+            select(embedded)
+            subtitles.finish(reply: submissions[4].1, success: true, submit: submit)
+            precondition(selected == embedded && failures == 4)
         }
         var pending = MpvStartupSubtitle()
         pending.select(replacementSub, submit: { _, _ in fatalError() }) { _ in fatalError() }

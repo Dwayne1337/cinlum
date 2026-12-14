@@ -49,6 +49,16 @@ struct PlaybackSleepTimer {
     }
 }
 
+/// AVPlayer can be ready while the opening seek or track restoration is still in flight.
+enum AVTransportIntent: Equatable {
+    case waiting, pause, play(Float)
+
+    init(opened: Bool, ready: Bool, seeking: Bool, playing: Bool, speed: Double) {
+        guard opened, ready, !seeking else { self = .waiting; return }
+        self = playing ? .play(Float(speed)) : .pause
+    }
+}
+
 /// mpv can keep reporting EOF until an asynchronous seek takes effect.
 /// During that interval Play must preserve the requested seek target.
 enum PlaybackEndState {
@@ -690,32 +700,44 @@ struct MpvStartupSeek {
 /// One instance per mpv handle. FILE_LOADED can precede renderer readiness.
 final class MpvStartupSubtitle {
     typealias Submit = ([String], UInt64) -> Bool
+    private struct Selection {
+        let command: [String]
+        let completion: (Bool) -> Void
+    }
+
     private var loaded = false
-    private var pending: [String]?
+    private var pending = [Selection]()
     private var replyID: UInt64 = 1 // 0 is untracked, 1 belongs to loadfile.
-    private var completion: ((Bool) -> Void)?
+    private var inFlight: Selection?
 
     func select(_ command: [String], submit: Submit, completion: @escaping (Bool) -> Void) {
-        replyID += 1
-        self.completion = completion
-        if loaded {
-            if !submit(command, replyID) { finish(reply: replyID, success: false) }
-        } else {
-            pending = command
-        }
+        // Only startup choices can be replaced without affecting the decoder.
+        if !loaded { pending.removeAll() }
+        pending.append(Selection(command: command, completion: completion))
+        submitNext(submit)
     }
 
     func fileLoaded(submit: Submit) {
         loaded = true
-        guard let command = pending else { return }
-        pending = nil
-        if !submit(command, replyID) { finish(reply: replyID, success: false) }
+        submitNext(submit)
     }
 
-    func finish(reply: UInt64, success: Bool) {
-        guard loaded, reply == replyID, let completion else { return }
-        self.completion = nil
-        completion(success)
+    private func submitNext(_ submit: Submit) {
+        while loaded, inFlight == nil, !pending.isEmpty {
+            let next = pending.removeFirst()
+            replyID += 1
+            inFlight = next
+            if submit(next.command, replyID) { return }
+            inFlight = nil
+            next.completion(false)
+        }
+    }
+
+    func finish(reply: UInt64, success: Bool, submit: Submit) {
+        guard reply == replyID, let selection = inFlight else { return }
+        inFlight = nil
+        selection.completion(success)
+        submitNext(submit)
     }
 }
 

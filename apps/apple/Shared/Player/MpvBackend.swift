@@ -437,7 +437,7 @@ final class MpvBackend {
             case 1: return true // shutdown
             case 5: // command reply
                 if event.reply == 1, event.error < 0 { return true }
-                subtitle.finish(reply: event.reply, success: event.error >= 0)
+                subtitle.finish(reply: event.reply, success: event.error >= 0, submit: command)
             case 7 where event.data?.load(as: Int32.self) == 4: return true // END_FILE_REASON_ERROR
             case 8: // file loaded
                 ready = true

@@ -115,7 +115,7 @@ final class MobileMpv {
             case MPV_EVENT_COMMAND_REPLY:
                 let reply = event.pointee.reply_userdata
                 if reply == 1, event.pointee.error < 0 { return true }
-                subtitle.finish(reply: reply, success: event.pointee.error >= 0)
+                subtitle.finish(reply: reply, success: event.pointee.error >= 0, submit: command)
             case MPV_EVENT_END_FILE:
                 if let data = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self),
                    data.pointee.reason == MPV_END_FILE_REASON_ERROR { return true }

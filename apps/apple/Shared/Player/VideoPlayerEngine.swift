@@ -73,6 +73,10 @@ final class VideoPlayerEngine: ObservableObject {
     private var avRoute = AVPlaybackRoute()
     private var pendingSeekMs: Int64?
     private var initialSeekPending: Bool { pendingSeekMs != nil }
+    private var avTransport: AVTransportIntent {
+        AVTransportIntent(opened: opened, ready: avPlayer.currentItem?.status == .readyToPlay,
+                          seeking: initialSeekPending, playing: isPlaying, speed: playbackSpeed)
+    }
     private var roomStart: (() -> RoomPlaybackStart?)?
     @Published private(set) var avAudio: AVMediaSelectionGroup?
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
@@ -338,6 +342,8 @@ final class VideoPlayerEngine: ObservableObject {
 
     private func startAVItem(_ url: URL, session: PlaybackSessionInfo, restarting: Bool = false) {
         clearAVObservers()
+        // A replacement item can inherit the previous item's nonzero rate.
+        avPlayer.pause()
         confirmActivity(.stopped)
         opened = false
         playbackError = nil
@@ -417,9 +423,10 @@ final class VideoPlayerEngine: ObservableObject {
                     if self.subtitleChoice.confirmReload() {
                         self.subtitlePreferenceChanged.send()
                     }
-                    if self.isPlaying {
-                        self.avPlayer.rate = Float(self.playbackSpeed)
-                    } else {
+                    switch self.avTransport {
+                    case .waiting: return
+                    case .play(let rate): self.avPlayer.rate = rate
+                    case .pause:
                         // An already paused fallback emits no time-control transition.
                         self.confirmActivity(.paused)
                         self.isBuffering = false
@@ -625,12 +632,12 @@ final class VideoPlayerEngine: ObservableObject {
         avPlaybackObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self, self.avPlayer.currentItem === item, item.status == .readyToPlay,
-                      !self.initialSeekPending else { return }
+                      self.opened, !self.initialSeekPending else { return }
                 let status = self.avPlayer.timeControlStatus
                 self.isBuffering = status == .waitingToPlayAtSpecifiedRate
                 self.isPlaying = status != .paused
                 if status == .playing { self.playbackStarted() }
-                else if status == .paused, self.opened { self.confirmActivity(.paused) }
+                else if status == .paused { self.confirmActivity(.paused) }
                 if self.isBuffering { self.monitorStall(item) } else { self.stallTask?.cancel() }
             }
         }
@@ -638,7 +645,7 @@ final class VideoPlayerEngine: ObservableObject {
         avTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self, self.avPlayer.currentItem === item, item.status == .readyToPlay,
-                      !self.initialSeekPending, !self.isBuffering, self.endState == .active else { return }
+                      self.opened, !self.initialSeekPending, !self.isBuffering, self.endState == .active else { return }
                 let secs = CMTimeGetSeconds(time)
                 if secs.isFinite && secs >= 0 {
                     self.currentTimeMs = Int64(secs * 1000)
@@ -776,25 +783,21 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
-        // During Plex preflight and the initial seek there is no playing item
-        // to pause. Keep intent until the ready callback can apply it.
-        guard avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending else {
-            guard avSession != nil, playbackError == nil else { return }
-            isPlaying.toggle()
+        guard avSession != nil, playbackError == nil else { return }
+        isPlaying.toggle()
+        switch avTransport {
+        case .waiting:
             if isPlaying, let item = avPlayer.currentItem {
                 monitorStall(item)
             } else {
                 stallTask?.cancel()
             }
             return
-        }
-        if isPlaying {
+        case .pause:
             avPlayer.pause()
-            isPlaying = false
-        } else {
+        case .play(let rate):
             if endState.needsRewind { seek(toMs: 0) }
-            avPlayer.rate = Float(playbackSpeed)
-            isPlaying = true
+            avPlayer.rate = rate
         }
         if hasStarted { onProgressReport?(currentTimeMs, durationMs, isPlaying ? "playing" : "paused") }
     }
@@ -835,9 +838,8 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
-        if isPlaying, avPlayer.currentItem?.status == .readyToPlay, !initialSeekPending {
-            avPlayer.rate = Float(playbackSpeed)
-        }
+        roomStart = nil
+        if case .play(let rate) = avTransport { avPlayer.rate = rate }
         showToast(String(format: "Speed %gx", playbackSpeed))
     }
 
