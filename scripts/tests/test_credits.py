@@ -19,6 +19,30 @@ SPEC.loader.exec_module(CREDITS)
 
 
 class CreditsSourceLayoutTests(unittest.TestCase):
+    def test_bundle_checks_android_notices_and_source_metadata_before_copying(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            licenses = root / "licenses"
+            licenses.mkdir()
+            destination = root / "bundle"
+            package = {field: [{"path": "licenses/" + field, "sha256": CREDITS.sha256(b"valid")}]
+                       for field in ("notices", "source_metadata")}
+            (licenses / "android-dependencies.json").write_text(json.dumps({"packages": [package]}))
+            for field in package:
+                (licenses / field).write_bytes(b"valid")
+            with mock.patch.object(CREDITS, "ROOT", root), mock.patch.object(CREDITS, "LICENSES", licenses):
+                CREDITS.verify_android_inputs()
+                for field in package:
+                    for missing in (True, False):
+                        if missing:
+                            (licenses / field).unlink()
+                        else:
+                            (licenses / field).write_bytes(b"changed")
+                        with self.subTest(field=field, missing=missing), self.assertRaisesRegex(ValueError, field):
+                            CREDITS.bundle(destination)
+                        self.assertFalse(destination.exists())
+                    (licenses / field).write_bytes(b"valid")
+
     def test_missing_provenance_manifest_stops_verification(self):
         for relative in ("asset-sources.json", "standard/sources.json", "rust-std/source.json",
                          "tooling/sources.json", "apple/dependencies.json", "android-dependencies.json"):

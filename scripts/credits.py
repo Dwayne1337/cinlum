@@ -157,14 +157,35 @@ def verify_static_inputs():
             toolchain = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
             if f'channel = "{manifest["rust_version"]}"' not in toolchain:
                 raise ValueError("Refresh the Rust standard-library notices for the pinned toolchain")
-    if not (LICENSES / "android-dependencies.json").is_file():
-        raise ValueError("Missing Android dependency inventory")
+    verify_android_inputs()
     path = LICENSES / "apple/dependencies.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if manifest["mpvkit_revision"] not in (ROOT / "apps/apple/project.yml").read_text(encoding="utf-8"):
         raise ValueError("MPVKit pin changed; refresh Apple provenance and notices")
     if manifest["ffmpeg_revision"] not in (ROOT / "scripts/apple-codecs.py").read_text(encoding="utf-8"):
         raise ValueError("FFmpeg pin changed; refresh Apple provenance and notices")
+
+
+def verify_android_inputs():
+    inventory = LICENSES / "android-dependencies.json"
+    if not inventory.is_file():
+        raise ValueError("Missing Android dependency inventory")
+    packages = json.loads(inventory.read_text(encoding="utf-8")).get("packages")
+    if not isinstance(packages, list) or not packages:
+        raise ValueError("Invalid Android dependency inventory")
+    for package in packages:
+        for field in ("notices", "source_metadata"):
+            entries = package.get(field)
+            if not isinstance(entries, list):
+                raise ValueError(f"Invalid Android {field} inventory")
+            for entry in entries:
+                relative = entry.get("path")
+                if not isinstance(relative, str) or not relative.startswith("licenses/"):
+                    raise ValueError(f"Invalid Android {field} path")
+                source = ROOT / relative
+                if (not source.resolve().is_relative_to(LICENSES.resolve()) or not source.is_file()
+                        or sha256(source.read_bytes()) != entry.get("sha256")):
+                    raise ValueError(f"Missing or changed Android {field} input: {relative}")
 
 
 def append_platform_credits(rows):
@@ -233,6 +254,7 @@ def check(generated):
 
 
 def bundle(destination):
+    verify_android_inputs()
     destination = destination.resolve()
     if destination == ROOT or destination.is_relative_to(LICENSES) or LICENSES.is_relative_to(destination):
         raise ValueError("Choose a separate staging directory for the notice bundle")
