@@ -193,6 +193,10 @@ impl LibraryCache {
             entry.position = position;
         }
     }
+    pub fn remove_server(&mut self, server: &str) {
+        self.entries
+            .retain(|_, entry| entry.scope.server_id != server);
+    }
     pub fn expire_server(&mut self, server: &str) {
         for entry in self
             .entries
@@ -412,6 +416,31 @@ mod tests {
             ..source
         };
         assert_eq!(sorted.items_for_letter(Some("A")).len(), 3);
+    }
+
+    #[test]
+    fn disconnect_removes_only_the_target_servers_libraries_and_positions() {
+        let mut cache = LibraryCache::default();
+        let other = LibraryCacheScope {
+            server_id: "other".into(),
+            ..scope("other-library")
+        };
+        for scope in [scope("movies"), scope("shows"), other.clone()] {
+            cache.insert(&scope, snapshot(&["item"]));
+            cache.remember(
+                &scope,
+                Position {
+                    first_item: Some((scope.server_id.clone(), "item".into())),
+                    within_row: 42.0,
+                },
+            );
+        }
+        cache.remove_server("s");
+        assert!(cache.get(&scope("movies")).is_none());
+        assert!(cache.get(&scope("shows")).is_none());
+        assert!(cache.position(&scope("movies")).first_item.is_none());
+        assert!(cache.get(&other).is_some());
+        assert_eq!(cache.position(&other).within_row, 42.0);
     }
 
     #[test]

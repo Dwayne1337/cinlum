@@ -2110,17 +2110,22 @@ impl CinlumApp {
         self.load_library(true, cx);
     }
 
+    fn cancel_library_load(&mut self) {
+        // A disk or network result may already be queued on the UI thread.
+        self.library_generation = self.library_generation.wrapping_add(1);
+        if let Some(previous) = self.library_load_abort.take() {
+            previous.abort();
+        }
+        self.library_artwork.cancel_queued();
+        self.library_artwork_target = None;
+    }
+
     fn load_library(&mut self, force: bool, cx: &mut Context<Self>) {
         use crate::library_cache::{LoadEvent, Snapshot};
         use cinlum_core::services::library_cache::{LibraryCacheScope, is_fresh, now_seconds};
         self.remember_library_position();
-        self.library_artwork.cancel_queued();
-        self.library_artwork_target = None;
-        self.library_generation = self.library_generation.wrapping_add(1);
+        self.cancel_library_load();
         let generation = self.library_generation;
-        if let Some(previous) = self.library_load_abort.take() {
-            previous.abort();
-        }
         let lv = &self.library_view;
         let collections_mode = lv.collections_mode;
         let query = lv.query();
@@ -6189,6 +6194,14 @@ impl CinlumApp {
             return;
         }
         self.server_home_snapshots.remove(&server_id);
+        self.library_cache.remove_server(&server_id);
+        if self.library_view.server_id == server_id {
+            self.cancel_library_load();
+            self.library_cache_scope = None;
+            self.pending_library_snapshot = None;
+            self.library_snapshot = None;
+            self.library_view = LibraryViewState::default();
+        }
         self.refresh_all(cx);
         self.rebuild_aggregated_home();
     }
@@ -6212,16 +6225,11 @@ impl CinlumApp {
         self.row_scrolls.borrow_mut().clear();
         self.search_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
-        self.library_generation = self.library_generation.wrapping_add(1);
-        if let Some(request) = self.library_load_abort.take() {
-            request.abort();
-        }
+        self.cancel_library_load();
         self.library_cache = Default::default();
         self.library_cache_scope = None;
         self.pending_library_snapshot = None;
         self.library_snapshot = None;
-        self.library_artwork.cancel_queued();
-        self.library_artwork_target = None;
         self.library_view = LibraryViewState::default();
         self.detail_view = DetailViewState::default();
         self.observed_media = None;

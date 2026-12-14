@@ -1,12 +1,5 @@
 //! Small, replaceable lookahead queue. Visible cards retain most download slots.
-use std::{
-    future::Future,
-    ops::Range,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::{future::Future, ops::Range, sync::Arc};
 use tokio::{runtime::Handle, sync::Semaphore};
 use velorra::ImageCache;
 
@@ -51,24 +44,25 @@ fn library_grid_prefetch_matches_square_and_poster_buckets() {
 
 #[derive(Clone)]
 pub struct ArtworkPrefetcher {
-    generation: Arc<AtomicU64>,
+    generation: tokio::sync::watch::Sender<u64>,
     slots: Arc<Semaphore>,
 }
 impl Default for ArtworkPrefetcher {
     fn default() -> Self {
         Self {
-            generation: Arc::new(AtomicU64::new(0)),
+            generation: tokio::sync::watch::channel(0).0,
             slots: Arc::new(Semaphore::new(PREFETCH_CONCURRENCY)),
         }
     }
 }
 impl ArtworkPrefetcher {
     pub fn cancel_queued(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation
+            .send_modify(|current| *current = current.wrapping_add(1));
     }
 
     pub fn version(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        *self.generation.borrow()
     }
 
     pub fn schedule(&self, urls: Vec<(String, u32)>, images: Arc<ImageCache>, runtime: &Handle) {
@@ -117,38 +111,38 @@ impl ArtworkPrefetcher {
         F: Fn(T) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let generation = match expected {
-            // A late first-page response must not replace the target selected
-            // by a user who already scrolled using the cached library.
-            Some(expected) => match self.generation.compare_exchange(
-                expected,
-                expected.wrapping_add(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => expected.wrapping_add(1),
-                Err(_) => return,
-            },
-            None => self
-                .generation
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1),
-        };
+        // Subscribe before replacement, so a newer target cannot be missed
+        // between choosing the generation and polling the first permit.
+        let mut changes = self.generation.subscribe();
+        let mut generation = 0;
+        if !self.generation.send_if_modified(|current| {
+            if expected.is_some_and(|version| version != *current) {
+                return false;
+            }
+            generation = current.wrapping_add(1);
+            *current = generation;
+            true
+        }) || *changes.borrow_and_update() != generation
+        {
+            return;
+        }
         let urls = Arc::new(urls);
         let load = Arc::new(load);
         for worker in 0..PREFETCH_CONCURRENCY.min(urls.len()) {
-            let queue = self.clone();
+            let slots = self.slots.clone();
+            let mut changes = changes.clone();
             let urls = urls.clone();
             let load = load.clone();
             runtime.spawn(async move {
                 for url in urls.iter().skip(worker).step_by(PREFETCH_CONCURRENCY) {
-                    if queue.generation.load(Ordering::Relaxed) != generation {
-                        return;
-                    }
-                    let Ok(_permit) = queue.slots.acquire().await else {
+                    let Ok(_permit) = (tokio::select! {
+                        biased;
+                        _ = changes.changed() => return,
+                        permit = slots.acquire() => permit,
+                    }) else {
                         return;
                     };
-                    if queue.generation.load(Ordering::Relaxed) != generation {
+                    if *changes.borrow() != generation {
                         return;
                     }
                     // Finish started work: a prefetched image may now be visible.
@@ -191,6 +185,34 @@ mod tests {
         assert_eq!(lookahead_range(0..15, 5, 15, true), 15..15);
         assert_eq!(lookahead_range(0..15, 5, 15, false), 0..0);
         assert_eq!(lookahead_range(0..0, 5, 50_000, true), 0..0);
+    }
+
+    #[tokio::test]
+    async fn obsolete_artwork_waits_release_their_targets_while_all_permits_are_busy() {
+        let queue = ArtworkPrefetcher::default();
+        let _busy = queue
+            .slots
+            .acquire_many(PREFETCH_CONCURRENCY as u32)
+            .await
+            .unwrap();
+        let target = Arc::new(());
+        let observer = Arc::downgrade(&target);
+        queue.schedule_with(
+            vec![target],
+            &Handle::current(),
+            |_| async { panic!("obsolete fetch") },
+            None,
+        );
+        tokio::task::yield_now().await;
+        assert!(observer.upgrade().is_some());
+        queue.cancel_queued();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while observer.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("obsolete waiter should not require a permit to exit");
     }
 
     #[tokio::test]

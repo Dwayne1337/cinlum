@@ -4,8 +4,29 @@ use crate::app::CinlumApp;
 use crate::state::visible_home_hubs;
 use crate::theme::Palette;
 use crate::views::{
-    horizontal_media_row, icon_only_button, icon_svg, offline_servers_banner, primary_icon_button,
+    horizontal_media_row, icon_only_button, icon_svg, primary_icon_button, retry_banner,
 };
+
+fn show_failure_alone(
+    refresh: &crate::state::Refresh,
+    failed: bool,
+    hidden: bool,
+    healthy: bool,
+) -> bool {
+    failed && !refresh.loading() && !hidden && !healthy
+}
+
+#[test]
+fn partial_home_failure_keeps_loading_until_the_last_server_finishes() {
+    let mut refresh = crate::state::Refresh::default();
+    let request = refresh.start(2);
+    assert!(refresh.finish(request));
+    assert!(!show_failure_alone(&refresh, true, false, false));
+    assert!(refresh.finish(request));
+    assert!(show_failure_alone(&refresh, true, false, false));
+    assert!(!show_failure_alone(&refresh, true, true, false));
+    assert!(!show_failure_alone(&refresh, false, false, false));
+}
 
 pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let hubs = visible_home_hubs(&this.all_hubs, &this.settings);
@@ -39,8 +60,23 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
             )),
     );
 
-    if let Some(banner) = offline_servers_banner(this, p, cx) {
-        content = content.child(banner);
+    let errors = this
+        .server_statuses
+        .iter()
+        .filter_map(|s| {
+            s.error
+                .as_ref()
+                .map(|error| format!("{} ({error})", s.server_name))
+        })
+        .chain(this.home_refresh.error.iter().cloned())
+        .collect::<Vec<_>>();
+    if !errors.is_empty() {
+        content = content.child(retry_banner(
+            format!("Could not refresh Home: {}", errors.join(" • ")),
+            CinlumApp::refresh_all,
+            p,
+            cx,
+        ));
     }
 
     if this.servers.is_empty() {
@@ -49,10 +85,12 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
 
     if hubs.is_empty() {
         let hidden = !crate::state::ordered_home_hubs(&this.all_hubs, &this.settings).is_empty();
-        if !hidden
-            && this.server_statuses.iter().any(|s| s.error.is_some())
-            && !crate::state::has_healthy_home_items(&this.all_hubs, &this.server_statuses)
-        {
+        if show_failure_alone(
+            &this.home_refresh,
+            !errors.is_empty(),
+            hidden,
+            crate::state::has_healthy_home_items(&this.all_hubs, &this.server_statuses),
+        ) {
             return content.into_any_element();
         }
         content = content.child(

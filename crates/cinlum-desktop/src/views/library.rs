@@ -4,7 +4,7 @@ use crate::app::CinlumApp;
 use crate::library_cache::title_letter;
 use crate::theme::Palette;
 use crate::views::{
-    icon_only_button, icon_svg, offline_servers_banner, poster_card, primary_icon_button,
+    icon_only_button, icon_svg, poster_card, primary_icon_button, retry_banner,
     secondary_icon_button,
 };
 
@@ -35,6 +35,17 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
     };
 
     let visible_letter = visible_library_letter(this);
+    // A cached view can have a server warning before its first item refresh.
+    // Once fresh items arrive, an old Home failure no longer applies here.
+    let warning = lv.error.as_ref().or(lv.refresh_error.as_ref()).or_else(|| {
+        if !lv.from_cache || lv.is_refreshing {
+            return None;
+        }
+        this.server_statuses
+            .iter()
+            .find(|status| status.server_id == lv.server_id)
+            .and_then(|status| status.error.as_ref())
+    });
 
     let letter_pills: Vec<AnyElement> = ALPHABET
         .iter()
@@ -231,34 +242,17 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                         .flex()
                         .flex_col()
                         .gap(px(18.0))
-                        .when_some(offline_servers_banner(this, p, cx), |el, b| el.child(b))
-                        .when_some(lv.error.clone(), |el, err| {
-                            el.child(
-                                div()
-                                    .p(px(14.0))
-                                    .rounded(px(10.0))
-                                    .bg(rgba(0xEF44441F))
-                                    .border_1()
-                                    .border_color(rgba(0xEF444455))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(icon_svg("icons/alert-triangle.svg", 15.0, p.danger))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(p.danger)
-                                            .child(SharedString::from(err)),
-                                    )
-                                    .child(secondary_icon_button(
-                                        "library-retry",
-                                        Some("icons/refresh-cw.svg"),
-                                        "Retry",
-                                        p,
-                                        |app, _, cx| app.reload_library(cx),
-                                        cx,
-                                    )),
-                            )
+                        .when_some(warning, |el, err| {
+                            el.child(retry_banner(
+                                format!("Could not refresh {}: {err}", lv.title),
+                                if lv.has_snapshot {
+                                    CinlumApp::refresh_library
+                                } else {
+                                    CinlumApp::reload_library
+                                },
+                                p,
+                                cx,
+                            ))
                         })
                         .when(lv.is_loading && lv.items.is_empty(), |el| {
                             el.child(

@@ -484,69 +484,44 @@ pub fn horizontal_media_row(
     )
 }
 
-/// Visible warning strip shown ONLY when one or more servers are unreachable (never a noisy "Online" badge).
-pub fn offline_servers_banner(
-    this: &CinlumApp,
+pub fn retry_banner(
+    message: String,
+    retry: fn(&mut CinlumApp, &mut Context<CinlumApp>),
     p: Palette,
     cx: &mut Context<CinlumApp>,
-) -> Option<AnyElement> {
-    let offline: Vec<_> = this
-        .server_statuses
-        .iter()
-        .filter(|s| s.error.is_some())
-        .collect();
-    if offline.is_empty() {
-        return None;
-    }
-
-    let summary = offline
-        .iter()
-        .map(|s| {
-            format!(
-                "{} ({})",
-                s.server_name,
-                s.error.as_deref().unwrap_or("unreachable")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" • ");
-
-    Some(
-        div()
-            .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(11.0))
-            .bg(rgba(0xF59E0B1A))
-            .border_1()
-            .border_color(rgba(0xF59E0B4A))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(icon_svg("icons/alert-triangle.svg", 16.0, p.warning))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(p.text)
-                            .child(SharedString::from(format!(
-                                "Could not refresh Home: {summary}"
-                            ))),
-                    ),
-            )
-            .child(secondary_icon_button(
-                "retry-offline-servers",
-                Some("icons/refresh-cw.svg"),
-                "Retry",
-                p,
-                |app, _, cx| app.refresh_all(cx),
-                cx,
-            ))
-            .into_any_element(),
-    )
+) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(11.0))
+        .bg(rgba(0xF59E0B1A))
+        .border_1()
+        .border_color(rgba(0xF59E0B4A))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(icon_svg("icons/alert-triangle.svg", 16.0, p.warning))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .child(SharedString::from(message)),
+                ),
+        )
+        .child(secondary_icon_button(
+            "retry-offline-servers",
+            Some("icons/refresh-cw.svg"),
+            "Retry",
+            p,
+            move |app, _, cx| retry(app, cx),
+            cx,
+        ))
+        .into_any_element()
 }
