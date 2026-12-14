@@ -163,10 +163,18 @@ def plan(item, events):
     }
 
 
-def fresh_plan(api, item_number, path):
+def fresh_plan(api, item_number, path, *, verify_assignment=False):
+    def decision(value):
+        events = api.pages(path + "/events") if "pull_request" in value else []
+        if verify_assignment:
+            if MAINTAINER.casefold() not in {user["login"].casefold() for user in value.get("assignees", [])}:
+                raise RuntimeError(f"Could not assign #{item_number} to {MAINTAINER}")
+            # Ask whether the live labels and history still request assignment.
+            value = dict(value, assignees=[])
+        return plan(value, events)
+
     item = api.request("GET", path)
-    events = list(api.pages(path + "/events")) if "pull_request" in item else []
-    result = plan(item, events)
+    result = decision(item)
     # A queued old event must not undo newer human edits.
     fresh = api.request("GET", path)
     signature = lambda value: (
@@ -177,7 +185,7 @@ def fresh_plan(api, item_number, path):
     # final label set but a different winner. Recheck history before writing.
     if (signature(item) != signature(fresh)
             or ("pull_request" in item and any(result.values())
-                and result != plan(fresh, api.pages(path + "/events")))):
+                and result != decision(fresh))):
         raise RuntimeError(f"#{item_number} changed during reconciliation; rerun the workflow")
     return result
 
@@ -203,6 +211,11 @@ def reconcile(api, item_number):
             updated = api.request("POST", path + "/assignees", {"assignees": [MAINTAINER]})
             if MAINTAINER.casefold() not in {user["login"].casefold() for user in updated.get("assignees", [])}:
                 raise RuntimeError(f"Could not assign #{item_number} to {MAINTAINER}")
+            if not fresh_plan(api, item_number, path, verify_assignment=True)["assign"]:
+                # GitHub has no conditional unassign. A maintainer may have
+                # assigned independently while the POST was in flight.
+                raise RuntimeError(f"Routing withdrawn during assignment of #{item_number}. "
+                                   "Review the assignees manually.")
             changes["assign"] = True
         return changes
     raise RuntimeError(f"#{item_number} kept changing during reconciliation; rerun the workflow")
@@ -242,7 +255,8 @@ def main():
         targets = [number(args.number)] if args.number else None
     if targets is None:
         targets = [number(item["number"]) for item in api.pages("/issues?state=open")
-                   if {label["name"] for label in item.get("labels", [])}.intersection(STATES | ROUTES | {"takeover"})]
+                   if "pull_request" in item or any(label["name"] in STATES | ROUTES | {"takeover"}
+                                                    for label in item.get("labels", []))]
     failures = []
     for target in targets:
         try:

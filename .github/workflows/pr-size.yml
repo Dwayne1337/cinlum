@@ -4,11 +4,7 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
   push:
-    branches: [main]
-    paths:
-      - .github/labels.json
-      - .github/workflows/pr-size.yml
-      - scripts/pr_metadata.py
+    branches: ['**']
   workflow_dispatch:
     inputs:
       pr_number:
@@ -20,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-size-${{ github.event.pull_request.number || inputs.pr_number || 'policy' }}
+  group: pr-size-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -180,6 +180,12 @@ def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
         if str(number) != "0":
             return [positive_number(number)]
     elif event_name == "push":
+        if mode == "size":
+            ref = event["ref"]
+            if event.get("deleted") or not ref.startswith("refs/heads/"):
+                return []
+            query = urlencode({"state": "open", "base": ref.removeprefix("refs/heads/")})
+            return [positive_number(pr["number"]) for pr in api.pages("pulls?" + query)]
         default = event["repository"]["default_branch"]
         if event["ref"] != "refs/heads/" + default:
             return []
@@ -356,7 +362,7 @@ def numstat_changes(raw: bytes):
             old, new = fields[index:index + 2]
             index += 2
         if additions == deletions == b"-":
-            continue
+            additions = deletions = b"0"
         if not additions.isdigit() or not deletions.isdigit():
             raise ValueError("Invalid git numstat line counts")
         yield old, int(deletions)
@@ -373,13 +379,15 @@ def measure_diff(directory: Path, base: str, head: str) -> dict:
                 *(":(glob)" + path for path in TEST_PATHS))
     test_paths = set(names.split(b"\0"))
     production = tests = 0
+    has_production = False
     for path, lines in numstat_changes(git(directory, *diff, "--numstat", "--find-renames=50%")):
         if path in test_paths:
             tests += lines
         else:
+            has_production = True
             production += lines
     total = production + tests
-    effective = production if production else tests
+    effective = production if has_production else tests
     return {"total": total, "production": production, "tests": tests,
             "effective": effective, "label": size_label(effective)}
 

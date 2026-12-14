@@ -74,7 +74,9 @@ class FakeGitHub:
         raise AssertionError(f"Unexpected API operation: {method} {endpoint}")
 
     def pages(self, endpoint):
-        if endpoint == "pulls?state=open":
+        if endpoint == "pulls?state=open&base=a-contributor-branch":
+            return iter([])
+        if endpoint in {"pulls?state=open", "pulls?state=open&base=main"}:
             return iter([deepcopy(self.pull)] if self.pull["state"] == "open" else [])
         if endpoint == "issues/1/labels":
             return iter({"name": name} for name in sorted(self.current_labels))
@@ -286,6 +288,17 @@ class LabelOperations(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     META.load_labels(path, META.SIZE_LABELS)
 
+    def test_size_sweeps_only_the_pushed_base_without_path_filters(self):
+        workflow = (META.ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: ['**']\n  workflow_dispatch:", workflow)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+        api = FakeGitHub()
+        with patch.object(api, "pages", return_value=[{"number": 2}, {"number": 3}]) as pages:
+            event = {"ref": "refs/heads/release/v1+fix"}
+            self.assertEqual(META.targets(api, "push", event, "size"), [2, 3])
+            self.assertEqual(META.targets(api, "push", dict(event, deleted=True), "size"), [])
+            pages.assert_called_once_with("pulls?state=open&base=release%2Fv1%2Bfix")
+
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()
         self.assertEqual(META.targets(api, "pull_request_target", {"pull_request": {"number": 1}}, "size"), [1])
@@ -409,6 +422,13 @@ class PassiveDiff(unittest.TestCase):
         result = self.measure()
         self.assertEqual(result, {"total": 1020, "production": 20, "tests": 1000,
                                   "effective": 20, "label": "size:S"})
+
+    def test_non_test_binary_makes_a_test_diff_mixed_even_without_line_counts(self):
+        self.write("tests/example.rs", "test\n" * 30)
+        self.assertEqual(self.measure()["label"], "size:M")
+        (self.root / "image.bin").write_bytes(b"\0binary")
+        self.assertEqual(self.measure(), {"production": 0, "tests": 30, "total": 30,
+                                          "effective": 0, "label": "size:XS"})
 
     def test_test_only_pr_counts_its_tests(self):
         self.write("apps/apple/iOSUITests/FeatureTests.swift", "test\n" * 1000)

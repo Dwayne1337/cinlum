@@ -62,6 +62,39 @@ class MemoryAPI:
 
 
 class TriageTests(unittest.TestCase):
+    def test_bulk_retry_recovers_pr_with_no_remaining_triage_labels(self):
+        status = "takeover:blocked"
+        api = MemoryAPI(item(["bug"]), [event(1, "labeled", status),
+                        dict(event(2, "unlabeled", status), actor={"login": "github-actions[bot]"})])
+        pages = api.pages
+        api.pages = lambda path: [api.item, dict(item([], pr=False), number=8)] if path == "/issues?state=open" else pages(path)
+        with mock.patch.object(triage, "GitHub", return_value=api), \
+                mock.patch.object(triage.sys, "argv", ["github_triage.py"]), \
+                mock.patch.dict(triage.os.environ, {}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            triage.main()
+        self.assertEqual({label["name"] for label in api.item["labels"]}, {"bug", "takeover", status})
+        self.assertTrue(all(path.startswith("/issues/7") for _, path, _ in api.calls))
+
+    def test_withdrawn_route_during_assignment_reports_conflict_without_unassigning(self):
+        class DuringAssignment(MemoryAPI):
+            def request(self, method, path, payload=None):
+                response = super().request(method, path, payload)
+                if path.endswith("/assignees"):
+                    if "pull_request" in self.item:
+                        self.events.append(event(2, "unlabeled", "takeover"))
+                    else:
+                        self.item["labels"].clear()
+                return response
+
+        for pr in (True, False):
+            labels = ["takeover", "takeover:needs-dwayne"] if pr else ["needs-dwayne"]
+            api = DuringAssignment(item(labels, pr=pr, assignees=["Contributor"]),
+                                   [event(1, "labeled", labels[-1])])
+            with self.subTest(pr=pr), self.assertRaisesRegex(RuntimeError, "Routing withdrawn"):
+                triage.reconcile(api, 7)
+            self.assertEqual([user["login"] for user in api.item["assignees"]], ["Contributor", triage.MAINTAINER])
+            self.assertFalse(any(method == "DELETE" for method, _, _ in api.calls))
+
     def test_bulk_reconciliation_reports_all_failures_after_attempting_later_items(self):
         api = mock.Mock()
         api.pages.return_value = [dict(item(["needs-dwayne"]), number=n) for n in range(7, 11)]

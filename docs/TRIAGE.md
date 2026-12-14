@@ -32,7 +32,8 @@ an ordinary production Rust source file count with that
 file. This is a review-size indicator, not an estimate of correctness or effort.
 
 Size is refreshed when a PR opens, reopens, changes its head or base, or changes
-draft status. A maintainer can run the **PR Size** workflow from the Actions tab
+draft status. Each branch push also refreshes open PRs targeting that branch.
+A maintainer can run the **PR Size** workflow from the Actions tab
 with `pr_number: 0` to refresh every open PR, or specify one PR number. Labels
 are replaced only within the size family; bug,
 feature, dependency, and other labels are preserved.
@@ -113,7 +114,10 @@ changes to the catalog. Reopening an item reconciles its current labels and
 assignees. Catalog and single-item runs share a queue. After each label change,
 the workflow reads the current decision again. If cleanup removed a newly
 reapplied status, the next pass restores it unless a later decision supersedes
-it. Existing unrelated labels are never deleted.
+it. A full retry checks every open PR, including those with no remaining
+triage labels. If routing changes during assignment, review the reported
+conflict manually. The workflow preserves independent assignments.
+Existing unrelated labels are never deleted.
 
 ### Continuing a contribution
 
