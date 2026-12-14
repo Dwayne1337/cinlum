@@ -36,7 +36,7 @@ extension MarkerKind {
     }
 }
 
-/// A live AV item may keep changing duration. Only its first usable sample
+/// A live playback item may keep changing duration. Only its first usable sample
 /// should revise the chapter boundaries computed for this item.
 struct MarkerRuntime {
     private(set) var resolved: Int64 = 0
@@ -56,6 +56,19 @@ struct MarkerRuntime {
 /// Resolve server markers and explicit chapter names. When an episode has no
 /// detected opening marker, offer its short first chapter as a manual boundary.
 enum SkipMarkers {
+    static func resolve(chapters: [Chapter], embedded: [Chapter], markers: [MediaMarker],
+                        durationMs: Int64, isEpisode: Bool) -> [MediaMarker] {
+        var result = resolve(chapters: chapters, markers: markers, durationMs: durationMs, isEpisode: isEpisode)
+        guard !embedded.isEmpty else { return result }
+        let knownKinds = Set(result.map(\.kind))
+        let fromFile = resolve(chapters: embedded, markers: markers, durationMs: durationMs, isEpisode: isEpisode)
+        result += fromFile.filter { !knownKinds.contains($0.kind) }
+        if result.contains(where: { $0.kind == .recap || $0.kind == .intro }) {
+            result.removeAll { $0.kind == .openingChapter }
+        }
+        return result.sorted { $0.startMs < $1.startMs }
+    }
+
     static func resolve(chapters: [Chapter], markers: [MediaMarker], durationMs: Int64, isEpisode: Bool) -> [MediaMarker] {
         let chapters = chapters.filter { $0.startMs >= 0 && ($0.endMs == 0 || $0.endMs > $0.startMs) }.sorted { $0.startMs < $1.startMs }
         let runtime = durationMs > 0 ? durationMs : (chapters.map(\.endMs).max() ?? 0)
@@ -64,8 +77,9 @@ enum SkipMarkers {
         }
         let serverKinds = Set(result.map(\.kind))
         for (index, chapter) in chapters.enumerated() {
-            let end = chapter.endMs > chapter.startMs ? chapter.endMs : (index + 1 < chapters.count ? chapters[index + 1].startMs : runtime)
-            guard end > chapter.startMs, chapter.startMs < runtime else { continue }
+            let boundary = chapter.endMs > chapter.startMs ? chapter.endMs : (index + 1 < chapters.count ? chapters[index + 1].startMs : runtime)
+            let end = min(boundary, runtime)
+            guard end > chapter.startMs else { continue }
             let length = end - chapter.startMs
             guard length >= 5_000 else { continue }
             let title = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -78,7 +92,7 @@ enum SkipMarkers {
                 kind = chapter.startMs >= runtime / 4 * 3 + (runtime % 4) * 3 / 4 ? .credits : nil
             } else { kind = nil }
             if let kind, !serverKinds.contains(kind) {
-                result.append(MediaMarker(kind: kind, startMs: chapter.startMs, endMs: min(end, runtime)))
+                result.append(MediaMarker(kind: kind, startMs: chapter.startMs, endMs: end))
             }
         }
         if result.contains(where: { $0.kind == .recap || $0.kind == .intro }) {

@@ -322,8 +322,10 @@ enum PlaybackFixtures {
         mainAudio.isDefault = true
         commentary.isSelected = true
         let tracks = [mainAudio, commentary]
-        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: true) == ["vid": "no", "aid": "2"])
-        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: false) == ["aid": "2"])
+        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: true, audioDelayMs: 250) ==
+            ["vid": "no", "aid": "2", "audio-delay": "0.25"])
+        precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: false, audioDelayMs: -250) ==
+            ["aid": "2", "audio-delay": "-0.25"])
         let streamURL = "https://plex.invalid/part?X-Plex-Token=fixture"
         let token = KeyValue(key: "X-PLEX-Token", value: "fixture")
         let otherHeader = KeyValue(key: "Accept", value: "*/*")
@@ -726,13 +728,21 @@ enum PlaybackFixtures {
                 durationMs: 120_000, isEpisode: false)
             precondition((detected.first?.kind == .credits) == title.hasSuffix("Credits"))
         }
+        precondition(SkipMarkers.resolve(chapters: [chapter("Credits", 117_000, 140_000)], markers: [],
+            durationMs: 120_000, isEpisode: false).isEmpty)
+        precondition(SkipMarkers.resolve(chapters: [chapter("Intro", 0, 200_000)], markers: [],
+            durationMs: 120_000, isEpisode: false) == [MediaMarker(kind: .intro, startMs: 0, endMs: 120_000)])
         var runtime = MarkerRuntime()
         let finalChapter = [chapter("Credits", 100_000, 0)]
         precondition(SkipMarkers.resolve(chapters: finalChapter, markers: [], durationMs: runtime.resolved, isEpisode: false).isEmpty)
         precondition(!runtime.needsResolution(0) && runtime.needsResolution(120_000))
         runtime.didResolve(120_000)
-        precondition(SkipMarkers.resolve(chapters: finalChapter, markers: [], durationMs: runtime.resolved,
-            isEpisode: false) == [MediaMarker(kind: .credits, startMs: 100_000, endMs: 120_000)])
+        let credits = MediaMarker(kind: .credits, startMs: 100_000, endMs: 120_000)
+        precondition(SkipMarkers.resolve(chapters: finalChapter, embedded: [], markers: [],
+            durationMs: runtime.resolved, isEpisode: false) == [credits])
+        precondition(SkipMarkers.resolve(chapters: finalChapter, embedded: [intro, chapter("Credits", 110_000, 0)],
+            markers: [], durationMs: runtime.resolved, isEpisode: false) ==
+            [MediaMarker(kind: .intro, startMs: 0, endMs: 30_000), credits])
         precondition(!runtime.needsResolution(120_001))
         runtime.beginItem()
         precondition(!runtime.needsResolution(120_000) && !runtime.needsResolution(120_001))

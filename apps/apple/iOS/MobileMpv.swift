@@ -53,7 +53,8 @@ final class MobileMpv {
             option("start", String(Double(startMs) / 1000))
         }
         option("speed", String(max(0.25, min(3, settings.playbackDefaults.speed))))
-        for (name, value) in PlaybackOutput.trackOptions(audio: session.audioStreams, audioOnly: audioOnly) {
+        for (name, value) in PlaybackOutput.trackOptions(audio: session.audioStreams, audioOnly: audioOnly,
+                                                         audioDelayMs: settings.playbackDefaults.audioDelayMs) {
             option(name, value)
         }
         if !audioOnly {
@@ -77,7 +78,6 @@ final class MobileMpv {
             option("hwdec", settings.hardwareDecoding ? "videotoolbox" : "no")
             option("sub-font-size", String(settings.subtitleFontSize))
             option("sub-pos", String(settings.playbackDefaults.subtitlePosition))
-            option("audio-delay", String(Double(settings.playbackDefaults.audioDelayMs) / 1000))
             option("sub-delay", String(Double(settings.playbackDefaults.subtitleDelayMs) / 1000))
             let subs = session.subtitleStreams.filter { !$0.isExternal }
             option("sid", subs.firstIndex(where: { $0.isSelected }).map { String($0 + 1) } ?? "no")

@@ -637,8 +637,9 @@ enum PlaybackOutput {
         return headers.filter { $0.key.lowercased() != "x-plex-token" }
     }
 
-    static func trackOptions(audio: [MediaStream], audioOnly: Bool) -> [String: String] {
-        var options = audioOnly ? ["vid": "no"] : [:]
+    static func trackOptions(audio: [MediaStream], audioOnly: Bool, audioDelayMs: Int32) -> [String: String] {
+        var options = ["audio-delay": String(Double(audioDelayMs) / 1000)]
+        if audioOnly { options["vid"] = "no" }
         let embedded = audio.filter { !$0.isExternal }
         if let index = embedded.firstIndex(where: { $0.isSelected }) {
             options["aid"] = String(index + 1)

@@ -91,7 +91,7 @@ final class VideoPlayerEngine: ObservableObject {
     @Published private(set) var currentChapters: [Chapter] = []
     private var episodePlayback = false
     private var markerRuntime = MarkerRuntime()
-    private var embeddedChaptersLoaded = false
+    private var embeddedChapters = [Chapter]()
     private var chapterChecks = 0
     private var observedMarker: MediaMarker?
     private var dismissedMarkers = Set<MediaMarker>()
@@ -172,7 +172,7 @@ final class VideoPlayerEngine: ObservableObject {
         self.currentChapters = session.chapters
         self.episodePlayback = isEpisode
         self.markerRuntime.didResolve(durationMs)
-        self.embeddedChaptersLoaded = false
+        self.embeddedChapters = []
         self.chapterChecks = 0
         self.markers = SkipMarkers.resolve(chapters: session.chapters, markers: session.markers, durationMs: durationMs, isEpisode: isEpisode)
         self.audioStreams = session.audioStreams
@@ -518,6 +518,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     #if os(macOS) || os(iOS)
     private func startMpvPolling() {
+        markerRuntime.beginItem()
         mpvPollTimer?.invalidate()
         mpvPollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
             Task { @MainActor in
@@ -547,8 +548,8 @@ final class VideoPlayerEngine: ObservableObject {
                 if let posSec = self.mpvBackend.getDouble("time-pos"), posSec.isFinite {
                     self.currentTimeMs = max(0, Int64(posSec * 1000))
                 }
-                if let durSec = self.mpvBackend.getDouble("duration"), durSec.isFinite, durSec > 0 {
-                    self.durationMs = Int64(durSec * 1000)
+                if let seconds = self.mpvBackend.getDouble("duration") {
+                    self.updateDuration(seconds)
                 }
                 let eof = self.mpvBackend.getFlag("eof-reached")
                 if eof == false { self.endState = .active }
@@ -604,15 +605,7 @@ final class VideoPlayerEngine: ObservableObject {
                     self.currentTimeMs = Int64(secs * 1000)
                 }
                 if let dur = self.avPlayer.currentItem?.duration, dur.isNumeric {
-                    let durSecs = CMTimeGetSeconds(dur)
-                    if durSecs.isFinite && durSecs > 0 {
-                        self.durationMs = Int64(durSecs * 1000)
-                        if self.markerRuntime.needsResolution(self.durationMs) {
-                            self.markers = SkipMarkers.resolve(chapters: self.currentChapters, markers: self.serverMarkers,
-                                durationMs: self.durationMs, isEpisode: self.episodePlayback)
-                            self.markerRuntime.didResolve(self.durationMs)
-                        }
-                    }
+                    self.updateDuration(CMTimeGetSeconds(dur))
                 }
                 if let settings = self.currentSettings {
                     self.updateActiveMarker(settings: settings)
@@ -688,9 +681,23 @@ final class VideoPlayerEngine: ObservableObject {
         }
     }
 
+    private func updateDuration(_ seconds: Double) {
+        guard seconds.isFinite, seconds > 0, seconds * 1000 < Double(Int64.max) else { return }
+        durationMs = Int64(seconds * 1000)
+        if markerRuntime.needsResolution(durationMs) {
+            markerRuntime.didResolve(durationMs)
+            resolveMarkers()
+        }
+    }
+
+    private func resolveMarkers() {
+        markers = SkipMarkers.resolve(chapters: currentChapters, embedded: embeddedChapters,
+            markers: serverMarkers, durationMs: markerRuntime.resolved, isEpisode: episodePlayback)
+    }
+
     #if os(macOS) || os(iOS)
     private func loadEmbeddedChaptersIfReady() {
-        guard !embeddedChaptersLoaded, chapterChecks < 40, durationMs > 0 else { return }
+        guard embeddedChapters.isEmpty, chapterChecks < 40, durationMs > 0 else { return }
         chapterChecks += 1
         #if os(iOS)
         let embedded = mpvBackend.chapters
@@ -706,16 +713,9 @@ final class VideoPlayerEngine: ObservableObject {
         }
         #endif
         guard !embedded.isEmpty else { return }
-        embeddedChaptersLoaded = true
+        embeddedChapters = embedded
         if currentChapters.isEmpty { currentChapters = embedded }
-        let runtime = max(markerRuntime.resolved, durationMs)
-        markerRuntime.didResolve(runtime)
-        let fromServer = SkipMarkers.resolve(chapters: currentChapters, markers: serverMarkers, durationMs: runtime, isEpisode: episodePlayback)
-        let fromFile = SkipMarkers.resolve(chapters: embedded, markers: serverMarkers, durationMs: runtime, isEpisode: episodePlayback)
-        let knownKinds = Set(fromServer.map(\.kind))
-        markers = fromServer + fromFile.filter { !knownKinds.contains($0.kind) }
-        if markers.contains(where: { $0.kind == .recap || $0.kind == .intro }) { markers.removeAll { $0.kind == .openingChapter } }
-        markers.sort { $0.startMs < $1.startMs }
+        resolveMarkers()
     }
     #endif
 
