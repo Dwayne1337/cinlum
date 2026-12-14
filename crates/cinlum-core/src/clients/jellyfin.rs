@@ -812,7 +812,7 @@ impl JellyfinClient {
                 return Err(invalid());
             }
         }
-        if person.id.is_empty() {
+        if person.id.trim().is_empty() {
             return Err(CinlumError::NotFound {
                 message: "Person is not in this library".into(),
             });
@@ -823,6 +823,13 @@ impl JellyfinClient {
                 &format!("/Users/{uid}/Items/{}", urlencoding(&person.id)),
             )
             .await?;
+        // A localized name may differ. Only the resolved library ID identifies
+        // whose biography belongs alongside the independently fetched credits.
+        let metadata = if metadata["Id"].as_str() == Some(&person.id) {
+            metadata
+        } else {
+            Value::Null
+        };
         let items = self.get_json(server, &format!("/Users/{uid}/Items?PersonIds={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,MediaSources,ProviderIds&Limit=500",urlencoding(&person.id))).await?;
         let page = jf_library_page(server, &items, 0)?;
         let all = page.items;
@@ -1076,7 +1083,7 @@ impl JellyfinClient {
             }
             let item = parse_jf_item(server, v);
             match item.media_type {
-                MediaType::Movie => results.movies.push(item),
+                MediaType::Movie | MediaType::Clip => results.movies.push(item),
                 MediaType::Show => results.shows.push(item),
                 MediaType::Episode => results.episodes.push(item),
                 MediaType::Artist | MediaType::Album | MediaType::Track => results.music.push(item),
@@ -1462,6 +1469,7 @@ fn parse_jf_item(server: &ServerConnection, v: &Value) -> MediaItem {
     let id = v["Id"].as_str().unwrap_or("").to_string();
     let media_type = match v["Type"].as_str().unwrap_or("") {
         "Movie" => MediaType::Movie,
+        "Video" => MediaType::Clip,
         "Series" => MediaType::Show,
         "Season" => MediaType::Season,
         "Episode" => MediaType::Episode,
@@ -2089,6 +2097,64 @@ mod authentication_tests {
         let full = client.get_detail(&server, "ep").await.unwrap();
         assert_eq!(full.extras[0].id, "extra");
         assert_eq!(full.related[0].id, "similar");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_biography_uses_the_resolved_id_even_when_the_name_differs() {
+        let search = (
+            "GET /Persons?SearchTerm=Actor ",
+            200,
+            r#"{"Items":[{"Id":"42","Name":"Actor"}]}"#,
+        );
+        let metadata = "GET /Users/user/Items/42 ";
+        let credits = (
+            "GET /Users/user/Items?PersonIds=42&",
+            200,
+            r#"{"Items":[{"Id":"7","Type":"Movie"}]}"#,
+        );
+        let (server, task) = responses(vec![
+            search,
+            (metadata, 200, r#"{"Id":"43","Name":"Actor","Overview":"Other","PremiereDate":"2000-01-01","ProductionLocations":["Elsewhere"]}"#),
+            credits,
+            search,
+            (metadata, 200, r#"{"Id":"42","Name":"Localized","Overview":"Biography","PremiereDate":"1980-10-10","ProductionLocations":["City"]}"#),
+            credits,
+        ]).await;
+        let client = JellyfinClient::new("test".into());
+        let credit = PersonCredit {
+            id: "external".into(),
+            name: "Actor".into(),
+            kind: "actor".into(),
+            thumb_url: None,
+            role: None,
+        };
+        let other = client.person_items(&server, &credit, true).await.unwrap();
+        assert_eq!(other.person.id, "42");
+        assert_eq!(other.movies[0].id, "7");
+        assert!(
+            other.biography.is_none() && other.birthday.is_none() && other.birthplace.is_none()
+        );
+        let detail = client.person_items(&server, &credit, true).await.unwrap();
+        assert_eq!(detail.biography.as_deref(), Some("Biography"));
+        assert_eq!(detail.birthday.as_deref(), Some("1980-10-10"));
+        assert_eq!(detail.birthplace.as_deref(), Some("City"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_includes_playable_home_videos_alongside_movies() {
+        let (server, task) = responses(vec![(
+            "GET /Users/user/Items?SearchTerm=Home", 200,
+            r#"{"Items":[{"Id":"7","Type":"Video","Name":"Home recording"},{"Id":"8","Type":"Movie","Name":"Home"}]}"#,
+        )]).await;
+        let client = JellyfinClient::new("test".into());
+        let results = client.search(&server, "Home").await.unwrap();
+        assert_eq!(results.movies.len(), 2);
+        assert_eq!(results.movies[0].id, "7");
+        assert_eq!(results.movies[0].media_type, MediaType::Clip);
+        assert_eq!(results.movies[1].id, "8");
+        assert_eq!(results.movies[1].media_type, MediaType::Movie);
         task.await.unwrap();
     }
 

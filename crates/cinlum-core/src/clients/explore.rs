@@ -221,16 +221,18 @@ impl ExploreClient {
                     .map(|m| parse_plex_catalog(m, token, false))
                     .collect());
             }
-            if container["offset"]
-                .as_u64()
-                .is_some_and(|offset| offset != start)
-                || container["size"]
-                    .as_u64()
-                    .is_some_and(|size| size != page.len() as u64)
+            let count = |key| {
+                container
+                    .get(key)
+                    .map(|v| v.as_u64().ok_or_else(incomplete))
+                    .transpose()
+            };
+            if count("offset")?.is_some_and(|offset| offset != start)
+                || count("size")?.is_some_and(|size| size != page.len() as u64)
             {
                 return Err(incomplete());
             }
-            if let Some(count) = container["totalSize"].as_u64() {
+            if let Some(count) = count("totalSize")? {
                 if total.is_some_and(|previous| previous != count) {
                     return Err(incomplete());
                 }
@@ -765,7 +767,7 @@ impl ExploreClient {
                     message: "No person metadata service connected".into(),
                 })?;
         let id = if let Some(id) = person.id.strip_prefix("tmdb:") {
-            id.to_string()
+            id.parse::<i64>().ok()
         } else {
             let response: Value = self
                 .http
@@ -791,17 +793,17 @@ impl ExploreClient {
                             .is_some_and(|n| n.eq_ignore_ascii_case(&person.name))
                 })
                 .and_then(|p| p["id"].as_i64())
-                .map(|id| id.to_string())
-                .ok_or_else(|| crate::error::CinlumError::NotFound {
-                    message: "Person metadata unavailable".into(),
-                })?
-        };
+        }
+        .filter(|&id| id > 0)
+        .ok_or_else(|| crate::error::CinlumError::NotFound {
+            message: "Person metadata unavailable".into(),
+        })?;
         let value: Value = self
             .http
             .get(format!(
                 "{}/api/v1/person/{}",
                 base.trim_end_matches('/'),
-                urlencoding(&id)
+                id
             ))
             .header("X-Api-Key", key)
             .send()
@@ -809,6 +811,11 @@ impl ExploreClient {
             .error_for_status()?
             .json()
             .await?;
+        if value["id"].as_i64() != Some(id) {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Seerr returned an unexpected person identity.".into(),
+            });
+        }
         let mut credit = person.clone();
         if let Some(path) = value["profilePath"].as_str() {
             credit.thumb_url = Some(format!("https://image.tmdb.org/t/p/w500{path}"));
@@ -818,7 +825,7 @@ impl ExploreClient {
             .get(format!(
                 "{}/api/v1/person/{}/combined_credits",
                 base.trim_end_matches('/'),
-                urlencoding(&id)
+                id
             ))
             .header("X-Api-Key", key)
             .send()
@@ -1162,6 +1169,67 @@ mod browse_tests {
     }
 
     #[tokio::test]
+    async fn seerr_person_requires_the_selected_or_resolved_identity_before_enrichment() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let settings = AppSettings {
+            seerr_url: Some(base.clone()),
+            seerr_api_key: Some("fixture".into()),
+            seerr_http_allowed_url: Some(base),
+            ..Default::default()
+        };
+        let task = tokio::spawn(async move {
+            for (path, body) in [
+                (
+                    "/api/v1/person/42",
+                    r#"{"id":43,"profilePath":"/other","biography":"Other"}"#,
+                ),
+                ("/api/v1/person/42", r#"{"biography":"Unidentified"}"#),
+                (
+                    "/api/v1/person/42",
+                    r#"{"id":42,"profilePath":"/actor","biography":"Biography"}"#,
+                ),
+                ("/api/v1/person/42/combined_credits", "{}"),
+                (
+                    "/api/v1/search?query=Actor",
+                    r#"{"results":[{"mediaType":"person","name":"Actor","id":42}]}"#,
+                ),
+                ("/api/v1/person/42", r#"{"id":44,"biography":"Other"}"#),
+            ] {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with(&format!("GET {path} ")));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = ExploreClient::new();
+        let mut person = seerr_person(&json!({"id":42,"name":"Actor"}));
+        for _ in 0..2 {
+            assert!(matches!(
+                client.person_detail(&person, &settings).await,
+                Err(crate::error::CinlumError::Protocol { .. })
+            ));
+        }
+        let detail = client.person_detail(&person, &settings).await.unwrap();
+        assert_eq!(detail.biography.as_deref(), Some("Biography"));
+        assert_eq!(
+            detail.person.thumb_url.as_deref(),
+            Some("https://image.tmdb.org/t/p/w500/actor")
+        );
+        person.id = "local".into();
+        assert!(matches!(
+            client.person_detail(&person, &settings).await,
+            Err(crate::error::CinlumError::Protocol { .. })
+        ));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn watchlist_changes_require_success_for_both_actions() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1190,6 +1258,55 @@ mod browse_tests {
             ));
             toggle().await.unwrap();
         }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_watchlist_counts_mark_the_row_failed_instead_of_clearing_it() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/watchlist", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for page in [
+                json!({"Metadata":[],"totalSize":"unknown"}),
+                json!({"Metadata":[],"offset":null}),
+                json!({"Metadata":[],"size":-1}),
+                json!({"Metadata":[]}),
+            ] {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = json!({"MediaContainer":page}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let client = ExploreClient::new();
+        for _ in 0..3 {
+            let result = client.plex_catalog_feed("fixture", &url, true).await;
+            assert!(matches!(
+                result,
+                Err(crate::error::CinlumError::Protocol { .. })
+            ));
+            let mut feeds = ExploreResult::default();
+            feeds.add(
+                "plex-watchlist",
+                "Watchlist",
+                CatalogSource::PlexDiscover,
+                result,
+            );
+            assert_eq!(feeds.failed_row_ids, ["plex-watchlist"]);
+            assert!(feeds.rows.is_empty());
+        }
+        assert!(
+            client
+                .plex_catalog_feed("fixture", &url, true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         task.await.unwrap();
     }
 
