@@ -524,7 +524,7 @@ pub fn render_panel(
                     cx,
                 ));
             }
-            rows.push(note(p, "Searches your Plex subtitle provider. Choose a result to download and select it. Use a language code such as en or de."));
+            rows.push(note(p, "Searches your Plex subtitle provider. Choose a result to download it, then select the downloaded track from the Subtitles menu. Use a language code such as en or de."));
         }
         PlayerPanel::AudioOutput => {
             rows.push(section(p, "Output device"));

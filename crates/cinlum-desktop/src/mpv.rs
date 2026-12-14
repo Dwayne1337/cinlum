@@ -6,7 +6,7 @@ use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cinlum_core::{AppSettings, KeyValue, PlaybackSessionInfo};
+use cinlum_core::{AppSettings, PlaybackSessionInfo};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use libloading::{Library, Symbol};
@@ -617,12 +617,7 @@ impl MpvPlayer {
             set_opt("af", NORMALIZATION);
         }
         set_opt("audio-spdif", passthrough_codecs(settings));
-        apply_headers_and_audio(
-            set_opt,
-            &session.headers,
-            settings,
-            session.resume_position_ms,
-        );
+        apply_playback_options(set_opt, session, settings);
 
         let err = unsafe { (api.mpv_initialize)(handle) };
         if err < 0 {
@@ -810,7 +805,6 @@ impl MpvPlayer {
             }
         }
         *self.playback_error.lock().unwrap() = None;
-        self.set_string("http-header-fields", "");
         self.set_string("start", "0");
         self.set_string(
             "aid",
@@ -824,12 +818,7 @@ impl MpvPlayer {
                 .map(|n| (n + 1).to_string())
                 .unwrap_or_else(|| "no".into()),
         );
-        apply_headers_and_audio(
-            |key, value| self.set_string(key, value),
-            &session.headers,
-            settings,
-            session.resume_position_ms,
-        );
+        apply_playback_options(|key, value| self.set_string(key, value), session, settings);
         self.awaiting_start.store(true, Ordering::Release);
         self.media_loading.store(true, Ordering::Release);
         self.subtitles.lock().unwrap().replace(external_subtitle);
@@ -900,12 +889,7 @@ impl MpvPlayer {
             set_opt("af", NORMALIZATION);
         }
         set_opt("audio-spdif", passthrough_codecs(settings));
-        apply_headers_and_audio(
-            set_opt,
-            &session.headers,
-            settings,
-            session.resume_position_ms,
-        );
+        apply_playback_options(set_opt, session, settings);
 
         let err = unsafe { (api.mpv_initialize)(handle) };
         if err < 0 {
@@ -1467,20 +1451,14 @@ fn passthrough_codecs(settings: &AppSettings) -> &'static str {
     }
 }
 
-fn apply_headers_and_audio(
-    set_opt: impl Fn(&str, &str),
-    headers: &[KeyValue],
+fn apply_playback_options(
+    mut set_opt: impl FnMut(&str, &str),
+    session: &PlaybackSessionInfo,
     settings: &AppSettings,
-    resume_ms: i64,
 ) {
-    if !headers.is_empty() {
-        let joined = headers
-            .iter()
-            .map(|kv| format!("{}: {}", kv.key, kv.value))
-            .collect::<Vec<_>>()
-            .join(",");
-        set_opt("http-header-fields", &joined);
-    }
+    // Core authenticates each provider URL. mpv's global headers would
+    // also apply to redirects, sidecar subtitles and nested resources.
+    let resume_ms = session.resume_position_ms;
     match settings.audio_channel_limit {
         cinlum_core::AudioChannelLimit::Auto => set_opt("audio-channels", "auto"),
         cinlum_core::AudioChannelLimit::Surround51 => set_opt("audio-channels", "5.1"),
@@ -1488,6 +1466,46 @@ fn apply_headers_and_audio(
     }
     if resume_ms > 0 {
         set_opt("start", &format!("{:.3}", resume_ms as f64 / 1000.0));
+    }
+}
+
+#[test]
+fn provider_sessions_leave_global_headers_unset_and_keep_authenticated_urls() {
+    for (header, query) in [
+        ("X-Plex-Token", "X-Plex-Token"),
+        ("X-Emby-Token", "api_key"),
+        ("X-Emby-Token", "ApiKey"),
+    ] {
+        let url = format!("https://media.invalid/movie?{query}=fixture");
+        let session = PlaybackSessionInfo {
+            progress_owner: None,
+            stream_url: url.clone(),
+            hls_stream_url: None,
+            container: None,
+            is_direct_play: true,
+            is_offline: false,
+            headers: vec![cinlum_core::KeyValue {
+                key: header.into(),
+                value: "fixture".into(),
+            }],
+            version_id: "test".into(),
+            audio_streams: vec![],
+            subtitle_streams: vec![],
+            chapters: vec![],
+            markers: vec![],
+            resume_position_ms: 1500,
+            next_item: None,
+            scrub_bif_url: None,
+        };
+        let mut options = vec![];
+        apply_playback_options(
+            |k, v| options.push((k.to_owned(), v.to_owned())),
+            &session,
+            &AppSettings::default(),
+        );
+        assert_eq!(session.stream_url, url);
+        assert!(options.iter().all(|(key, _)| key != "http-header-fields"));
+        assert!(options.contains(&("start".into(), "1.500".into())));
     }
 }
 
