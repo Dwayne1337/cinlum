@@ -1110,12 +1110,17 @@ impl DownloadManager {
                 self.retire_worker(tx, &row.id, profile_id)?;
             }
         }
-        self.storage.delete_retired_profile(profile_id, &registry)?;
+        let result = self.storage.delete_retired_profile(profile_id, &registry);
+        // File removal can partially succeed even when SQL rolls back. Drop
+        // handles to unlinked files, retaining retry evidence for survivors.
         self.pending_completions
             .lock()
             .unwrap()
-            .retain(|_, verified| verified.item.profile_id != profile_id);
-        Ok(())
+            .retain(|_, verified| {
+                verified.item.profile_id != profile_id
+                    || (result.is_err() && verified.file_is_current())
+            });
+        result
     }
 
     pub fn cancel_and_delete(&self, download_id: &str, profile_id: &str) -> Result<()> {
@@ -2266,6 +2271,59 @@ mod lifecycle_tests {
             None
         );
         check(false);
+    }
+
+    #[test]
+    fn partial_profile_cleanup_releases_removed_stamps_and_recovers_survivors() {
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        let pending = |id: &str, profile_id: &str| {
+            let mut row = item(dir.path(), &storage, id);
+            row.profile_id = profile_id.into();
+            row.status = DownloadStatus::Failed;
+            storage.upsert_download(&row).unwrap();
+            let path = Path::new(row.local_path.as_ref().unwrap());
+            std::fs::write(path, b"done").unwrap();
+            let writer = std::fs::File::options().write(true).open(path).unwrap();
+            let (_, stamp) = close_download(writer, path).unwrap();
+            let mut completed = row.clone();
+            completed.status = DownloadStatus::Completed;
+            completed.downloaded_bytes = 4;
+            completed.total_bytes = 4;
+            completed.progress = 1.0;
+            manager.pending_completions.lock().unwrap().insert(
+                row.id.clone(),
+                VerifiedCompletion {
+                    item: completed,
+                    stamp: stamp.unwrap(),
+                },
+            );
+            row
+        };
+        let removed = pending("a-removed", &profile.id);
+        let survivor = pending("c-survivor", &profile.id);
+        let other = pending("other", &storage.active_profile().unwrap().id);
+        let mut blocker = item(dir.path(), &storage, "b-blocker");
+        blocker.profile_id = profile.id.clone();
+        storage.upsert_download(&blocker).unwrap();
+        std::fs::create_dir(blocker.local_path.unwrap()).unwrap();
+
+        assert!(manager.delete_profile(&profile.id).is_err());
+        assert!(
+            !manager
+                .pending_completions
+                .lock()
+                .unwrap()
+                .contains_key(&removed.id)
+        );
+        assert!(!Path::new(removed.local_path.as_ref().unwrap()).exists());
+        for row in [survivor, other] {
+            let recovered = manager.recover_completion(&row).unwrap().unwrap();
+            assert_eq!(recovered.status, DownloadStatus::Completed);
+            assert_eq!(recovered.downloaded_bytes, 4);
+        }
     }
 
     #[test]
