@@ -886,6 +886,13 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         queuedRows.append(row)
         return row
     }
+    var acceptPause = false
+    override func pauseDownloadChecked(downloadId: String) throws {
+        precondition(downloadId == queuedRows.first?.id)
+        if !acceptPause { throw CinlumError.NotFound(message: "No active transfer") }
+    }
+    var rules = [SyncRule]()
+    override func listSyncRules() throws -> [SyncRule] { rules }
     var queuedRows = [DownloadItem]()
     var downloadReads = 0
     override func listDownloads() throws -> [DownloadItem] {
@@ -1576,6 +1583,24 @@ extension PlaybackFixtures {
         await state.enqueue(album.item, action: action, versionID: "album-edition")
         precondition(engine.queuedItems == [track.id, next.id] && state.errorBanner?.contains("1 of 2") == true)
         precondition(state.downloads.map(\.itemId) == [next.id] && state.downloads[0].canPause)
+        state.settings.seerrAddress = "https://draft.invalid/unsaved"
+        state.errorBanner = nil
+        state.pauseDownload(state.downloads[0])
+        precondition(state.errorBanner == "No active transfer" && state.downloads[0].canPause)
+        engine.acceptPause = true
+        state.errorBanner = nil
+        state.pauseDownload(state.downloads[0])
+        precondition(state.errorBanner == nil && state.downloads[0].canPause)
+        engine.queuedRows[0].status = .paused
+        state.refreshDownloads()
+        precondition(state.downloads[0].canResume && !state.downloads[0].canPause)
+        engine.rules = [SyncRule(id: "rule", serverId: "A", itemId: next.id, title: "Test", keepUnwatchedCount: 1,
+                                 includeSpecials: false, profileId: "A", enabled: true)]
+        state.refreshSyncRules()
+        precondition(state.syncRules == engine.rules)
+        engine.rules = []
+        state.refreshSyncRules()
+        precondition(state.syncRules.isEmpty && state.seerrNeedsSave && state.settings.seerrAddress == "https://draft.invalid/unsaved")
         engine.queuedRows[0].status = .completed
         state.refreshDownloads()
         precondition(state.downloads[0].status == .completed && !state.downloads[0].canPause)

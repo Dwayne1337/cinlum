@@ -547,6 +547,18 @@ final class AppState: ObservableObject {
         refreshDownloads()
     }
 
+    func pauseDownload(_ row: DownloadItem) {
+        do {
+            try engine.pauseDownloadChecked(downloadId: row.id)
+            refreshDownloads()
+        } catch { errorBanner = error.userFacingMessage }
+    }
+
+    func refreshSyncRules() {
+        guard let rows = try? engine.listSyncRules(), rows != syncRules else { return }
+        syncRules = rows
+    }
+
     func refreshDownloads() {
         guard let rows = try? engine.listDownloads(), rows != downloads else { return }
         downloads = rows

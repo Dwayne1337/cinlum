@@ -704,7 +704,7 @@ struct CreateSyncRuleSheet: View {
                     )
                     do {
                         try appState.engine.upsertSyncRule(rule: rule)
-                        appState.refreshLocalState()
+                        appState.refreshSyncRules()
                         dismiss()
                     } catch { saveError = error.userFacingMessage }
                 }

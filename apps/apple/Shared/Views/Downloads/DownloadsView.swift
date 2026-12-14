@@ -138,8 +138,7 @@ struct DownloadsView: View {
                                         .disabled(appState.pendingDownloads.contains(dl.id))
                                     } else if dl.canPause {
                                         Button("Pause") {
-                                            appState.engine.pauseDownload(downloadId: dl.id)
-                                            appState.refreshLocalState()
+                                            appState.pauseDownload(dl)
                                         }
                                         .buttonStyle(.bordered)
                                     }
@@ -147,7 +146,7 @@ struct DownloadsView: View {
                                         guard !appState.pendingDownloads.contains(dl.id) else { return }
                                         do { try appState.engine.deleteDownload(downloadId: dl.id) }
                                         catch { appState.errorBanner = error.userFacingMessage }
-                                        appState.refreshLocalState()
+                                        appState.refreshDownloads()
                                     } label: {
                                         Image(systemName: "trash")
                                             .foregroundStyle(.red.opacity(0.85))
@@ -189,7 +188,7 @@ struct DownloadsView: View {
                                     Button(role: .destructive) {
                                         do {
                                             try appState.engine.removeSyncRule(ruleId: rule.id)
-                                            appState.refreshLocalState()
+                                            appState.refreshSyncRules()
                                         } catch { appState.errorBanner = error.userFacingMessage }
                                     } label: {
                                         Image(systemName: "trash")
@@ -233,7 +232,10 @@ struct DownloadsView: View {
             restartTarget = nil
             syncMessage = nil
         }
-        .onAppear { appState.refreshLocalState() }
+        .onAppear {
+            appState.refreshDownloads()
+            appState.refreshSyncRules()
+        }
         .task(id: appState.downloads.contains(where: \.canPause)) {
             while appState.downloads.contains(where: \.canPause) {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
