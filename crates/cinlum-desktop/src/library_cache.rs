@@ -129,6 +129,21 @@ pub struct Position {
     pub within_row: f32,
 }
 
+impl Position {
+    pub fn offset(&self, items: &LibraryItems, columns: usize) -> f32 {
+        let index = self
+            .first_item
+            .as_ref()
+            .and_then(|(server, id)| {
+                items
+                    .iter()
+                    .position(|item| &item.server_id == server && &item.id == id)
+            })
+            .unwrap_or(0);
+        (index / columns.max(1)) as f32 * 315.0 + self.within_row
+    }
+}
+
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 struct Entry {
@@ -488,6 +503,23 @@ mod tests {
         assert!(source.same_order(&visible, Some("A")));
         Arc::make_mut(&mut source.items).swap(0, 2);
         assert!(!source.same_order(&visible, Some("A")));
+    }
+
+    #[test]
+    fn oversized_update_preserves_the_live_anchor_even_after_cache_eviction() {
+        let mut cache = LibraryCache::default();
+        let scope = scope("movies");
+        cache.insert(&scope, snapshot(&["b", "c"]));
+        let mut fresh = snapshot(&["a", "c", "b"]);
+        fresh.bytes = MAX_BYTES + 1;
+        cache.insert(&scope, fresh.clone());
+        let anchor = Position {
+            first_item: Some(("s".into(), "b".into())),
+            within_row: 24.0,
+        };
+        cache.remember(&scope, anchor.clone());
+        assert!(cache.get(&scope).is_none());
+        assert_eq!(anchor.offset(&fresh.items_for_letter(None), 2), 339.0);
     }
 
     #[test]

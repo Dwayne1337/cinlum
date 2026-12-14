@@ -2011,6 +2011,9 @@ impl CinlumApp {
     // ---- Library ----
 
     pub fn open_library(&mut self, server_id: String, library_id: String, cx: &mut Context<Self>) {
+        if self.library_view.matches_library(&server_id, &library_id) {
+            return;
+        }
         let title = self
             .libraries
             .iter()
@@ -2027,12 +2030,9 @@ impl CinlumApp {
         self.reload_library(cx);
     }
 
-    fn remember_library_position(&mut self) {
-        let Some(scope) = &self.library_cache_scope else {
-            return;
-        };
+    fn remember_library_position(&mut self) -> Option<crate::library_cache::Position> {
         if !self.library_view.has_snapshot {
-            return;
+            return None;
         }
         let first = self
             .library_grid
@@ -2042,20 +2042,31 @@ impl CinlumApp {
             .columns(crate::library_artwork::GRID_CARD_WIDTH, 16.0)
             .max(1);
         let offset = -f32::from(self.library_scroll.offset().y);
-        self.library_cache.remember(
-            scope,
-            crate::library_cache::Position {
-                first_item: self
-                    .library_view
-                    .items
-                    .get(first)
-                    .map(|i| (i.server_id.clone(), i.id.clone())),
-                within_row: (offset - (first / columns) as f32 * 315.0).max(0.0),
-            },
-        );
+        let position = crate::library_cache::Position {
+            first_item: self
+                .library_view
+                .items
+                .get(first)
+                .map(|i| (i.server_id.clone(), i.id.clone())),
+            within_row: (offset - (first / columns) as f32 * 315.0).max(0.0),
+        };
+        if let Some(scope) = &self.library_cache_scope {
+            self.library_cache.remember(scope, position.clone());
+        }
+        Some(position)
     }
 
-    fn show_library_snapshot(&mut self, snapshot: &crate::library_cache::Snapshot, restore: bool) {
+    fn cached_library_position(&self) -> Option<crate::library_cache::Position> {
+        self.library_cache_scope
+            .as_ref()
+            .map(|scope| self.library_cache.position(scope))
+    }
+
+    fn show_library_snapshot(
+        &mut self,
+        snapshot: &crate::library_cache::Snapshot,
+        restore: Option<crate::library_cache::Position>,
+    ) {
         self.library_snapshot = Some(snapshot.clone());
         self.library_view.items = snapshot.items_for_letter(self.library_view.letter.as_deref());
         self.library_view.total_count = if self.library_view.letter.is_some() {
@@ -2066,28 +2077,14 @@ impl CinlumApp {
         self.library_view.has_snapshot = true;
         self.library_view.is_loading = false;
         self.library_view.error = None;
-        if restore {
-            let position = self
-                .library_cache_scope
-                .as_ref()
-                .map(|scope| self.library_cache.position(scope))
-                .unwrap_or_default();
-            let index = position
-                .first_item
-                .and_then(|(server, id)| {
-                    self.library_view
-                        .items
-                        .iter()
-                        .position(|i| i.server_id == server && i.id == id)
-                })
-                .unwrap_or(0);
+        if let Some(position) = restore {
             let columns = self
                 .library_grid
                 .columns(crate::library_artwork::GRID_CARD_WIDTH, 16.0)
                 .max(1);
             self.library_scroll.set_offset(gpui::point(
                 px(0.0),
-                px(-((index / columns) as f32 * 315.0 + position.within_row)),
+                px(-position.offset(&self.library_view.items, columns)),
             ));
         }
     }
@@ -2105,7 +2102,14 @@ impl CinlumApp {
         if changes_order {
             self.pending_library_snapshot = Some(snapshot);
         } else {
-            self.show_library_snapshot(&snapshot, !already_visible);
+            self.show_library_snapshot(
+                &snapshot,
+                if already_visible {
+                    None
+                } else {
+                    self.cached_library_position()
+                },
+            );
             self.library_view.from_cache = false;
         }
         self.library_view.is_refreshing = false;
@@ -2124,9 +2128,10 @@ impl CinlumApp {
     }
 
     pub fn apply_library_update(&mut self, cx: &mut Context<Self>) {
-        self.remember_library_position();
         if let Some(snapshot) = self.pending_library_snapshot.take() {
-            self.show_library_snapshot(&snapshot, true);
+            // Capture at click time, even when the new snapshot exceeded the cache budget.
+            let position = self.remember_library_position();
+            self.show_library_snapshot(&snapshot, position);
             self.library_view.from_cache = false;
             cx.notify();
         }
@@ -2184,7 +2189,7 @@ impl CinlumApp {
         let memory = self.library_cache.get(&scope);
         if let Some(snapshot) = &memory {
             if !same_view {
-                self.show_library_snapshot(snapshot, true);
+                self.show_library_snapshot(snapshot, self.cached_library_position());
             }
             self.library_view.from_cache = true;
             if !force && is_fresh(snapshot.saved_at, now_seconds()) {
@@ -2316,7 +2321,7 @@ impl CinlumApp {
                             }
                             LoadEvent::Cached(snapshot) => {
                                 app.library_cache.insert(&scope, snapshot.clone());
-                                app.show_library_snapshot(&snapshot, true);
+                                app.show_library_snapshot(&snapshot, app.cached_library_position());
                                 app.library_view.from_cache = true;
                                 app.library_view.is_refreshing =
                                     force || !is_fresh(snapshot.saved_at, now_seconds());
@@ -2409,7 +2414,7 @@ impl CinlumApp {
         }
         self.library_view.letter = letter;
         if let Some(snapshot) = self.library_snapshot.clone() {
-            self.show_library_snapshot(&snapshot, false);
+            self.show_library_snapshot(&snapshot, None);
             self.library_scroll
                 .set_offset(gpui::point(px(0.0), px(0.0)));
             self.library_scroll_forward = true;
@@ -2448,6 +2453,7 @@ impl CinlumApp {
 
     pub fn toggle_library_collections(&mut self, cx: &mut Context<Self>) {
         self.library_view.letter = None;
+        self.retire_shuffle();
         self.library_view.collections_mode = !self.library_view.collections_mode;
         if self.library_view.collections_mode {
             self.library_view.folder_mode = false;
@@ -2459,6 +2465,7 @@ impl CinlumApp {
     pub fn toggle_library_folders(&mut self, cx: &mut Context<Self>) {
         self.library_view.letter = None;
         self.library_view.folder_path.clear();
+        self.retire_shuffle();
         self.library_view.folder_mode = !self.library_view.folder_mode;
         if self.library_view.folder_mode {
             self.library_view.collections_mode = false;
@@ -2488,7 +2495,7 @@ impl CinlumApp {
         }
     }
 
-    pub fn shuffle_current_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn shuffle_library_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scene = self.selection.clone();
         let Destination::Library {
             server_id: sid,
@@ -2501,11 +2508,17 @@ impl CinlumApp {
         // invalidate work for the still-playing video if Shuffle returned empty.
         self.retire_shuffle();
         let intent = self.shuffle_intent();
+        let folder = self.library_view.folder_path.last().cloned();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
-                .spawn(async move { engine.shuffle_library(sid, lid).await })
+                .spawn(async move {
+                    match folder {
+                        Some(folder) => engine.shuffle_library_folder(sid, lid, folder).await,
+                        None => engine.shuffle_library(sid, lid).await,
+                    }
+                })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
                 if !intent.applies(app.shuffle_intent(), &scene, &app.selection) {
@@ -4746,7 +4759,6 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         let generation = self.profile_generation;
-        let revision = self.secondary.watchlist_revision;
         let config = self.seerr_requests.generation;
         cx.spawn(async move |weak, cx| {
             let response = tk
@@ -4761,12 +4773,10 @@ impl CinlumApp {
                 let result = response
                     .map_err(|e| e.to_string())
                     .and_then(|result| result.map_err(|e| e.to_string()));
-                if let Some(ids) = app.secondary.finish_explore(
-                    config,
-                    app.seerr_requests.generation,
-                    revision,
-                    result,
-                ) {
+                if let Some(ids) =
+                    app.secondary
+                        .finish_explore(config, app.seerr_requests.generation, result)
+                {
                     for view in app.catalog_views.values_mut().filter(|v| {
                         v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
                             && !v.watchlist_busy

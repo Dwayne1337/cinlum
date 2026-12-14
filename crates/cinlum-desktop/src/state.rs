@@ -1018,29 +1018,24 @@ pub fn order_episode_queue(
     {
         queue.push(playing.clone());
     }
+    // Either copy can omit the season or episode number, including when
+    // core did not find a successor.
+    let mut current_season = playing.parent_index_number;
+    for row in queue.iter_mut().filter(|row| row.id == playing.id) {
+        current_season = current_season.or(row.parent_index_number);
+        row.parent_index_number = current_season;
+        row.index_number = row.index_number.or(playing.index_number);
+    }
     if let Some(known) = next.as_ref() {
-        // Core looks up the successor among the current season's children.
-        // Plex may omit the season number on either copy of that row.
-        let current_season = playing.parent_index_number.or_else(|| {
-            queue
-                .iter()
-                .find(|row| row.id == playing.id)?
-                .parent_index_number
-        });
         if !queue.iter().any(|row| row.id == known.id) {
             queue.push(known.clone());
         }
-        for row in queue.iter_mut() {
-            if row.id == known.id {
-                row.parent_index_number = row
-                    .parent_index_number
-                    .or(known.parent_index_number)
-                    .or(current_season);
-                row.index_number = row.index_number.or(known.index_number);
-            } else if row.id == playing.id {
-                row.parent_index_number = current_season;
-                row.index_number = row.index_number.or(playing.index_number);
-            }
+        for row in queue.iter_mut().filter(|row| row.id == known.id) {
+            row.parent_index_number = row
+                .parent_index_number
+                .or(known.parent_index_number)
+                .or(current_season);
+            row.index_number = row.index_number.or(known.index_number);
         }
     }
     queue.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
@@ -1134,6 +1129,10 @@ pub struct LibraryViewState {
 }
 
 impl LibraryViewState {
+    pub fn matches_library(&self, server: &str, library: &str) -> bool {
+        self.server_id == server && self.library_id == library
+    }
+
     pub fn query(&self) -> cinlum_core::LibraryQuery {
         cinlum_core::LibraryQuery {
             server_id: self.server_id.clone(),
@@ -1160,6 +1159,10 @@ fn nested_library_folders_use_the_current_parent_and_restore_root() {
         folder_mode: true,
         ..Default::default()
     };
+    view.server_id = "server".into();
+    assert!(view.matches_library("server", "movies"));
+    assert!(!view.matches_library("other", "movies"));
+    assert!(!view.matches_library("server", "shows"));
     view.folder_path.push("/folder/1".into());
     view.folder_path.push("/folder/2".into());
     for parent in [Some("/folder/2"), Some("/folder/1"), None] {
@@ -1499,7 +1502,8 @@ pub struct SecondaryData {
     pub live_refresh: Refresh,
     pub playlists: Vec<MediaItem>,
     pub explore_rows: Vec<CatalogRow>,
-    pub watchlist_revision: u64,
+    // Only changes confirmed during the single in-flight Explore read.
+    pub(crate) watchlist_changes: Vec<CatalogItem>,
     pub catalog_search: Vec<CatalogItem>,
     pub catalog_search_loading: bool,
     pub catalog_search_error: Option<String>,
@@ -1702,6 +1706,7 @@ impl SecondaryData {
             .retain(|row| row.source != cinlum_core::CatalogSource::Seerr);
         self.explore_loaded = false;
         self.explore_loading = false;
+        self.watchlist_changes.clear();
         self.suggestions_failed = false;
     }
 
@@ -1729,7 +1734,14 @@ impl SecondaryData {
     }
 
     pub fn update_watchlist(&mut self, item: CatalogItem) {
-        self.watchlist_revision = self.watchlist_revision.wrapping_add(1);
+        if self.explore_loading {
+            self.watchlist_changes.retain(|entry| entry.id != item.id);
+            self.watchlist_changes.push(item.clone());
+        }
+        self.apply_watchlist_change(item);
+    }
+
+    fn apply_watchlist_change(&mut self, item: CatalogItem) {
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
             row.items.retain(|entry| entry.id != item.id);
             if item.in_watchlist {
@@ -1749,7 +1761,6 @@ impl SecondaryData {
         &mut self,
         started_config: u64,
         current_config: u64,
-        revision: u64,
         response: Result<cinlum_core::ExploreResult, String>,
     ) -> Option<HashSet<String>> {
         if started_config != current_config {
@@ -1757,8 +1768,9 @@ impl SecondaryData {
         }
         self.explore_loading = false;
         match response {
-            Ok(result) => self.accept_explore(result, revision),
+            Ok(result) => self.accept_explore(result),
             Err(error) => {
+                self.watchlist_changes.clear();
                 self.suggestions_failed = true;
                 self.explore_error = Some(format!("Could not refresh Watchlist: {error}"));
                 None
@@ -1770,22 +1782,22 @@ impl SecondaryData {
     pub fn accept_explore(
         &mut self,
         result: cinlum_core::ExploreResult,
-        revision: u64,
     ) -> Option<HashSet<String>> {
         self.suggestions_failed = result.failed_row_ids.iter().any(|id| id != WATCHLIST);
         let failed = result.failed_row_ids.iter().any(|id| id == WATCHLIST);
         self.explore_error =
             failed.then(|| "Could not refresh your Plex Watchlist. Try again.".into());
-        let stale = revision != self.watchlist_revision;
-        let retain = |row: &CatalogRow| {
-            result.failed_row_ids.contains(&row.id) || (stale && row.id == WATCHLIST)
-        };
+        let retain = |row: &CatalogRow| result.failed_row_ids.contains(&row.id);
         let mut rows = result.rows;
         rows.retain(|row| !retain(row));
         rows.extend(self.explore_rows.drain(..).filter(retain));
         self.explore_rows = rows;
-        if failed || stale {
+        let changes = std::mem::take(&mut self.watchlist_changes);
+        if failed {
             return None;
+        }
+        for item in changes {
+            self.apply_watchlist_change(item);
         }
         self.explore_loaded = true;
         Some(
@@ -1820,7 +1832,7 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
         ..Default::default()
     };
     let mut data = SecondaryData::default();
-    data.finish_explore(1, 1, 0, Ok(feed("A")));
+    data.finish_explore(1, 1, Ok(feed("A")));
     assert!(data.explore_loaded);
     data.explore_loading = true;
     data.invalidate_seerr();
@@ -1828,15 +1840,15 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
     data.explore_loading = true;
-    assert!(data.finish_explore(1, 2, 0, Ok(feed("A"))).is_none());
-    assert!(data.finish_explore(1, 2, 0, Err("stale".into())).is_none());
+    assert!(data.finish_explore(1, 2, Ok(feed("A"))).is_none());
+    assert!(data.finish_explore(1, 2, Err("stale".into())).is_none());
     assert!(data.explore_loading && data.explore_error.is_none() && !data.suggestions_failed);
     assert_eq!(data.explore_rows.len(), 1);
-    data.finish_explore(2, 2, 0, Ok(feed("B")));
+    data.finish_explore(2, 2, Ok(feed("B")));
     assert!(data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows[1].title, "B");
     data.invalidate_seerr();
-    data.finish_explore(2, 3, 0, Ok(feed("B")));
+    data.finish_explore(2, 3, Ok(feed("B")));
     assert!(!data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
@@ -1851,14 +1863,11 @@ fn discover_and_watchlist_failures_clear_independently_on_retry() {
         (vec![WATCHLIST, "seerr-trending"], true, true),
         (vec![], false, false),
     ] {
-        data.accept_explore(
-            cinlum_core::ExploreResult {
-                configured: true,
-                rows: vec![],
-                failed_row_ids: failed.into_iter().map(String::from).collect(),
-            },
-            0,
-        );
+        data.accept_explore(cinlum_core::ExploreResult {
+            configured: true,
+            rows: vec![],
+            failed_row_ids: failed.into_iter().map(String::from).collect(),
+        });
         assert_eq!(data.suggestions_failed, suggestions);
         assert_eq!(data.explore_error.is_some(), watchlist);
     }
@@ -1908,7 +1917,7 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
         configured: true,
         rows: vec![],
     };
-    assert!(data.accept_explore(failed.clone(), 0).is_none());
+    assert!(data.accept_explore(failed.clone()).is_none());
     assert!(!data.explore_loaded && data.explore_error.is_some());
     data.update_watchlist(item);
     let loaded = cinlum_core::ExploreResult {
@@ -1916,17 +1925,29 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
         configured: true,
         failed_row_ids: vec![],
     };
-    assert!(data.accept_explore(loaded, 1).unwrap().contains("a"));
-    assert!(data.accept_explore(failed, 1).is_none());
+    assert!(data.accept_explore(loaded).unwrap().contains("a"));
+    assert!(data.accept_explore(failed).is_none());
     assert!(data.explore_rows[0].items[0].in_watchlist);
     assert!(data.explore_error.is_some());
     let empty = cinlum_core::ExploreResult {
         configured: true,
         ..Default::default()
     };
-    assert!(data.accept_explore(empty.clone(), 0).is_none());
-    assert_eq!(data.explore_rows[0].items.len(), 1);
-    assert!(data.accept_explore(empty, 1).unwrap().is_empty());
+    let mut stale = empty.clone();
+    stale.rows = data.explore_rows.clone();
+    let mut b = stale.rows[0].items[0].clone();
+    b.id = "b".into();
+    let mut c = b.clone();
+    c.id = "c".into();
+    stale.rows[0].items.push(c.clone());
+    data.explore_loading = true;
+    data.update_watchlist(b);
+    c.in_watchlist = false;
+    data.update_watchlist(c);
+    let ids = data.finish_explore(1, 1, Ok(stale)).unwrap();
+    assert_eq!(ids, HashSet::from(["a".into(), "b".into()]));
+    assert_eq!(data.explore_rows[0].items.len(), 2);
+    assert!(data.accept_explore(empty).unwrap().is_empty());
     assert!(data.explore_error.is_none() && data.explore_rows.is_empty());
 }
 
@@ -3021,6 +3042,13 @@ mod tests {
             item
         };
         let mut next = None;
+        let mut sparse = episode(1, 2);
+        sparse.index_number = None;
+        let mut partial = vec![sparse, episode(1, 3), episode(1, 1)];
+        order_episode_queue(&mut partial, &episode(1, 2), &mut next);
+        assert_eq!(partial[1].index_number, Some(2));
+        assert_eq!(next.take().unwrap().id, "1-3");
+
         let mut queue = vec![episode(2, 1), episode(1, 2), episode(1, 1)];
         order_episode_queue(&mut queue, &episode(1, 1), &mut next);
         assert_eq!(next.as_ref().unwrap().id, "1-2");

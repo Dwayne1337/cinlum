@@ -220,7 +220,7 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                             Some("icons/shuffle.svg"),
                             "Shuffle",
                             p,
-                            |app, window, cx| app.shuffle_current_library(window, cx),
+                            |app, window, cx| app.shuffle_library_selection(window, cx),
                             cx,
                         )),
                 ),
