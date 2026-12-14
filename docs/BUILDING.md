@@ -82,7 +82,7 @@ For a signed local build, open the generated Cinlum.xcodeproj and choose your de
 
 iPhone/iPad playback uses the pinned LGPL MPVKit build. scripts/apple-codecs.py builds the additional FFmpeg codec objects in DerivedData from a pinned source revision. Apple source/relink information is recorded in the third-party notices. To change the linked media build, edit the package pin, regenerate the project, and rebuild.
 
-Opt-in real-server playback diagnostics require CINLUM_PLAYBACK_CHECK and the --cinlum-format-check launch argument. They sample media on an explicitly configured server, can cause transcoding/network traffic, and are not part of public CI. The normal build excludes that diagnostic entry point.
+To enable playback diagnostics in Xcode, add `CINLUM_PLAYBACK_CHECK` to **Active Compilation Conditions** (`SWIFT_ACTIVE_COMPILATION_CONDITIONS`) for the Cinlum-iOS target’s run configuration and rebuild the app. Then add `--cinlum-format-check` under **Edit Scheme → Run → Arguments Passed On Launch** and run the rebuilt app. The diagnostic samples media only from configured Plex servers and can trigger transcoding and network traffic. Normal builds and public CI exclude this diagnostic.
 
 ## Android
 

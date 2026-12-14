@@ -27,4 +27,5 @@ Linux or Windows binary built directly with Cargo, follow the
 | Metadata | 11.5 | 22 | Regular |
 
 Sizes are logical units before user scaling. Use a 28-unit page inset on
-desktop and wide layouts, and 20 on phones. TV retains its own safe area.
+desktop and a 20-unit inset on phones. On iPad, `CinlumLayout.inset`
+stays at 20 in both compact and regular widths. TV retains its own safe area.
