@@ -1082,6 +1082,7 @@ impl CinlumApp {
 
         let quit_sub = cx.on_app_quit(|app, _| {
             app.stop_remote();
+            app.engine.clear_discord_presence();
             app.opening_video = None;
             app.search_task = None;
             app.playback_generation = app.playback_generation.wrapping_add(1);
@@ -5785,9 +5786,11 @@ impl CinlumApp {
                         app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                         app.admin_new_user_input
                             .update(cx, |i, cx| i.set_value("", cx));
-                        app.error_banner = Some(format!(
-                            "{error} Check the refreshed list for {name_c} before trying again. If present, finish setup using Set PIN and Manage Libraries."
-                        ));
+                        app.error_banner = Some(match error {
+                            cinlum_core::CinlumError::ManagedUserCreationUncertain { .. } =>
+                                format!("{error} Check the refreshed list for {name_c} before trying again. If present, finish setup using Set PIN and Manage Libraries."),
+                            _ => format!("{error} Finish setup for {name_c} using Set PIN and Manage Libraries."),
+                        });
                         app.load_admin_dashboard(false, cx);
                     }
                     Ok(Err(e)) => app.profile_error = Some(e.to_string()),

@@ -33,6 +33,10 @@ fn attach_version_console() {
 pub fn print(json: bool) {
     #[cfg(windows)]
     attach_version_console();
+    println!("{}", version_line(json));
+}
+
+fn version_line(json: bool) -> String {
     let info = BuildInfo {
         name: "Cinlum",
         version: env!("CARGO_PKG_VERSION"),
@@ -46,14 +50,29 @@ pub fn print(json: bool) {
         arch: std::env::consts::ARCH,
     };
     if json {
-        println!(
-            "{}",
-            serde_json::to_string(&info).expect("build identity is valid JSON")
-        );
+        serde_json::to_string(&info).expect("build identity is valid JSON")
     } else {
-        println!(
+        format!(
             "{} {} ({} build {}, {})",
             info.name, info.version, info.channel, info.build, info.commit
-        );
+        )
     }
+}
+
+#[test]
+fn version_formats_share_the_same_build_identity() {
+    let json: serde_json::Value = serde_json::from_str(&version_line(true)).unwrap();
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(json["os"], std::env::consts::OS);
+    assert_eq!(json["arch"], std::env::consts::ARCH);
+    assert_eq!(
+        version_line(false),
+        format!(
+            "Cinlum {} ({} build {}, {})",
+            json["version"].as_str().unwrap(),
+            json["channel"].as_str().unwrap(),
+            json["build"].as_u64().unwrap(),
+            json["commit"].as_str().unwrap()
+        )
+    );
 }
