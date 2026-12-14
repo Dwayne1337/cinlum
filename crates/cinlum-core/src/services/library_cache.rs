@@ -127,7 +127,7 @@ mod tests {
         let alternate = format!("http://{}", listener.local_addr().unwrap());
         original.alternate_urls = vec![alternate.clone()];
         engine.add_manual_server(original.clone()).unwrap();
-        let replies = tokio::spawn(async move {
+        let mut replies = tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
@@ -148,14 +148,19 @@ mod tests {
                 }
             }
         });
-        let (scope, page) = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
-            engine.get_library_snapshot_for_server(original.clone(), query(), true, |_| {}),
-        )
+        let (scope, page) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let result = engine
+                .get_library_snapshot_for_server(original.clone(), query(), true, |_| {})
+                .await;
+            (&mut replies).await.unwrap();
+            result
+        })
         .await
-        .unwrap()
+        .unwrap_or_else(|_| {
+            replies.abort();
+            panic!("Timed out waiting for the library snapshot and its collections request");
+        })
         .unwrap();
-        replies.await.unwrap();
         assert_eq!(page.total_count, Some(0));
         let promoted = &engine.list_servers().unwrap()[0];
         assert_eq!(promoted.base_url, alternate);
