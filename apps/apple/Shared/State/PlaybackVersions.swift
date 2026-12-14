@@ -169,8 +169,9 @@ struct PlaybackVersion: Identifiable {
             for (index, ref) in refs.enumerated() {
                 guard !Task.isCancelled else { break }
                 group.addTask {
-                    var detail = try? await engine.getMediaDetail(serverId: ref.serverId, itemId: ref.itemId)
-                    if detail?.item.libraryTitle == nil { detail?.item.libraryTitle = ref.libraryTitle }
+                    guard var detail = try? await engine.getMediaDetail(serverId: ref.serverId, itemId: ref.itemId),
+                          detail.item.scopedID == ref.scopedID else { return (index, nil) }
+                    if detail.item.libraryTitle == nil { detail.item.libraryTitle = ref.libraryTitle }
                     return (index, detail)
                 }
             }

@@ -74,8 +74,41 @@ enum PlaybackFixtures {
         precondition(music.queue.isEmpty && !music.showNowPlayingSheet)
     }
 
+    private static func checkFormatScan() throws {
+        var scan = FormatScan()
+        scan.advance(count: 12, total: nil)
+        scan.advance(count: 5, total: nil)
+        precondition(scan.hasMore && scan.offset == 17)
+        scan.advance(count: 0, total: nil)
+        precondition(!scan.hasMore)
+
+        scan = FormatScan()
+        scan.advance(count: 2, total: 4)
+        scan.advance(count: 2, total: nil)
+        precondition(!scan.hasMore)
+
+        scan = FormatScan()
+        func skip() throws {
+            for size in [500, 50, 5, 1] {
+                precondition(scan.limit == size)
+                try scan.retryMalformedPage()
+            }
+        }
+        try skip()
+        precondition(scan.offset == 1 && scan.hasMore)
+        scan.advance(count: 1, total: nil)
+        for _ in 0..<3 { try skip() }
+        do {
+            try skip()
+            fatalError("Malformed inventory pages must terminate the scan")
+        } catch let error as URLError {
+            precondition(error.code == .cannotParseResponse && scan.offset == 5)
+        }
+    }
+
     @MainActor
     static func run() async throws {
+        try checkFormatScan()
         for destination: SidebarDestination in [.library("A::1"), .explore, .liveTV, .downloads, .watchTogether] {
             precondition(destination.libraryPath == [destination])
         }
@@ -142,7 +175,7 @@ enum PlaybackFixtures {
             precondition(RequestSeasons.parse(invalid) == nil)
         }
         var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
-            activities: [], recentHistory: [], libraries: [], shareableSections: [], shareableSectionsLoaded: true,
+            activities: [], activitiesLoaded: true, recentHistory: [], libraries: [], shareableSections: [], shareableSectionsLoaded: true,
             sharedServersLoaded: true, users: [], totalHistoryCount: 0, historyLoaded: true)
         precondition(dashboard.canEditLibraryAccess && dashboard.shareableSections.isEmpty)
         dashboard.sharedServersLoaded = false
@@ -448,6 +481,26 @@ enum PlaybackFixtures {
         let missingCopies = await PlaybackVersion.otherCopies(of: movie, preview: preview, engine: copyEngine)
         precondition(missingCopies.authoritative && missingCopies.details.isEmpty &&
                      missingCopies.failed == Set(preview.alternateCopies.map(\.scopedID)))
+        var copyDetail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
+            directors: [], extras: [], related: [], children: [], trackerScores: [])
+        preview.alternateCopies[0].libraryTitle = "Other Library"
+        copyDetail.item.serverId = "Z"
+        await copyEngine.responses.setPlayback(PreparedPlayback(detail: copyDetail, session: offline!.1))
+        let validCopy = await PlaybackVersion.otherCopies(of: movie, preview: preview, engine: copyEngine)
+        precondition(validCopy.details.first?.item.libraryTitle == "Other Library" && validCopy.failed.isEmpty)
+        var stored = DetailSources()
+        let read = stored.begin()
+        stored.replaceCopies(validCopy, primary: movie.scopedID, request: read)
+        for (server, id) in [("A", movie.id), ("Z", "wrong")] {
+            copyDetail.item.serverId = server
+            copyDetail.item.id = id
+            await copyEngine.responses.setPlayback(PreparedPlayback(detail: copyDetail, session: offline!.1))
+            let mismatch = await PlaybackVersion.otherCopies(of: movie, preview: preview, engine: copyEngine)
+            precondition(mismatch.failed == [preview.alternateCopies[0].scopedID] && mismatch.details.isEmpty)
+            let refresh = stored.begin()
+            stored.replaceCopies(mismatch, primary: movie.scopedID, request: refresh)
+            precondition(stored.values == validCopy.details)
+        }
         var partialMovie = movie
         partialMovie.id = "partial"
         let partialLookup = await PlaybackVersion.otherCopies(of: partialMovie, preview: nil, engine: copyEngine)

@@ -40,13 +40,14 @@ struct PlaybackCheck: View {
     }
 
     private final class Page: NSObject, XMLParserDelegate {
-        var count = 0, total = 0
+        var count = 0
+        var total: Int?
         var item: [String: String] = [:]
         var media: [([String: String], [String: String])] = []
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                     qualifiedName: String?, attributes: [String: String]) {
             switch name {
-            case "MediaContainer": total = Int(attributes["totalSize"] ?? "") ?? 0
+            case "MediaContainer": total = attributes["totalSize"].flatMap(Int.init)
             case "Video", "Track": item = attributes; count += 1
             case "Media": media.append((item, attributes))
             default: break
@@ -96,10 +97,10 @@ struct PlaybackCheck: View {
                 case .music: type = 10
                 default: continue
                 }
-                var offset = 0, limit = 500
-                while !Task.isCancelled {
+                var scan = FormatScan()
+                while scan.hasMore && !Task.isCancelled {
                     do {
-                        let page = try await readPage(server, section: library.id, type: type, offset: offset, limit: limit)
+                        let page = try await readPage(server, section: library.id, type: type, offset: scan.offset, limit: scan.limit)
                         for (item, media) in page.media {
                             guard let id = item["ratingKey"] else { continue }
                             let key = ["container", "videoCodec", "audioCodec"].map { media[$0]?.lowercased() ?? "-" }.joined(separator: "/")
@@ -109,21 +110,15 @@ struct PlaybackCheck: View {
                                 samples["selected/" + key, default: []].append(sample)
                             }
                         }
-                        offset += page.count
-                        status = "Scanned \(total + offset) items"
-                        if page.count == 0 || offset >= page.total { break }
-                        limit = 500
-                    } catch {
-                        if limit == 1 {
-                            log("unreadable item at \(offset)")
-                            offset += 1
-                            limit = 500
-                        } else { limit = max(1, limit / 10) }
-                        if !(error is URLError) || (error as? URLError)?.code != .cannotParseResponse { throw error }
+                        scan.advance(count: page.count, total: page.total)
+                        status = "Scanned \(total + scan.offset) items"
+                    } catch let error as URLError where error.code == .cannotParseResponse {
+                        if scan.limit == 1 { log("unreadable item at \(scan.offset)") }
+                        try scan.retryMalformedPage()
                     }
                 }
-                total += offset
-                log("library=\(library.kind) count=\(offset)")
+                total += scan.offset
+                log("library=\(library.kind) count=\(scan.offset)")
             }
         }
         log("total=\(total) combinations=\(samples.count)")

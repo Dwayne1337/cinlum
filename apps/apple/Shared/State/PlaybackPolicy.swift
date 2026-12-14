@@ -2,6 +2,35 @@ import AudioToolbox
 import Combine
 import Foundation
 
+/// The device format check narrows malformed pages down to individual items.
+/// Stop retrying when even single-item requests repeatedly fail to parse.
+struct FormatScan {
+    private(set) var offset = 0
+    private(set) var limit = 500
+    private var total: Int?
+    private var skipped = 0
+
+    var hasMore: Bool { total.map { offset < $0 } ?? true }
+
+    mutating func advance(count: Int, total: Int?) {
+        self.total = count == 0 ? offset : total ?? self.total
+        offset += count
+        skipped = 0
+        limit = 500
+    }
+
+    mutating func retryMalformedPage() throws {
+        if limit > 1 {
+            limit = max(1, limit / 10)
+            return
+        }
+        guard skipped < 3 else { throw URLError(.cannotParseResponse) }
+        skipped += 1
+        offset += 1
+        limit = 500
+    }
+}
+
 /// mpv can keep reporting EOF until an asynchronous seek takes effect.
 /// During that interval Play must preserve the requested seek target.
 enum PlaybackEndState {
