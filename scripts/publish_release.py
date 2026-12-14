@@ -77,17 +77,19 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     verify_artifact_inventory(manifest, assets)
     if {name: (asset["size"], asset["digest"]) for name, asset in assets.items()} != expected:
         raise ValueError("Uploaded assets differ from local release files; release remains a draft")
-    if publish:
-        def check_hold() -> None:
-            if event == "schedule" and nightly_paused(repo, reader):
-                raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; release remains a draft")
 
+    def check_hold() -> None:
+        if event == "schedule" and nightly_paused(repo, reader):
+            raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; release remains a draft")
+
+    if publish:
         check_hold()
-        if not nightly:
-            # The selected nightly and its ref can change during the upload.
-            repository.clear_tag_cache()
-            validate_publication(repository, manifest, existing_draft=draft, event=event)
-        finish_verified_draft(repository, snapshot, commit=sha, publish=True, check_hold=check_hold)
+    if not nightly:
+        # The selected nightly and its ref can change during the upload.
+        repository.clear_tag_cache()
+        validate_publication(repository, manifest, existing_draft=draft, event=event)
+    finish_verified_draft(repository, snapshot, commit=sha, publish=publish, check_hold=check_hold)
+    if publish:
         print(f"Published {tag} (release {snapshot['id']})")
     else:
         gh("release", "view", tag, "--repo", repo)

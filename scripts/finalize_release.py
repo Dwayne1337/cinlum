@@ -104,10 +104,10 @@ def finish_verified_draft(repository, snapshot: dict, *, commit: str, publish: b
     final = repository.release(snapshot["id"])
     if draft_snapshot(final, tag) != snapshot:
         raise ValueError("Draft changed before publication; inspect it again before publishing")
+    repository.clear_tag_cache()
+    if repository.tag_sha(tag) != commit:
+        raise ValueError("Release tag differs from the verified commit")
     if publish:
-        repository.clear_tag_cache()
-        if repository.tag_sha(tag) != commit:
-            raise ValueError("Release tag differs from the verified commit")
         # A scheduled hold is the last live read before the publication request.
         if check_hold is not None:
             check_hold()

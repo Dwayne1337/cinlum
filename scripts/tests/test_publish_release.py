@@ -1,5 +1,6 @@
 """Offline publication checks using local files and REST-shaped release records."""
 import contextlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -40,13 +41,11 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(self.repo.published, [])
 
     def test_missing_extra_duplicate_renamed_incomplete_or_resized_upload_cannot_publish(self):
-        for case in ("missing", "extra", "duplicate", "renamed", "incomplete", "resized", "unhashed"):
+        for case in ("missing", "duplicate", "renamed", "incomplete", "resized", "unhashed"):
             self.repo = Repository()
             assets = self.repo.item["assets"]
             if case == "missing":
                 assets.pop()
-            elif case == "extra":
-                assets.append(dict(assets[0], id=999, name="extra.zip"))
             elif case == "duplicate":
                 assets.append(dict(assets[0], id=999))
             elif case == "renamed":
@@ -60,6 +59,35 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(ValueError):
                 self.run_release()
             self.assertEqual(self.repo.published, [])
+
+    def test_matching_local_and_uploaded_extra_file_still_violates_manifest(self):
+        assets = self.repo.item["assets"]
+        assets.append(dict(assets[0], id=999, name="extra.zip"))
+        self.repo.contents[999] = self.repo.contents[assets[0]["id"]]
+        self.write_files()
+        with self.assertRaisesRegex(ValueError, "Draft asset set differs from its manifest"):
+            self.run_release()
+        self.assertEqual(self.repo.published, [])
+
+    def test_draft_only_rechecks_snapshot_and_uncached_tag_before_display(self):
+        for change, message in (("draft", "Draft changed"), ("tag", "tag differs")):
+            self.repo = Repository()
+            cached = self.repo.tags.copy()
+            self.repo.clear_tag_cache = cached.clear
+            self.repo.tag_sha = lambda tag: cached.get(tag, self.repo.tags[tag])
+
+            def final_read(identifier):
+                if change == "draft":
+                    self.repo.item["body"] = "changed"
+                else:
+                    self.repo.tags[self.repo.candidate["tag"]] = "d" * 40
+                return self.repo.item
+
+            self.repo.release = final_read
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                self.run_release(public=False)
+            self.assertEqual(self.repo.published, [])
+            self.assertEqual(self.gh.call_args.args[:2], ("release", "upload"))
 
     def test_verified_draft_only_publishes_when_requested(self):
         self.run_release(public=False)
@@ -185,7 +213,7 @@ class PublicationTests(unittest.TestCase):
     def test_stable_rechecks_tested_nightly_after_upload(self):
         self.directory = self.directory / "stable"
         self.directory.mkdir()
-        for changed in ("tag", "asset", "manifest", "unpublished", None):
+        for public, changed in itertools.product((False, True), ("tag", "asset", "manifest", "unpublished", None)):
             self.repo = Repository(channel="stable")
             self.write_files()
             source = self.repo.data[1]
@@ -207,14 +235,14 @@ class PublicationTests(unittest.TestCase):
                     source["draft"] = True
 
             self.gh.side_effect = upload
-            with self.subTest(changed=changed):
+            with self.subTest(changed=changed, public=public):
                 if changed:
                     with self.assertRaises(ValueError):
-                        self.run_release()
+                        self.run_release(public=public)
                     self.assertEqual(self.repo.published, [])
                 else:
-                    self.run_release()
-                    self.assertEqual(self.repo.published, [self.repo.item])
+                    self.run_release(public=public)
+                    self.assertEqual(self.repo.published, [self.repo.item] if public else [])
 
     def test_confirmed_publication_needs_no_display_request_and_patch_failure_propagates(self):
         def no_view(*args):
