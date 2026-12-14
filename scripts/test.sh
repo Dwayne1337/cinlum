@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+if [[ "$(uname -s)" == "Darwin" ]] && ! command -v xcodegen >/dev/null; then
+    echo "ERROR: Install XcodeGen with 'brew install xcodegen' (see docs/BUILDING.md)." >&2
+    exit 1
+fi
+
 echo "==> Running Rust workspace tests (cinlum-core + cinlum-desktop)..."
 cargo test --workspace --locked
 
@@ -21,10 +26,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
         --language swift \
         --out-dir apps/apple/Shared/Generated
 
-    if command -v xcodegen >/dev/null; then
-        echo "==> Regenerating Apple Xcode project (Cinlum-iOS & Cinlum-tvOS)..."
-        (cd apps/apple && xcodegen generate --spec project.yml)
-    fi
+    echo "==> Regenerating Apple Xcode project (Cinlum-iOS & Cinlum-tvOS)..."
+    (cd apps/apple && xcodegen generate --spec project.yml)
 
     echo "==> Verifying optimized Swift AppState home loading and sidebar persistence..."
     ./scripts/check-home-loading.sh

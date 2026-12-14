@@ -64,12 +64,29 @@ class BuildPathTests(unittest.TestCase):
             stub = (script.parent if name.endswith(".sh") else tools) / name
             stub.write_text('#!/bin/bash\necho "${0##*/}" >> "$LOG"\nif [[ ${0##*/} == uname ]]; then echo "$OS"; fi\n')
             stub.chmod(0o755)
-        for platform, expected in (("Darwin", "passed"), ("Linux", "skipped")):
+        apple = self.project / "apps/apple"
+        (apple / "project.yml").touch()
+        (apple / "Cinlum.xcodeproj").mkdir()
+        log = self.root / "missing"
+        result = subprocess.run(["/bin/bash", str(script)], cwd=self.root, capture_output=True,
+                                text=True, env={"PATH": str(tools), "OS": "Darwin", "LOG": str(log)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("brew install xcodegen", result.stderr)
+        self.assertNotIn("xcodebuild", log.read_text())
+        for platform, expected in (("Linux", "skipped"), ("Darwin", "passed")):
+            if platform == "Darwin":
+                generator = tools / "xcodegen"
+                generator.write_text('#!/bin/bash\n[[ -f project.yml && "$*" == "generate --spec project.yml" ]] || exit 1\n'
+                                     'echo xcodegen >> "$LOG"\n')
+                generator.chmod(0o755)
             log = self.root / platform
             result = subprocess.run(["/bin/bash", str(script)], cwd=self.root, capture_output=True,
                                     text=True, env={"PATH": str(tools), "OS": platform, "LOG": str(log)})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(log.read_text().splitlines().count("swiftc"), 2 if platform == "Darwin" else 0)
+            if platform == "Darwin":
+                calls = log.read_text().splitlines()
+                self.assertLess(calls.index("xcodegen"), calls.index("xcodebuild"))
             self.assertIn("Rust workspace tests and GPUI desktop build passed", result.stdout)
             self.assertIn(f"iOS/tvOS Swift checks {expected}", result.stdout)
             self.assertEqual(result.stdout.count("iOS/tvOS Swift checks"), 1)
