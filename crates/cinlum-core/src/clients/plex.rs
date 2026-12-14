@@ -2157,19 +2157,38 @@ impl PlexClient {
             self.account_base,
             urlencoding(name)
         );
+        let uncertain = || {
+            CinlumError::ManagedUserCreationUncertain {
+            message: "Plex may have created this profile. Check Profiles before trying again. If it appears, finish setting up its PIN and library access there.".into(),
+        }
+        };
         let response = self
             .write_http
             .post(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?;
-        let resp: Value = super::http_policy::confirmed_write(response)?
-            .json()
-            .await?;
-
-        let new_user_id = resp["id"].as_i64().ok_or_else(|| CinlumError::Protocol {
-            message: "Plex did not return the new profile ID.".into(),
-        })?;
+            .await
+            .map_err(|error| {
+                if error.is_builder() || error.is_connect() {
+                    CinlumError::from(error)
+                } else {
+                    uncertain()
+                }
+            })?;
+        // A client rejection is definitive. A timeout, proxy/server failure,
+        // or unreadable success can arrive after Plex committed the create.
+        let status = response.status();
+        if status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT {
+            response.error_for_status_ref()?;
+        }
+        if !status.is_success() {
+            return Err(uncertain());
+        }
+        let resp: Value = response.json().await.map_err(|_| uncertain())?;
+        let new_user_id = resp["id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or_else(uncertain)?;
         if let Some(pin) = pin {
             self.set_managed_pin_by_id(&server.access_token, &new_user_id.to_string(), pin)
                 .await
@@ -3460,6 +3479,38 @@ mod detail_loading_tests {
             assert!(url.starts_with(&format!("{route}/")));
         }
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn managed_create_distinguishes_uncertain_results_from_rejection() {
+        let path = "POST /api/v2/home/users?";
+        let (server, fixture) = plex_responses(vec![
+            (path, "201 Created", "{"),
+            (path, "200 OK", "{}"),
+            (path, "200 OK", r#"{"id":0}"#),
+            (path, "204 No Content", ""),
+            (path, "502 Bad Gateway", ""),
+            (path, "400 Bad Request", "{}"),
+        ])
+        .await;
+        let client = PlexClient::with_account_base(server.base_url.clone());
+        // The account test helper expects one initial server identity read.
+        client.verified_base(&server).await.unwrap();
+        for _ in 0..5 {
+            assert!(matches!(
+                client
+                    .create_managed_user(&server, "Test", &[1], Some("1234"))
+                    .await,
+                Err(CinlumError::ManagedUserCreationUncertain { .. })
+            ));
+        }
+        assert!(matches!(
+            client
+                .create_managed_user(&server, "Test", &[1], None)
+                .await,
+            Err(CinlumError::Network { .. })
+        ));
+        fixture.await.unwrap();
     }
 
     #[tokio::test]
