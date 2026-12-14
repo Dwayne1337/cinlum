@@ -1619,6 +1619,51 @@ async fn same_item_replay_closes_the_first_session_without_consuming_the_next_ch
     }
 }
 
+#[test]
+fn shared_resume_observations_only_follow_the_exact_owner_and_item() {
+    let (data, reader) = engine();
+    let writer = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
+    let server = server("default", "A", ServerType::Jellyfin);
+    let owner = ProgressOwner::from(&server);
+    let mut observation = reader.begin_resume_read(&server, "movie");
+    let other = reader
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    for (profile, source, account, item, position) in [
+        (
+            "default",
+            server.id.as_str(),
+            owner.account.as_str(),
+            "movie",
+            2500,
+        ),
+        (&other.id, &server.id, &owner.account, "movie", 3000),
+        ("default", "other", &owner.account, "movie", 4000),
+        ("default", &server.id, "other", "movie", 5000),
+        ("default", &server.id, &owner.account, "another", 6000),
+    ] {
+        let scoped = ProgressOwner {
+            profile_id: profile.into(),
+            server_id: source.into(),
+            account: account.into(),
+        };
+        let row = writer
+            .storage
+            .stage_watch_timeline(&scoped, item, position, false, Some(8000))
+            .unwrap();
+        writer.storage.delete_offline_watch_entry(row).unwrap();
+    }
+    assert_eq!(observation.finish(), Some(2500));
+    let mut later = reader.begin_resume_read(&server, "movie");
+    assert_eq!(later.finish(), None);
+    let mut end = reader.begin_resume_read(&server, "movie");
+    writer
+        .storage
+        .stage_watch_timeline(&owner, "movie", 8000, true, Some(8000))
+        .unwrap();
+    assert_eq!(end.finish(), Some(0));
+}
+
 #[tokio::test]
 async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once() {
     for episode in [false, true] {
@@ -1627,7 +1672,9 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
             OverlappingWrite::MarkWatched,
             OverlappingWrite::NewStop,
         ] {
-            check_reconnect_during_preparation(episode, action).await;
+            for separate_engine in [false, true] {
+                check_reconnect_during_preparation(episode, action, separate_engine).await;
+            }
         }
     }
 }
@@ -1639,7 +1686,11 @@ enum OverlappingWrite {
     NewStop,
 }
 
-async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWrite) {
+async fn check_reconnect_during_preparation(
+    episode: bool,
+    action: OverlappingWrite,
+    separate_engine: bool,
+) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1650,6 +1701,11 @@ async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWr
         .storage
         .stage_watch_timeline(&(&user).into(), "1", 2500, false, Some(8000))
         .unwrap();
+    let writer = if separate_engine {
+        CinlumEngine::new(_data.path().to_string_lossy().into_owned()).unwrap()
+    } else {
+        engine.clone()
+    };
     let serve = async {
         let mut delivered = false;
         // Each playback reads the item and, for episodes, its parent.
@@ -1673,7 +1729,7 @@ async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWr
                 match action {
                     OverlappingWrite::Replay => {
                         let (synced, event) = tokio::join!(
-                            engine.sync_offline_watch_states(),
+                            writer.sync_offline_watch_states(),
                             watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
                         );
                         assert_eq!(synced.unwrap(), 1);
@@ -1693,14 +1749,14 @@ async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWr
                                 .unwrap();
                         };
                         let (saved, ()) = tokio::join!(
-                            engine.set_watched_for_owner((&user).into(), "1".into(), true),
+                            writer.set_watched_for_owner((&user).into(), "1".into(), true),
                             respond
                         );
                         saved.unwrap();
                     }
                     OverlappingWrite::NewStop => {
                         let (saved, event) = tokio::join!(
-                            engine.report_playback_progress(
+                            writer.report_playback_progress(
                                 (&user).into(),
                                 "1".into(),
                                 5100,

@@ -411,6 +411,16 @@ impl Storage {
                 [],
             )?;
         }
+        // One private slot per in-flight preparation. A crashed reader can
+        // never supply an offset to a later request. Prune abandoned slots.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS resume_reads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            server_id TEXT NOT NULL, account TEXT NOT NULL, item_id TEXT NOT NULL,
+            position_ms INTEGER, started_at INTEGER NOT NULL);
+            DELETE FROM resume_reads WHERE started_at < strftime('%s','now') - 86400;",
+        )?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS library_cache (
             profile_id TEXT NOT NULL, server_id TEXT NOT NULL, cache_key TEXT NOT NULL,
             json TEXT NOT NULL, bytes INTEGER NOT NULL, saved_at INTEGER NOT NULL, accessed_at INTEGER NOT NULL,
@@ -1823,8 +1833,97 @@ impl Storage {
         // Publish the live delivery claim before any other connection can
         // read this row. No provider request runs inside the transaction.
         let staged = before_commit(conn.last_insert_rowid())?;
+        if let Some(duration) = duration_ms
+            && duration > 0
+            && position_ms >= 0
+        {
+            Self::update_resume_reads(
+                &conn,
+                owner,
+                item_id,
+                if position_ms >= duration {
+                    0
+                } else {
+                    position_ms
+                },
+            )?;
+        }
         conn.commit()?;
         Ok(staged)
+    }
+
+    pub(crate) fn begin_resume_read(&self, owner: &ProgressOwner, item: &str) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        // Registration and sampling the pending offset must be atomic with
+        // respect to writers on other connections, including other processes.
+        conn.execute("INSERT INTO resume_reads(profile_id, server_id, account, item_id, started_at, position_ms)
+            VALUES (?1,?2,?3,?4,strftime('%s','now'),(
+                SELECT CASE WHEN position_ms >= duration_ms THEN 0 ELSE position_ms END
+                FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4
+                AND duration_ms > 0 AND position_ms >= 0))",
+            params![owner.profile_id,owner.server_id,owner.account,item])?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub(crate) fn end_resume_read(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "DELETE FROM resume_reads WHERE id=?1 RETURNING position_ms",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    fn update_resume_reads(
+        conn: &Connection,
+        owner: &ProgressOwner,
+        item: &str,
+        position: i64,
+    ) -> Result<()> {
+        conn.execute(
+            "UPDATE resume_reads SET position_ms=?5
+            WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+            params![
+                owner.profile_id,
+                owner.server_id,
+                owner.account,
+                item,
+                position
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_watched_change(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        pending: Option<i64>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM offline_watch_queue
+            WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                params![owner.profile_id, owner.server_id, owner.account, item],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = current {
+            if current != pending {
+                return Ok(());
+            }
+            tx.execute("DELETE FROM offline_watch_queue WHERE id=?1", [id])?;
+        }
+        Self::update_resume_reads(&tx, owner, item, 0)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {

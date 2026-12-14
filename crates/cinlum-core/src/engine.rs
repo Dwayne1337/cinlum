@@ -64,7 +64,22 @@ struct ProfileSession {
 struct ResumeRead {
     owner: ProgressOwner,
     item: String,
-    position: std::sync::Mutex<Option<i64>>,
+    storage: Arc<Storage>,
+    slot: Option<i64>,
+}
+
+impl ResumeRead {
+    fn finish(&mut self) -> Option<i64> {
+        self.slot
+            .take()
+            .and_then(|id| self.storage.end_resume_read(id).ok().flatten())
+    }
+}
+
+impl Drop for ResumeRead {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 // A partial response can add or refresh sections, but cannot confirm removal.
@@ -146,7 +161,6 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
-    resume_reads: std::sync::Mutex<Vec<std::sync::Weak<ResumeRead>>>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -173,7 +187,6 @@ impl CinlumEngine {
             data_dir: dir,
             home_refreshes: Default::default(),
             watch_writes: tokio::sync::Mutex::new(()),
-            resume_reads: Default::default(),
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -2404,15 +2417,8 @@ impl CinlumEngine {
         self.send_watched(&server, &item_id, watched).await?;
         // An earlier Stop may already have been acknowledged. A later one
         // can be staged while this action waits in the FIFO or on the network.
-        let mut reads = self.resume_reads.lock().unwrap();
-        if let Some(current) = self.storage.item_watch_update_id(&server, &item_id)? {
-            if Some(current) != pending {
-                return Ok(());
-            }
-            self.storage.delete_offline_watch_entry(current)?;
-        }
-        Self::update_resume_reads(&mut reads, &owner, &item_id, 0);
-        Ok(())
+        self.storage
+            .acknowledge_watched_change(&owner, &item_id, pending)
     }
 
     /// Desktop persists each callback in order before handing it to the network
@@ -2426,8 +2432,7 @@ impl CinlumEngine {
     ) -> Result<StagedProgress> {
         let watched =
             duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
-        let mut reads = self.resume_reads.lock().unwrap();
-        let staged = self.storage.stage_watch_timeline_with(
+        self.storage.stage_watch_timeline_with(
             &owner,
             &item_id,
             position_ms,
@@ -2444,20 +2449,7 @@ impl CinlumEngine {
                 claim.try_lock().map_err(std::io::Error::from)?;
                 Ok(StagedProgress { id, path, claim })
             },
-        )?;
-        if duration_ms > 0 && position_ms >= 0 {
-            Self::update_resume_reads(
-                &mut reads,
-                &owner,
-                &item_id,
-                if position_ms >= duration_ms {
-                    0
-                } else {
-                    position_ms
-                },
-            );
-        }
-        Ok(staged)
+        )
     }
 
     fn watch_claim_path(&self, id: i64) -> PathBuf {
@@ -2840,39 +2832,14 @@ impl CinlumEngine {
             .await
     }
 
-    fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> Arc<ResumeRead> {
-        let mut reads = self.resume_reads.lock().unwrap();
-        reads.retain(|read| read.strong_count() > 0);
+    fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> ResumeRead {
         let owner = server.into();
-        let position = self
-            .storage
-            .pending_resume_position(&owner, item)
-            .ok()
-            .flatten();
-        let read = Arc::new(ResumeRead {
+        ResumeRead {
+            slot: self.storage.begin_resume_read(&owner, item).ok(),
+            storage: self.storage.clone(),
             owner,
             item: item.into(),
-            position: std::sync::Mutex::new(position),
-        });
-        reads.push(Arc::downgrade(&read));
-        read
-    }
-
-    fn update_resume_reads(
-        reads: &mut Vec<std::sync::Weak<ResumeRead>>,
-        owner: &ProgressOwner,
-        item: &str,
-        position: i64,
-    ) {
-        reads.retain(|weak| {
-            let Some(read) = weak.upgrade() else {
-                return false;
-            };
-            if &read.owner == owner && read.item == item {
-                *read.position.lock().unwrap() = Some(position);
-            }
-            true
-        });
+        }
     }
 
     async fn prepare_video_source(
@@ -3003,7 +2970,7 @@ impl CinlumEngine {
         // Keep the observation alive through parent/next-episode requests.
         if detail.item.id == resume.item
             && session.progress_owner.as_ref() == Some(&resume.owner)
-            && let Some(position) = *resume.position.lock().unwrap()
+            && let Some(position) = resume.finish()
         {
             detail.item.view_offset_ms = position;
             session.resume_position_ms = position;
