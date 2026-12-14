@@ -378,9 +378,22 @@ impl Storage {
         }
         conn.execute_batch("CREATE TABLE IF NOT EXISTS home_cache (
             profile_id TEXT NOT NULL, server_id TEXT NOT NULL, json TEXT NOT NULL,
+            ticket INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(profile_id, server_id));
+            CREATE TABLE IF NOT EXISTS home_refresh_sequence (
+                id INTEGER PRIMARY KEY CHECK(id=1), ticket INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS plex_account (id INTEGER PRIMARY KEY CHECK(id=1), auth_token TEXT NOT NULL, owner_uuid TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS profile_sessions (profile_id TEXT PRIMARY KEY, auth_token TEXT NOT NULL);")?;
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('home_cache') WHERE name='ticket')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute(
+                "ALTER TABLE home_cache ADD COLUMN ticket INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS plex_links (
             profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -861,16 +874,37 @@ impl Storage {
     }
 
     pub fn save_home(&self, home: &crate::models::ServerHomeSnapshot) -> Result<()> {
+        self.publish_home(home, self.begin_home_refresh()?)
+    }
+
+    // Reserve before any provider await. One bounded counter orders all
+    // connections without holding a SQLite transaction during network I/O.
+    pub(crate) fn begin_home_refresh(&self) -> Result<i64> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "INSERT INTO home_refresh_sequence(id,ticket) VALUES(1,1)
+             ON CONFLICT(id) DO UPDATE SET ticket=ticket+1 RETURNING ticket",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn publish_home(
+        &self,
+        home: &crate::models::ServerHomeSnapshot,
+        ticket: i64,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO home_cache (profile_id, server_id, json)
-            SELECT profile_id,id,?3 FROM servers WHERE profile_id=?1 AND id=?2 AND access_token=?4
-            ON CONFLICT(profile_id, server_id) DO UPDATE SET json = excluded.json",
+            "INSERT INTO home_cache (profile_id, server_id, json, ticket)
+            SELECT profile_id,id,?3,?5 FROM servers WHERE profile_id=?1 AND id=?2 AND access_token=?4
+            ON CONFLICT(profile_id, server_id) DO UPDATE SET json=excluded.json,ticket=excluded.ticket
+            WHERE home_cache.ticket < excluded.ticket",
             params![
                 home.server.profile_id,
                 home.server.id,
                 serde_json::to_string(home)?,
-                home.server.access_token
+                home.server.access_token,
+                ticket
             ],
         )?;
         Ok(())

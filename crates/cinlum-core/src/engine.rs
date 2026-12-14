@@ -608,6 +608,9 @@ impl CinlumEngine {
         // the most recently published sections for this account.
         let refresh = self.home_refresh_lock(&server);
         let write = refresh.try_lock().ok();
+        let ticket = write
+            .as_ref()
+            .and_then(|_| self.storage.begin_home_refresh().ok());
         let server = self.ensure_reachable_server(server).await;
         let live = if server.server_type == ServerType::Plex && !server.is_online {
             None
@@ -622,7 +625,7 @@ impl CinlumEngine {
             if !complete {
                 sections.extend(omitted_sections(&sections, home.libraries));
             }
-            if write.is_some() {
+            if let Some(ticket) = ticket {
                 if complete {
                     if home.error.as_deref() == Some(PARTIAL_LIBRARIES) {
                         home.error = None;
@@ -637,7 +640,7 @@ impl CinlumEngine {
                 }
                 home.libraries = sections.clone();
                 // A failed cache write cannot change live discovery coverage.
-                let _ = self.storage.save_home(&home);
+                let _ = self.storage.publish_home(&home, ticket);
             }
         }
         Ok((sections, complete))
@@ -646,6 +649,7 @@ impl CinlumEngine {
     async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
         let refresh = self.home_refresh_lock(&server);
         let _guard = refresh.lock().await;
+        let ticket = self.storage.begin_home_refresh();
         let server = self.ensure_reachable_server(server).await;
         let mut home = self.home_snapshot(&server)?;
         if server.server_type == ServerType::Plex && !server.is_online {
@@ -787,7 +791,7 @@ impl CinlumEngine {
             home.error = Some(PARTIAL_LIBRARIES.into());
         }
         if home.server.is_online {
-            self.storage.save_home(&home)?;
+            self.storage.publish_home(&home, ticket?)?;
         }
         Ok(home)
     }
@@ -3910,6 +3914,73 @@ mod home_tests {
                 ["B", "C"]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn home_and_discovery_reject_late_publication_across_engines() {
+        async fn respond(listener: &TcpListener, count: usize, section: &str) {
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if req.contains("/Views ") {
+                    format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#)
+                } else {
+                    r#"{"Items":[]}"#.to_owned()
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let first = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let second = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = server(format!("http://{}", slow.local_addr().unwrap()), "jf");
+        source.server_type = ServerType::Jellyfin;
+        source.user_id = Some("fixture".into());
+        first.add_manual_server(source.clone()).unwrap();
+        let mut newer = source.clone();
+        newer.base_url = format!("http://{}", fast.local_addr().unwrap());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for home_first in [true, false] {
+                let older = async {
+                    if home_first {
+                        first
+                            .home_for_server(source.clone())
+                            .await
+                            .unwrap()
+                            .libraries
+                    } else {
+                        first.discover_sections(source.clone()).await.unwrap().0
+                    }
+                };
+                tokio::pin!(older);
+                assert!(futures_util::poll!(&mut older).is_pending());
+                let latest = if home_first { "discovery" } else { "home" };
+                if home_first {
+                    let (live, ()) = tokio::join!(
+                        second.discover_sections(newer.clone()),
+                        respond(&fast, 1, latest)
+                    );
+                    assert!(live.unwrap().1);
+                } else {
+                    let (live, ()) = tokio::join!(
+                        second.home_for_server(newer.clone()),
+                        respond(&fast, 4, latest)
+                    );
+                    assert_eq!(live.unwrap().libraries[0].id, latest);
+                }
+                let (live, ()) =
+                    tokio::join!(older, respond(&slow, if home_first { 4 } else { 1 }, "old"));
+                assert_eq!(live[0].id, "old");
+                assert_eq!(
+                    first.home_snapshot(&source).unwrap().libraries[0].id,
+                    latest
+                );
+            }
+        })
+        .await
+        .expect("Home and discovery must complete independently across engines");
     }
 
     #[tokio::test]
