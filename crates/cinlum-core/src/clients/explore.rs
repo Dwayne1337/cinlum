@@ -725,11 +725,7 @@ impl ExploreClient {
                 return Ok(detail);
             };
             detail.item.external_ids.tmdb = Some(id.to_string());
-            let kind = if seed.media_type == MediaType::Show {
-                "tv"
-            } else {
-                "movie"
-            };
+            let kind = seerr_detail_kind(&detail);
             let response: Result<Value> = async {
                 Ok(self
                     .http
@@ -913,6 +909,14 @@ fn merge_plex_detail(detail: &mut CatalogDetail, m: &Value, token: &str) {
         .collect();
 }
 
+fn seerr_detail_kind(detail: &CatalogDetail) -> &'static str {
+    if detail.item.media_type == MediaType::Show {
+        "tv"
+    } else {
+        "movie"
+    }
+}
+
 fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str, value: &Value) {
     // Validate the response before replacing any metadata or retaining the
     // seed's catalog key. A requestable title may have no mediaInfo yet.
@@ -1052,15 +1056,19 @@ fn seerr_person(p: &Value) -> PersonCredit {
 
 pub(crate) fn plex_catalog_image(path: Option<&str>, token: &str) -> Option<String> {
     let path = path?;
-    let mut url = reqwest::Url::parse(if path.starts_with("http") {
-        path
+    let mut url = if path.starts_with("http") {
+        reqwest::Url::parse(path).ok()?
     } else {
-        "https://metadata.provider.plex.tv"
-    })
-    .ok()?;
-    if !path.starts_with("http") {
-        url.set_path(path);
-    }
+        let base = reqwest::Url::parse("https://metadata.provider.plex.tv").ok()?;
+        let relative = base.join(path).ok()?;
+        if relative.origin() != base.origin()
+            || !relative.username().is_empty()
+            || relative.password().is_some()
+        {
+            return None;
+        }
+        relative
+    };
     if url.scheme() == "https"
         && url.port().is_none()
         && url.username().is_empty()
@@ -1339,6 +1347,60 @@ mod browse_tests {
         assert_eq!(detail.genres, ["Drama"]);
         assert_eq!(detail.cast[0].name, "Actor");
         assert_eq!(detail.recommendations[0].id, "99");
+    }
+
+    #[test]
+    fn resolved_show_uses_tv_enrichment_and_retains_plex_action_key() {
+        let seed = parse_plex_catalog(&json!({"ratingKey":"plex-key"}), "fixture", true);
+        let mut detail = CatalogDetail {
+            item: seed.clone(),
+            metadata_error: None,
+            genres: vec![],
+            cast: vec![],
+            seasons: vec![],
+            recommendations: vec![],
+            local_items: vec![],
+        };
+        assert_eq!(seerr_detail_kind(&detail), "movie");
+        merge_plex_detail(
+            &mut detail,
+            &json!({
+                "ratingKey":"plex-key", "type":"show", "Guid":[{"id":"tmdb://7"}]
+            }),
+            "fixture",
+        );
+        let kind = seerr_detail_kind(&detail);
+        assert_eq!(kind, "tv");
+        merge_seerr_detail(
+            &mut detail,
+            &seed,
+            kind,
+            &json!({"id":7,"mediaType":"tv","name":"Show"}),
+        );
+        assert!(detail.metadata_error.is_none());
+        assert_eq!(detail.item.media_type, MediaType::Show);
+        assert_eq!(detail.item.id, "plex-key");
+        assert_eq!(detail.item.source, CatalogSource::PlexDiscover);
+        assert!(detail.item.in_watchlist);
+    }
+
+    #[test]
+    fn relative_catalog_images_preserve_query_and_catalog_origin() {
+        for path in ["/image", "image?width=320&title=A%2BB"] {
+            let image = plex_catalog_image(Some(path), "fixture").unwrap();
+            let url = reqwest::Url::parse(&image).unwrap();
+            assert_eq!(url.path(), "/image");
+            assert_eq!(url.host_str(), Some("metadata.provider.plex.tv"));
+            let query = url
+                .query_pairs()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(query["X-Plex-Token"], "fixture");
+            if path.contains('?') {
+                assert_eq!(query["width"], "320");
+                assert_eq!(query["title"], "A+B");
+            }
+        }
+        assert!(plex_catalog_image(Some("//discover.provider.plex.tv/image"), "fixture").is_none());
     }
 
     #[test]

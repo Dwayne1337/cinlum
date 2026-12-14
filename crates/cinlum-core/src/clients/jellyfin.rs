@@ -911,6 +911,11 @@ impl JellyfinClient {
         query: CatalogQuery<'_>,
         deadline: tokio::time::Instant,
     ) -> (Vec<MediaItem>, bool) {
+        enum ScanRow {
+            Retained,
+            Skipped(MediaType, ExternalIds),
+            Conflicting,
+        }
         let mut items = Vec::new();
         let mut seen = std::collections::HashMap::new();
         let mut expected = None;
@@ -952,7 +957,7 @@ impl JellyfinClient {
                 expected = total.as_u64();
             }
             for value in page.iter().take(cap) {
-                let item = parse_jf_item(server, value);
+                let mut item = parse_jf_item(server, value);
                 // A malformed filtered hit must neither establish absence nor
                 // mask a usable row from the provider-ID scan for the same ID.
                 if item.id.trim().is_empty()
@@ -965,37 +970,52 @@ impl JellyfinClient {
                     consistent = false;
                     continue;
                 }
-                if let Some(&retained) = seen.get(&item.id) {
-                    // Stop paging, but keep evidence that can invalidate a
-                    // candidate already returned by this query.
+                let previous = seen.get(&item.id);
+                if previous.is_some() {
+                    // Repeated rows invalidate paging, but a later row may be
+                    // the first one to identify a localized copy.
                     consistent = false;
-                    if retained {
-                        items.push(item);
-                    }
-                    continue;
                 }
                 if let CatalogQuery::EmbyCatalog {
                     title,
                     ids,
                     title_hits,
                 } = query
+                    && !title_hits.contains(item.id.as_str())
+                    && !matches!(previous, Some(ScanRow::Retained))
                 {
-                    // The engine applies the seed's media type and year after
-                    // merging all servers. Avoid holding unrelated rows here.
-                    if !title_hits.contains(item.id.as_str())
-                        && !crate::services::versions::matches_title(
-                            item.media_type,
-                            ids,
-                            title,
-                            None,
-                            &item,
-                        )
-                    {
-                        seen.insert(item.id, false);
+                    if matches!(previous, Some(ScanRow::Conflicting)) {
+                        continue;
+                    }
+                    // Save only identity evidence for unrelated rows. Check it
+                    // before promoting a later match, in either response order.
+                    if let Some(ScanRow::Skipped(kind, prior_ids)) = previous {
+                        let prior = MediaItem {
+                            media_type: *kind,
+                            external_ids: prior_ids.clone(),
+                            ..item.clone()
+                        };
+                        if !crate::services::dedup::merge_missing_ids(&mut item, &prior) {
+                            seen.insert(item.id, ScanRow::Conflicting);
+                            continue;
+                        }
+                    }
+                    if !crate::services::versions::matches_title(
+                        item.media_type,
+                        ids,
+                        title,
+                        None,
+                        &item,
+                    ) {
+                        seen.insert(
+                            item.id,
+                            ScanRow::Skipped(item.media_type, item.external_ids),
+                        );
                         continue;
                     }
                 }
-                seen.insert(item.id.clone(), true);
+                // Once retained, keep all subsequent evidence for reconciliation.
+                seen.insert(item.id.clone(), ScanRow::Retained);
                 items.push(item);
             }
             if !consistent || expected.is_some_and(|total| total < seen.len() as u64) {
@@ -1027,29 +1047,30 @@ impl JellyfinClient {
             music: vec![],
             people: vec![],
         };
-        if let Some(items) = json["Items"].as_array() {
-            for v in items {
-                if v["Type"] == "Person" {
-                    let id = v["Id"].as_str().unwrap_or("").to_string();
-                    results.people.push(PersonCredit {
-                        thumb_url: Some(Self::image_url(server, &id, "Primary")),
-                        id,
-                        name: v["Name"].as_str().unwrap_or("").to_string(),
-                        role: None,
-                        kind: "actor".into(),
-                    });
-                    continue;
-                }
-                let item = parse_jf_item(server, v);
-                match item.media_type {
-                    MediaType::Movie => results.movies.push(item),
-                    MediaType::Show => results.shows.push(item),
-                    MediaType::Episode => results.episodes.push(item),
-                    MediaType::Artist | MediaType::Album | MediaType::Track => {
-                        results.music.push(item)
-                    }
-                    _ => {}
-                }
+        let items = json["Items"]
+            .as_array()
+            .ok_or_else(|| CinlumError::Protocol {
+                message: "Invalid search item list.".into(),
+            })?;
+        for v in items {
+            if v["Type"] == "Person" {
+                let id = v["Id"].as_str().unwrap_or("").to_string();
+                results.people.push(PersonCredit {
+                    thumb_url: Some(Self::image_url(server, &id, "Primary")),
+                    id,
+                    name: v["Name"].as_str().unwrap_or("").to_string(),
+                    role: None,
+                    kind: "actor".into(),
+                });
+                continue;
+            }
+            let item = parse_jf_item(server, v);
+            match item.media_type {
+                MediaType::Movie => results.movies.push(item),
+                MediaType::Show => results.shows.push(item),
+                MediaType::Episode => results.episodes.push(item),
+                MediaType::Artist | MediaType::Album | MediaType::Track => results.music.push(item),
+                _ => {}
             }
         }
         Ok(results)
@@ -1874,6 +1895,40 @@ mod authentication_tests {
     }
 
     #[tokio::test]
+    async fn repeated_emby_scan_id_can_supply_late_matching_evidence() {
+        let title = (
+            "GET /Users/user/Items?SearchTerm=Alien",
+            200,
+            r#"{"Items":[]}"#,
+        );
+        let scan = "GET /Users/user/Items?Recursive=true&";
+        let exact = (
+            scan,
+            200,
+            r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Translated","ProviderIds":{"Tmdb":"348"}}],"TotalRecordCount":2}"#,
+        );
+        let (mut server, task) = responses(vec![
+            title,
+            (scan, 200, r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Translated"}],"TotalRecordCount":2}"#),
+            exact,
+            title,
+            (scan, 200, r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Translated","ProviderIds":{"Tmdb":"99"}}],"TotalRecordCount":2}"#),
+            exact,
+        ]).await;
+        server.server_type = ServerType::Emby;
+        let client = JellyfinClient::new("test".into());
+        let ids = serde_json::from_value(json!({"tmdb":"348"})).unwrap();
+        let (items, complete) = client.catalog_candidates(&server, "Alien", &ids).await;
+        assert!(!complete);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].external_ids.tmdb.as_deref(), Some("348"));
+        let (items, complete) = client.catalog_candidates(&server, "Alien", &ids).await;
+        assert!(!complete);
+        assert!(items.is_empty());
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn repeated_emby_scan_id_cannot_keep_a_contradicted_match() {
         let scan = "GET /Users/user/Items?Recursive=true&";
         let (mut server, task) = responses(vec![
@@ -2008,6 +2063,34 @@ mod authentication_tests {
         let full = client.get_detail(&server, "ep").await.unwrap();
         assert_eq!(full.extras[0].id, "extra");
         assert_eq!(full.related[0].id, "similar");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_requires_an_explicit_items_array() {
+        let path = "GET /Users/user/Items?SearchTerm=Alien";
+        let (server, task) = responses(vec![
+            (path, 200, "{}"),
+            (path, 200, r#"{"Items":null}"#),
+            (path, 200, r#"{"Items":{}}"#),
+            (path, 200, r#"{"Items":[]}"#),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        for _ in 0..3 {
+            assert!(matches!(
+                client.search(&server, "Alien").await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        assert!(
+            client
+                .search(&server, "Alien")
+                .await
+                .unwrap()
+                .movies
+                .is_empty()
+        );
         task.await.unwrap();
     }
 
