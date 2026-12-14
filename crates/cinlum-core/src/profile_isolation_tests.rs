@@ -398,12 +398,13 @@ async fn shared_directory_orders_replay_and_live_delivery_without_blocking_stagi
     timeout(Duration::from_secs(5), async {
         let replay = first.sync_offline_watch_states();
         tokio::pin!(replay);
-        let mut old = tokio::select! {
+        // Keep polling the client through the request body. Accepting the
+        // socket alone can happen before the client has sent any headers.
+        let (mut old, progress) = tokio::select! {
             done = &mut replay => panic!("replay finished before provider reply: {done:?}"),
-            socket = listener.accept() => socket.unwrap().0,
+            request = read_watch_request(&listener, "/Sessions/Playing/Progress") => request,
         };
-        let headers = crate::clients::plex::read_fixture_headers(&mut old).await;
-        assert!(headers.starts_with("POST /Sessions/Playing/Progress "));
+        assert_eq!(progress["PositionTicks"], 10_000);
         let stop = second
             .stage_playback_progress(owner.clone(), "item".into(), 5, 100)
             .unwrap();
@@ -1380,12 +1381,11 @@ async fn room_reservations_cannot_cross_profiles_or_survive_leave() {
     assert!(engine.wt_list_recent_rooms().unwrap().is_empty());
 }
 
-async fn watch_event(
+async fn read_watch_request(
     listener: &tokio::net::TcpListener,
     path: &str,
-    status: &str,
-) -> serde_json::Value {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+) -> (tokio::net::TcpStream, serde_json::Value) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut line = String::new();
@@ -1405,8 +1405,17 @@ async fn watch_event(
     let mut body = vec![0; length.unwrap()];
     reader.read_exact(&mut body).await.unwrap();
     let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    reader
-        .get_mut()
+    (reader.into_inner(), event)
+}
+
+async fn watch_event(
+    listener: &tokio::net::TcpListener,
+    path: &str,
+    status: &str,
+) -> serde_json::Value {
+    use tokio::io::AsyncWriteExt;
+    let (mut socket, event) = read_watch_request(listener, path).await;
+    socket
         .write_all(
             format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                 .as_bytes(),
