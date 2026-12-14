@@ -27,6 +27,91 @@ use velorra::{
     toast_banner,
 };
 
+fn creation_needs_refresh(error: &cinlum_core::CinlumError) -> bool {
+    matches!(
+        error,
+        cinlum_core::CinlumError::ManagedUserCreated { .. }
+            | cinlum_core::CinlumError::ManagedUserCreationUncertain { .. }
+    )
+}
+
+#[test]
+fn uncertain_creation_refreshes_but_rejection_keeps_the_form() {
+    use cinlum_core::CinlumError;
+    assert!(creation_needs_refresh(
+        &CinlumError::ManagedUserCreationUncertain {
+            message: "unknown".into()
+        }
+    ));
+    assert!(creation_needs_refresh(&CinlumError::ManagedUserCreated {
+        user_id: "id".into(),
+        recovery: "PIN".into()
+    }));
+    assert!(!creation_needs_refresh(&CinlumError::InvalidInput {
+        message: "invalid".into()
+    }));
+}
+
+fn validate_profile_libraries(
+    original: &[cinlum_core::AdminSectionAccess],
+    selected: &[i64],
+    fresh: &cinlum_core::AdminDashboardSnapshot,
+) -> Result<(), String> {
+    if !fresh.shareable_sections_loaded {
+        return Err(
+            "Could not verify shareable libraries. Retry libraries before creating this profile."
+                .into(),
+        );
+    }
+    let missing = selected
+        .iter()
+        .filter(|id| {
+            !fresh
+                .shareable_sections
+                .iter()
+                .any(|s| s.section_id == **id)
+        })
+        .map(|id| {
+            original
+                .iter()
+                .find(|s| s.section_id == *id)
+                .map(|s| format!("{} (#{id})", s.title))
+                .unwrap_or_else(|| format!("#{id}"))
+        })
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(format!(
+            "Replace the unavailable libraries before creating this profile: {}.",
+            missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn profile_submit_rechecks_every_selected_library_against_the_fresh_catalog() {
+    let mut fresh: cinlum_core::AdminDashboardSnapshot = serde_json::from_value(serde_json::json!({
+        "server_id":"s","server_name":"test","active_sessions":[],"activities":[],"recent_history":[],
+        "libraries":[],"total_history_count":0,"users":[], "shareable_sections_loaded":true
+    })).unwrap();
+    let original = [1, 2].map(|section_id| cinlum_core::AdminSectionAccess {
+        section_id,
+        section_key: section_id.to_string(),
+        title: format!("Movies {section_id}"),
+        kind: "movie".into(),
+        is_shared: false,
+    });
+    fresh.shareable_sections.push(original[0].clone());
+    assert!(
+        validate_profile_libraries(&original, &[1, 2], &fresh)
+            .unwrap_err()
+            .contains("Movies 2")
+    );
+    assert!(validate_profile_libraries(&original, &[1], &fresh).is_ok());
+    fresh.shareable_sections_loaded = false;
+    assert!(validate_profile_libraries(&original, &[1], &fresh).is_err());
+}
+
 impl ActiveVideoState {
     pub(crate) fn select_subtitle(
         &mut self,
@@ -293,6 +378,41 @@ impl Progress {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WatchedOutcome {
+    Accepted(Option<String>),
+    Rejected,
+}
+
+impl From<Result<(), cinlum_core::CinlumError>> for WatchedOutcome {
+    fn from(result: Result<(), cinlum_core::CinlumError>) -> Self {
+        match result {
+            Ok(()) => Self::Accepted(None),
+            Err(cinlum_core::CinlumError::WatchedChangeAccepted { message }) => {
+                Self::Accepted(Some(message))
+            }
+            Err(_) => Self::Rejected,
+        }
+    }
+}
+
+#[test]
+fn watched_cleanup_failure_still_confirms_the_provider_change() {
+    use cinlum_core::CinlumError;
+    assert_eq!(WatchedOutcome::from(Ok(())), WatchedOutcome::Accepted(None));
+    let message = "Could not acknowledge local history".to_owned();
+    assert_eq!(
+        WatchedOutcome::from(Err(CinlumError::WatchedChangeAccepted {
+            message: message.clone()
+        })),
+        WatchedOutcome::Accepted(Some(message.clone()))
+    );
+    assert_eq!(
+        WatchedOutcome::from(Err(CinlumError::Network { message })),
+        WatchedOutcome::Rejected
+    );
+}
+
 // Commit in callback order. Only network delivery is serialized on Tokio.
 // A stalled delivery must never delay the final local write during quit.
 enum ProgressWork {
@@ -300,7 +420,7 @@ enum ProgressWork {
     Watched(
         Arc<CinlumEngine>,
         cinlum_core::engine::WatchedChange,
-        tokio::sync::oneshot::Sender<bool>,
+        tokio::sync::oneshot::Sender<WatchedOutcome>,
     ),
 }
 
@@ -324,7 +444,7 @@ impl ProgressQueue {
                 match work {
                     ProgressWork::Report(id, report) => deliver(id, report).await,
                     ProgressWork::Watched(engine, change, result) => {
-                        let _ = result.send(engine.deliver_watched_change(change).await.is_ok());
+                        let _ = result.send(engine.deliver_watched_change(change).await.into());
                     }
                 }
             }
@@ -336,7 +456,7 @@ impl ProgressQueue {
         &self,
         engine: Arc<CinlumEngine>,
         change: cinlum_core::engine::WatchedChange,
-    ) -> tokio::sync::oneshot::Receiver<bool> {
+    ) -> tokio::sync::oneshot::Receiver<WatchedOutcome> {
         let (sender, result) = tokio::sync::oneshot::channel();
         // A closed queue drops the sender and reports failure to the UI.
         let _ = self
@@ -2938,11 +3058,14 @@ impl CinlumApp {
                 if app.profile_generation != profile_generation {
                     return;
                 }
-                if !matches!(result, Ok(true)) {
+                let Ok(WatchedOutcome::Accepted(warning)) = result else {
                     app.error_banner =
                         Some("Could not update watched status. Please try again.".into());
                     cx.notify();
                     return;
+                };
+                if let Some(message) = warning {
+                    app.error_banner = Some(format!("Watched status updated. {message}"));
                 }
                 app.detail_reads.confirm(&item, Some(next), None);
                 app.detail_cache
@@ -5351,7 +5474,8 @@ impl CinlumApp {
         let Destination::ServerControls { server_id } = &self.selection else {
             return;
         };
-        if !self.can_manage_server(server_id) || (silent && self.secondary.admin_refresh.loading())
+        if !self.can_manage_server(server_id)
+            || (silent && (self.secondary.admin_refresh.loading() || self.dialog_request.loading()))
         {
             return;
         }
@@ -5533,23 +5657,30 @@ impl CinlumApp {
         section_ids: Vec<i64>,
         cx: &mut Context<Self>,
     ) {
+        let Some(ActiveModal::CreateManagedUser {
+            server_id: id,
+            sections: Some(sections),
+            selected_sections,
+        }) = &self.modal
+        else {
+            return;
+        };
         if self.dialog_request.loading()
-            || !matches!(&self.modal, Some(ActiveModal::CreateManagedUser { server_id:id, sections:Some(_), .. }) if id == &server_id)
-            || !self.secondary.admin_snapshot.as_ref().is_some_and(|snap| {
-                snap.server_id == server_id
-                    && snap.shareable_sections_loaded
-                    && section_ids
-                        .iter()
-                        .all(|id| snap.shareable_sections.iter().any(|s| s.section_id == *id))
-            })
+            || *id != server_id
+            || section_ids.len() != selected_sections.len()
+            || !section_ids.iter().all(|id| selected_sections.contains(id))
         {
             return;
         }
+        let original = sections.clone();
         if section_ids.is_empty() {
             self.profile_error = Some("Select at least one library to share.".into());
             cx.notify();
             return;
         }
+        // A poll started before submission must not overwrite the new catalog.
+        self.secondary.admin_refresh.start(0);
+        let generation = self.profile_generation;
         let request = self.dialog_request.start(1);
         cx.notify();
         self.profile_error = None;
@@ -5561,6 +5692,37 @@ impl CinlumApp {
         let target = self.selection.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         cx.spawn(async move |weak, cx| {
+            let reader = engine.clone();
+            let server = server_id.clone();
+            let fresh = tk.spawn(async move { reader.admin_get_dashboard(server).await }).await;
+            let Ok(Some(request)) = weak.update(cx, |app, cx| {
+                if !app.dialog_request.finish(request)
+                    || app.profile_generation != generation
+                    || !matches!(&app.modal, Some(ActiveModal::CreateManagedUser { server_id:id, .. }) if id == &server_id)
+                    || app.selection != target
+                    || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
+                    || !app.can_manage_server(&server_id)
+                {
+                    return None;
+                }
+                cx.notify();
+                let Ok(Ok(snapshot)) = fresh else {
+                    app.profile_error = Some("Could not verify the libraries. Try again before creating this profile.".into());
+                    return None;
+                };
+                if snapshot.server_id != server_id {
+                    app.profile_error = Some("Could not verify libraries for this server.".into());
+                    return None;
+                }
+                let validation = validate_profile_libraries(&original, &section_ids, &snapshot);
+                app.secondary.admin_snapshot = Some(snapshot);
+                app.secondary.sync_profile_sections(app.modal.as_mut());
+                if let Err(message) = validation {
+                    app.profile_error = Some(message);
+                    return None;
+                }
+                Some(app.dialog_request.start(1))
+            }) else { return };
             let res = tk
                 .spawn(async move {
                     engine
@@ -5570,6 +5732,7 @@ impl CinlumApp {
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if !app.dialog_request.finish(request)
+                    || app.profile_generation != generation
                     || !matches!(app.modal, Some(ActiveModal::CreateManagedUser { .. }))
                     || app.selection != target
                     || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
@@ -5584,13 +5747,13 @@ impl CinlumApp {
                             Some(format!("Created managed profile \"{name_c}\"."));
                         app.load_admin_dashboard(false, cx);
                     }
-                    Ok(Err(error @ cinlum_core::CinlumError::ManagedUserCreated { .. })) => {
+                    Ok(Err(error)) if creation_needs_refresh(&error) => {
                         app.modal = None;
                         app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
                         app.admin_new_user_input
                             .update(cx, |i, cx| i.set_value("", cx));
                         app.error_banner = Some(format!(
-                            "{error} Finish setup for {name_c} using Set PIN and Manage Libraries."
+                            "{error} Check the refreshed list for {name_c} before trying again. If present, finish setup using Set PIN and Manage Libraries."
                         ));
                         app.load_admin_dashboard(false, cx);
                     }
@@ -7423,7 +7586,7 @@ mod progress_tests {
                     .await,
                 )
                 .await;
-                assert!(result.await.unwrap());
+                assert_eq!(result.await.unwrap(), super::WatchedOutcome::Accepted(None));
                 assert_eq!(resume(), if later { 60 } else { 0 });
                 if later {
                     acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;

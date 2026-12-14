@@ -2396,6 +2396,9 @@ fn render_create_managed_user_modal(
                 .flex()
                 .justify_between()
                 .on_click(cx.listener(move |app, _, _, cx| {
+                    if app.dialog_request.loading() {
+                        return;
+                    }
                     if let Some(ActiveModal::CreateManagedUser {
                         selected_sections, ..
                     }) = &mut app.modal
