@@ -592,6 +592,38 @@ fn share_editor_requires_a_known_share_or_confirmed_absence() {
         .sections
         .reverse();
     assert!(data.share_unchanged("s", &original));
+    let mut fresh = data.admin_snapshot.clone().unwrap();
+    assert!(crate::state::SecondaryData::verify_share(fresh.clone(), "s", &original).is_ok());
+    fresh.users[0].sections[0].is_shared = false;
+    assert!(crate::state::SecondaryData::verify_share(fresh, "s", &original).is_err());
+    assert!(
+        data.share_unchanged("s", &original),
+        "cached dashboard alone missed the revocation"
+    );
+    let access = ActiveModal::EditUserAccess {
+        server_id: "s".into(),
+        user: Box::new(original.clone()),
+        enabled_sections: Default::default(),
+        allow_sync: false,
+        allow_channels: false,
+        allow_tuners: false,
+        allow_camera_upload: false,
+        allow_subtitle_admin: false,
+    };
+    let pin = ActiveModal::ManageProfilePin {
+        server_id: "s".into(),
+        profile_uuid: "u".into(),
+        name: "n".into(),
+        protected: false,
+        owner: false,
+    };
+    for modal in [access, pin] {
+        let mut request = crate::state::Refresh::default();
+        let write = request.start(1);
+        assert!(!request.can_dismiss(Some(&modal), false));
+        assert!(request.finish(write));
+        assert!(request.can_dismiss(Some(&modal), false));
+    }
     for silent in [true, false] {
         let confirmed = data.admin_snapshot.clone();
         data.dashboard_refresh_failed(silent, "Refresh failed");
@@ -650,10 +682,10 @@ fn missing_catalog_is_distinct_from_empty_and_creation_blocks_dismissal() {
     ));
     let mut request = crate::state::Refresh::default();
     let id = request.start(1);
-    assert!(request.creating_profile(Some(&empty)));
-    assert!(!request.creating_profile(Some(&ActiveModal::AddServer)));
+    assert!(!request.can_dismiss(Some(&empty), false));
+    assert!(request.can_dismiss(Some(&ActiveModal::AddServer), false));
     assert!(request.finish(id));
-    assert!(!request.creating_profile(Some(&empty)));
+    assert!(request.can_dismiss(Some(&empty), false));
 }
 
 fn render_profiles(

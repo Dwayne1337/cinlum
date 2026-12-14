@@ -246,6 +246,32 @@ mod tests {
     use cinlum_core::services::deep_links::parse_deep_link;
 
     #[test]
+    fn links_wait_for_the_settled_profile_before_requesting_unlock() {
+        let profiles = ["A", "B"].map(|name| UserProfile {
+            id: name.into(),
+            name: name.into(),
+            avatar_url: None,
+            plex_home_uuid: None,
+            is_pin_protected: true,
+            is_active: false,
+        });
+        let mut queued = Some(parse_deep_link("cinlum://open?profile=A").unwrap());
+        let request = crate::state::Refresh::default();
+        let modal = crate::state::ActiveModal::ProfileSwitcher;
+        let mut pending = PendingLink::default();
+        for (loading, active) in [(true, 0), (false, 1)] {
+            if request.can_dismiss(Some(&modal), loading) {
+                assert_eq!(
+                    pending.route(queued.take().unwrap(), Some(&profiles[active]), &profiles),
+                    Ok(None)
+                );
+            }
+            assert_eq!(queued.is_some(), loading);
+        }
+        assert!(pending.unlocked(Some(&profiles[0])).is_some());
+    }
+
+    #[test]
     fn only_a_matching_unlock_consumes_the_link_once() {
         let profiles = ["Primary", "Kids"].map(|name| UserProfile {
             id: format!("id-{name}"),

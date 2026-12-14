@@ -1245,11 +1245,16 @@ pub struct Refresh {
 
 impl Refresh {
     pub fn can_dismiss(&self, modal: Option<&ActiveModal>, profile_loading: bool) -> bool {
-        !profile_loading && !self.creating_profile(modal)
-    }
-
-    pub fn creating_profile(&self, modal: Option<&ActiveModal>) -> bool {
-        self.loading() && matches!(modal, Some(ActiveModal::CreateManagedUser { .. }))
+        !profile_loading
+            && !(self.loading()
+                && matches!(
+                    modal,
+                    Some(
+                        ActiveModal::CreateManagedUser { .. }
+                            | ActiveModal::EditUserAccess { .. }
+                            | ActiveModal::ManageProfilePin { .. }
+                    )
+                ))
     }
     pub fn start(&mut self, requests: usize) -> u64 {
         self.generation = self.generation.wrapping_add(1);
@@ -1337,6 +1342,23 @@ impl SecondaryData {
         })
     }
 
+    pub fn verify_share(
+        snapshot: AdminDashboardSnapshot,
+        server: &str,
+        original: &AdminManagedUser,
+    ) -> Result<(), cinlum_core::CinlumError> {
+        let fresh = Self {
+            admin_snapshot: Some(snapshot),
+            ..Default::default()
+        };
+        if !fresh.share_unchanged(server, original) {
+            return Err(cinlum_core::CinlumError::InvalidInput {
+                message: "Library access changed or could not be loaded. Refresh and reopen this profile.".into()
+            });
+        }
+        Ok(())
+    }
+
     pub fn share_unchanged(&self, server: &str, original: &AdminManagedUser) -> bool {
         let share = original.shared_server_id.as_deref().unwrap_or_default();
         if !self.share_editable(server, &original.user_id, share) {
@@ -1358,7 +1380,8 @@ impl SecondaryData {
         } else {
             &current.sections
         };
-        original.shared_server_id == current.shared_server_id
+        original.uuid == current.uuid
+            && original.shared_server_id == current.shared_server_id
             && original.all_libraries == current.all_libraries
             && original.allow_sync == current.allow_sync
             && original.allow_channels == current.allow_channels

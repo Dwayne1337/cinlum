@@ -989,7 +989,10 @@ impl CinlumApp {
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 1. Drain any pending cinlum:// deep links
-        if !self.dialog_request.creating_profile(self.modal.as_ref()) {
+        if self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
             for url in crate::drain_deep_links() {
                 self.handle_deep_link(&url, window, cx);
             }
@@ -5272,6 +5275,7 @@ impl CinlumApp {
             cx.notify();
             return;
         }
+        let original = user.clone();
         let request = self.dialog_request.start(1);
         cx.notify();
         self.profile_error = None;
@@ -5282,6 +5286,10 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let res = tk
                 .spawn(async move {
+                    // The Plex share API exposes no revision on a dashboard row.
+                    // Re-read the full baseline before replacing its permissions.
+                    let current = engine.admin_get_dashboard(server_id.clone()).await?;
+                    SecondaryData::verify_share(current, &server_id, &original)?;
                     if update.shared_server_id.is_empty() {
                         engine
                             .admin_create_user_share_with_access(server_id, user_id, update)
@@ -6252,6 +6260,13 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self
+            .dialog_request
+            .can_dismiss(self.modal.as_ref(), self.profile_loading)
+        {
+            crate::push_deep_link(raw.to_owned());
+            return;
+        }
         if let Some(url) = crate::cinlum_link(raw) {
             let query: HashMap<_, _> = url
                 .query_pairs()

@@ -29,6 +29,25 @@ fn action(command: &str, playing: bool, position: i64, duration: i64) -> Option<
     }
 }
 
+fn settled_commands<E>(drained: Result<Vec<String>, E>, switching: bool) -> Result<Vec<String>, E> {
+    if switching { Ok(Vec::new()) } else { drained }
+}
+
+#[test]
+fn switching_discards_commands_and_drain_errors_only_during_handoff() {
+    assert!(settled_commands(Err("stopped"), true).unwrap().is_empty());
+    assert!(
+        settled_commands::<()>(Ok(vec!["play".into()]), true)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(settled_commands(Err("stopped"), false), Err("stopped"));
+    assert_eq!(
+        settled_commands::<()>(Ok(vec!["play".into()]), false).unwrap(),
+        ["play"]
+    );
+}
+
 fn apply_audio_command(
     player: &crate::mpv::MpvPlayer,
     command: &str,
@@ -106,7 +125,10 @@ impl CinlumApp {
         if self.remote_pairing.is_none() {
             return;
         }
-        let commands = match self.engine.try_drain_remote_commands() {
+        let commands = match settled_commands(
+            self.engine.try_drain_remote_commands(),
+            self.profile_loading,
+        ) {
             Ok(commands) => commands,
             Err(error) => {
                 self.stop_remote();
@@ -118,7 +140,7 @@ impl CinlumApp {
                 return;
             }
         };
-        if self.profile_loading || commands.is_empty() {
+        if commands.is_empty() {
             return;
         }
         let permitted = if self.active_video.is_some() {
