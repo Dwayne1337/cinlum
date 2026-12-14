@@ -2283,3 +2283,53 @@ async fn changed_seerr_configuration_rejects_an_earlier_confirmation() {
         );
     }
 }
+
+#[tokio::test]
+async fn detail_enrichment_uses_provider_profile_after_switch() {
+    use tokio::io::AsyncWriteExt;
+    let (data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let other = engine
+        .create_profile("Other".into(), None, None, None)
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut source = server(&profile.id, "fixture", ServerType::Jellyfin);
+    source.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(source.clone()).unwrap();
+    let provider = async {
+        for body in [r#"{"Id":"movie","Type":"Movie"}"#, "[]", r#"{"Items":[]}"#] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            if request.starts_with("GET /Users/fixture/Items/movie ") {
+                engine.switch_profile(other.id.clone(), None).unwrap();
+                // A non-text value makes an accidental read of the other profile fail
+                // without ever contacting an external metadata service.
+                let db =
+                    rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+                db.execute(
+                    "INSERT OR REPLACE INTO settings(profile_id,json) VALUES(?1, x'00')",
+                    [&other.id],
+                )
+                .unwrap();
+                assert!(engine.get_settings().is_err());
+            }
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let (detail, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(engine.get_media_detail(source.id, "movie".into()), provider)
+    })
+    .await
+    .unwrap();
+    assert_eq!(engine.active_profile().unwrap().id, other.id);
+    assert_eq!(detail.unwrap().item.id, "movie");
+}

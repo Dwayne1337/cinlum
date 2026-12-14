@@ -528,6 +528,14 @@ impl CinlumEngine {
         Ok((sections, complete))
     }
 
+    fn discovery_sources(&self) -> Result<(AppSettings, Vec<ServerConnection>)> {
+        let id = self.storage.active_profile()?.id;
+        Ok((
+            self.storage.get_settings(&id)?,
+            self.storage.list_servers(&id)?,
+        ))
+    }
+
     fn home_refresh_lock(&self, server: &ServerConnection) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.home_refreshes.lock().unwrap();
         locks.retain(|_, lock| lock.strong_count() > 0);
@@ -934,7 +942,7 @@ impl CinlumEngine {
         };
 
         // Enrich with MDBList tracker scores if configured
-        let settings = self.get_settings()?;
+        let settings = self.storage.get_settings(&server.profile_id)?;
         if let (Some(api_key), Some(imdb)) =
             (&settings.mdblist_api_key, &detail.item.external_ids.imdb)
             && !api_key.is_empty()
@@ -1515,9 +1523,7 @@ impl CinlumEngine {
     }
 
     pub async fn get_explore_result(&self) -> Result<ExploreResult> {
-        let profile = self.storage.active_profile()?;
-        let settings = self.storage.get_settings(&profile.id)?;
-        let servers = self.storage.list_servers(&profile.id)?;
+        let (settings, servers) = self.discovery_sources()?;
         let profile_token = servers
             .iter()
             .find(|s| s.server_type == ServerType::Plex)
@@ -1582,8 +1588,7 @@ impl CinlumEngine {
         person: PersonCredit,
     ) -> Result<PersonDetail> {
         use futures_util::{StreamExt, stream};
-        let settings = self.get_settings()?;
-        let servers = self.list_servers()?;
+        let (settings, servers) = self.discovery_sources()?;
         let local = stream::iter(servers)
             .map(|server| {
                 let person = &person;
@@ -2644,8 +2649,7 @@ impl CinlumEngine {
         mut seed: CatalogItem,
     ) -> Result<(CatalogDetail, bool)> {
         seed.external_ids.normalize_tmdb();
-        let settings = self.get_settings()?;
-        let servers = self.list_servers()?;
+        let (settings, servers) = self.discovery_sources()?;
         let session_token = servers
             .iter()
             .find(|s| s.server_type == ServerType::Plex)
@@ -2671,7 +2675,7 @@ impl CinlumEngine {
         let local = self
             .lookup_local_titles(
                 servers,
-                seed.media_type,
+                detail.item.media_type,
                 &detail.item.external_ids,
                 &seed.title,
                 seed.year,
