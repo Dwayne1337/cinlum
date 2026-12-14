@@ -29,6 +29,18 @@ pub(super) fn confirmed_write(response: Response) -> Result<Response> {
     Ok(response)
 }
 
+/// A lost response or temporary server failure leaves the watched journal
+/// pending. Keep explicit rejections distinct from reqwest transport errors.
+pub(super) fn confirmed_watch_write(response: Response) -> Result<()> {
+    let status = response.status();
+    if status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429) {
+        return Err(CinlumError::Protocol {
+            message: format!("Watched change was rejected ({status})."),
+        });
+    }
+    confirmed_write(response).map(|_| ())
+}
+
 /// Provider headers and authentication bodies must stay on the original origin.
 /// Direct HTTP connections remain supported for configured LAN/VPN servers.
 pub(crate) fn credential_redirect_policy() -> Policy {

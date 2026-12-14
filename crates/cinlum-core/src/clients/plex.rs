@@ -1499,7 +1499,7 @@ impl PlexClient {
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
-        Self::require_success(response)
+        super::http_policy::confirmed_watch_write(response)
     }
 
     pub async fn search_subtitles(

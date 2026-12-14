@@ -1301,6 +1301,70 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
 }
 
 #[tokio::test]
+async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_item() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for rejected in [false, true] {
+            let (data, engine) = engine();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut user = server("default", "A", ServerType::Jellyfin);
+            user.base_url = format!("http://{}", listener.local_addr().unwrap());
+            engine.add_manual_server(user.clone()).unwrap();
+            let owner = ProgressOwner::from(&user);
+            let old = engine
+                .storage
+                .stage_watch_timeline(&owner, "1", 20, false, Some(100))
+                .unwrap();
+            let lose_reply = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("POST /Users/A/PlayedItems/1 "));
+                // Close after receiving the write without returning a status.
+            };
+            let (result, ()) = tokio::join!(
+                engine.set_watched_for_owner(owner.clone(), "1".into(), true),
+                lose_reply
+            );
+            assert!(matches!(result, Err(CinlumError::Network { .. })));
+            assert_eq!(
+                engine.storage.manual_watch_change(&owner, "1").unwrap(),
+                Some((true, Some(old), false))
+            );
+            drop(engine);
+            let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
+            let serve = async {
+                if rejected {
+                    respond_to_manual_change(&listener, "POST", "403 Forbidden").await;
+                    let event =
+                        watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+                            .await;
+                    assert_eq!(event["PositionTicks"], 200000);
+                } else {
+                    respond_to_manual_change(&listener, "POST", "204 No Content").await;
+                }
+            };
+            let (count, ()) = tokio::join!(reopened.sync_offline_watch_states(), serve);
+            // Either the manual write or the old progress was accepted, never both.
+            assert_eq!(count.unwrap(), 1);
+            assert_eq!(
+                reopened.storage.manual_watch_change(&owner, "1").unwrap(),
+                None
+            );
+            assert_eq!(
+                reopened.storage.item_watch_update_id(&user, "1").unwrap(),
+                None
+            );
+            let (result, ()) = tokio::join!(
+                reopened.set_watched_for_owner(owner, "1".into(), false),
+                respond_to_manual_change(&listener, "DELETE", "204 No Content")
+            );
+            result.unwrap();
+        }
+    })
+    .await
+    .expect("manual replay must settle before the next write");
+}
+
+#[tokio::test]
 async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery() {
     use tokio::io::AsyncWriteExt;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {

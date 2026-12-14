@@ -1211,7 +1211,7 @@ impl CinlumEngine {
                 && self
                     .recover_watched_change(&server, &owner, &item)
                     .await
-                    .is_ok()
+                    .unwrap_or(false)
             {
                 synced += 1;
             }
@@ -2467,7 +2467,11 @@ impl CinlumEngine {
         self.storage
             .journal_watched_change(&owner, &item_id, watched, pending)?;
         if let Err(error) = self.send_watched(&server, &item_id, watched).await {
-            self.storage.reject_manual_request(&owner, &item_id)?;
+            // The provider may have committed the write before the reply
+            // was lost. Keep the boundary until replay settles that request.
+            if !matches!(error, CinlumError::Network { .. }) {
+                self.storage.reject_manual_request(&owner, &item_id)?;
+            }
             return Err(error);
         }
         self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
@@ -2481,15 +2485,22 @@ impl CinlumEngine {
         server: &ServerConnection,
         owner: &ProgressOwner,
         item: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
-            if !accepted {
-                self.send_watched(server, item, watched).await?;
+            if !accepted && let Err(error) = self.send_watched(server, item, watched).await {
+                if matches!(error, CinlumError::Network { .. }) {
+                    return Err(error);
+                }
+                // A definite rejection retires only the manual request. Let
+                // the next action or checkpoint proceed without counting a sync.
+                self.storage.reject_manual_request(owner, item)?;
+                return Ok(false);
             }
             self.storage
                 .acknowledge_watched_change(owner, item, pending)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Desktop persists each callback in order before handing it to the network

@@ -1249,7 +1249,7 @@ impl JellyfinClient {
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .send()
             .await?;
-        Self::require_success(response)
+        super::http_policy::confirmed_watch_write(response)
     }
 
     pub async fn set_favorite(
