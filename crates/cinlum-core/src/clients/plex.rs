@@ -530,6 +530,23 @@ impl PlexClient {
             .map(|(json, _)| json)
     }
 
+    // Bind relative resources to this response, even if a later request
+    // selects a different route for the same server.
+    async fn get_json_with_server(
+        &self,
+        server: &ServerConnection,
+        path: &str,
+    ) -> Result<(Value, ServerConnection)> {
+        let (json, base_url) = self.get_json_with_route(server, path).await?;
+        Ok((
+            json,
+            ServerConnection {
+                base_url,
+                ..server.clone()
+            },
+        ))
+    }
+
     async fn get_json_with_route(
         &self,
         server: &ServerConnection,
@@ -705,7 +722,9 @@ impl PlexClient {
         &self,
         server: &ServerConnection,
     ) -> Result<(Vec<LibrarySection>, bool)> {
-        let json = self.get_json(server, "/library/sections").await?;
+        let (json, resolved) = self
+            .get_json_with_server(server, "/library/sections")
+            .await?;
         let mut sections = Vec::new();
         if let Some(dirs) = json["MediaContainer"]["Directory"].as_array() {
             for d in dirs {
@@ -729,7 +748,7 @@ impl PlexClient {
                     title,
                     kind,
                     item_count: d["count"].as_i64().map(|v| v as i32),
-                    art_url: Self::image_url(server, d["art"].as_str()),
+                    art_url: Self::image_url(&resolved, d["art"].as_str()),
                 });
             }
         }
@@ -758,8 +777,8 @@ impl PlexClient {
     }
 
     pub async fn get_hubs(&self, server: &ServerConnection) -> Result<Vec<Hub>> {
-        let json = self
-            .get_json(server, "/hubs?excludeFields=summary&count=24")
+        let (json, resolved) = self
+            .get_json_with_server(server, "/hubs?excludeFields=summary&count=24")
             .await?;
         let mut hubs = Vec::new();
         for h in plex_container_rows(json, "Hub")? {
@@ -791,7 +810,7 @@ impl PlexClient {
                     message: "Invalid Plex home hub item count.".into(),
                 });
             }
-            let items: Vec<_> = rows.iter().map(|v| parse_plex_item(server, v)).collect();
+            let items: Vec<_> = rows.iter().map(|v| parse_plex_item(&resolved, v)).collect();
             if !items.is_empty() {
                 hubs.push(Hub {
                     id: format!("{}:{}", server.id, id),
@@ -814,11 +833,7 @@ impl PlexClient {
             "/library/sections/{}/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=24",
             urlencoding(&library.id)
         );
-        let (json, base_url) = self.get_json_with_route(server, &path).await?;
-        let resolved = ServerConnection {
-            base_url,
-            ..server.clone()
-        };
+        let (json, resolved) = self.get_json_with_server(server, &path).await?;
         // Unlike folder browsing, this feed must explicitly report its
         // metadata or confirm an empty list before replacing a cached row.
         let container = &json["MediaContainer"];
@@ -891,11 +906,7 @@ impl PlexClient {
             urlencoding(&query.library_id),
             params.join("&")
         );
-        let (json, base_url) = self.get_json_with_route(server, &path).await?;
-        let resolved = ServerConnection {
-            base_url,
-            ..server.clone()
-        };
+        let (json, resolved) = self.get_json_with_server(server, &path).await?;
         plex_library_page(&resolved, &json, query.offset)
     }
 
@@ -924,11 +935,7 @@ impl PlexClient {
                 } else {
                     format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
                 };
-                let (json, base_url) = self.get_json_with_route(server, &path).await?;
-                let resolved = ServerConnection {
-                    base_url,
-                    ..server.clone()
-                };
+                let (json, resolved) = self.get_json_with_server(server, &path).await?;
                 let page = plex_library_page(&resolved, &json, offset)?;
                 let playlist = (parent == MediaType::Playlist).then(|| {
                     let container = &json["MediaContainer"];
@@ -947,10 +954,10 @@ impl PlexClient {
     }
 
     pub async fn get_playlists(&self, server: &ServerConnection) -> Result<Vec<MediaItem>> {
-        let json = self.get_json(server, "/playlists").await?;
+        let (json, resolved) = self.get_json_with_server(server, "/playlists").await?;
         Ok(json["MediaContainer"]["Metadata"]
             .as_array()
-            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
+            .map(|arr| arr.iter().map(|v| parse_plex_item(&resolved, v)).collect())
             .unwrap_or_default())
     }
 
@@ -1023,13 +1030,7 @@ impl PlexClient {
             "includeGuids=1"
         };
         let path = format!("/library/metadata/{item_id}?{flags}");
-        let (json, base_url) = self.get_json_with_route(source, &path).await?;
-        // Bind all relative resources and the eventual session to the same
-        // response, even if a later request selects a different route.
-        let resolved = ServerConnection {
-            base_url,
-            ..source.clone()
-        };
+        let (json, resolved) = self.get_json_with_server(source, &path).await?;
         let server = &resolved;
         let meta = json["MediaContainer"]["Metadata"]
             .as_array()
@@ -1199,8 +1200,8 @@ impl PlexClient {
             filter,
             urlencoding(&person.id)
         );
-        let json = self.get_json(server, &path).await?;
-        let page = plex_library_page(server, &json, 0)?;
+        let (json, resolved) = self.get_json_with_server(server, &path).await?;
+        let page = plex_library_page(&resolved, &json, 0)?;
         let container = &json["MediaContainer"];
         let incomplete = page
             .total_count
@@ -1238,7 +1239,7 @@ impl PlexClient {
             "/hubs/search?query={}&limit=80&includeGuids=1",
             urlencoding(query)
         );
-        let json = self.get_json(server, &path).await?;
+        let (json, resolved) = self.get_json_with_server(server, &path).await?;
         let mut results = SearchResults {
             failed_servers: vec![],
             movies: vec![],
@@ -1280,7 +1281,12 @@ impl PlexClient {
                             name: d["tag"].as_str().unwrap_or("").to_string(),
                             role: None,
                             kind: kind.to_string(),
-                            thumb_url: Self::image_url_sized(server, d["thumb"].as_str(), 256, 256),
+                            thumb_url: Self::image_url_sized(
+                                &resolved,
+                                d["thumb"].as_str(),
+                                256,
+                                256,
+                            ),
                         });
                     }
                 }
@@ -1308,7 +1314,7 @@ impl PlexClient {
                 complete = false;
             }
             for m in metas {
-                let item = parse_plex_item(server, m);
+                let item = parse_plex_item(&resolved, m);
                 if item.id.trim().is_empty() || item.media_type == MediaType::Unknown {
                     complete = false;
                     continue;
@@ -1645,10 +1651,10 @@ impl PlexClient {
         item_id: &str,
     ) -> Result<Vec<MediaItem>> {
         let path = format!("/library/metadata/{}/station", item_id);
-        let json = self.get_json(server, &path).await?;
+        let (json, resolved) = self.get_json_with_server(server, &path).await?;
         Ok(json["MediaContainer"]["Metadata"]
             .as_array()
-            .map(|arr| arr.iter().map(|v| parse_plex_item(server, v)).collect())
+            .map(|arr| arr.iter().map(|v| parse_plex_item(&resolved, v)).collect())
             .unwrap_or_default())
     }
 
@@ -1737,11 +1743,9 @@ impl PlexClient {
             if let std::collections::hash_map::Entry::Vacant(slot) = lineups.entry(lineup) {
                 let path = format!("/livetv/epg/channels?lineup={}", urlencoding(lineup));
                 slot.insert(
-                    match self
-                        .get_json(server, &path)
-                        .await
-                        .and_then(|json| plex_inventory_rows(json, "Channel"))
-                    {
+                    match self.get_json_with_server(server, &path).await.and_then(
+                        |(json, resolved)| Ok((plex_inventory_rows(json, "Channel")?, resolved)),
+                    ) {
                         Ok(rows) => Some(rows),
                         Err(error) => {
                             failure = Some(error);
@@ -1751,7 +1755,7 @@ impl PlexClient {
                     },
                 );
             }
-            let Some(rows) = &lineups[lineup] else {
+            let Some((rows, resolved)) = &lineups[lineup] else {
                 failed_tuners.push(LiveTvTuner {
                     server_id: server.id.clone(),
                     lineup_id: lineup.to_owned(),
@@ -1769,7 +1773,7 @@ impl PlexClient {
                     number: ch["vcn"].as_str().unwrap_or("").to_string(),
                     call_sign: ch["callSign"].as_str().unwrap_or("").to_string(),
                     name: ch["title"].as_str().unwrap_or("Channel").to_string(),
-                    thumb_url: Self::image_url(server, ch["thumb"].as_str()),
+                    thumb_url: Self::image_url(resolved, ch["thumb"].as_str()),
                     is_favorite: ch["favorite"].as_bool().unwrap_or(false),
                     current_program: None,
                     dvr_key,
@@ -1841,9 +1845,9 @@ impl PlexClient {
         let home_users_url = format!("{}/api/v2/home/users", self.account_base);
         let catalog_url = format!("{}/api/servers/{}", self.account_base, server.machine_id);
         let (sessions_res, acts_res, hist_res, accts_res, libs_res, home_res, shared_res,catalog_res) = tokio::join!(
-            self.get_json(server, "/status/sessions"),
+            self.get_json_with_server(server, "/status/sessions"),
             self.get_json(server, "/activities"),
-            self.get_json(
+            self.get_json_with_server(
                 server,
                 "/status/sessions/history/all?sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=40"
             ),
@@ -1855,7 +1859,8 @@ impl PlexClient {
         );
 
         // A failed server request must never look like an empty, healthy dashboard.
-        let sessions = plex_inventory_rows(sessions_res?, "Metadata")?;
+        let (sessions, session_server) = sessions_res?;
+        let sessions = plex_inventory_rows(sessions, "Metadata")?;
         let mut account_map = std::collections::HashMap::<i64, String>::new();
         if let Ok(accts) = accts_res
             && let Some(arr) = accts["MediaContainer"]["Account"].as_array()
@@ -1911,7 +1916,12 @@ impl PlexClient {
                     title: m["title"].as_str().unwrap_or("Untitled").to_string(),
                     subtitle,
                     user_name: user["title"].as_str().unwrap_or("Unknown").to_string(),
-                    user_thumb: user["thumb"].as_str().map(|s| s.to_string()),
+                    user_thumb: Self::image_url_sized(
+                        &session_server,
+                        user["thumb"].as_str(),
+                        256,
+                        256,
+                    ),
                     player_name: player["title"]
                         .as_str()
                         .or_else(|| player["product"].as_str())
@@ -1927,7 +1937,7 @@ impl PlexClient {
                     bandwidth_kbps: session["bandwidth"].as_i64().unwrap_or(0),
                     location: session["location"].as_str().unwrap_or("lan").to_string(),
                     thumb_url: Self::image_url(
-                        server,
+                        &session_server,
                         m["grandparentThumb"]
                             .as_str()
                             .or_else(|| m["thumb"].as_str()),
@@ -1949,35 +1959,38 @@ impl PlexClient {
             })
             .collect();
 
-        let history = hist_res.and_then(history_page);
+        let history = hist_res.and_then(|(json, history_server)| {
+            let (rows, total) = history_page(json)?;
+            let recent_history = rows
+                .iter()
+                .map(|h| {
+                    let acct_id = h["accountID"].as_i64().unwrap_or(0);
+                    let user_name = account_map
+                        .get(&acct_id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("User #{}", acct_id));
+                    let subtitle = h["grandparentTitle"].as_str().map(|s| s.to_string());
+                    AdminHistoryEntry {
+                        history_id: h["historyKey"].as_str().unwrap_or("").to_string(),
+                        item_id: h["ratingKey"].as_str().unwrap_or("").to_string(),
+                        title: h["title"].as_str().unwrap_or("Untitled").to_string(),
+                        subtitle,
+                        media_type: h["type"].as_str().unwrap_or("movie").to_string(),
+                        user_name,
+                        viewed_at_epoch: h["viewedAt"].as_i64().unwrap_or(0),
+                        thumb_url: Self::image_url(
+                            &history_server,
+                            h["grandparentThumb"]
+                                .as_str()
+                                .or_else(|| h["thumb"].as_str()),
+                        ),
+                    }
+                })
+                .collect();
+            Ok((recent_history, total))
+        });
         let history_loaded = history.is_ok();
-        let (rows, total_history_count) = history.unwrap_or((Vec::new(), -1));
-        let recent_history = rows
-            .iter()
-            .map(|h| {
-                let acct_id = h["accountID"].as_i64().unwrap_or(0);
-                let user_name = account_map
-                    .get(&acct_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("User #{}", acct_id));
-                let subtitle = h["grandparentTitle"].as_str().map(|s| s.to_string());
-                AdminHistoryEntry {
-                    history_id: h["historyKey"].as_str().unwrap_or("").to_string(),
-                    item_id: h["ratingKey"].as_str().unwrap_or("").to_string(),
-                    title: h["title"].as_str().unwrap_or("Untitled").to_string(),
-                    subtitle,
-                    media_type: h["type"].as_str().unwrap_or("movie").to_string(),
-                    user_name,
-                    viewed_at_epoch: h["viewedAt"].as_i64().unwrap_or(0),
-                    thumb_url: Self::image_url(
-                        server,
-                        h["grandparentThumb"]
-                            .as_str()
-                            .or_else(|| h["thumb"].as_str()),
-                    ),
-                }
-            })
-            .collect();
+        let (recent_history, total_history_count) = history.unwrap_or((Vec::new(), -1));
 
         // An unavailable or malformed response cannot establish that the
         // user has no share. Keep lookup status separate from row counts.
@@ -3366,6 +3379,124 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn browse_search_and_guide_artwork_follow_the_serving_route() {
+        let (mut server, task) = plex_responses(vec![
+            ("GET /library/sections ", "200 OK", r#"{"MediaContainer":{"Directory":[{"key":"1","art":"/section"}]}}"#),
+            ("GET /hubs?", "200 OK", r#"{"MediaContainer":{"Hub":[{"Metadata":[{"ratingKey":"1","thumb":"/home","art":"https://images.example/home"}]}]}}"#),
+            ("GET /playlists ", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2","thumb":"/playlist"}]}}"#),
+            ("GET /hubs/search?", "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"actor","Directory":[{"id":42,"tag":"Actor","thumb":"/actor"}]},{"type":"movie","Metadata":[{"type":"movie","ratingKey":"3","title":"Movie","thumb":"/search"}]}]}}"#),
+            ("GET /library/all?actor=42&", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"3","type":"movie","art":"/movie"}]}}"#),
+            ("GET /library/metadata/4/station ", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"5","parentThumb":"/album"}]}}"#),
+            ("GET /livetv/dvrs ", "200 OK", r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2,"lineup":"A"}]}}"#),
+            ("GET /livetv/epg/channels?lineup=A ", "200 OK", r#"{"MediaContainer":{"Channel":[{"key":"guide","thumb":"/guide"}]}}"#),
+        ]).await;
+        let route = std::mem::replace(&mut server.base_url, "http://127.0.0.1:1".into());
+        server.alternate_urls = vec![route.clone()];
+        let client = PlexClient::new("test".into());
+        let sections = client.get_libraries(&server).await.unwrap();
+        let hubs = client.get_hubs(&server).await.unwrap();
+        let playlists = client.get_playlists(&server).await.unwrap();
+        let results = client.search(&server, "Actor").await.unwrap();
+        let (movies, _) = client
+            .person_items(&server, &results.people[0])
+            .await
+            .unwrap();
+        let mix = client.get_instant_mix(&server, "4").await.unwrap();
+        let guide = client.get_live_tv_channels(&server).await.unwrap();
+        for url in [
+            &sections[0].art_url,
+            &hubs[0].items[0].thumb_url,
+            &playlists[0].thumb_url,
+            &results.people[0].thumb_url,
+            &results.movies[0].thumb_url,
+            &movies[0].art_url,
+            &mix[0].thumb_url,
+            &guide[0].thumb_url,
+            &guide[1].thumb_url,
+        ] {
+            assert!(
+                url.as_ref()
+                    .unwrap()
+                    .starts_with(&format!("{route}/photo/"))
+            );
+        }
+        assert_eq!(
+            hubs[0].items[0].art_url.as_deref(),
+            Some("https://images.example/home")
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashboard_artwork_follows_the_serving_route_and_keeps_uncounted_history() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = format!("http://{}", listener.local_addr().unwrap());
+        let mut server = fixture_server("http://127.0.0.1:1".into());
+        server.alternate_urls = vec![route.clone()];
+        let client = PlexClient::with_account_base(route.clone());
+        let serve = async {
+            serve_test_identity(&listener, "m").await;
+            for _ in 0..8 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                let path = request
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .split('?')
+                    .next()
+                    .unwrap();
+                let body = match path {
+                    "/status/sessions" => {
+                        r#"{"MediaContainer":{"Metadata":[{"grandparentThumb":"/series","User":{"thumb":"/user"}}]}}"#
+                    }
+                    "/status/sessions/history/all" => {
+                        r#"{"MediaContainer":{"Metadata":[{"thumb":"/movie"},{"thumb":"https://images.example/history"}]}}"#
+                    }
+                    "/library/sections" => {
+                        r#"{"MediaContainer":{"Directory":[{"key":"1","art":"/library"}]}}"#
+                    }
+                    "/activities" | "/accounts" => r#"{"MediaContainer":{"size":0}}"#,
+                    "/api/v2/home/users" => r#"{"users":[]}"#,
+                    "/api/servers/m/shared_servers" | "/api/servers/m" => "<MediaContainer/>",
+                    _ => panic!("Unexpected dashboard request"),
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let request = async {
+            client.verified_base(&server).await.unwrap();
+            client
+                .get_admin_dashboard(&server, "fixture")
+                .await
+                .unwrap()
+        };
+        let (dashboard, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, serve)
+        })
+        .await
+        .unwrap();
+        assert!(dashboard.history_loaded);
+        assert_eq!(dashboard.total_history_count, -1);
+        for url in [
+            &dashboard.active_sessions[0].thumb_url,
+            &dashboard.active_sessions[0].user_thumb,
+            &dashboard.recent_history[0].thumb_url,
+            &dashboard.libraries[0].art_url,
+        ] {
+            assert!(
+                url.as_ref()
+                    .unwrap()
+                    .starts_with(&format!("{route}/photo/"))
+            );
+        }
+        assert_eq!(
+            dashboard.recent_history[1].thumb_url.as_deref(),
+            Some("https://images.example/history")
+        );
     }
 
     #[tokio::test]
