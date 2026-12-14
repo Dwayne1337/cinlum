@@ -351,6 +351,7 @@ struct AddServerSheet: View {
                         return
                     }
                 }
+                guard !Task.isCancelled else { return }
                 cancelAuth()
                 errorMessage = "Code expired. Try again."
             } catch {
@@ -413,6 +414,7 @@ struct AddServerSheet: View {
                         return
                     }
                 }
+                guard !Task.isCancelled else { return }
                 cancelAuth()
                 errorMessage = "Code expired. Try again."
             } catch {

@@ -3,7 +3,9 @@ import SwiftUI
 struct tvOSRootView: View {
     @EnvironmentObject private var appState: AppState
     private var selectedTab: Binding<SidebarDestination> {
-        Binding(get: { appState.selection ?? .home }, set: { appState.selection = $0 })
+        Binding(get: {
+            (appState.selection ?? .home).tvTab(hidden: appState.settings.hiddenSidebarItems)
+        }, set: { appState.selection = $0 })
     }
 
     var body: some View {

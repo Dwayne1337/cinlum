@@ -79,6 +79,12 @@ enum PlaybackFixtures {
             precondition(destination.libraryPath == [destination])
         }
         precondition(SidebarDestination.playlists.libraryPath.isEmpty && SidebarDestination.search.libraryPath.isEmpty)
+        for (tab, key): (SidebarDestination, String) in [(.liveTV, "liveTV"), (.discover, "discover"),
+                (.explore, "explore"), (.search, "search"), (.watchTogether, "watchTogether")] {
+            precondition(tab.tvTab(hidden: [key]) == .home && tab.tvTab(hidden: []) == tab)
+        }
+        precondition(SidebarDestination.downloads.tvTab(hidden: []) == .home)
+        precondition(SidebarDestination.library("A::1").tvTab(hidden: []) == .playlists)
         precondition(AudioQualityPreset.kbps192.preferredBitRate == 192_000)
         precondition(AudioQualityPreset.original.preferredBitRate == 0)
         precondition(PlaybackOutput.videoOptions(hdr: true)["target-peak"] == nil)

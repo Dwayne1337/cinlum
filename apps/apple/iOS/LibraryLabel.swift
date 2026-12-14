@@ -50,6 +50,6 @@ struct LibraryLabel: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel((recent ? "Recently added · " : "") + appState.libraryTitle(library))
+        .accessibilityLabel((recent ? "Recently added · " : "") + "\(library.title) · \(appState.librarySource(library))")
     }
 }
