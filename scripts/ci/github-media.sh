@@ -15,6 +15,7 @@ tests=(
   mpv::native_render_tests::idle_callbacks_skip_readback_but_resize_and_invalidation_redraw
   mpv::native_render_tests::external_subtitles_are_selected_after_initial_load_and_media_replacement
   mpv::transition_tests::replaces_media_without_recreating_renderer_or_retaining_previous_start_offset
+  mpv::transition_tests::redirected_audio_uses_only_the_destination_request_options
   mpv::transition_tests::stop_silences_audio_even_while_another_owner_keeps_the_player_alive
 )
 for test_name in "${tests[@]}"; do

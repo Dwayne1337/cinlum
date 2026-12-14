@@ -1550,6 +1550,76 @@ fn provider_sessions_leave_global_headers_unset_and_keep_authenticated_urls() {
 mod transition_tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires local libmpv and two loopback listeners"]
+    async fn redirected_audio_uses_only_the_destination_request_options() {
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        async fn respond(listener: &TcpListener, path: &str, response: &str) {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("x-cinlum-fixture:"));
+            }
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // An inert marker exercises the native option path without any provider account.
+        let session = PlaybackSessionInfo {
+            progress_owner: None,
+            stream_url: format!("http://{}/start.wav", source.local_addr().unwrap()),
+            hls_stream_url: None,
+            container: None,
+            is_direct_play: true,
+            is_offline: false,
+            headers: vec![cinlum_core::KeyValue {
+                key: "X-Cinlum-Fixture".into(),
+                value: "source".into(),
+            }],
+            version_id: "test".into(),
+            audio_streams: vec![],
+            subtitle_streams: vec![],
+            chapters: vec![],
+            markers: vec![],
+            resume_position_ms: 0,
+            next_item: None,
+            scrub_bif_url: None,
+        };
+        let player = MpvPlayer::start_audio(&session, &AppSettings::default()).unwrap();
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{}/second.wav\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            other.local_addr().unwrap()
+        );
+        tokio::time::timeout(Duration::from_secs(8), async {
+            respond(&source, "/start.wav", &redirect).await;
+            respond(
+                &other,
+                "/second.wav",
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        })
+        .await
+        .expect("native audio request did not follow the loopback redirect");
+        player.stop_immediately();
+    }
+
     #[test]
     #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
     fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
