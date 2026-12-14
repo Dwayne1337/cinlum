@@ -1,13 +1,5 @@
 use super::*;
 
-struct FixtureDirectory(std::path::PathBuf);
-
-impl Drop for FixtureDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "requires local ffmpeg and libmpv; validates idle video rendering and resize"]
 fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
@@ -16,14 +8,8 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         time::{Duration, Instant},
     };
 
-    let fixture = FixtureDirectory(
-        std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("cinlum-idle-render-{}", std::process::id())),
-    );
-    std::fs::create_dir_all(&fixture.0).unwrap();
-    let clip = fixture.0.join("paused.mp4");
+    let fixture = tempfile::tempdir().unwrap();
+    let clip = fixture.path().join("paused.mp4");
     assert!(
         Command::new("ffmpeg")
             .args([
@@ -154,14 +140,8 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         process::Command,
         time::{Duration, Instant},
     };
-    let fixture = FixtureDirectory(
-        std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join(format!("cinlum-subtitle-fixture-{}", std::process::id())),
-    );
-    std::fs::create_dir_all(&fixture.0).unwrap();
-    let clip = fixture.0.join("clip.mp4");
+    let fixture = tempfile::tempdir().unwrap();
+    let clip = fixture.path().join("clip.mp4");
     assert!(
         Command::new("ffmpeg")
             .args([
@@ -184,8 +164,8 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
             .unwrap()
             .success()
     );
-    let first = fixture.0.join("first.srt");
-    let second = fixture.0.join("second.srt");
+    let first = fixture.path().join("first.srt");
+    let second = fixture.path().join("second.srt");
     std::fs::write(&first, "1\n00:00:00,000 --> 00:00:07,500\nFIRST SUBTITLE\n").unwrap();
     std::fs::write(
         &second,
@@ -251,7 +231,9 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
     player
         .load_video(&session, &settings, None, None, first.to_str(), false)
         .unwrap();
+    assert!(player.subtitles.lock().unwrap().queued.is_some());
     player.select_subtitle_track(None, None).unwrap();
+    assert!(player.subtitles.lock().unwrap().queued.is_none());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let stats = player.poll_stats();
@@ -265,12 +247,17 @@ fn external_subtitles_are_selected_after_initial_load_and_media_replacement() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    {
+        let commands = player.subtitles.lock().unwrap();
+        assert!(commands.queued.is_none() && commands.waiting.is_none());
+        assert!(commands.result.is_none() && commands.active.is_none());
+    }
     assert_eq!(
         player.get_string("sid").as_deref(),
         Some("no"),
         "Off must cancel a queued sidecar"
     );
-    let missing = fixture.0.join("missing.srt");
+    let missing = fixture.path().join("missing.srt");
     for during_open in [false, true] {
         if during_open {
             player

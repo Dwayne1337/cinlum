@@ -409,8 +409,9 @@ impl SubtitleCommands {
         Some((self.serial, url))
     }
 
-    fn finish(&mut self, serial: u64, success: bool) {
+    fn finish(&mut self, serial: u64, select: impl FnOnce() -> bool) {
         if let Some((_, url)) = self.waiting.take_if(|(id, _)| *id == serial) {
+            let success = select();
             if success {
                 self.active = Some(url);
             }
@@ -428,25 +429,30 @@ fn subtitle_replies_are_single_use_and_scoped_to_the_latest_selection() {
     let first = commands.begin().unwrap().0;
     commands.replace(Some("second.srt"));
     assert!(commands.begin().is_none());
-    commands.finish(first, true);
+    commands.finish(first, || true);
     let second = commands.begin().unwrap().0;
     assert_eq!(commands.result, None);
-    commands.finish(second, false);
-    commands.finish(second, true);
+    commands.finish(second, || false);
+    commands.finish(second, || true);
     assert_eq!(commands.result.take(), Some(false));
     assert_eq!(commands.active.as_deref(), Some("first.srt"));
     commands.replace(Some("third.srt"));
     let third = commands.begin().unwrap().0;
-    commands.finish(third, true);
+    commands.finish(third, || true);
     commands.replace(Some("fourth.srt")); // completed but not polled
     let fourth = commands.begin().unwrap().0;
-    commands.finish(fourth, false);
+    commands.finish(fourth, || false);
     assert_eq!(commands.active.as_deref(), Some("third.srt"));
     assert_eq!(commands.result.take(), Some(false));
+    commands.replace(Some("pending.srt"));
+    let pending = commands.begin().unwrap().0;
+    commands.replace(None); // Off or embedded sid was applied while sub-add was opening.
+    commands.finish(pending, || panic!("stale sidecar changed sid"));
+    assert!(commands.waiting.is_none() && commands.active.is_none() && commands.result.is_none());
     commands.replace(Some("queued.srt"));
     commands.replace(None);
     assert!(commands.begin().is_none());
-    commands.finish(first, true);
+    commands.finish(first, || true);
     assert!(commands.active.is_none());
     assert_eq!(commands.result, None);
 }
@@ -760,11 +766,33 @@ impl MpvPlayer {
         let mut commands = self.subtitles.lock().unwrap();
         if let Some((reply, url)) = commands.begin()
             && self
-                .command_with_reply(&["sub-add", &url, "select"], reply)
+                // Opening a track is asynchronous. Only its still-current reply
+                // may select it, under the same event lock as explicit sid changes.
+                .command_with_reply(
+                    &["sub-add", &url, "auto", &format!("Cinlum {reply}")],
+                    reply,
+                )
                 .is_err()
         {
-            commands.finish(reply, false);
+            commands.finish(reply, || false);
         }
+    }
+
+    fn select_added_subtitle(&self, reply: u64) -> bool {
+        let title = format!("Cinlum {reply}");
+        let count = self
+            .get_string("track-list/count")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or_default();
+        (0..count).rev().any(|i| {
+            let path = format!("track-list/{i}");
+            self.get_string(&format!("{path}/title")).as_ref() == Some(&title)
+                && self.get_flag(&format!("{path}/external")) == Some(true)
+                && self.get_string(&format!("{path}/type")).as_deref() == Some("sub")
+                && self
+                    .get_string(&format!("{path}/id"))
+                    .is_some_and(|id| self.try_set_string("sid", &id).is_ok())
+        })
     }
 
     pub fn take_subtitle_result(&self) -> Option<bool> {
@@ -1013,7 +1041,7 @@ impl MpvPlayer {
         let force_redraw = self.redraw_requested.swap(false, Ordering::AcqRel);
         // Update callbacks also announce non-frame work. Avoid allocating and
         // reading a full GPU frame unless mpv has pixels or the viewport changed.
-        if (flags & 1) == 0 && (!force_redraw || !has_frame) {
+        if (flags & 1) == 0 && !force_redraw {
             return None;
         }
         if !has_frame && self.get_double("video-params/w").unwrap_or(0.0) <= 0.0 {
@@ -1346,10 +1374,9 @@ impl MpvPlayer {
                 self.submit_queued_subtitle();
             }
             if event.id == 5 && event.reply >= 2 {
-                self.subtitles
-                    .lock()
-                    .unwrap()
-                    .finish(event.reply, event.error >= 0);
+                self.subtitles.lock().unwrap().finish(event.reply, || {
+                    event.error >= 0 && self.select_added_subtitle(event.reply)
+                });
                 if !self.is_loading() {
                     self.submit_queued_subtitle();
                 }
