@@ -1168,12 +1168,51 @@ fn render_libraries(
         .into_any_element()
 }
 
+fn history_heading(snap: &AdminDashboardSnapshot) -> Option<String> {
+    snap.history_loaded
+        .then(|| format!("Recent Plays ({} total)", snap.total_history_count))
+}
+
+#[test]
+fn recent_plays_requires_a_successful_history_load_for_zero_total() {
+    let mut snap: AdminDashboardSnapshot = serde_json::from_value(serde_json::json!({
+        "server_id":"s","server_name":"test","active_sessions":[],"activities":[],
+        "recent_history":[],"libraries":[],"total_history_count":0,"users":[]
+    }))
+    .unwrap();
+    assert_eq!(history_heading(&snap), None);
+    snap.history_loaded = true;
+    assert_eq!(
+        history_heading(&snap).as_deref(),
+        Some("Recent Plays (0 total)")
+    );
+}
+
 fn render_history(
     this: &CinlumApp,
     snap: &AdminDashboardSnapshot,
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
+    let Some(heading) = history_heading(snap) else {
+        return div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(p.text_muted)
+                    .child("Recent Plays unavailable."),
+            )
+            .child(secondary_button(
+                "admin-retry-history",
+                "Retry",
+                p,
+                |app, _, cx| app.load_admin_dashboard(false, cx),
+                cx,
+            ))
+            .into_any_element();
+    };
     let rows: Vec<AnyElement> = snap
         .recent_history
         .iter()
@@ -1253,10 +1292,7 @@ fn render_history(
                 .text_size(px(16.0))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(p.text)
-                .child(SharedString::from(format!(
-                    "Recent Plays ({} total)",
-                    snap.total_history_count
-                ))),
+                .child(SharedString::from(heading)),
         )
         .children(rows)
         .into_any_element()

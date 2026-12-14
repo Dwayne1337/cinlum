@@ -1540,6 +1540,7 @@ impl SecondaryData {
     pub fn dashboard_refresh_failed(&mut self, silent: bool, error: impl std::fmt::Display) {
         // Keep the dashboard visible, but require a new share list before editing or saving.
         if let Some(snapshot) = &mut self.admin_snapshot {
+            snapshot.history_loaded = false;
             snapshot.shared_servers_loaded = false;
             snapshot.shareable_sections_loaded = false;
             snapshot.shareable_sections.clear();
