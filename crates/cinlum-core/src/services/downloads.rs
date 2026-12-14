@@ -158,19 +158,67 @@ fn response_plan(
     })
 }
 
-// Keep the prefix open through the range request so replacing the path
-// cannot reuse its file ID. Compare against the actual writer below.
-async fn open_download_prefix(path: PathBuf, offset: u64) -> Result<same_file::Handle> {
+fn prefix_digest(hash: &Sha256) -> String {
+    crate::encoding::hex_lower(&hash.clone().finalize())
+}
+
+// Hash the open file once per attempt, then extend that same hash with the
+// accepted response bytes. Keep the handle through the request to catch
+// path replacement even when the new file has the same length.
+async fn open_download_prefix(
+    path: PathBuf,
+    offset: u64,
+    expected: String,
+    control: watch::Receiver<DownloadControl>,
+) -> Result<Option<(same_file::Handle, Sha256)>> {
     tokio::task::spawn_blocking(move || {
-        let prefix = same_file::Handle::from_path(path)?;
-        let metadata = prefix.as_file().metadata()?;
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() != offset {
             return Err(changed_prefix());
         }
-        Ok(prefix)
+        let mut remaining = offset;
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 128 * 1024];
+        while remaining > 0 {
+            if *control.borrow() != DownloadControl::Running {
+                return Ok(None);
+            }
+            let len = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..len])?;
+            hash.update(&buffer[..len]);
+            remaining -= len as u64;
+        }
+        if prefix_digest(&hash) != expected {
+            return Err(changed_prefix());
+        }
+        Ok(Some((same_file::Handle::from_file(file)?, hash)))
     })
     .await
     .map_err(std::io::Error::other)?
+}
+
+// Only checkpoint flushed response bytes. Reading the destination to create
+// the evidence here would accidentally bless an unrelated replacement.
+async fn flush_download(
+    file: &mut tokio::fs::File,
+    storage: &Storage,
+    dl: &DownloadItem,
+    state: Option<&mut DownloadResumeState>,
+    hash: &Sha256,
+) -> Result<()> {
+    file.flush().await?;
+    if let Some(state) = state
+        && dl.downloaded_bytes < dl.total_bytes
+    {
+        let digest = prefix_digest(hash);
+        if state.prefix_sha256 != digest {
+            state.prefix_sha256 = digest;
+            storage.set_download_resume_state(&dl.id, &dl.profile_id, Some(state))?;
+        }
+    }
+    Ok(())
 }
 
 fn changed_prefix() -> CinlumError {
@@ -669,6 +717,7 @@ impl DownloadManager {
                                     && len > 0
                                     && len < state.total_bytes
                                     && valid_etag(&state.etag)
+                                    && !state.prefix_sha256.is_empty()
                                     && !state.final_url_digest.is_empty()
                                     && state.source_fingerprint
                                         == source_fingerprint(&dl, &stream_url, &headers)
@@ -787,11 +836,29 @@ impl DownloadManager {
             save_worker_status(&storage, &dl, &rx).await;
             let mut last_persisted = tokio::time::Instant::now();
             let mut prefix = None;
+            let mut hash = Sha256::new();
             loop {
                 let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
-                if requested_offset > 0 && prefix.is_none() {
-                    match open_download_prefix(path.clone(), requested_offset).await {
-                        Ok(handle) => prefix = Some(handle),
+                if let Some(state) = &previous
+                    && prefix.is_none()
+                {
+                    match open_download_prefix(
+                        path.clone(),
+                        requested_offset,
+                        state.prefix_sha256.clone(),
+                        rx.clone(),
+                    )
+                    .await
+                    {
+                        Ok(Some((handle, verified))) => {
+                            prefix = Some(handle);
+                            hash = verified;
+                        }
+                        Ok(None) => {
+                            dl.status = DownloadStatus::Paused;
+                            save_worker_status(&storage, &dl, &rx).await;
+                            return;
+                        }
                         Err(error) => {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(error.to_string());
@@ -936,13 +1003,17 @@ impl DownloadManager {
                     0.0
                 };
 
-                let resume_state = plan
+                if plan.offset == 0 {
+                    hash = Sha256::new();
+                }
+                let mut resume_state = plan
                     .etag
                     .as_ref()
                     .zip(plan.total_bytes.filter(|total| *total > 0))
                     .map(|(etag, total_bytes)| DownloadResumeState {
                         source_fingerprint: fingerprint.clone(),
                         final_url_digest: final_url_digest(resp.url().as_str()),
+                        prefix_sha256: prefix_digest(&hash),
                         etag: etag.clone(),
                         total_bytes,
                     });
@@ -983,6 +1054,7 @@ impl DownloadManager {
                             }) {
                                 let _ =
                                     storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
+                                resume_state = None;
                                 dl.status = DownloadStatus::Failed;
                                 dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
                                 break;
@@ -992,6 +1064,9 @@ impl DownloadManager {
                                 dl.error_message = Some(e.to_string());
                                 break;
                             }
+                            if resume_state.is_some() {
+                                hash.update(&chunk);
+                            }
                             dl.downloaded_bytes =
                                 next_length.expect("the downloaded length was checked");
                             if dl.total_bytes > 0 {
@@ -999,6 +1074,19 @@ impl DownloadManager {
                                     (dl.downloaded_bytes as f64 / dl.total_bytes as f64).min(1.0);
                             }
                             if last_persisted.elapsed().as_millis() > 500 {
+                                if let Err(error) = flush_download(
+                                    &mut file,
+                                    &storage,
+                                    &dl,
+                                    resume_state.as_mut(),
+                                    &hash,
+                                )
+                                .await
+                                {
+                                    dl.status = DownloadStatus::Failed;
+                                    dl.error_message = Some(error.to_string());
+                                    break;
+                                }
                                 save_worker_status(&storage, &dl, &rx).await;
                                 last_persisted = tokio::time::Instant::now();
                             }
@@ -1013,7 +1101,9 @@ impl DownloadManager {
 
                 // Tokio can finish write_all while a blocking write is still
                 // pending. Drain it on every exit before releasing the claim.
-                if let Err(error) = file.flush().await {
+                if let Err(error) =
+                    flush_download(&mut file, &storage, &dl, resume_state.as_mut(), &hash).await
+                {
                     dl.status = DownloadStatus::Failed;
                     dl.error_message = Some(error.to_string());
                 }
@@ -1253,6 +1343,10 @@ mod lifecycle_tests {
         }
     }
 
+    fn test_digest(bytes: &[u8]) -> String {
+        crate::encoding::hex_lower(&Sha256::digest(bytes))
+    }
+
     fn setup() -> (tempfile::TempDir, Arc<Storage>, DownloadManager) {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(Storage::open(dir.path().join("downloads.sqlite3")).unwrap());
@@ -1472,6 +1566,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&row, &server.url, &[]),
                     final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"old"),
                     etag: "\"a\"".into(),
                     total_bytes: 6,
                 }),
@@ -1622,6 +1717,7 @@ mod lifecycle_tests {
                     Some(&DownloadResumeState {
                         source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                         final_url_digest: final_url_digest(&server.url),
+                        prefix_sha256: test_digest(b"old"),
                         etag: "\"a\"".into(),
                         total_bytes: 6,
                     }),
@@ -1675,6 +1771,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                     final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"old"),
                     etag: "\"a\"".into(),
                     total_bytes: 6,
                 }),
@@ -1733,6 +1830,7 @@ mod lifecycle_tests {
                             &[],
                         ),
                         final_url_digest: final_url_digest(&server.url),
+                        prefix_sha256: test_digest(b"old"),
                         etag: "\"a\"".into(),
                         total_bytes: 6,
                     }),
@@ -2623,6 +2721,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                     final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"part"),
                     etag: "\"etag\"".into(),
                     total_bytes: 10,
                 }),
@@ -2694,6 +2793,7 @@ mod lifecycle_tests {
             storage.set_download_resume_state(&dl.id, &dl.profile_id, Some(&DownloadResumeState {
                 source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                 final_url_digest: final_url_digest(&server.url),
+                prefix_sha256: test_digest(b"part"),
                 etag: "\"edition\"".into(),
                 total_bytes: 7,
             })).unwrap();
@@ -2722,6 +2822,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                     final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"previous-partial"),
                     etag: "\"old-version\"".into(),
                     total_bytes: 100,
                 }),
@@ -2756,6 +2857,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &server.url, &[]),
                     final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"part"),
                     etag: "\"edition\"".into(),
                     total_bytes: 7,
                 }),
@@ -2782,6 +2884,110 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn paused_prefix_is_verified_after_reopening_and_restart_can_replace_it() {
+        for case in ["unchanged", "changed", "legacy"] {
+            let (dir, storage, manager) = setup();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/media", listener.local_addr().unwrap());
+            let mut dl = item(dir.path(), &storage, "paused");
+            dl.id = scoped_download_id(&dl.profile_id, &dl.server_id, &dl.item_id, "edition");
+            let path = dl.local_path.as_ref().unwrap();
+            let db = dir.path().join("downloads.sqlite3");
+            manager
+                .spawn_download(dl.clone(), url.clone(), vec![])
+                .unwrap();
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            crate::clients::plex::read_fixture_headers(&mut socket).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nETag: \"edition\"\r\n\r\npart")
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !std::fs::metadata(path).is_ok_and(|m| m.len() == 4) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            manager.pause_checked(&dl.id, &dl.profile_id).unwrap();
+            wait_idle(&manager).await;
+            drop(socket);
+            drop(manager);
+            drop(storage);
+
+            if case == "changed" {
+                std::fs::write(path, b"else").unwrap();
+            } else if case == "legacy" {
+                rusqlite::Connection::open(&db)
+                    .unwrap()
+                    .execute_batch("ALTER TABLE download_resume DROP COLUMN prefix_sha256")
+                    .unwrap();
+            }
+            let storage = Arc::new(Storage::open(&db).unwrap());
+            let state = storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                state.prefix_sha256,
+                if case == "legacy" {
+                    String::new()
+                } else {
+                    test_digest(b"part")
+                }
+            );
+            let manager = DownloadManager::new(storage.clone());
+            let register =
+                |mode| manager.register_download(dl.clone(), url.clone(), vec![], Some(mode));
+            let resume = register(RetryMode::Resume);
+            if case == "legacy" {
+                assert!(
+                    matches!(resume, Err(CinlumError::InvalidInput{ message }) if message.contains("Restart"))
+                );
+                assert_eq!(std::fs::read(path).unwrap(), b"part");
+            } else {
+                resume.unwrap();
+                if case == "changed" {
+                    wait_idle(&manager).await;
+                    let row = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+                    assert_eq!(row.status, DownloadStatus::Failed);
+                    assert!(row.error_message.unwrap().contains("Restart"));
+                    assert_eq!(std::fs::read(path).unwrap(), b"else");
+                }
+            }
+            if case != "unchanged" {
+                register(RetryMode::Restart).unwrap();
+            }
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let headers = crate::clients::plex::read_fixture_headers(&mut socket)
+                .await
+                .to_ascii_lowercase();
+            if case == "unchanged" {
+                assert!(headers.contains("range: bytes=4-"));
+                socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 4-6/7\r\nETag: \"edition\"\r\n\r\nial").await.unwrap();
+            } else {
+                assert!(!headers.contains("range:"));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\npartial")
+                    .await
+                    .unwrap();
+            }
+            wait_idle(&manager).await;
+            assert_eq!(
+                storage.list_downloads(&dl.profile_id).unwrap()[0].status,
+                DownloadStatus::Completed
+            );
+            assert_eq!(std::fs::read(path).unwrap(), b"partial");
+        }
+    }
+
+    #[tokio::test]
     async fn range_response_cannot_append_to_a_same_length_replacement() {
         let (dir, storage, manager) = setup();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2797,6 +3003,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: source_fingerprint(&dl, &url, &[]),
                     final_url_digest: final_url_digest(&url),
+                    prefix_sha256: test_digest(b"part"),
                     etag: "\"edition\"".into(),
                     total_bytes: 7,
                 }),
@@ -2890,6 +3097,7 @@ mod lifecycle_tests {
                     Some(&DownloadResumeState {
                         source_fingerprint: source_fingerprint(&dl, &url, &[]),
                         final_url_digest: final_url_digest(&url),
+                        prefix_sha256: test_digest(b"0123"),
                         etag: "\"edition\"".into(),
                         total_bytes: 10,
                     }),
@@ -2914,6 +3122,16 @@ mod lifecycle_tests {
                 .unwrap();
             let stored = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
             assert_eq!(stored.status, status);
+            if body == "78" {
+                assert_eq!(
+                    storage
+                        .download_resume_state(&dl.id, &dl.profile_id)
+                        .unwrap()
+                        .unwrap()
+                        .prefix_sha256,
+                    test_digest(b"012345678")
+                );
+            }
             if status == DownloadStatus::Completed {
                 assert_eq!(stored.downloaded_bytes, 10);
                 assert_eq!(
@@ -2941,6 +3159,7 @@ mod lifecycle_tests {
                     Some(&DownloadResumeState {
                         source_fingerprint: source_fingerprint(&dl, &url, &[]),
                         final_url_digest: final_url_digest(&format!("{base}/a")),
+                        prefix_sha256: test_digest(b"part"),
                         etag: "\"edition\"".into(),
                         total_bytes: 7,
                     }),
@@ -3074,7 +3293,18 @@ mod lifecycle_tests {
             &path,
             4,
             true,
-            Some(open_download_prefix(path.clone(), 4).await.unwrap()),
+            Some(
+                open_download_prefix(
+                    path.clone(),
+                    4,
+                    test_digest(b"part"),
+                    watch::channel(DownloadControl::Running).1,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            ),
             watch::channel(DownloadControl::Running).1,
             None,
         )
@@ -3193,6 +3423,7 @@ mod lifecycle_tests {
         let previous = DownloadResumeState {
             source_fingerprint: "source".into(),
             final_url_digest: "destination".into(),
+            prefix_sha256: test_digest(b"part"),
             etag: "\"edition\"".into(),
             total_bytes: 10,
         };
@@ -3434,6 +3665,7 @@ mod lifecycle_tests {
                 Some(&DownloadResumeState {
                     source_fingerprint: "source".into(),
                     final_url_digest: "destination".into(),
+                    prefix_sha256: test_digest(b"part"),
                     etag: "\"edition\"".into(),
                     total_bytes: 10,
                 }),

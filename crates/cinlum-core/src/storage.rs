@@ -45,6 +45,7 @@ pub struct PlexLinkUpdate<'a> {
 pub(crate) struct DownloadResumeState {
     pub source_fingerprint: String,
     pub final_url_digest: String,
+    pub prefix_sha256: String,
     pub etag: String,
     pub total_bytes: u64,
 }
@@ -496,6 +497,14 @@ impl Storage {
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('download_resume') WHERE name='final_url_digest')",[], |r|r.get::<_,bool>(0))? {
             // Legacy validators have no destination identity. Restart these once.
             conn.execute("ALTER TABLE download_resume ADD COLUMN final_url_digest TEXT NOT NULL DEFAULT ''",[])?;
+        }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('download_resume') WHERE name='prefix_sha256')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            // A legacy partial has no verified bytes. Keep it until an explicit restart.
+            conn.execute("ALTER TABLE download_resume ADD COLUMN prefix_sha256 TEXT NOT NULL DEFAULT ''", [])?;
         }
         if conn.query_row(
             "SELECT count(*) FROM pragma_table_info('sync_rules') WHERE pk>0",
@@ -1700,13 +1709,14 @@ impl Storage {
         let conn = self.conn.lock().unwrap();
         Ok(conn
             .query_row(
-                "SELECT r.source_fingerprint,r.etag,r.total_bytes,r.final_url_digest FROM download_resume r
+                "SELECT r.source_fingerprint,r.etag,r.total_bytes,r.final_url_digest,r.prefix_sha256 FROM download_resume r
              JOIN downloads d ON d.id=r.download_id WHERE d.id=?1 AND d.profile_id=?2",
                 params![download_id, profile_id],
                 |row| {
                     Ok(DownloadResumeState {
                         source_fingerprint: row.get(0)?,
                         final_url_digest: row.get(3)?,
+                        prefix_sha256: row.get(4)?,
                         etag: row.get(1)?,
                         total_bytes: row.get::<_, i64>(2)? as u64,
                     })
@@ -1730,11 +1740,12 @@ impl Storage {
                     message: "Invalid download length.".into(),
                 })?;
             conn.execute(
-                "INSERT INTO download_resume(download_id,source_fingerprint,etag,total_bytes,final_url_digest)
-                 SELECT ?1,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND profile_id=?2)
+                "INSERT INTO download_resume(download_id,source_fingerprint,etag,total_bytes,final_url_digest,prefix_sha256)
+                 SELECT ?1,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND profile_id=?2)
                  ON CONFLICT(download_id) DO UPDATE SET source_fingerprint=excluded.source_fingerprint,
-                 etag=excluded.etag,total_bytes=excluded.total_bytes,final_url_digest=excluded.final_url_digest",
-                params![download_id,profile_id,state.source_fingerprint,state.etag,total,state.final_url_digest],
+                 etag=excluded.etag,total_bytes=excluded.total_bytes,final_url_digest=excluded.final_url_digest,
+                 prefix_sha256=excluded.prefix_sha256",
+                params![download_id,profile_id,state.source_fingerprint,state.etag,total,state.final_url_digest,state.prefix_sha256],
             )?;
         } else {
             conn.execute(
