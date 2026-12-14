@@ -910,8 +910,8 @@ final class AppState: ObservableObject {
         defer { if roomLaunchID == request { roomLaunchID = nil } }
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
         do {
-            if let item, item.mediaType == .track {
-                await musicPlayer.playTracks([item], scene: scene)
+            if let item, item.mediaType == .track, downloadID == nil {
+                await musicPlayer.playTracks([item], versionID: versionId, scene: scene)
                 return
             }
             // Prepare once: a show or season can resolve to a different item.
@@ -970,7 +970,8 @@ final class AppState: ObservableObject {
                 }
             }
             if resolvedItem.mediaType == .track {
-                await musicPlayer.playTracks([resolvedItem], offline: session.isOffline ? session : nil, resume: resume, scene: scene)
+                await musicPlayer.playTracks([resolvedItem], versionID: versionId,
+                    offline: session.isOffline ? session : nil, resume: resume, scene: scene)
                 return
             }
             if roomEpoch == nil, let room, room.isConnected, room.isHost, resolvedItem.mediaType == .episode {

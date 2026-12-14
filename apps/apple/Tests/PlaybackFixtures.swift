@@ -1077,8 +1077,12 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         return []
     }
     var preparedTrack: PlaybackSessionInfo?
+    private let versionLock = NSLock()
+    private var versions = [String?]()
+    var requestedVersions: [String?] { versionLock.withLock { versions } }
     override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
                                        quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
+        versionLock.withLock { versions.append(versionId) }
         if itemId == "delayed-track" { await responses.prepareTrack() }
         if let preparedTrack { return preparedTrack } // getSettings stops the fixture before decoding.
         throw CinlumError.Network(message: "Stop fixture before audio decoding")
@@ -2004,6 +2008,40 @@ extension PlaybackFixtures {
         delayedTrack.id = "delayed-track"
         engine.preparedTrack = offline
         engine.preparedTrack?.resumePositionMs = 15_000
+        await state.playMedia(track, versionId: "picked", scene: second)
+        precondition(music.currentTimeMs == 15_000 && engine.requestedVersions.last == "picked")
+        music.addToQueue(track) // Same media ID, different row.
+        music.moveInQueue(from: [0], to: 2)
+        var loads = engine.requestedVersions.count
+        func waitForLoad() async throws {
+            loads += 1
+            try await wait { engine.requestedVersions.count == loads && music.playbackError != nil }
+        }
+        music.selectQueueEntry(1)
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 0 && engine.requestedVersions.last == "picked")
+        music.retry()
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 15_000 && engine.requestedVersions.last == "picked")
+        music.selectQueueEntry(0)
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 15_000 && engine.requestedVersions.last! == nil)
+        music.removeFromQueue(at: [0])
+        try await waitForLoad()
+        precondition(engine.requestedVersions.last == "picked")
+
+        let initialLoad = Task { await state.playMedia(delayedTrack, versionId: "second", scene: second) }
+        try await wait { await engine.responses.waitingTrack != nil }
+        await engine.responses.finishTrack()
+        await initialLoad.value
+        loads = engine.requestedVersions.count
+        music.selectQueueEntry(0)
+        try await wait { await engine.responses.waitingTrack != nil }
+        music.seek(toMs: 1_000)
+        await engine.responses.finishTrack()
+        try await waitForLoad()
+        precondition(music.currentTimeMs == 1_000 && engine.requestedVersions.last == "second")
+
         for position: Int64 in [1_000, 0, 27_000] {
             let preparing = Task { await state.playMedia(delayedTrack, scene: second) }
             try await wait { await engine.responses.waitingTrack != nil }

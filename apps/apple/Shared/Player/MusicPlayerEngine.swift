@@ -8,7 +8,15 @@ import SwiftUI
 /// persistent mini-player state, sleep timer, and macOS Control Center / Media Key integration.
 @MainActor
 final class MusicPlayerEngine: ObservableObject {
-    @Published var queue: [MediaItem] = []
+    private struct QueueEntry {
+        let track: MediaItem
+        let versionID: String?
+    }
+    @Published private var entries = [QueueEntry]()
+    var queue: [MediaItem] {
+        get { entries.map(\.track) }
+        set { entries = newValue.map { QueueEntry(track: $0, versionID: nil) } }
+    }
     @Published var currentIndex: Int = 0
     @Published var isPlaying = false
     @Published var currentTimeMs: Int64 = 0
@@ -39,8 +47,8 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     var currentTrack: MediaItem? {
-        guard queue.indices.contains(currentIndex) else { return nil }
-        return queue[currentIndex]
+        guard entries.indices.contains(currentIndex) else { return nil }
+        return entries[currentIndex].track
     }
 
     private var engine: CinlumEngine?
@@ -124,57 +132,59 @@ final class MusicPlayerEngine: ObservableObject {
         #endif
     }
 
-    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, offline: PlaybackSessionInfo? = nil,
+    func playTracks(_ tracks: [MediaItem], startIndex: Int = 0, versionID: String? = nil,
+                    offline: PlaybackSessionInfo? = nil,
                     resume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
         guard !tracks.isEmpty, scene.map(acceptsScene) ?? true else { return }
         willPlay?()
         offlineSession = offline
-        queue = tracks
-        currentIndex = max(0, min(startIndex, tracks.count - 1))
+        let index = max(0, min(startIndex, tracks.count - 1))
+        entries = tracks.enumerated().map { row, track in
+            QueueEntry(track: track, versionID: row == index && offline == nil ? versionID : nil)
+        }
+        currentIndex = index
         retireTrack()
         await loadCurrentTrack(offlineResume: resume, scene: scene)
     }
 
     func selectQueueEntry(_ index: Int) {
-        guard queue.indices.contains(index) else { return }
+        guard entries.indices.contains(index) else { return }
         let sameEntry = index == currentIndex
         // Reselect and Repeat All replay the same file from the beginning.
         // A failed load uses retry() instead and retains its requested offset.
         if sameEntry { offlineSession?.resumePositionMs = 0 }
         currentIndex = index
-        scheduleLoad(keepOffline: sameEntry)
+        scheduleLoad(keepOffline: sameEntry, startMs: sameEntry ? 0 : nil)
     }
 
     func playNext(_ track: MediaItem) {
-        if queue.isEmpty {
-            queue = [track]
-            currentIndex = 0
-            scheduleLoad()
+        if entries.isEmpty {
+            addToQueue(track)
         } else {
-            queue.insert(track, at: min(currentIndex + 1, queue.count))
+            entries.insert(QueueEntry(track: track, versionID: nil), at: min(currentIndex + 1, entries.count))
         }
     }
 
     func addToQueue(_ track: MediaItem) {
-        if queue.isEmpty {
+        if entries.isEmpty {
             queue = [track]
             currentIndex = 0
             scheduleLoad()
         } else {
-            queue.append(track)
+            entries.append(QueueEntry(track: track, versionID: nil))
         }
     }
 
     func removeFromQueue(at offsets: IndexSet) {
         let removedCurrent = offsets.contains(currentIndex)
         currentIndex -= offsets.count(in: 0..<currentIndex)
-        queue.remove(atOffsets: offsets)
-        if queue.isEmpty {
+        entries.remove(atOffsets: offsets)
+        if entries.isEmpty {
             stop()
-        } else if currentIndex >= queue.count {
+        } else if currentIndex >= entries.count {
             // Keep the sheet anchored to a remaining row, paused until Play.
             retireTrack()
-            currentIndex = queue.count - 1
+            currentIndex = entries.count - 1
             offlineSession = nil
             playbackError = nil
             resumeRequiresLoad = true
@@ -185,11 +195,11 @@ final class MusicPlayerEngine: ObservableObject {
 
     func moveInQueue(from source: IndexSet, to destination: Int) {
         // Use the original row index as identity, including duplicate tracks.
-        var order = Array(queue.indices)
+        var order = Array(entries.indices)
         order.move(fromOffsets: source, toOffset: destination)
         guard let index = order.firstIndex(of: currentIndex) else { return }
         currentIndex = index
-        queue = order.map { queue[$0] }
+        entries = order.map { entries[$0] }
     }
 
     func playCollection(_ children: [MediaItem], scene: UUID?, isCurrent: () -> Bool) async throws {
@@ -224,11 +234,12 @@ final class MusicPlayerEngine: ObservableObject {
 
     func retry() { scheduleLoad(keepOffline: true) }
 
-    private func scheduleLoad(keepOffline: Bool = false) {
+    private func scheduleLoad(keepOffline: Bool = false, startMs: Int64? = nil) {
         guard currentTrack != nil else { return }
         willPlay?()
         if !keepOffline { offlineSession = nil }
         retireTrack()
+        pendingSeekMs = startMs
         preparingTrack = true
         let request = loadID
         Task {
@@ -265,7 +276,7 @@ final class MusicPlayerEngine: ObservableObject {
             } else {
                 let resume = PlaybackReporter.beginResumeRead()
                 session = try await engine.startPlaybackSession(
-                    serverId: track.serverId, itemId: track.id, versionId: nil, quality: .original)
+                    serverId: track.serverId, itemId: track.id, versionId: entries[currentIndex].versionID, quality: .original)
                 resume.apply(to: &session, profile: owner, server: track.serverId, item: track.id)
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
@@ -387,7 +398,7 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     func nextTrack() {
-        guard !queue.isEmpty else { return }
+        guard !entries.isEmpty else { return }
         if repeatMode == .one {
             if resumeRequiresLoad || playbackError != nil { retry(); return }
             willPlay?()
@@ -403,7 +414,7 @@ final class MusicPlayerEngine: ObservableObject {
             updateNowPlayingInfo()
             return
         }
-        if currentIndex + 1 < queue.count {
+        if currentIndex + 1 < entries.count {
             selectQueueEntry(currentIndex + 1)
         } else if repeatMode == .all {
             selectQueueEntry(0)
