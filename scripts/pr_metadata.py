@@ -130,24 +130,22 @@ def load_labels(path: Path, family: tuple[str, ...]) -> dict[str, dict]:
 
 
 def ensure_labels(api: GitHub, definitions: dict[str, dict]) -> None:
+    # Bootstrap missing labels only. The serialized triage catalog sync owns
+    # updates, since this checkout can predate a newer reviewed definition.
     for name, desired in definitions.items():
         endpoint = "labels/" + quote(name, safe="")
         try:
-            current = api.request("GET", endpoint)
+            api.request("GET", endpoint)
         except ApiError as error:
             if error.status != 404:
                 raise
             try:
                 api.request("POST", "labels", desired)
-                continue
             except ApiError as create_error:
                 if create_error.status != 422:
                     raise
                 # Another label-sync job may have created this definition meanwhile.
-                current = api.request("GET", endpoint)
-        if (current.get("color", "").lower() != desired["color"].lower()
-                or (current.get("description") or "") != desired["description"]):
-            api.request("PATCH", endpoint, desired)
+                api.request("GET", endpoint)
 
 
 def sync_family(api: GitHub, number: int, family: tuple[str, ...], chosen: str) -> None:
@@ -260,6 +258,13 @@ def vouch_label(status: str) -> str:
     raise ValueError("Unknown contributor status")
 
 
+def pull_author(pull: dict) -> str:
+    user = pull.get("user")
+    if not isinstance(user, dict) or not user.get("login"):
+        raise ValueError("Missing pull request author")
+    return user["login"]
+
+
 def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
     for _ in range(3):
         revision = default_revision(api)
@@ -267,11 +272,11 @@ def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
         pr = api.request("GET", f"pulls/{number}")
         if pr["state"] != "open":
             return
-        login = pr["user"]["login"]
+        login = pull_author(pr)
         status = author_status(api, login, registry)
         # Collaborator status can change without a policy commit or login change.
         def decision_changed(pull):
-            return (default_revision(api) != revision or pull["user"]["login"] != login
+            return (default_revision(api) != revision or pull_author(pull) != login
                     or author_status(api, login, registry) != status)
 
         current = api.request("GET", f"pulls/{number}")

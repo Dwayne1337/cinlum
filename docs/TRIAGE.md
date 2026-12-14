@@ -19,7 +19,8 @@ Every open PR receives exactly one size label:
 | `size:XXL` | 1,000 or more |
 
 The calculation uses the PR's three-dot Git diff against its base, ignoring
-whitespace-only and blank-line-only changes. Binary entries contribute zero.
+whitespace-only changes and hunks that change only blank lines. Git counts
+blank lines within a hunk that also changes text. Binary entries contribute zero.
 A mixed PR excludes test-file changes; a test-only PR counts its tests.
 Lockfiles, generated files, notices, and documentation otherwise count normally.
 

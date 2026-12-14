@@ -85,6 +85,27 @@ class FakeGitHub:
 
 
 class TrustPolicy(unittest.TestCase):
+    def test_bulk_vouch_reports_missing_authors_and_classifies_later_prs(self):
+        api = FakeGitHub()
+        request = api.request
+
+        def read_pull(method, endpoint, data=None):
+            if endpoint in ("pulls/2", "pulls/3"):
+                return {"state": "open", **({"user": None} if endpoint == "pulls/2" else {})}
+            return request(method, endpoint, data)
+
+        with tempfile.TemporaryDirectory() as folder:
+            event = Path(folder) / "event.json"
+            event.write_text("{}")
+            env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_EVENT_NAME": "workflow_dispatch",
+                   "GITHUB_REPOSITORY": api.repository}
+            with patch.dict(os.environ, env, clear=True), patch.object(META.sys, "argv", ["pr_metadata", "vouch"]), \
+                    patch.object(META, "GitHub", return_value=api), patch.object(api, "request", side_effect=read_pull), \
+                    patch.object(META, "targets", return_value=[2, 3, 1]), \
+                    self.assertRaisesRegex(RuntimeError, "classification incomplete for: 2, 3$"):
+                META.main()
+        self.assertIn("vouch:trusted", api.current_labels)
+
     def test_interoperable_registry_and_case_insensitive_lookup(self):
         registry = META.parse_vouched("# policy\n\ngithub:Dwayne1337\ngithub:OtherUser reason\n"
                                       "-github:BlockedUser repeated spam\ngithub:dependabot[bot]\n")
@@ -238,9 +259,18 @@ class LabelOperations(unittest.TestCase):
         api.calls.clear()
         META.ensure_labels(api, definitions(META.SIZE_LABELS))
         self.assertEqual(api.writes(), [])
-        api.catalog["size:XS"]["description"] = "Old description"
-        META.ensure_labels(api, definitions(META.SIZE_LABELS))
-        self.assertEqual(api.catalog["size:XS"]["description"], "Fixture")
+
+    def test_pr_refresh_does_not_overwrite_newer_catalog_definitions(self):
+        api = FakeGitHub()
+        api.catalog = definitions(META.SIZE_LABELS + META.VOUCH_LABELS)
+        for row in api.catalog.values():
+            row.update(description="Newly reviewed", color="112233")
+        reviewed = deepcopy(api.catalog)
+        META.label_size(api, 1, definitions(META.SIZE_LABELS),
+                        inspect=lambda *_: {"production": 2, "tests": 0, "effective": 2, "label": "size:XS"})
+        META.label_vouch(api, 1, definitions(META.VOUCH_LABELS))
+        self.assertEqual(api.catalog, reviewed)
+        self.assertEqual(api.current_labels, {"needs-dwayne", "size:XS", "vouch:trusted"})
 
     def test_catalog_requires_complete_unique_valid_definitions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -405,6 +435,11 @@ class PassiveDiff(unittest.TestCase):
         self.write("source.rs", "\nfn value(){\n\n    println!(\"value\");\n}\n\n")
         self.assertEqual(self.measure()["effective"], 0)
 
+    def test_mixed_hunk_counts_blank_lines_at_size_threshold(self):
+        self.write("source.rs", "first\n\n" + "more\n" * 8)
+        result = self.measure()
+        self.assertEqual((result["effective"], result["label"]), (10, "size:S"))
+
     def test_lockfiles_and_generated_files_still_count(self):
         self.write("Cargo.lock", "dependency\n" * 300)
         self.write("generated/bindings.rs", "generated\n" * 200)
@@ -430,9 +465,9 @@ class PassiveDiff(unittest.TestCase):
     def test_binary_and_renamed_paths_parse_without_text_execution(self):
         binary = self.root / "image.bin"
         binary.write_bytes(b"\0binary\xff")
-        self.write("old\tname.rs", "existing\n")
+        self.write("old name.rs", "existing\n")
         self.base = self.commit()
-        (self.root / "old\tname.rs").rename(self.root / "new\nname.rs")
+        (self.root / "old name.rs").rename(self.root / "new name.rs")
         binary.write_bytes(b"\0other\xff")
         self.assertEqual(self.measure()["effective"], 0)
         self.assertEqual(list(META.numstat_changes(b"2\t3\t\0old\tname\0new\nname\0")),
