@@ -32,7 +32,7 @@ struct MediaDetailView: View {
             ?? options.first
     }
     private var detail: MediaDetail? { selected?.detail ?? sources.first }
-    private var item: MediaItem? { detail?.item ?? previewItem }
+    private var item: MediaItem? { (detail?.item ?? previewItem).map(details.displayedItem) }
 
     var body: some View {
         ScrollView {
@@ -365,9 +365,11 @@ struct MediaDetailView: View {
 
                 Button {
                     guard let action = appState.mediaAction(for: item) else { return }
+                    let page = loadedID
                     let change = appState.toggleWatched(item, action: action)
                     Task {
-                        guard await change.value, action.revision == appState.profileRevision else { return }
+                        guard await change.value, action.revision == appState.profileRevision, loadedID == page else { return }
+                        details.acknowledgeWatchChange(item)
                         await refreshSource(item)
                     }
                 } label: {
@@ -631,24 +633,21 @@ struct EditMetadataSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Save") {
-                    let editedYear: Int32?
-                    do { editedYear = try MetadataEditPayload.editedYear(year, previous: item.year) }
-                    catch { saveError = error.userFacingMessage; return }
                     guard !isSaving else { return }
+                    let payload: MetadataEditFields
+                    do {
+                        guard let changes = try MetadataEditFields.changes(to: item, title: title, summary: summary,
+                                                                          tagline: tagline, year: year) else {
+                            dismiss()
+                            return
+                        }
+                        payload = changes
+                    } catch { saveError = error.userFacingMessage; return }
                     isSaving = true
                     Task {
                         defer { isSaving = false }
-                        let payload = MetadataEditPayload(
-                            title: title,
-                            sortTitle: nil,
-                            summary: summary == (item.summary ?? "") ? nil : summary,
-                            tagline: tagline == (item.tagline ?? "") ? nil : tagline,
-                            year: editedYear,
-                            contentRating: item.contentRating,
-                            genres: item.genres
-                        )
                         do {
-                            try await appState.engine.editMetadata(serverId: item.serverId, itemId: item.id, payload: payload)
+                            try await appState.engine.editMetadataFields(serverId: item.serverId, itemId: item.id, payload: payload)
                             onSaved()
                             dismiss()
                         } catch { saveError = error.userFacingMessage }

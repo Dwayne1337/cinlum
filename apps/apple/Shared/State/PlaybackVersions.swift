@@ -14,6 +14,19 @@ struct DetailSources {
     private var published = [String: Int]()
     private var latestListing = 0
     private var listed = Set<String>()
+    private var acknowledged = [String: (sequence: Int, watched: Bool)]()
+
+    // Include preview-only pages and copies whose original read is still in flight.
+    mutating func acknowledgeWatchChange(_ item: MediaItem) {
+        acknowledged[item.scopedID] = (sequence, !item.isWatched)
+    }
+
+    func displayedItem(_ item: MediaItem) -> MediaItem {
+        guard let change = acknowledged[item.scopedID] else { return item }
+        var updated = item
+        updated.isWatched = change.watched
+        return updated
+    }
 
     mutating func begin() -> Int {
         sequence += 1
@@ -25,6 +38,9 @@ struct DetailSources {
         guard request >= latestListing || listed.contains(key) else { return }
         guard published[key, default: 0] <= request else { return }
         published[key] = request
+        if let change = acknowledged[key], request > change.sequence {
+            acknowledged.removeValue(forKey: key)
+        }
         if let index = values.firstIndex(where: { $0.item.scopedID == key }) {
             values[index] = detail
         } else {

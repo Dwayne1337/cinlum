@@ -412,6 +412,22 @@ enum PlaybackFixtures {
             _ = try MetadataEditPayload.editedYear(" ", previous: 2020)
             fatalError("Clearing a populated year cannot be encoded")
         } catch CinlumError.InvalidInput { }
+        var opened = movie
+        opened.contentRating = "PG"
+        opened.genres = ["Documentary"]
+        var current = opened
+        current.title = "Renamed after opening"
+        let summaryEdit = try MetadataEditFields.changes(to: opened, title: opened.title, summary: "New summary",
+                                                         tagline: "", year: "2020")!
+        precondition(summaryEdit == MetadataEditFields(title: nil, sortTitle: nil, summary: "New summary",
+            tagline: nil, year: nil, contentRating: nil, genres: nil))
+        current.title = summaryEdit.title ?? current.title
+        current.summary = summaryEdit.summary ?? current.summary
+        precondition(current.title == "Renamed after opening" && current.summary == "New summary")
+        let titleEdit = try MetadataEditFields.changes(to: opened, title: "Edited", summary: "", tagline: "", year: "2021")
+        precondition(titleEdit?.title == "Edited" && titleEdit?.year == 2021 && titleEdit?.summary == nil)
+        let unchanged = try MetadataEditFields.changes(to: opened, title: opened.title, summary: "", tagline: "", year: "2020")
+        precondition(unchanged == nil)
         var preview = movie
         preview.alternateCopies = [ServerCopyRef(libraryTitle: nil, serverId: "Z", serverName: "Z",
             itemId: movie.id, resolution: nil)]
@@ -984,6 +1000,21 @@ extension PlaybackFixtures {
         precondition(library == [watched, other] && search.movies == library)
         search.updateWatched(movie)
         precondition(search.movies == [movie, other])
+
+        var acknowledged = DetailSources()
+        let staleRead = acknowledged.begin()
+        acknowledged.acknowledgeWatchChange(movie)
+        _ = acknowledged.begin() // The detail refresh failed after the write succeeded.
+        precondition(acknowledged.displayedItem(movie) == watched && acknowledged.displayedItem(other) == other)
+        let stale = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
+            directors: [], extras: [], related: [], children: [], trackerScores: [])
+        acknowledged.publish(stale, request: staleRead)
+        precondition(acknowledged.displayedItem(acknowledged.values[0].item) == watched)
+        acknowledged.acknowledgeWatchChange(watched)
+        precondition(acknowledged.displayedItem(watched) == movie)
+        let freshRead = acknowledged.begin()
+        acknowledged.publish(stale, request: freshRead)
+        precondition(acknowledged.displayedItem(watched) == watched)
 
         var sources = DetailSources()
         let initial = sources.begin()

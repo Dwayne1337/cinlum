@@ -177,6 +177,18 @@ extension Array where Element == String {
     }
 }
 
+extension MetadataEditFields {
+    static func changes(to item: MediaItem, title: String, summary: String, tagline: String, year: String) throws -> Self? {
+        let parsed = try MetadataEditPayload.editedYear(year, previous: item.year)
+        let fields = Self(title: title == item.title ? nil : title, sortTitle: nil,
+                          summary: summary == (item.summary ?? "") ? nil : summary,
+                          tagline: tagline == (item.tagline ?? "") ? nil : tagline,
+                          year: parsed == item.year ? nil : parsed, contentRating: nil, genres: nil)
+        guard fields.title != nil || fields.summary != nil || fields.tagline != nil || fields.year != nil else { return nil }
+        return fields
+    }
+}
+
 extension MetadataEditPayload {
     static func editedYear(_ input: String, previous: Int32?) throws -> Int32? {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
