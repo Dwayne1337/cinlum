@@ -1582,16 +1582,28 @@ impl CinlumEngine {
                             {
                                 person.clone()
                             } else {
-                                let results = self.plex.search(&server, &person.name).await?;
+                                let (results, complete) = self
+                                    .plex
+                                    .search_with_completion(&server, &person.name)
+                                    .await?;
                                 results
                                     .people
                                     .into_iter()
                                     .find(|p| p.name.eq_ignore_ascii_case(&person.name))
-                                    .ok_or_else(|| CinlumError::NotFound {
-                                        message: "Person is not in this library".into(),
+                                    .ok_or_else(|| {
+                                        if complete {
+                                            CinlumError::NotFound {
+                                                message: "Person is not in this library".into(),
+                                            }
+                                        } else {
+                                            CinlumError::Protocol {
+                                                message: "Incomplete Plex person search.".into(),
+                                            }
+                                        }
                                     })?
                             };
-                            let items = self.plex.person_items(&server, &credit).await?;
+                            let (items, library_incomplete) =
+                                self.plex.person_items(&server, &credit).await?;
                             Ok(PersonDetail {
                                 person: credit,
                                 biography: None,
@@ -1607,6 +1619,7 @@ impl CinlumEngine {
                                     .filter(|m| m.media_type == MediaType::Show)
                                     .collect(),
                                 known_for: vec![],
+                                library_incomplete,
                             })
                         }
                         ServerType::Jellyfin | ServerType::Emby => {
@@ -1629,6 +1642,7 @@ impl CinlumEngine {
             movies: vec![],
             shows: vec![],
             known_for: vec![],
+            library_incomplete: false,
         });
         let mut success =
             !result.known_for.is_empty() || result.biography.is_some() || result.birthday.is_some();
@@ -1637,6 +1651,7 @@ impl CinlumEngine {
             match item {
                 Ok(item) => {
                     success = true;
+                    result.library_incomplete |= item.library_incomplete;
                     if result.biography.is_none() {
                         result.biography = item.biography;
                     }
@@ -1649,7 +1664,11 @@ impl CinlumEngine {
                     result.movies.extend(item.movies);
                     result.shows.extend(item.shows);
                 }
-                Err(e) => last_error = Some(e),
+                Err(CinlumError::NotFound { .. }) => success = true,
+                Err(e) => {
+                    result.library_incomplete = true;
+                    last_error = Some(e);
+                }
             }
         }
         if !success && let Some(error) = last_error {
@@ -4030,6 +4049,62 @@ mod home_tests {
         assert!(full.local_items.iter().any(|item| item.id == "translated"));
         assert!(full.local_items.iter().any(|item| item.id == "41"));
         fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_biography_survives_incomplete_library_and_confirmed_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut local = server(url.clone(), "local");
+        local.server_type = ServerType::Jellyfin;
+        local.user_id = Some("fixture".into());
+        engine.add_manual_server(local).unwrap();
+        engine
+            .save_settings(AppSettings {
+                seerr_url: Some(url.clone()),
+                seerr_http_allowed_url: Some(url),
+                seerr_api_key: Some("fixture".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        for (page, incomplete) in [
+            (r#"{}"#, true),
+            (r#"{"Items":[],"TotalRecordCount":1}"#, true),
+            (r#"{"Items":[]}"#, false),
+        ] {
+            let person = PersonCredit {
+                id: "tmdb:42".into(),
+                name: "Actor".into(),
+                role: None,
+                kind: "Actor".into(),
+                thumb_url: None,
+            };
+            let serve = async {
+                for _ in 0..3 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if req.starts_with("GET /Persons?") {
+                        page
+                    } else if req.starts_with("GET /api/v1/person/42 ") {
+                        r#"{"biography":"Biography"}"#
+                    } else {
+                        assert!(req.starts_with("GET /api/v1/person/42/combined_credits "));
+                        "{}"
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let (detail, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(engine.get_person_detail(None, person), serve)
+            })
+            .await
+            .unwrap();
+            let detail = detail.unwrap();
+            assert_eq!(detail.biography.as_deref(), Some("Biography"));
+            assert_eq!(detail.library_incomplete, incomplete);
+        }
     }
 
     #[tokio::test]

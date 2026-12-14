@@ -1135,9 +1135,9 @@ impl PlexClient {
         &self,
         server: &ServerConnection,
         person: &PersonCredit,
-    ) -> Result<Vec<MediaItem>> {
+    ) -> Result<(Vec<MediaItem>, bool)> {
         if person.id.is_empty() || !person.id.chars().all(|c| c.is_ascii_digit()) {
-            return Err(CinlumError::NotFound {
+            return Err(CinlumError::Protocol {
                 message: "No library identity found for this person".into(),
             });
         }
@@ -1152,13 +1152,29 @@ impl PlexClient {
             urlencoding(&person.id)
         );
         let json = self.get_json(server, &path).await?;
-        Ok(json["MediaContainer"]["Metadata"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| parse_plex_item(server, m))
-            .filter(|m| matches!(m.media_type, MediaType::Movie | MediaType::Show))
-            .collect())
+        let page = plex_library_page(server, &json, 0)?;
+        let container = &json["MediaContainer"];
+        let incomplete = page
+            .total_count
+            .map_or(page.items.len() >= 500, |n| n as usize != page.items.len())
+            || (page.items.is_empty()
+                && container.get("Metadata").is_none()
+                && container["size"] != 0
+                && container["totalSize"] != 0)
+            || page
+                .items
+                .iter()
+                .any(|m| m.id.trim().is_empty() || m.media_type == MediaType::Unknown);
+        Ok((
+            page.items
+                .into_iter()
+                .filter(|m| {
+                    !m.id.trim().is_empty()
+                        && matches!(m.media_type, MediaType::Movie | MediaType::Show)
+                })
+                .collect(),
+            incomplete,
+        ))
     }
 
     pub async fn search(&self, server: &ServerConnection, query: &str) -> Result<SearchResults> {
@@ -1195,8 +1211,25 @@ impl PlexClient {
                     complete = false;
                 }
                 if kind == "actor" || kind == "director" {
-                    if let Some(dirs) = h["Directory"].as_array() {
+                    let dirs = h["Directory"].as_array();
+                    let count = dirs.map_or(0, Vec::len);
+                    if (dirs.is_none() && (h.get("Directory").is_some() || h["size"] != 0))
+                        || plex_flag(&h["more"])
+                        || count >= 80
+                        || ["size", "totalSize"].iter().any(|key| {
+                            h.get(*key)
+                                .is_some_and(|v| v.as_u64() != Some(count as u64))
+                        })
+                    {
+                        complete = false;
+                    }
+                    if let Some(dirs) = dirs {
                         for d in dirs {
+                            if d["tag"].as_str().is_none_or(|s| s.trim().is_empty())
+                                || d["id"].as_i64().is_none()
+                            {
+                                complete = false;
+                            }
                             results.people.push(PersonCredit {
                                 id: d["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                 name: d["tag"].as_str().unwrap_or("").to_string(),
@@ -4051,11 +4084,12 @@ mod detail_loading_tests {
             kind: "Actor".into(),
             thumb_url: None,
         };
-        let credits = PlexClient::new("test".into())
+        let (credits, incomplete) = PlexClient::new("test".into())
             .person_items(&server, &person)
             .await
             .unwrap();
         task.await.unwrap();
+        assert!(!incomplete);
         assert_eq!(credits.len(), 2);
         assert!(credits.iter().any(|i| i.media_type == MediaType::Movie));
         assert!(credits.iter().any(|i| i.media_type == MediaType::Show));

@@ -774,10 +774,12 @@ impl JellyfinClient {
                     &format!("/Persons?SearchTerm={}", urlencoding(&person.name)),
                 )
                 .await?;
-            person.id = matches["Items"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let invalid = || CinlumError::Protocol {
+                message: "Invalid person search response.".into(),
+            };
+            let rows = matches["Items"].as_array().ok_or_else(invalid)?;
+            person.id = rows
+                .iter()
                 .find(|p| {
                     p["Name"]
                         .as_str()
@@ -786,6 +788,17 @@ impl JellyfinClient {
                 .and_then(|p| p["Id"].as_str())
                 .unwrap_or("")
                 .to_string();
+            if person.id.trim().is_empty()
+                && (rows.iter().any(|row| {
+                    ["Id", "Name"]
+                        .iter()
+                        .any(|key| row[*key].as_str().is_none_or(|s| s.trim().is_empty()))
+                }) || matches
+                    .get("TotalRecordCount")
+                    .is_some_and(|n| n.as_u64() != Some(rows.len() as u64)))
+            {
+                return Err(invalid());
+            }
         }
         if person.id.is_empty() {
             return Err(CinlumError::NotFound {
@@ -799,12 +812,12 @@ impl JellyfinClient {
             )
             .await?;
         let items = self.get_json(server, &format!("/Users/{uid}/Items?PersonIds={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,MediaSources,ProviderIds&Limit=500",urlencoding(&person.id))).await?;
-        let all: Vec<_> = items["Items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| parse_jf_item(server, m))
-            .collect();
+        let page = jf_library_page(server, &items, 0)?;
+        let all = page.items;
+        let library_incomplete = page
+            .total_count
+            .map_or(all.len() >= 500, |n| n as usize != all.len())
+            || all.iter().any(|m| m.media_type == MediaType::Unknown);
         Ok(PersonDetail {
             person,
             biography: metadata["Overview"].as_str().map(str::to_string),
@@ -825,6 +838,7 @@ impl JellyfinClient {
                 .filter(|m| m.media_type == MediaType::Show)
                 .collect(),
             known_for: vec![],
+            library_incomplete,
         })
     }
 

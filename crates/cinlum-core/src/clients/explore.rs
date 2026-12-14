@@ -842,6 +842,7 @@ impl ExploreClient {
             movies: vec![],
             shows: vec![],
             known_for: parse_credits(&credits),
+            library_incomplete: false,
         })
     }
 }

@@ -610,6 +610,8 @@ pub struct PersonDetail {
     pub movies: Vec<MediaItem>,
     pub shows: Vec<MediaItem>,
     pub known_for: Vec<CatalogItem>,
+    #[serde(default)]
+    pub library_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
