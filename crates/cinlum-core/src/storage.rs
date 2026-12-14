@@ -1902,17 +1902,25 @@ impl Storage {
     }
 
     pub(crate) fn end_resume_read(&self, id: i64) -> Result<Option<i64>> {
-        Ok(self
-            .conn
-            .lock()
-            .unwrap()
+        let conn = self.conn.lock().unwrap();
+        // Cleanup can fail after a provider acknowledgement removed the
+        // pending row. Read this preparation's slot before falling back.
+        let result = conn
             .query_row(
                 "DELETE FROM resume_reads WHERE id=?1 RETURNING position_ms",
                 [id],
-                |row| row.get(0),
+                |row| row.get::<_, Option<i64>>(0),
             )
-            .optional()?
-            .flatten())
+            .optional()
+            .or_else(|_| {
+                conn.query_row(
+                    "SELECT position_ms FROM resume_reads WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+            })?;
+        Ok(result.flatten())
     }
 
     fn update_resume_reads(

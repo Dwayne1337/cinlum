@@ -1640,6 +1640,27 @@ fn pending_resume_survives_failed_observer_registration() {
 }
 
 #[test]
+fn acknowledged_position_survives_failed_observer_cleanup() {
+    let (data, reader) = engine();
+    let writer = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
+    let user = server("default", "A", ServerType::Jellyfin);
+    let mut observation = reader.begin_resume_read(&user, "movie");
+    let row = writer
+        .storage
+        .stage_watch_timeline(&(&user).into(), "movie", 5100, false, Some(8000))
+        .unwrap();
+    writer.storage.delete_offline_watch_entry(row).unwrap();
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE DELETE ON resume_reads
+        BEGIN SELECT RAISE(FAIL, 'fixture cleanup failure'); END;",
+    )
+    .unwrap();
+    assert_eq!(observation.finish(), Some(5100));
+    assert_eq!(reader.begin_resume_read(&user, "movie").finish(), None);
+}
+
+#[test]
 fn shared_resume_observations_only_follow_the_exact_owner_and_item() {
     let (data, reader) = engine();
     let writer = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
