@@ -58,23 +58,35 @@ pub fn drain_deep_links() -> Vec<String> {
         .collect()
 }
 
-pub fn resolve_data_dir() -> PathBuf {
+fn user_data_dir(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.filter(|path| path.is_absolute())
+}
+
+#[test]
+fn missing_user_data_dir_has_no_shared_fallback() {
+    assert_eq!(user_data_dir(None), None);
+    assert_eq!(user_data_dir(Some("relative".into())), None);
+    let absolute = std::env::current_dir().unwrap();
+    assert_eq!(user_data_dir(Some(absolute.clone())), Some(absolute));
+}
+
+pub fn resolve_data_dir() -> Option<PathBuf> {
     if let Some(override_dir) = std::env::var_os("CINLUM_DATA_DIR")
         && !override_dir.to_str().is_some_and(|s| s.trim().is_empty())
     {
-        return PathBuf::from(override_dir);
+        return Some(PathBuf::from(override_dir));
     }
     #[cfg(target_os = "macos")]
     {
-        if let Some(home) = std::env::var_os("HOME") {
-            let support = PathBuf::from(home).join("Library/Application Support");
-            return cinlum_core::storage::apple_data_directory(&support);
+        if let Some(home) = user_data_dir(std::env::var_os("HOME").map(PathBuf::from)) {
+            let support = home.join("Library/Application Support");
+            return Some(cinlum_core::storage::apple_data_directory(&support));
         }
     }
-    if let Some(proj) = directories::ProjectDirs::from("com", "cinlum", "Cinlum") {
-        return proj.data_local_dir().to_path_buf();
-    }
-    std::env::temp_dir().join("cinlum")
+    user_data_dir(
+        directories::ProjectDirs::from("com", "cinlum", "Cinlum")
+            .map(|proj| proj.data_local_dir().to_path_buf()),
+    )
 }
 
 fn cinlum_link(raw: &str) -> Option<reqwest::Url> {
@@ -122,7 +134,12 @@ fn main() {
             .expect("failed to initialize tokio runtime"),
     );
 
-    let data_dir = resolve_data_dir();
+    let Some(data_dir) = resolve_data_dir() else {
+        eprintln!(
+            "Cinlum could not find a per-user data directory. Set CINLUM_DATA_DIR to a private directory."
+        );
+        std::process::exit(1);
+    };
     let Some(directory) = data_dir.to_str() else {
         eprintln!("Cinlum requires a UTF-8 data directory. Check CINLUM_DATA_DIR.");
         std::process::exit(1);

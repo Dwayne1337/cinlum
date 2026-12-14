@@ -153,7 +153,8 @@ impl GlTarget {
             Some(self.framebuffer as i32)
         }
     }
-    pub fn read(&self, bytes: &mut [u8]) {
+    pub fn read(&self, bytes: &mut [u8]) -> anyhow::Result<()> {
+        check_readback(self.width, self.height, bytes.len())?;
         unsafe {
             glBindFramebuffer(0x8D40, self.framebuffer);
             glPixelStorei(0x0D05, 1);
@@ -168,7 +169,27 @@ impl GlTarget {
             );
             glFinish();
         }
+        Ok(())
     }
+}
+
+fn check_readback(width: u32, height: u32, len: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(4))
+            .is_some_and(|required| len >= required),
+        "OpenGL readback buffer too small"
+    );
+    Ok(())
+}
+
+#[test]
+fn readback_rejects_short_or_overflowing_bgra_buffers() {
+    assert!(check_readback(2, 3, 23).is_err());
+    assert!(check_readback(2, 3, 24).is_ok());
+    assert!(check_readback(2, 3, 25).is_ok());
+    assert!(check_readback(u32::MAX, u32::MAX, usize::MAX).is_err());
 }
 impl Drop for GlTarget {
     fn drop(&mut self) {

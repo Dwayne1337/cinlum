@@ -68,6 +68,24 @@ fn rapid_scrubbing_replaces_the_pending_decode() {
     assert!(worker.submit(request(103)).is_some());
 }
 
+const SCREENSHOT_ERROR: &str = "Couldn't save screenshot";
+
+fn clear_screenshot_error(banner: &mut Option<String>) {
+    if banner.as_deref() == Some(SCREENSHOT_ERROR) {
+        *banner = None;
+    }
+}
+
+#[test]
+fn successful_screenshot_clears_only_the_screenshot_error() {
+    let mut banner = Some(SCREENSHOT_ERROR.to_owned());
+    clear_screenshot_error(&mut banner);
+    assert_eq!(banner, None);
+    banner = Some("Playback failed".into());
+    clear_screenshot_error(&mut banner);
+    assert_eq!(banner.as_deref(), Some("Playback failed"));
+}
+
 fn create_screenshot(
     path: &std::path::Path,
 ) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
@@ -928,12 +946,17 @@ impl CinlumApp {
         else {
             return;
         };
-        let directory = if std::env::var_os("CINLUM_DATA_DIR").is_some() {
-            crate::resolve_data_dir().join("screenshots")
+        let pictures = if std::env::var_os("CINLUM_DATA_DIR").is_none() {
+            directories::UserDirs::new().and_then(|d| d.picture_dir().map(|p| p.join("Cinlum")))
         } else {
-            directories::UserDirs::new()
-                .and_then(|d| d.picture_dir().map(|p| p.join("Cinlum")))
-                .unwrap_or_else(|| crate::resolve_data_dir().join("screenshots"))
+            None
+        };
+        let Some(directory) =
+            pictures.or_else(|| crate::resolve_data_dir().map(|dir| dir.join("screenshots")))
+        else {
+            self.error_banner = Some(SCREENSHOT_ERROR.into());
+            cx.notify();
+            return;
         };
         let path = directory.join(crate::theme::screenshot_file_name(
             &jiff::ZonedDateTime::now(),
@@ -959,9 +982,10 @@ impl CinlumApp {
             let _ = weak.update(cx, |app, cx| {
                 match result {
                     Ok(Ok(path)) => {
+                        clear_screenshot_error(&mut app.error_banner);
                         app.toast = Some(format!("Screenshot saved: {}", path.display()))
                     }
-                    _ => app.error_banner = Some("Couldn't save screenshot".into()),
+                    _ => app.error_banner = Some(SCREENSHOT_ERROR.into()),
                 }
                 cx.notify();
             });

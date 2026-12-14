@@ -104,11 +104,20 @@ fn resolve_channel(
     channel: &str,
     server: Option<&str>,
 ) -> anyhow::Result<LiveTvChannel> {
-    if let Some(row) = lineup
+    let mut matches = lineup
         .channels
         .into_iter()
-        .find(|row| matches_channel(row, channel, server))
-    {
+        .filter(|row| matches_channel(row, channel, server));
+    if let Some(row) = matches.next() {
+        // Plex can expose the same channel through multiple tuners. Keep
+        // the first server and channel, preferring a tunable duplicate.
+        if row.dvr_key.is_none()
+            && let Some(keyed) = matches.find(|other| {
+                other.server_id == row.server_id && other.id == row.id && other.dvr_key.is_some()
+            })
+        {
+            return Ok(keyed);
+        }
         return Ok(row);
     }
     if lineup
@@ -525,6 +534,24 @@ mod tests {
         assert_eq!(
             resolve_channel(lineup.clone(), "12", Some("s")).unwrap().id,
             "ch"
+        );
+        let mut duplicates = lineup.clone();
+        let mut keyed = channel.clone();
+        keyed.dvr_key = Some(42);
+        duplicates.channels.push(LiveTvChannel {
+            server_id: "other".into(),
+            ..keyed.clone()
+        });
+        assert_eq!(
+            resolve_channel(duplicates.clone(), "12", None)
+                .unwrap()
+                .dvr_key,
+            None
+        );
+        duplicates.channels.push(keyed);
+        assert_eq!(
+            resolve_channel(duplicates, "abc", None).unwrap().dvr_key,
+            Some(42)
         );
         for (server, message) in [
             (Some("s"), "incomplete"),

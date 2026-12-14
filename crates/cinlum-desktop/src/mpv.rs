@@ -1102,7 +1102,7 @@ impl MpvPlayer {
                 return None;
             }
             let mut buf = allocate();
-            target.read(&mut buf);
+            target.read(&mut buf).ok()?;
             buf
         } else {
             software_frame()?
