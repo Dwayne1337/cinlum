@@ -537,8 +537,8 @@ impl JellyfinClient {
         path: &str,
         parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        use crate::services::library::{PlaylistPage, collect_declared_items};
-        collect_declared_items(|offset, limit| async move {
+        use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
+        collect_declared_items(MissingTotal::SingleResponse, |offset, limit| async move {
             let path = if offset == 0 {
                 path.to_owned()
             } else {

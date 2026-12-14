@@ -148,19 +148,24 @@ impl PlaylistPage {
 
 type ItemPage = (LibraryPage, Option<PlaylistPage>);
 
-/// Children and collections normally arrive in a single response, which
-/// may omit the total. If a server advertises more, finish its capped list
-/// before publishing a queue or replacing a cached collection.
-pub(crate) async fn collect_declared_items<F, Fut>(mut fetch: F) -> Result<Vec<crate::MediaItem>>
+/// Plex can cap children and collections without declaring a total. The
+/// unpaged Jellyfin/Emby child requests instead return a single list unless
+/// they explicitly advertise more.
+pub(crate) enum MissingTotal {
+    ContinueUntilEmpty,
+    SingleResponse,
+}
+
+pub(crate) async fn collect_declared_items<F, Fut>(
+    missing: MissingTotal,
+    mut fetch: F,
+) -> Result<Vec<crate::MediaItem>>
 where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<ItemPage>>,
 {
     let (first, playlist) = fetch(0, 0).await?;
-    if first
-        .total_count
-        .is_none_or(|n| n as usize == first.items.len())
-    {
+    if first.total_count.is_none() && matches!(missing, MissingTotal::SingleResponse) {
         PageHistory::default().validate(&first.items, playlist)?;
         return Ok(first.items);
     }
@@ -372,13 +377,14 @@ mod tests {
     #[tokio::test]
     async fn single_page_children_reject_repeated_episode_ids_with_or_without_a_total() {
         for total in [None, Some(2)] {
-            let result = collect_declared_items(|_, _| async move {
-                let mut episodes = page(0, 1, total);
-                episodes.items[0].media_type = crate::MediaType::Episode;
-                episodes.items.push(episodes.items[0].clone());
-                Ok((episodes, None))
-            })
-            .await;
+            let result =
+                collect_declared_items(MissingTotal::ContinueUntilEmpty, |_, _| async move {
+                    let mut episodes = page(0, 1, total);
+                    episodes.items[0].media_type = crate::MediaType::Episode;
+                    episodes.items.push(episodes.items[0].clone());
+                    Ok((episodes, None))
+                })
+                .await;
             assert!(matches!(result, Err(CinlumError::Protocol { .. })));
         }
     }

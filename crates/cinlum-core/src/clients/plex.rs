@@ -909,31 +909,34 @@ impl PlexClient {
         path: &str,
         parent: MediaType,
     ) -> Result<Vec<MediaItem>> {
-        use crate::services::library::{PlaylistPage, collect_declared_items};
-        collect_declared_items(|offset, limit| async move {
-            let path = if offset == 0 {
-                path.to_owned()
-            } else {
-                format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
-            };
-            let (json, base_url) = self.get_json_with_route(server, &path).await?;
-            let resolved = ServerConnection {
-                base_url,
-                ..server.clone()
-            };
-            let page = plex_library_page(&resolved, &json, offset)?;
-            let playlist = (parent == MediaType::Playlist).then(|| {
-                let container = &json["MediaContainer"];
-                PlaylistPage::new(
-                    container.get("offset").is_some(),
-                    ["Directory", "Metadata"]
-                        .into_iter()
-                        .flat_map(|key| container[key].as_array().into_iter().flatten())
-                        .map(|row| &row["playlistItemID"]),
-                )
-            });
-            Ok((page, playlist))
-        })
+        use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
+        collect_declared_items(
+            MissingTotal::ContinueUntilEmpty,
+            |offset, limit| async move {
+                let path = if offset == 0 {
+                    path.to_owned()
+                } else {
+                    format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
+                };
+                let (json, base_url) = self.get_json_with_route(server, &path).await?;
+                let resolved = ServerConnection {
+                    base_url,
+                    ..server.clone()
+                };
+                let page = plex_library_page(&resolved, &json, offset)?;
+                let playlist = (parent == MediaType::Playlist).then(|| {
+                    let container = &json["MediaContainer"];
+                    PlaylistPage::new(
+                        container.get("offset").is_some(),
+                        ["Directory", "Metadata"]
+                            .into_iter()
+                            .flat_map(|key| container[key].as_array().into_iter().flatten())
+                            .map(|row| &row["playlistItemID"]),
+                    )
+                });
+                Ok((page, playlist))
+            },
+        )
         .await
     }
 
@@ -4225,6 +4228,7 @@ mod detail_loading_tests {
             (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"8","playlistItemID":"10"}]}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"7","playlistItemID":10}]}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"7","playlistItemID":11}]}}"#),
+            ("GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"size":0}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
         let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
@@ -4297,6 +4301,27 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn uncounted_plex_collections_continue_past_a_short_page() {
+        let (server, task) = plex_responses(vec![
+            ("GET /library/sections/1/collections ", "200 OK", r#"{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"1"},{"ratingKey":"2"}]}}"#),
+            ("GET /library/sections/1/collections?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":2,"Metadata":[{"ratingKey":"3"}]}}"#),
+            ("GET /library/sections/1/collections?X-Plex-Container-Start=3&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+        ]).await;
+        let items = PlexClient::new("test".into())
+            .get_collections(&server, "1")
+            .await
+            .unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3"]
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn collections_and_children_honor_declared_plex_totals() {
         let collections = "GET /library/sections/1/collections ";
         let (server, task) = plex_responses(vec![
@@ -4348,7 +4373,7 @@ mod detail_loading_tests {
                 (
                     path,
                     "200 OK",
-                    r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2"}]}}"#,
+                    r#"{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"2"}]}}"#,
                 ),
             ])
             .await;
