@@ -4,7 +4,7 @@ use crate::app::CinlumApp;
 use crate::library_cache::title_letter;
 use crate::theme::Palette;
 use crate::views::{
-    icon_only_button, icon_svg, poster_card, primary_icon_button, retry_banner,
+    ActionControl, icon_only_button, icon_svg, poster_card, primary_icon_button, retry_banner,
     secondary_icon_button,
 };
 
@@ -94,9 +94,9 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                     )
                 })
                 .child(ch)
-                .on_click(cx.listener(move |app, _, _, cx| {
+                .on_activate(p, cx, move |app, _, cx| {
                     app.set_library_letter(target.clone(), cx);
-                }))
+                })
                 .into_any_element()
         })
         .collect();
@@ -484,7 +484,7 @@ fn toggle_chip(
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if active { p.accent_text } else { p.text })
         .child(label)
-        .on_click(cx.listener(move |app, _, window, cx| on_click(app, window, cx)))
+        .on_activate(p, cx, on_click)
 }
 
 #[cfg(test)]

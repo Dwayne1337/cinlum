@@ -23,6 +23,66 @@ pub use velorra::{
 use crate::app::CinlumApp;
 use crate::theme::{Palette, media_subtitle_line};
 
+fn is_activation_key(key: &str, modifiers: gpui::Modifiers) -> bool {
+    !modifiers.modified() && matches!(key, "enter" | "space")
+}
+
+#[test]
+fn card_and_filter_activation_accepts_only_unmodified_enter_or_space() {
+    for key in ["enter", "space"] {
+        assert!(is_activation_key(key, Default::default()));
+        assert!(!is_activation_key(
+            key,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        ));
+    }
+    for key in ["tab", "escape", "a"] {
+        assert!(!is_activation_key(key, Default::default()));
+    }
+}
+
+trait ActionControl: StatefulInteractiveElement + Sized {
+    fn on_activate(
+        self,
+        p: Palette,
+        cx: &mut Context<CinlumApp>,
+        action: impl Fn(&mut CinlumApp, &mut gpui::Window, &mut Context<CinlumApp>) + 'static,
+    ) -> Self {
+        let action = std::rc::Rc::new(action);
+        let keyboard = action.clone();
+        self.tab_index(0)
+            .focus(|style| {
+                style.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), p.text.into()).spread_radius(px(2.)),
+                ])
+            })
+            // Handle activation locally even on older GPUI. Suppress synthesized
+            // key-up clicks so modern GPUI invokes the same action exactly once.
+            .capture_key_down(
+                cx.listener(move |app, event: &gpui::KeyDownEvent, window, cx| {
+                    if is_activation_key(&event.keystroke.key, event.keystroke.modifiers) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            keyboard(app, window, cx);
+                        }
+                    }
+                }),
+            )
+            .capture_key_up(|event, window, cx| {
+                if is_activation_key(&event.keystroke.key, event.keystroke.modifiers) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            .on_click(cx.listener(move |app, _, window, cx| action(app, window, cx)))
+    }
+}
+impl ActionControl for gpui::Stateful<gpui::Div> {}
+
 pub const PAGE_TOP_PADDING: f32 = 6.0;
 pub const PAGE_INSET: f32 = 28.0;
 

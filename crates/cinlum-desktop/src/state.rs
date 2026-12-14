@@ -79,6 +79,17 @@ pub struct SearchDisplay {
     pub people: Vec<(String, cinlum_core::PersonCredit)>,
 }
 
+pub fn person_detail_key(source: Option<&str>, person: &cinlum_core::PersonCredit) -> String {
+    if person.id.trim().is_empty() {
+        format!(
+            "credit:{:?}",
+            (source, &person.name, &person.kind, &person.role)
+        )
+    } else {
+        format!("{source:?}:{}:{}", person.id, person.name)
+    }
+}
+
 pub fn search_display<'a>(
     providers: impl Iterator<Item = (&'a str, &'a SearchResults)>,
 ) -> SearchDisplay {
@@ -3281,6 +3292,13 @@ mod tests {
             kind: "actor".into(),
             thumb_url: None,
         };
+        let key = |p: &cinlum_core::PersonCredit| person_detail_key(Some("a"), p);
+        let mut credit = person("");
+        credit.role = Some("Narrator".into());
+        assert_ne!(key(&credit), key(&person("")));
+        credit.id = "1".into();
+        assert_eq!(key(&credit), key(&person("1")));
+        assert_eq!(key(&credit), r#"Some("a"):1:Alex"#);
         let rows = SearchResults {
             people: ["1", "2", "1", "", ""].map(person).to_vec(),
             movies: vec![],

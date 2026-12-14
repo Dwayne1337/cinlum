@@ -1,4 +1,6 @@
-use super::{detail_poster_card, icon_svg, primary_icon_button, secondary_icon_button};
+use super::{
+    ActionControl, detail_poster_card, icon_svg, primary_icon_button, secondary_icon_button,
+};
 use crate::{app::CinlumApp, theme::Palette};
 use cinlum_core::{CatalogItem, CatalogSource, MediaItem, MediaType, PersonCredit};
 use gpui::{AnyElement, Context, ObjectFit, SharedString, div, img, prelude::*, px};
@@ -107,9 +109,9 @@ pub fn person_card(
         .gap(px(7.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.78))
-        .on_click(
-            cx.listener(move |app, _, _, cx| app.open_person(source.clone(), target.clone(), cx)),
-        )
+        .on_activate(p, cx, move |app, _, cx| {
+            app.open_person(source.clone(), target.clone(), cx)
+        })
         .child(
             div()
                 .size(px(104.0))
@@ -172,7 +174,9 @@ pub fn catalog_card(
         .flex_col()
         .gap(px(7.0))
         .cursor_pointer()
-        .on_click(cx.listener(move |app, _, _, cx| app.open_catalog(target.clone(), cx)))
+        .on_activate(p, cx, move |app, _, cx| {
+            app.open_catalog(target.clone(), cx)
+        })
         .child(
             div()
                 .w(px(156.0))

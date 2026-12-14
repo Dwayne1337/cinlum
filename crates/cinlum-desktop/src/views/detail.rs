@@ -7,7 +7,8 @@ use gpui::{
 use crate::app::CinlumApp;
 use crate::theme::{Palette, format_runtime_short, media_subtitle_line};
 use crate::views::{
-    badge_pill, horizontal_media_row, icon_svg, primary_icon_button, secondary_icon_button,
+    ActionControl, badge_pill, horizontal_media_row, icon_svg, primary_icon_button,
+    secondary_icon_button,
 };
 
 pub fn render_detail(
@@ -457,9 +458,9 @@ fn render_detail_view(
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if active { p.accent_text } else { p.text })
                         .child(SharedString::from(season.title.clone()))
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                        .on_activate(p, cx, move |app, _, cx| {
                             app.select_season(sid.clone(), season_id.clone(), cx);
-                        }))
+                        })
                         .into_any_element()
                 })
                 .collect();
@@ -598,7 +599,7 @@ fn render_detail_view(
     if !detail.related.is_empty() {
         page = page.child(div().flex_none().px(px(28.0)).child(horizontal_media_row(
             this,
-            "detail-related",
+            &related_row_id(&item.server_id, &item.id),
             "More Like This",
             &detail.related,
             p,
@@ -609,8 +610,21 @@ fn render_detail_view(
     page.into_any_element()
 }
 
+pub(crate) const RELATED_ROW_PREFIX: &str = "detail-related-";
+
+pub(crate) fn related_row_id(server: &str, item: &str) -> String {
+    format!("{RELATED_ROW_PREFIX}{server:?}-{item:?}")
+}
+
+#[test]
+fn related_scroll_is_stable_and_scoped_to_the_current_title_and_server() {
+    assert_eq!(related_row_id("a", "1"), related_row_id("a", "1"));
+    assert_ne!(related_row_id("a", "1"), related_row_id("a", "2"));
+    assert_ne!(related_row_id("a", "1"), related_row_id("b", "1"));
+}
+
 fn render_version_picker(
-    _this: &CinlumApp,
+    this: &CinlumApp,
     dv: &crate::state::DetailViewState,
     p: Palette,
     cx: &mut Context<CinlumApp>,
@@ -627,6 +641,7 @@ fn render_version_picker(
         .child(
             div()
                 .id("detail-version-picker")
+                .track_focus(&this.version_picker_focus)
                 .relative()
                 .h(px(36.0))
                 .px(px(12.0))
@@ -650,10 +665,17 @@ fn render_version_picker(
                 .child(icon_svg("icons/layers.svg", 14.0, p.text_muted))
                 .child(SharedString::from(selected.label()))
                 .child(icon_svg("icons/chevron-down.svg", 13.0, p.text_muted))
-                .on_click(cx.listener(|app, _, _, cx| {
+                .on_activate(p, cx, |app, window, cx| {
                     app.detail_view.version_menu_open = !app.detail_view.version_menu_open;
+                    if app.detail_view.version_menu_open
+                        && !app.detail_view.playback_choices.is_empty()
+                    {
+                        window.focus(&app.first_version_focus, cx);
+                    } else {
+                        window.focus(&app.version_picker_focus, cx);
+                    }
                     cx.notify();
-                })),
+                }),
         )
         .when(expanded, |el| {
             el.child(
@@ -698,6 +720,9 @@ fn render_version_picker(
                                     let choice = choice.clone();
                                     div()
                                         .id(SharedString::from(format!("detail-version-{index}")))
+                                        .when(index == 0, |row| {
+                                            row.track_focus(&this.first_version_focus)
+                                        })
                                         .flex_none()
                                         .px(px(10.0))
                                         .py(px(10.0))
@@ -743,8 +768,9 @@ fn render_version_picker(
                                         .when(active, |el| {
                                             el.child(icon_svg("icons/check.svg", 14.0, p.accent))
                                         })
-                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                        .on_activate(p, cx, move |app, window, cx| {
                                             cx.stop_propagation();
+                                            window.focus(&app.version_picker_focus, cx);
                                             if app.detail_view.detail.as_ref().is_some_and(|d| {
                                                 d.item.media_type == MediaType::Show
                                             }) && (app.detail_view.server_id
@@ -764,7 +790,7 @@ fn render_version_picker(
                                             app.detail_view.version_menu_open = false;
                                             app.resolve_album_copy(cx);
                                             cx.notify();
-                                        }))
+                                        })
                                         .into_any_element()
                                 },
                             )),
@@ -902,7 +928,7 @@ fn render_episode_row(
         .flex()
         .items_center()
         .gap(px(14.0))
-        .on_click(cx.listener(move |app, _, window, cx| {
+        .on_activate(p, cx, move |app, window, cx| {
             if matches!(
                 ep_clone.media_type,
                 MediaType::Album | MediaType::Artist | MediaType::Season
@@ -911,7 +937,7 @@ fn render_episode_row(
             } else {
                 app.play_item(ep_clone.clone(), None, window, cx);
             }
-        }))
+        })
         .child(
             div()
                 .relative()

@@ -852,6 +852,8 @@ pub struct CinlumApp {
     progress_queue: Option<ProgressQueue>,
     watch_replay: WatchReplay,
     pub focus_handle: FocusHandle,
+    pub version_picker_focus: FocusHandle,
+    pub first_version_focus: FocusHandle,
     pub main_window: gpui::AnyWindowHandle,
 
     pub selection: Destination,
@@ -1156,6 +1158,8 @@ impl CinlumApp {
             progress_queue: Some(progress_queue),
             watch_replay: Default::default(),
             focus_handle: cx.focus_handle(),
+            version_picker_focus: cx.focus_handle().tab_stop(true),
+            first_version_focus: cx.focus_handle().tab_stop(true),
             main_window: window.window_handle(),
             selection: Destination::Home,
             hovered_media_card: None,
@@ -1993,6 +1997,19 @@ impl CinlumApp {
             .nav_history
             .iter()
             .chain(std::iter::once(&self.selection));
+        // Keep per-title related rows bounded by the same Back history as their detail views.
+        let related: HashSet<_> = routes
+            .clone()
+            .filter_map(|route| match route {
+                Destination::MediaDetail { server_id, item_id } => {
+                    Some(views::detail::related_row_id(server_id, item_id))
+                }
+                _ => None,
+            })
+            .collect();
+        self.row_scrolls.borrow_mut().retain(|id, _| {
+            !id.starts_with(views::detail::RELATED_ROW_PREFIX) || related.contains(id)
+        });
         self.detail_copy_groups.retain(|(server, item), _|
             self.detail_view.available_copies.iter().any(|copy| &copy.server_id == server && &copy.item_id == item)
             || routes.clone().any(|route| matches!(route,
@@ -4551,7 +4568,7 @@ impl CinlumApp {
         person: cinlum_core::PersonCredit,
         cx: &mut Context<Self>,
     ) {
-        let key = format!("{:?}:{}:{}", source, person.id, person.name);
+        let key = crate::state::person_detail_key(source.as_deref(), &person);
         self.navigate(Destination::PersonDetail { key: key.clone() }, cx);
         if let Some(view) = self.person_views.get_mut(&key) {
             if !view.begin_lookup() {
@@ -6960,8 +6977,24 @@ impl CinlumApp {
             return;
         }
         let ks = &event.keystroke;
+        if ks.key == "tab"
+            && !ks.modifiers.control
+            && !ks.modifiers.platform
+            && !ks.modifiers.alt
+            && self.modal.is_none()
+            && (self.active_video.is_none() || self.mini_player.is_some())
+        {
+            if ks.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "escape" && self.detail_view.version_menu_open {
             self.detail_view.version_menu_open = false;
+            window.focus(&self.version_picker_focus, cx);
             cx.stop_propagation();
             cx.notify();
             return;

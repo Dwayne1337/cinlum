@@ -109,6 +109,7 @@ impl DesktopWindows {
             },
             move |window, cx| {
                 let view = cx.new(|cx| CinlumApp::new(engine, images, runtime, window, cx));
+                window.focus(&view.read(cx).focus_handle.clone(), cx);
                 window.on_window_should_close(cx, |_, cx| {
                     // Closing the main window follows the same graceful shutdown as Quit.
                     // Keep the view alive until its quit observer stops playback and saves progress.
