@@ -9,7 +9,7 @@ struct WatchTogetherView: View {
     @State private var sharedControl = false
     @State private var recentRooms: [RecentWatchRoom] = []
     @State private var errorMessage: String?
-    @State private var isBusy = false
+    private var isBusy: Bool { appState.isConnectingRoom }
 
     private var accentColor: Color {
         CinlumTheme.accent(from: appState.settings.accentHex)
@@ -51,7 +51,6 @@ struct WatchTogetherView: View {
             loadRecentRooms()
         }
         .onChange(of: appState.profileRevision) { _, _ in
-            isBusy = false
             errorMessage = nil
             displayName = appState.activeProfile?.name ?? PlatformDevice.defaultDisplayName
             loadRecentRooms()
@@ -387,18 +386,18 @@ struct WatchTogetherView: View {
     private func connect(code: String?, relay: String?, createIfMissing: Bool) {
         let request: UInt64
         do {
-            request = try appState.engine.wtPrepareRoom(roomCode: code, relayUrl: relay)
+            guard let pending = try appState.prepareRoomConnection(code: code, relay: relay) else { return }
+            request = pending
         } catch {
             errorMessage = error.userFacingMessage
             return
         }
-        isBusy = true
         errorMessage = nil
         let revision = appState.profileRevision
         let name = displayName.isEmpty ? (code == nil ? "Host" : "Guest") : displayName
         let shared = code == nil && sharedControl
         Task {
-            defer { if revision == appState.profileRevision { isBusy = false } }
+            defer { if revision == appState.profileRevision { appState.finishRoomConnection(request) } }
             do {
                 let state = try await appState.engine.wtConnectRoom(
                     request: request, displayName: name, sharedControl: shared, createIfMissing: createIfMissing)

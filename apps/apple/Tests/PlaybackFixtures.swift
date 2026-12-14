@@ -837,6 +837,23 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
             precondition(searches == 1, "Repeated room search")
         }
         var explore: ExploreResult?
+        var exploreCalls = 0
+        var waitingExplore: CheckedContinuation<Void, Never>?
+        var holdExplore = false
+        func delayExplore() { holdExplore = true }
+        func loadExplore() async -> ExploreResult? {
+            exploreCalls += 1
+            let result = explore
+            if holdExplore {
+                holdExplore = false
+                await withCheckedContinuation { waitingExplore = $0 }
+            }
+            return result
+        }
+        func finishExplore() {
+            waitingExplore?.resume()
+            waitingExplore = nil
+        }
         var playback: PreparedPlayback?
 
         func lineup() async -> LiveTvLineup {
@@ -966,7 +983,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     override func mergeHomeHubs(hubs: [Hub]) -> [Hub] { hubs }
     override func getExploreResult() async throws -> ExploreResult {
-        guard let result = await responses.explore else { throw CinlumError.Network(message: "Offline fixture") }
+        guard let result = await responses.loadExplore() else { throw CinlumError.Network(message: "Offline fixture") }
         return result
     }
     override func preparePlayback(serverId: String, itemId: String, versionId: String?,
@@ -1012,6 +1029,11 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         if itemId == "delayed-track" { await responses.prepareTrack() }
         if let preparedTrack { return preparedTrack } // getSettings stops the fixture before decoding.
         throw CinlumError.Network(message: "Stop fixture before audio decoding")
+    }
+    var roomRequests: UInt64 = 0
+    override func wtPrepareRoom(roomCode: String?, relayUrl: String?) throws -> UInt64 {
+        roomRequests += 1
+        return roomRequests
     }
     var room: WatchTogetherRoomState?
     override func wtState() -> WatchTogetherRoomState? { room }
@@ -1418,6 +1440,9 @@ extension PlaybackFixtures {
         let owner = AppState(engine: authEngine, settings: AppState.defaultSettings())
         owner.activeProfile = try authEngine.activeProfile()
         let revision = owner.profileRevision
+        let host = try owner.prepareRoomConnection(code: nil, relay: nil)!
+        let duplicate = try owner.prepareRoomConnection(code: "ABC123", relay: nil)
+        precondition(owner.isConnectingRoom && duplicate == nil && authEngine.roomRequests == 1)
         var auth = ServerAuthSession()
         let poll = Task { try? await Task.sleep(for: .seconds(30)); return () }
         auth.task = poll
@@ -1426,7 +1451,12 @@ extension PlaybackFixtures {
         try await owner.switchProfile(identifier: "B", pin: nil)
         observation.cancel()
         precondition(owner.profileRevision != revision && auth.quickConnect == nil && poll.isCancelled)
-        precondition(!owner.didConnectServer(revision: revision))
+        precondition(!owner.didConnectServer(revision: revision) && !owner.isConnectingRoom)
+        let join = try owner.prepareRoomConnection(code: "ABC123", relay: nil)!
+        owner.finishRoomConnection(host)
+        precondition(owner.isConnectingRoom)
+        owner.finishRoomConnection(join)
+        precondition(!owner.isConnectingRoom && authEngine.roomRequests == 2)
 
         for scenario in ["search", "searchThrows", "discovery", "page", "empty", "nested"] {
             let links = FeedFixtureEngine(noHandle: .init())
@@ -1554,6 +1584,34 @@ extension PlaybackFixtures {
         await refresh.value
         let calls = await engine.responses.homeCalls
         precondition(calls == 2 && !state.isLoadingDiscover)
+
+        await engine.responses.setExplore(ExploreResult(rows: [], configured: true, failedRowIds: []))
+        await engine.responses.delayExplore()
+        let visibleWindow = Task { await state.refreshExplore() }
+        try await wait { await engine.responses.waitingExplore != nil }
+        var started = false
+        let closingWindow = Task { @MainActor in
+            started = true
+            await state.refreshExplore()
+        }
+        try await wait { started }
+        closingWindow.cancel()
+        await engine.responses.finishExplore()
+        await closingWindow.value
+        await visibleWindow.value
+        let callsToExplore = await engine.responses.exploreCalls
+        precondition(callsToExplore == 1 && state.exploreResult?.configured == true && !state.isLoadingExplore)
+
+        await engine.responses.delayExplore()
+        let stale = Task { await state.refreshExplore() }
+        try await wait { await engine.responses.waitingExplore != nil }
+        state.settings.seerrAddress = "https://other.invalid"
+        state.saveSettings()
+        await engine.responses.setExplore(nil)
+        await state.refreshExplore()
+        await engine.responses.finishExplore()
+        await stale.value
+        precondition(state.exploreResult == nil && state.exploreFailed && !state.isLoadingExplore)
 
         for configured in [false, true] {
             await engine.responses.setExplore(ExploreResult(rows: [], configured: configured, failedRowIds: []))

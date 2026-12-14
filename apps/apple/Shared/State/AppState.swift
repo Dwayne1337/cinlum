@@ -153,8 +153,12 @@ final class AppState: ObservableObject {
 
     private func invalidateSeerr() {
         seerrRevision = UUID()
-        exploreID = UUID()
-        isLoadingExplore = false
+        invalidateExplore()
+    }
+
+    private func invalidateExplore() {
+        exploreTask?.cancel()
+        exploreTask = nil
         exploreResult = nil
         exploreFailed = false
     }
@@ -170,8 +174,8 @@ final class AppState: ObservableObject {
     private var statusPollTask: Task<Void, Never>?
 
     @Published var isLoadingDiscover = false
-    private var exploreID = UUID()
-    @Published var isLoadingExplore = false
+    @Published private var exploreTask: Task<Void, Never>?
+    var isLoadingExplore: Bool { exploreTask != nil }
     @Published var errorBanner: String?
 
     @Published var showAddServerSheet = false
@@ -228,6 +232,8 @@ final class AppState: ObservableObject {
 
     // Watch Together
     @Published var watchTogetherState: WatchTogetherRoomState?
+    @Published private var pendingRoomRequest: UInt64?
+    var isConnectingRoom: Bool { pendingRoomRequest != nil }
     private var wtPollTask: Task<Void, Never>?
 
     init(engine: CinlumEngine, settings: AppSettings) {
@@ -387,6 +393,7 @@ final class AppState: ObservableObject {
             profileRevision = UUID()
             invalidateSeerr()
             watchTogetherState = nil
+            pendingRoomRequest = nil
             wtPollTask?.cancel()
             wtPollTask = nil
         }
@@ -401,10 +408,7 @@ final class AppState: ObservableObject {
             serverErrors = [:]
             servers = nextServers
             homeProfileId = activeProfile?.id
-            exploreID = UUID()
-            isLoadingExplore = false
-            exploreResult = nil
-            exploreFailed = false
+            invalidateExplore()
             liveChannels = []
             dvr = RecordingSchedule()
             pendingLineups.removeAll()
@@ -613,15 +617,23 @@ final class AppState: ObservableObject {
     }
 
     func refreshExplore() async {
-        let request = UUID()
-        exploreID = request
-        isLoadingExplore = true
-        defer { if request == exploreID { isLoadingExplore = false } }
-        let revision = homeRevision
-        let result = try? await engine.getExploreResult()
-        guard request == exploreID, revision == homeRevision, !Task.isCancelled else { return }
-        exploreFailed = result?.failedRowIds.isEmpty != true
-        exploreResult = result
+        if let exploreTask {
+            await exploreTask.value
+            return
+        }
+        // The shared catalog outlives any one window's .task.
+        let home = homeRevision
+        let configuration = seerrRevision
+        let task = Task { [weak self, engine] in
+            let result = try? await engine.getExploreResult()
+            guard let self, !Task.isCancelled, self.homeRevision == home,
+                  self.seerrRevision == configuration else { return }
+            self.exploreFailed = result?.failedRowIds.isEmpty != true
+            self.exploreResult = result
+            self.exploreTask = nil
+        }
+        exploreTask = task
+        await task.value
     }
 
     func beginSeerrRequest(_ target: SeerrTarget) -> Bool {
@@ -1330,6 +1342,17 @@ final class AppState: ObservableObject {
         } else {
             errorBanner = "This live channel is unavailable on the requested server."
         }
+    }
+
+    func prepareRoomConnection(code: String?, relay: String?) throws -> UInt64? {
+        guard !isConnectingRoom, watchTogetherState?.isConnected != true else { return nil }
+        let request = try engine.wtPrepareRoom(roomCode: code, relayUrl: relay)
+        pendingRoomRequest = request
+        return request
+    }
+
+    func finishRoomConnection(_ request: UInt64) {
+        if pendingRoomRequest == request { pendingRoomRequest = nil }
     }
 
     func startWatchTogetherPolling() {
