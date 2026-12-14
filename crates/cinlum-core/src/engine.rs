@@ -91,6 +91,34 @@ impl Drop for ResumeRead {
     }
 }
 
+const PARTIAL_LIBRARIES: &str = "Some libraries could not be refreshed. Please try again.";
+
+fn artwork_route<'a>(
+    url: &'a url::Url,
+    servers: Vec<ServerConnection>,
+) -> Option<(ServerConnection, &'a str)> {
+    servers
+        .into_iter()
+        .filter(|s| {
+            s.server_type == ServerType::Plex
+                && url
+                    .query_pairs()
+                    .any(|(key, value)| key == "X-Plex-Token" && value == s.access_token)
+        })
+        .filter_map(|server| {
+            let path = std::iter::once(&server.base_url)
+                .chain(server.alternate_urls.iter())
+                .filter_map(|value| url::Url::parse(value).ok())
+                .filter(|base| url.origin() == base.origin())
+                .filter_map(|base| url.path().strip_prefix(base.path().trim_end_matches('/')))
+                .filter(|path| path.starts_with('/'))
+                .min_by_key(|path| path.len())?;
+            Some((server, path))
+        })
+        // A shorter relative path means a more specific proxy mount.
+        .min_by_key(|(_, path)| path.len())
+}
+
 fn next_episode(children: Vec<MediaItem>, current: i32) -> Option<MediaItem> {
     children
         .into_iter()
@@ -221,60 +249,37 @@ impl CinlumEngine {
             return Ok(None);
         };
         let servers = self.storage.list_servers(&profile.id)?;
-        for server in servers
-            .into_iter()
-            .filter(|s| s.server_type == ServerType::Plex)
+        let Some((server, relative)) = artwork_route(&url, servers) else {
+            return Ok(None);
+        };
+        let path = if relative == "/photo/:/transcode" {
+            url.query_pairs()
+                .find(|(key, _)| key == "url")
+                .map(|(_, value)| value.into_owned())
+        } else {
+            Some(relative.into())
+        };
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let segments: Vec<_> = path.split('/').collect();
+        if segments.len() < 5
+            || segments[..3] != ["", "library", "metadata"]
+            || !matches!(segments[4], "thumb" | "art")
+            || segments[3].is_empty()
         {
-            if !url
-                .query_pairs()
-                .any(|(key, value)| key == "X-Plex-Token" && value == server.access_token)
-            {
-                continue;
-            }
-            let base = std::iter::once(&server.base_url)
-                .chain(server.alternate_urls.iter())
-                .filter_map(|value| url::Url::parse(value).ok())
-                .find(|base| {
-                    url.origin() == base.origin()
-                        && url.path().starts_with(base.path().trim_end_matches('/'))
-                });
-            let Some(base) = base else {
-                continue;
-            };
-            let Some(relative) = url.path().strip_prefix(base.path().trim_end_matches('/')) else {
-                continue;
-            };
-            let path = if relative == "/photo/:/transcode" {
-                url.query_pairs()
-                    .find(|(key, _)| key == "url")
-                    .map(|(_, value)| value.into_owned())
-            } else {
-                Some(relative.into())
-            };
-            let Some(path) = path else {
-                return Ok(None);
-            };
-            let segments: Vec<_> = path.split('/').collect();
-            if segments.len() < 5
-                || segments[..3] != ["", "library", "metadata"]
-                || !matches!(segments[4], "thumb" | "art")
-                || segments[3].is_empty()
-            {
-                return Ok(None);
-            }
-            let server = self.ensure_reachable_server(server).await;
-            if !server.is_online {
-                return Ok(None);
-            }
-            let Some(token) = self.plex_session(&server)? else {
-                return Ok(None);
-            };
-            return self
-                .plex
-                .fallback_artwork(&server, segments[3], segments[4], &token)
-                .await;
+            return Ok(None);
         }
-        Ok(None)
+        let server = self.ensure_reachable_server(server).await;
+        if !server.is_online {
+            return Ok(None);
+        }
+        let Some(token) = self.plex_session(&server)? else {
+            return Ok(None);
+        };
+        self.plex
+            .fallback_artwork(&server, segments[3], segments[4], &token)
+            .await
     }
 
     pub fn list_profiles(&self) -> Result<Vec<UserProfile>> {
@@ -619,6 +624,9 @@ impl CinlumEngine {
             }
             if write.is_some() {
                 if complete {
+                    if home.error.as_deref() == Some(PARTIAL_LIBRARIES) {
+                        home.error = None;
+                    }
                     let current: std::collections::HashSet<_> = sections
                         .iter()
                         .map(|s| format!("recent_library:{}:{}", server.id, s.id))
@@ -692,12 +700,10 @@ impl CinlumEngine {
             .or_else(|| hubs.as_ref().err())
             .or(feed_error.as_ref())
             .map(ToString::to_string);
+        let partial_libraries = matches!(libraries, Ok((_, false)));
         if let Ok((sections, complete)) = libraries {
             if !complete {
                 retained_sections = omitted_sections(&sections, home.libraries);
-                home.error.get_or_insert_with(|| {
-                    "Some libraries could not be refreshed. Please try again.".into()
-                });
             }
             home.libraries = sections;
         }
@@ -773,6 +779,11 @@ impl CinlumEngine {
                     home.hubs.push(hub);
                 }
             }
+        }
+        // Section-only discovery can clear this warning, but cannot repair
+        // a failed feed. Give any feed error priority in the cached banner.
+        if partial_libraries && home.error.is_none() {
+            home.error = Some(PARTIAL_LIBRARIES.into());
         }
         if home.server.is_online {
             self.storage.save_home(&home)?;
@@ -3863,6 +3874,49 @@ mod home_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn artwork_uses_most_specific_matching_proxy_mount() {
+        let mut source = server("https://example.test/plex".into(), "plex");
+        source.alternate_urls = vec!["https://example.test/plex/nested/".into()];
+        let path = |prefix: &str, token: &str| {
+            let url = url::Url::parse(&format!(
+                "https://example.test/{prefix}/photo/:/transcode?X-Plex-Token={token}"
+            ))
+            .unwrap();
+            artwork_route(&url, vec![source.clone()]).map(|(_, p)| p.to_owned())
+        };
+        assert_eq!(
+            path("plex/nested", "test").as_deref(),
+            Some("/photo/:/transcode")
+        );
+        assert_eq!(path("plex", "test").as_deref(), Some("/photo/:/transcode"));
+        assert!(path("plex2", "test").is_none());
+        assert!(path("plex/nested", "other").is_none());
+    }
+
+    #[tokio::test]
+    async fn complete_discovery_only_clears_the_library_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        engine.add_manual_server(server(url, "plex")).unwrap();
+        let source = engine.list_servers().unwrap().remove(0);
+        let mut home = engine.home_snapshot(&source).unwrap();
+        for (warning, expected) in [
+            (PARTIAL_LIBRARIES, None),
+            ("Feed failed", Some("Feed failed")),
+        ] {
+            home.error = Some(warning.into());
+            engine.storage.save_home(&home).unwrap();
+            assert!(engine.get_library_discovery().await.unwrap().complete);
+            assert_eq!(
+                engine.home_snapshot(&source).unwrap().error.as_deref(),
+                expected
+            );
+        }
+        task.abort();
     }
 
     #[tokio::test]
