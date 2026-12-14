@@ -329,13 +329,24 @@ def previous_tag(releases: list[dict], channel: str, commit: str, repository,
 
 def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.datetime) -> str:
     for previous in sorted(nightlies, key=publication_time, reverse=True):
-        if (repository.tag_sha(previous["tag_name"]) == sha
-                and covers_platforms(previous, repository, list(ALL_OS))):
-            # A manual subset cannot suppress the scheduled full build.
-            # Verify actual uploaded coverage, not only the manifest claim.
-            verified = verify_nightly(previous, repository, sha)
-            if release_platforms(verified) == list(ALL_OS):
-                return "No new main commits since a complete published nightly"
+        tag = previous["tag_name"]
+        if repository.tag_sha(tag) != sha:
+            continue
+        assets = previous.get("assets")
+        if not isinstance(assets, list) or not all(isinstance(a, dict) and isinstance(a.get("name"), str)
+                                                   for a in assets):
+            raise ValueError("Invalid nightly asset listing")
+        if not covers_platforms(previous, repository, list(ALL_OS)):
+            continue
+        # A missing upload cannot prove coverage. Only skip a definite subset
+        # here. Unexpected records, failed reads and bad checksums remain fatal.
+        required = {f"Cinlum-{tag[1:]}-{kind}{artifact_suffix(kind)}" for kind in ALL_KINDS}
+        names = {asset["name"] for asset in assets}
+        if len(names) == len(assets) and names < (required | {MANIFEST, CHECKSUMS}):
+            continue
+        verified = verify_nightly(previous, repository, sha)
+        if release_platforms(verified) == list(ALL_OS):
+            return "No new main commits since a complete published nightly"
     if nightlies and now - max(map(publication_time, nightlies)) < SIX_HOURS:
         return "Less than six hours since the last published nightly"
     return ""

@@ -153,14 +153,12 @@ class CandidateTests(unittest.TestCase):
             CHANNEL.validate_publication(changed_repo, selected)
 
     def test_partial_manifest_cannot_omit_selected_package_or_source_or_add_unselected_package(self):
-        for mutation in ("missing_binary", "missing_source", "legacy", "changed_selection", "extra"):
+        for mutation in ("missing_binary", "missing_source", "legacy", "changed_selection"):
             item = nightly(platforms=["macos"])
             if mutation == "legacy":
                 item["_manifest"].pop("platforms")
             elif mutation == "changed_selection":
                 item["_manifest"]["platforms"] = ["linux"]
-            elif mutation == "extra":
-                item["assets"].append({"name": "unselected.apk", "size": 1})
             else:
                 kind = "source" if mutation == "missing_source" else "macos-x64"
                 entry = next(e for e in item["_manifest"]["artifacts"] if e["kind"] == kind)
@@ -168,6 +166,15 @@ class CandidateTests(unittest.TestCase):
                 item["assets"] = [asset for asset in item["assets"] if asset["name"] != entry["file"]]
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 self.select(Repository([item]))
+
+    def test_partial_nightly_rejects_well_formed_unselected_upload(self):
+        item = nightly(platforms=["macos"])
+        extra = dict(item["assets"][0], id=999, name=f"Cinlum-{item['tag_name'][1:]}-android.apk")
+        checksum = item["assets"][-1]
+        item["assets"].insert(-1, extra)
+        set_checksums(checksum, checksum["_raw"] + f"{extra['digest'][7:]}  {extra['name']}\n".encode())
+        with self.assertRaisesRegex(ValueError, "Published nightly assets are incomplete or unexpected"):
+            self.select(Repository([item]))
 
     def test_manual_selection_empty_and_partial_stable_or_scheduled_are_rejected(self):
         chosen = self.select(Repository(), channel="nightly", platforms=["windows", "linux"])
@@ -509,12 +516,30 @@ class CandidateTests(unittest.TestCase):
                 self.assertFalse(actual["should_release"])
                 self.assertIn("No new main commits", actual["reason"])
 
-    def test_same_source_full_claim_requires_verified_uploaded_assets(self):
+    def test_incomplete_upload_respects_interval_but_cannot_be_promoted(self):
         for platforms in (None, list(CHANNEL.ALL_OS)):
-            item = nightly(sha=D, platforms=platforms)
-            item["assets"].pop(0)
-            with self.subTest(platforms=platforms), self.assertRaises(ValueError):
-                self.select(Repository([item]), channel="nightly", event="schedule")
+            for index in (0, -3, -1):
+                item = nightly(sha=D, platforms=platforms, published="2026-12-12T14:00:00Z")
+                missing = item["assets"].pop(index)
+                repo = Repository([item])
+                with self.subTest(platforms=platforms, missing=missing["name"]):
+                    with self.assertRaises(ValueError):
+                        self.select(repo)
+                    candidate = self.select(repo, channel="nightly", event="schedule")
+                    self.assertTrue(candidate["should_release"])
+                    CHANNEL.validate_publication(repo, candidate, event="schedule", now=NOW)
+                    recent = self.select(repo, channel="nightly", event="schedule", now=NOW - dt.timedelta(seconds=1))
+                    self.assertIn("six hours", recent["reason"])
+                    repo.data.append(nightly(sha=D, build=100))
+                    repo.tags[repo.data[-1]["tag_name"]] = D
+                    self.assertIn("No new main commits", self.select(repo, channel="nightly", event="schedule")["reason"])
+
+    def test_schedule_does_not_treat_read_failures_as_missing_uploads(self):
+        for operation in ("manifest", "checksum_bytes", "tag_sha"):
+            repo = Repository([nightly(sha=D)])
+            with self.subTest(operation=operation), mock.patch.object(repo, operation, side_effect=ValueError("API failed")), \
+                    self.assertRaisesRegex(ValueError, "API failed"):
+                self.select(repo, channel="nightly", event="schedule")
 
     def test_same_source_release_without_manifest_does_not_suppress_schedule(self):
         item = nightly(sha=D)
