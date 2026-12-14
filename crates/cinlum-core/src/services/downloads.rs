@@ -1013,23 +1013,26 @@ impl DownloadManager {
     }
 
     pub fn pause(&self, download_id: &str, profile_id: &str) {
-        if !self
-            .storage
-            .owns_download(download_id, profile_id)
-            .unwrap_or(false)
-        {
-            return;
-        }
-        if let Some(tx) = self.active_cancels.lock().unwrap().get(download_id) {
-            tx.send_if_modified(|state| {
-                if *state == DownloadControl::Running {
-                    *state = DownloadControl::Paused;
-                    true
-                } else {
-                    false
-                }
+        let _ = self.pause_checked(download_id, profile_id);
+    }
+
+    pub fn pause_checked(&self, download_id: &str, profile_id: &str) -> Result<()> {
+        // Registration and deletion also hold this lock. Never overwrite a
+        // deletion signal, and report a worker that exited before the send.
+        let active = self.active_cancels.lock().unwrap();
+        if !self.storage.owns_download(download_id, profile_id)? {
+            return Err(CinlumError::NotFound {
+                message: "Download not found in this profile.".into(),
             });
         }
+        let unavailable = || CinlumError::InvalidInput {
+            message: "No running worker here can pause this download. Refresh Downloads.".into(),
+        };
+        let tx = active.get(download_id).ok_or_else(unavailable)?;
+        if *tx.borrow() != DownloadControl::Running {
+            return Err(unavailable());
+        }
+        tx.send(DownloadControl::Paused).map_err(|_| unavailable())
     }
 
     fn retire_worker(
@@ -1558,6 +1561,22 @@ mod lifecycle_tests {
         }
     }
 
+    #[test]
+    fn checked_pause_reports_missing_and_closed_workers() {
+        let (dir, storage, manager) = setup();
+        let dl = item(dir.path(), &storage, "no-worker");
+        storage.upsert_download(&dl).unwrap();
+        assert!(manager.pause_checked(&dl.id, &dl.profile_id).is_err());
+        let (tx, rx) = watch::channel(DownloadControl::Running);
+        drop(rx);
+        manager
+            .active_cancels
+            .lock()
+            .unwrap()
+            .insert(dl.id.clone(), tx);
+        assert!(manager.pause_checked(&dl.id, &dl.profile_id).is_err());
+    }
+
     #[tokio::test]
     async fn pause_cancels_a_request_stalled_before_headers() {
         let (dir, storage, manager) = setup();
@@ -1567,7 +1586,8 @@ mod lifecycle_tests {
             .spawn_download(dl.clone(), server.url.clone(), vec![])
             .unwrap();
         server.wait_ready().await;
-        manager.pause(&dl.id, &dl.profile_id);
+        assert!(manager.pause_checked(&dl.id, "other-profile").is_err());
+        manager.pause_checked(&dl.id, &dl.profile_id).unwrap();
         wait_idle(&manager).await;
         assert_eq!(
             storage.list_downloads(&dl.profile_id).unwrap()[0].status,
