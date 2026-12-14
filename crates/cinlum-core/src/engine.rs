@@ -3733,14 +3733,17 @@ mod home_tests {
                 "edition",
             )
             .unwrap();
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
-        assert!(request.starts_with("GET /part "));
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew")
-            .await
-            .unwrap();
-        drop(socket);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("GET /part "), "{request}");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew")
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("Expected GET /part was not received or completed in time");
         drop(listener);
         tokio::time::timeout(Duration::from_secs(5), async {
             while engine.list_downloads().unwrap()[0].status != DownloadStatus::Failed {

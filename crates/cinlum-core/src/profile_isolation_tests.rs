@@ -1654,7 +1654,7 @@ async fn rejected_join_still_owns_its_error_until_superseded() {
         .wt_connect_room(request, "Guest".into(), false, false)
         .await
         .unwrap_err();
-    fixture.await.unwrap();
+    expect_request(fixture, "Watch Together relay join").await;
     assert!(error.to_string().contains("Room expired"));
     assert!(engine.wt_request_latest(request));
     assert!(!engine.wt_request_current(request));

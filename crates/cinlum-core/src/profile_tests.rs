@@ -572,9 +572,19 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
             ["create", "PIN", "share"][count]
         )
     });
-    if fail_step.is_some() {
-        assert!(
-            matches!(result,Err(crate::error::CinlumError::ManagedUserCreated{user_id,..}) if user_id=="3")
+    if let Some(step) = fail_step {
+        let Err(crate::error::CinlumError::ManagedUserCreated { user_id, recovery }) = result
+        else {
+            panic!("Expected a partially created profile at step {step}");
+        };
+        assert_eq!(user_id, "3");
+        assert_eq!(
+            recovery,
+            match step {
+                1 => "Set the PIN on this profile before granting library access.",
+                2 => "Open Manage Libraries on this profile to retry sharing.",
+                _ => unreachable!(),
+            }
         );
     } else {
         assert_eq!(result.unwrap(), "3");
