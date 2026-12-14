@@ -88,24 +88,31 @@ class FinalizationRepository(GitHubRepository):
     def publish(self, release: dict) -> dict:
         payload = {"draft": False, "prerelease": release["prerelease"],
                    "make_latest": "false" if release["prerelease"] else "true"}
-        result = subprocess.run(
-            ["gh", "api", "--method", "PATCH", f"repos/{self.repository}/releases/{release['id']}",
-             "--input", "-"], input=json.dumps(payload), cwd=self.root,
-            text=True, encoding="utf-8", capture_output=True, timeout=120,
-        )
+        try:
+            result = subprocess.run(
+                ["gh", "api", "--method", "PATCH", f"repos/{self.repository}/releases/{release['id']}",
+                 "--input", "-"], input=json.dumps(payload), cwd=self.root,
+                text=True, encoding="utf-8", capture_output=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Publication status is unknown after a timeout. "
+                             f"Inspect release ID {release['id']} before retrying.") from error
         if result.returncode:
             raise ValueError("Draft publication request failed; inspect GitHub before retrying")
         return parse_json(result.stdout)
 
 
-def finish_verified_draft(repository, snapshot: dict, *, commit: str, publish: bool,
+def finish_verified_draft(repository, snapshot: dict, *, manifest: dict, publish: bool,
                           check_hold: Callable[[], None] | None = None) -> None:
+    # Published Android history can change during upload or draft inspection.
+    # Refresh it before the final draft, tag and scheduled hold checks.
+    validate_manifest_signer(repository, manifest)
     tag = snapshot["tag_name"]
     final = repository.release(snapshot["id"])
     if draft_snapshot(final, tag) != snapshot:
         raise ValueError("Draft changed before publication; inspect it again before publishing")
     repository.clear_tag_cache()
-    if repository.tag_sha(tag) != commit:
+    if repository.tag_sha(tag) != manifest["commit"]:
         raise ValueError("Release tag differs from the verified commit")
     if publish:
         # A scheduled hold is the last live read before the publication request.
@@ -235,8 +242,7 @@ def finalize(repository, tag: str, inspected_manifest: str, *, main_sha: str,
         raise ValueError("Draft changed during verification; inspect it again before publishing")
     repository.clear_tag_cache()
     validate_publication(repository, manifest, existing_draft=current)
-    validate_manifest_signer(repository, manifest)
-    finish_verified_draft(repository, snapshot, commit=manifest["commit"], publish=publish)
+    finish_verified_draft(repository, snapshot, manifest=manifest, publish=publish)
     return manifest
 
 

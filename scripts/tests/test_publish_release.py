@@ -282,10 +282,14 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.repo.published, [])
 
     def test_schedule_rechecks_draft_then_uncached_tag_then_hold_before_patch(self):
+        self.repo = Repository(platforms=["android"])
+        self.directory = self.directory.parent / "android"
+        self.directory.mkdir()
+        self.write_files()
         calls = mock.Mock()
         calls.attach_mock(self.gh, "gh")
         calls.attach_mock(self.paused, "hold")
-        for method in ("draft", "release", "clear_tag_cache", "tag_sha", "publish"):
+        for method in ("draft", "releases", "release", "clear_tag_cache", "tag_sha", "publish"):
             wrapped = mock.Mock(wraps=getattr(self.repo, method))
             setattr(self.repo, method, wrapped)
             calls.attach_mock(wrapped, method)
@@ -293,9 +297,33 @@ class PublicationTests(unittest.TestCase):
         self.run_release(event="schedule")
         self.assertEqual([call[0] for call in calls.mock_calls], [
             "hold", "gh", "gh", "gh", "draft", "hold",
-            "release", "clear_tag_cache", "tag_sha", "hold", "publish",
+            "releases", "release", "clear_tag_cache", "tag_sha", "hold", "publish",
         ])
         self.repo.tag_sha.assert_called_once_with(self.repo.candidate["tag"])
+
+    def test_android_history_is_rechecked_after_upload(self):
+        for release_channel, changed in itertools.product(("nightly", "stable"), (False, True)):
+            with self.subTest(channel=release_channel, changed=changed):
+                self.repo = Repository(channel=release_channel, platforms=list(channel.ALL_OS))
+                self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dist"
+                self.directory.mkdir()
+                self.write_files()
+                self.repo.add_published(platforms=["android"], build=99, identifier=9)
+                publish.validate_manifest_signer(self.repo, self.repo.candidate)
+
+                def upload(*args):
+                    if args[:2] == ("release", "upload") and changed:
+                        self.repo.add_published(platforms=["android"], build=100, identifier=10,
+                                                manifest_updates={"android_signing_certificate_sha256": "f" * 64})
+
+                self.gh.side_effect = upload
+                if changed:
+                    with self.assertRaisesRegex(ValueError, "APK signer differs"):
+                        self.run_release()
+                    self.assertEqual(self.repo.published, [])
+                else:
+                    self.run_release()
+                    self.assertEqual(self.repo.published, [self.repo.item])
 
     def test_hold_observed_after_tag_lookup_leaves_draft_unpublished(self):
         def read_tag(name):

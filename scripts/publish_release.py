@@ -94,7 +94,7 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
         # The selected nightly and its ref can change during the upload.
         repository.clear_tag_cache()
         validate_publication(repository, manifest, existing_draft=draft, event=event)
-    finish_verified_draft(repository, snapshot, commit=sha, publish=publish, check_hold=check_hold)
+    finish_verified_draft(repository, snapshot, manifest=manifest, publish=publish, check_hold=check_hold)
     if publish:
         print(f"Published {tag} (release {snapshot['id']})")
     else:

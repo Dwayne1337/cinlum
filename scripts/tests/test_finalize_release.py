@@ -430,6 +430,15 @@ class AttestationAndAPITests(unittest.TestCase):
             self.assertEqual(json.loads(kwargs["input"]), {"draft": False, "prerelease": channel == "nightly",
                                                            "make_latest": "false" if channel == "nightly" else "true"})
 
+    def test_publish_timeout_reports_unknown_status_and_release_id_without_retry(self):
+        repository = FINALIZE.FinalizationRepository("owner/repo")
+        release, _, _ = release_fixture(identifier=12345)
+        with mock.patch.object(FINALIZE.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 120)) as run:
+            with self.assertRaisesRegex(ValueError, "Publication status is unknown.*Inspect release ID 12345 before retrying"):
+                repository.publish(release)
+        run.assert_called_once()
+        self.assertIn("PATCH", run.call_args.args[0])
+
     def test_cli_publication_refuses_non_main_and_non_manual_context(self):
         for event, ref in (("workflow_dispatch", "refs/heads/feature"), ("pull_request", "refs/heads/main")):
             arguments = ["finalize_release.py", "--tag", "v3.0.0", "--manifest-sha256", "0" * 64,
