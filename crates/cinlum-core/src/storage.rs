@@ -204,17 +204,18 @@ impl Storage {
         if let Some(parent) = db_path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(db_path.as_ref())?;
-        let download_lock_dir = if conn.path().is_some_and(|path| !path.is_empty()) {
+        let mut db = Connection::open(db_path.as_ref())?;
+        let download_lock_dir = if db.path().is_some_and(|path| !path.is_empty()) {
             Some(std::fs::canonicalize(db_path)?.with_added_extension("download-locks"))
         } else {
             None
         };
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        // Acquire the writer lock before inspecting the schema. Another opener
+        // must see the committed migration before deciding which steps to run.
+        let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         conn.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-
             CREATE TABLE IF NOT EXISTS profiles (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -302,9 +303,7 @@ impl Storage {
         )?;
 
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent_watch_rooms') WHERE name='relay_url')",[], |r|r.get::<_,bool>(0))? {
-            conn.execute_batch("BEGIN IMMEDIATE;
-                ALTER TABLE recent_watch_rooms ADD COLUMN relay_url TEXT;
-                COMMIT;")?;
+            conn.execute_batch("ALTER TABLE recent_watch_rooms ADD COLUMN relay_url TEXT;")?;
         }
 
         // Legacy rooms with no saved relay keep a distinct, removable entry.
@@ -312,8 +311,7 @@ impl Storage {
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('recent_watch_rooms') WHERE name='relay_url' AND pk > 0)",
             [], |r| r.get::<_, bool>(0),
         )? {
-            conn.execute_batch("BEGIN IMMEDIATE;
-                ALTER TABLE recent_watch_rooms RENAME TO recent_watch_rooms_legacy;
+            conn.execute_batch("ALTER TABLE recent_watch_rooms RENAME TO recent_watch_rooms_legacy;
                 CREATE TABLE recent_watch_rooms (
                     profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
                     last_joined_epoch INTEGER NOT NULL, relay_url TEXT NOT NULL DEFAULT '',
@@ -322,8 +320,7 @@ impl Storage {
                 INSERT INTO recent_watch_rooms
                     SELECT profile_id, code, last_title, last_joined_epoch, COALESCE(relay_url, '')
                     FROM recent_watch_rooms_legacy;
-                DROP TABLE recent_watch_rooms_legacy;
-                COMMIT;")?;
+                DROP TABLE recent_watch_rooms_legacy;")?;
         }
 
         // Old rows cannot safely be attributed to whichever account happens
@@ -343,16 +340,14 @@ impl Storage {
             |r| r.get(0),
         )?;
         if server_pk_columns == 1 {
-            conn.execute_batch("BEGIN IMMEDIATE;
-                ALTER TABLE servers RENAME TO servers_legacy;
+            conn.execute_batch("ALTER TABLE servers RENAME TO servers_legacy;
                 CREATE TABLE servers (id TEXT NOT NULL, name TEXT NOT NULL, server_type TEXT NOT NULL,
                     base_url TEXT NOT NULL, alternate_urls_json TEXT NOT NULL DEFAULT '[]', access_token TEXT NOT NULL,
                     user_id TEXT, machine_id TEXT NOT NULL, is_owned INTEGER NOT NULL DEFAULT 1,
                     profile_id TEXT NOT NULL, PRIMARY KEY (id, profile_id));
                 INSERT INTO servers SELECT * FROM servers_legacy;
                 DROP TABLE servers_legacy;
-                DROP TABLE IF EXISTS home_cache;
-                COMMIT;")?;
+                DROP TABLE IF EXISTS home_cache;")?;
         }
         conn.execute_batch("CREATE TABLE IF NOT EXISTS home_cache (
             profile_id TEXT NOT NULL, server_id TEXT NOT NULL, json TEXT NOT NULL,
@@ -453,11 +448,9 @@ impl Storage {
             |r| r.get::<_, bool>(0),
         )? {
             conn.execute_batch(
-                "BEGIN IMMEDIATE;
-                 ALTER TABLE downloads ADD COLUMN version_id TEXT;
+                "ALTER TABLE downloads ADD COLUMN version_id TEXT;
                  ALTER TABLE downloads ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE downloads ADD COLUMN progress_account TEXT;
-                 COMMIT;",
+                 ALTER TABLE downloads ADD COLUMN progress_account TEXT;",
             )?;
         }
         if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('download_resume') WHERE name='final_url_digest')",[], |r|r.get::<_,bool>(0))? {
@@ -471,27 +464,26 @@ impl Storage {
         )? == 1
         {
             conn.execute_batch(
-                "BEGIN IMMEDIATE;
-                ALTER TABLE sync_rules RENAME TO old_rules;
+                "ALTER TABLE sync_rules RENAME TO old_rules;
                 CREATE TABLE sync_rules (
                     id TEXT NOT NULL, server_id TEXT NOT NULL, item_id TEXT NOT NULL,
                     title TEXT NOT NULL, keep_unwatched_count INTEGER NOT NULL DEFAULT 3,
                     include_specials INTEGER NOT NULL DEFAULT 0, profile_id TEXT NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(id,profile_id));
                 INSERT INTO sync_rules SELECT * FROM old_rules;
-                DROP TABLE old_rules;
-                COMMIT;",
+                DROP TABLE old_rules;",
             )?;
         }
+        Self::ensure_default_profile(&conn)?;
+        // Linked Plex server IDs already scope owner, Home member and machine.
+        // Persist that stable scope for connections written before this migration.
+        conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
+        conn.commit()?;
         let storage = Self {
             download_lock_dir,
             download_claims: Mutex::default(),
-            conn: Mutex::new(conn),
+            conn: Mutex::new(db),
         };
-        storage.ensure_default_profile()?;
-        // Linked Plex server IDs already scope owner, Home member and machine.
-        // Persist that stable scope for connections written before this migration.
-        storage.conn.lock().unwrap().execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
         {
             let registry = storage.download_registry()?;
             storage.repair_downloads(&registry)?;
@@ -499,9 +491,7 @@ impl Storage {
         Ok(storage)
     }
 
-    fn ensure_default_profile(&self) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+    fn ensure_default_profile(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         let migrated: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('profiles') WHERE name='is_default')",
             [],
@@ -547,7 +537,6 @@ impl Storage {
             UPDATE profiles SET is_active=1 WHERE is_default=1
                 AND NOT EXISTS (SELECT 1 FROM profiles WHERE is_active=1 AND plex_home_uuid IS NULL);
         ")?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -981,8 +970,8 @@ impl Storage {
             // next time. The same transaction also covers this invalidation.
             tx.execute(
                 "UPDATE library_cache SET saved_at=0
-                 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3 AND saved_at<=?4",
-                params![scope.profile_id, scope.server_id, scope.key, saved_at],
+                 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
+                params![scope.profile_id, scope.server_id, scope.key],
             )?;
             tx.commit()?;
             return Ok(Some(bytes));
@@ -2167,6 +2156,41 @@ mod tests {
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
 
     #[test]
+    fn concurrent_openers_migrate_legacy_rows_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE recent_watch_rooms (
+                 profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
+                 last_joined_epoch INTEGER NOT NULL, PRIMARY KEY (profile_id, code));
+             INSERT INTO recent_watch_rooms VALUES ('default','ABC','Film',1);",
+        )
+        .unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    ready.wait();
+                    let store = Storage::open(&path).unwrap();
+                    assert_eq!(store.active_profile().unwrap().id, "default");
+                    assert_eq!(store.list_profiles().unwrap().len(), 1);
+                    assert!(store.list_downloads("default").unwrap().is_empty());
+                });
+            }
+        });
+        let rooms: i64 = db
+            .query_row(
+                "SELECT count(*) FROM recent_watch_rooms WHERE code='ABC' AND relay_url=''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rooms, 1);
+    }
+
+    #[test]
     fn companion_remote_configuration_stays_on_the_receiving_device() {
         let storage = Storage::open(":memory:").unwrap();
         let profile = storage.active_profile().unwrap().id;
@@ -2301,8 +2325,10 @@ mod tests {
         };
         assert_eq!(oversized(old, 101), None);
         assert_eq!(read(), 100);
+        // The ticket establishes refresh order even after a clock correction.
         assert_eq!(oversized(current, 99), Some(bytes));
-        assert_eq!(read(), 100);
+        assert_eq!(read(), 0);
+        storage.save_library(&scope, &page, 100).unwrap();
         assert_eq!(oversized(current, 101), Some(bytes));
         assert_eq!(read(), 0);
 
