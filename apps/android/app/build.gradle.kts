@@ -133,5 +133,6 @@ tasks.withType<Test>().configureEach {
     dependsOn(hostCore)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     val target = repository.resolve(System.getenv("CARGO_TARGET_DIR") ?: "target").absolutePath
+    inputs.file("$target/ci/${System.mapLibraryName("cinlum_core")}").withPropertyName("hostCoreLibrary")
     systemProperty("jna.library.path", "$target/ci")
 }
