@@ -71,22 +71,27 @@ final class PlaybackReporter {
     // A Stop can still be waiting behind another provider call when a new
     // session opens. Keep its position through any overlapping preparation,
     // even if the write finishes before the resolved episode is known.
+    fileprivate struct ResumePosition {
+        let id: UUID
+        let position: Int64
+    }
+
     @MainActor
     final class ResumeRead {
-        fileprivate var positions: [PlaybackOwner: Int64] = [:]
+        fileprivate var positions = [PlaybackOwner: [ResumePosition]]()
 
         func apply(to session: inout PlaybackSessionInfo, profile: String, server: String, item: String) {
             let key = PlaybackOwner(profileID: profile, serverID: server, itemID: item, provider: session.progressOwner)
-            if let position = positions[key] { session.resumePositionMs = position }
+            if let position = positions[key]?.last { session.resumePositionMs = position.position }
         }
     }
 
     private static let reads = NSHashTable<ResumeRead>.weakObjects()
-    private static var queued: [PlaybackOwner: (id: UUID, position: Int64)] = [:]
+    private static var queued = [PlaybackOwner: [ResumePosition]]()
 
     static func beginResumeRead() -> ResumeRead {
         let read = ResumeRead()
-        read.positions = queued.mapValues { $0.position }
+        read.positions = queued
         reads.add(read)
         return read
     }
@@ -95,7 +100,20 @@ final class PlaybackReporter {
         let key = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId, itemID: item, provider: provider)
         // Older callbacks have drained. A queued position now belongs to a later callback.
         guard queued[key] == nil else { return }
-        for read in reads.allObjects { read.positions[key] = 0 }
+        for read in reads.allObjects { read.positions[key] = [ResumePosition(id: UUID(), position: 0)] }
+    }
+
+    // A speculative write shadows the previous checkpoint only until SQLite
+    // settles it. A later report may already be queued for the same owner.
+    private static func resolvePosition(_ owner: PlaybackOwner, id: UUID, staged: Bool) {
+        func resolve(_ positions: inout [PlaybackOwner: [ResumePosition]]) {
+            guard let index = positions[owner]?.firstIndex(where: { $0.id == id }) else { return }
+            if staged { positions[owner]?.removeFirst(index) }
+            else { positions[owner]?.remove(at: index) }
+            if positions[owner]?.isEmpty == true { positions[owner] = nil }
+        }
+        resolve(&queued)
+        for read in reads.allObjects { resolve(&read.positions) }
     }
 
     private var superseded = false
@@ -175,8 +193,9 @@ final class PlaybackReporter {
         let id = UUID()
         if state != "started", duration > 0, position >= 0 {
             let resume = position >= duration ? 0 : position
-            Self.queued[owner] = (id, resume)
-            for read in Self.reads.allObjects { read.positions[owner] = resume }
+            let entry = ResumePosition(id: id, position: resume)
+            Self.queued[owner, default: []].append(entry)
+            for read in Self.reads.allObjects { read.positions[owner, default: []].append(entry) }
         }
         // Serialize local writes independently of provider latency. SQLite
         // runs off the main actor and each delivery owns its exact report.
@@ -192,16 +211,24 @@ final class PlaybackReporter {
         }
         let previous = Self.tail
         let task = Task { [owner, destination] in
+            let result = await report?.value
+            if case .failure = result {
+                Self.resolvePosition(owner, id: id, staged: false)
+                await previous?.value
+                return
+            }
+            Self.resolvePosition(owner, id: id, staged: true)
             await previous?.value
             switch destination {
             case .writer(let write):
                 await write(owner, position, duration, state)
             case .engine(let engine):
-                if case .success(let staged) = await report?.value {
+                if case .success(let staged) = result {
                     try? await engine.deliverPlaybackReport(report: staged)
                 }
             }
-            if Self.queued[owner]?.id == id { Self.queued[owner] = nil }
+            Self.queued[owner]?.removeAll { $0.id == id }
+            if Self.queued[owner]?.isEmpty == true { Self.queued[owner] = nil }
         }
         Self.tail = task
         pending = task

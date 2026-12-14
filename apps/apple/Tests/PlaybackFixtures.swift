@@ -766,6 +766,30 @@ enum PlaybackFixtures {
         precondition(position(PlaybackReporter.beginResumeRead()) == 0)
         await reopened.finish()
 
+        let stagingEngine = FeedFixtureEngine(noHandle: .init())
+        let staged = PlaybackReporter(owner: owner, engine: stagingEngine)
+        let beforeFailure = PlaybackReporter.beginResumeRead()
+        staged.report(40, 100, "playing")
+        let duringFailure = PlaybackReporter.beginResumeRead()
+        precondition(position(duringFailure) == 40)
+        await staged.finish()
+        precondition(position(beforeFailure) == 30 && position(duringFailure) == 30)
+        stagingEngine.delayDelivery = true
+        staged.report(40, 100, "playing")
+        staged.report(50, 100, "paused")
+        for _ in 0..<200 {
+            if await stagingEngine.responses.waitingDelivery != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let held = await stagingEngine.responses.waitingDelivery != nil
+        precondition(held && position(beforeFailure) == 50 && position(PlaybackReporter.beginResumeRead()) == 50)
+        staged.report(40, 100, "stopped")
+        try await waitForWriter("failed stage behind a pending delivery") { position(beforeFailure) == 50 }
+        precondition(position(PlaybackReporter.beginResumeRead()) == 50)
+        await stagingEngine.responses.finishDelivery()
+        await staged.finish()
+        precondition(position(beforeFailure) == 50 && position(PlaybackReporter.beginResumeRead()) == 30)
+
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
         }
@@ -866,6 +890,12 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         func finishAlbum(_ album: MediaDetail) {
             waitingAlbum?.resume(returning: album)
             waitingAlbum = nil
+        }
+        var waitingDelivery: CheckedContinuation<Void, Never>?
+        func deliver() async { await withCheckedContinuation { waitingDelivery = $0 } }
+        func finishDelivery() {
+            waitingDelivery?.resume()
+            waitingDelivery = nil
         }
         var waitingHome: CheckedContinuation<Void, Never>?
         var tuned: LiveTvChannel?
@@ -1001,9 +1031,26 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         if let result = await responses.playback { return result }
         throw CinlumError.NotFound(message: "Fixture stops at tuner dispatch")
     }
+    var homeResult: ServerHomeSnapshot?
     override func getServerHome(serverId: String) async throws -> ServerHomeSnapshot {
+        let home = homeResult
         await responses.home()
+        if let home { return home }
         throw CinlumError.Network(message: "Offline fixture")
+    }
+    override func stagePlaybackReport(owner: ProgressOwner, itemId: String, positionMs: Int64,
+                                      durationMs: Int64, state: String) throws -> PlaybackReport {
+        if positionMs == 40 { throw CinlumError.Storage(message: "Write failed") }
+        return PlaybackReport(noHandle: .init())
+    }
+    override func stageWatchedReport(owner: ProgressOwner, itemId: String, watched: Bool) throws -> PlaybackReport {
+        PlaybackReport(noHandle: .init())
+    }
+    var deliveryError: CinlumError?
+    var delayDelivery = false
+    override func deliverPlaybackReport(report: PlaybackReport) async throws {
+        if delayDelivery { await responses.deliver() }
+        if let deliveryError { throw deliveryError }
     }
     var subtitleWrites = 0
     override func downloadOnlineSubtitle(serverId: String, itemId: String, downloadKey: String) async throws {
@@ -1549,6 +1596,51 @@ extension PlaybackFixtures {
             }
             fatalError("Timed out waiting for fixture")
         }
+
+        let homeEngine = FeedFixtureEngine(noHandle: .init())
+        let home = AppState(engine: homeEngine, settings: AppState.defaultSettings())
+        home.activeProfile = try homeEngine.activeProfile()
+        home.servers = state.servers
+        var item = track
+        item.serverId = "A"
+        item.isWatched = false
+        var other = item
+        other.serverId = "B"
+        let hubs = ["home.continue", "discover"].map {
+            Hub(id: $0, title: $0, hubKey: $0, serverId: nil, items: [item, other])
+        }
+        home.discoverHubs = hubs
+        homeEngine.homeResult = ServerHomeSnapshot(server: state.servers[0], libraries: [], hubs: hubs, error: nil)
+        let staleHome = Task { await home.refreshAll() }
+        try await wait { await homeEngine.responses.waitingHome != nil }
+        let watchAction = AppState.MediaAction(revision: home.profileRevision,
+            owner: ProgressOwner(profileId: "A", serverId: "A", account: "test"))
+        homeEngine.deliveryError = .Network(message: "Rejected")
+        let rejected = await home.toggleWatched(item, action: watchAction).value
+        precondition(!rejected && home.errorBanner == "Rejected" && home.discoverHubs == hubs)
+        homeEngine.deliveryError = .WatchedChangeAccepted(message: "Cleanup failed")
+        let accepted = await home.toggleWatched(item, action: watchAction).value
+        func acknowledged() -> Bool {
+            home.discoverHubs.count == 2 && home.discoverHubs.allSatisfy { $0.items.map(\.isWatched) == [true, false] }
+        }
+        precondition(accepted && home.errorBanner == "Cleanup failed" && acknowledged())
+        await homeEngine.responses.finishHome()
+        await staleHome.value
+        precondition(acknowledged())
+        homeEngine.homeResult?.error = "Cached rows"
+        await home.refreshAll(afterWrite: true)
+        precondition(acknowledged())
+        let successful = homeEngine.homeResult
+        homeEngine.homeResult = nil
+        await home.refreshAll()
+        precondition(acknowledged())
+        homeEngine.homeResult = successful
+        homeEngine.homeResult?.error = nil
+        await home.refreshAll()
+        precondition(home.discoverHubs == hubs)
+        homeEngine.deliveryError = nil
+        let changed = await home.toggleWatched(item, action: watchAction).value
+        precondition(changed && acknowledged())
 
         let authEngine = FeedFixtureEngine(noHandle: .init())
         let owner = AppState(engine: authEngine, settings: AppState.defaultSettings())

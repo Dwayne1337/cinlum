@@ -167,6 +167,9 @@ final class AppState: ObservableObject {
     @Published var serverErrors: [String: String] = [:]
     @Published var showSidebarCustomization = false
     private var homeSnapshots: [String: ServerHomeSnapshot] = [:]
+    // A Home response can contain cached rows on partial failure, or be
+    // older than the manual change even when it arrives afterwards.
+    private var watchedChanges = [String: [String: (id: UUID, watched: Bool)]]()
     private var homeProfileId: String?
     private var homeRefreshToken = UUID()
     private var followUpRefresh = false
@@ -402,6 +405,7 @@ final class AppState: ObservableObject {
         if !nextServers.elementsEqual(servers, by: { $0.id == $1.id && $0.accessToken == $1.accessToken && $0.baseUrl == $1.baseUrl }) || activeProfile?.id != homeProfileId {
             homeRevision = UUID()
             homeRefreshToken = UUID()
+            watchedChanges.removeAll()
             isLoadingDiscover = false
             followUpRefresh = false
             checkedServerIds = []
@@ -558,7 +562,18 @@ final class AppState: ObservableObject {
     private func rebuildHome() {
         let snapshots = servers.compactMap { homeSnapshots[$0.id] }
         libraries = snapshots.flatMap(\.libraries)
-        discoverHubs = engine.mergeHomeHubs(hubs: snapshots.flatMap(\.hubs))
+        var hubs = engine.mergeHomeHubs(hubs: snapshots.flatMap(\.hubs))
+        if !watchedChanges.isEmpty {
+            for hub in hubs.indices {
+                for index in hubs[hub].items.indices {
+                    let item = hubs[hub].items[index]
+                    if let change = watchedChanges[item.serverId]?[item.id] {
+                        hubs[hub].items[index].isWatched = change.watched
+                    }
+                }
+            }
+        }
+        discoverHubs = hubs
     }
 
     func refreshAll(afterWrite: Bool = false) async {
@@ -580,8 +595,15 @@ final class AppState: ObservableObject {
         let refreshes = servers.map { server in
             Task { @MainActor in
                 do {
+                    let changes = watchedChanges[server.id]
                     let home = try await engine.getServerHome(serverId: server.id)
                     guard token == homeRefreshToken, let index = servers.firstIndex(where: { $0.id == server.id }) else { return }
+                    if home.error == nil, let changes {
+                        for (item, change) in changes where watchedChanges[server.id]?[item]?.id == change.id {
+                            watchedChanges[server.id]?[item] = nil
+                        }
+                        if watchedChanges[server.id]?.isEmpty == true { watchedChanges[server.id] = nil }
+                    }
                     homeSnapshots[server.id] = home
                     servers[index] = home.server
                     serverErrors[server.id] = home.error
@@ -795,6 +817,7 @@ final class AppState: ObservableObject {
     }
 
     func toggleWatched(_ item: MediaItem, action: MediaAction) -> Task<Bool, Never> {
+        let home = homeRevision
         let staged = PlaybackReporter.stage { [engine] in
             try engine.stageWatchedReport(owner: action.owner, itemId: item.id, watched: !item.isWatched)
         }
@@ -803,12 +826,23 @@ final class AppState: ObservableObject {
             guard action.revision == profileRevision, action.owner.serverId == item.serverId else { return false }
             do {
                 try await engine.deliverPlaybackReport(report: report.get())
-                PlaybackReporter.watchedChanged(provider: action.owner, item: item.id)
-                return action.revision == profileRevision
+            } catch CinlumError.WatchedChangeAccepted(let message) {
+                if action.revision == profileRevision { errorBanner = message }
             } catch {
                 if action.revision == profileRevision { errorBanner = error.userFacingMessage }
                 return false
             }
+            PlaybackReporter.watchedChanged(provider: action.owner, item: item.id)
+            guard action.revision == profileRevision else { return false }
+            if home == homeRevision {
+                watchedChanges[item.serverId, default: [:]][item.id] = (UUID(), !item.isWatched)
+                var updated = item
+                updated.isWatched.toggle()
+                var hubs = discoverHubs
+                for hub in hubs.indices { hubs[hub].items.updateWatched(updated) }
+                discoverHubs = hubs
+            }
+            return true
         }
     }
 
