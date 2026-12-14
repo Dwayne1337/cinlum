@@ -80,7 +80,7 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                 .flex_col()
                 .gap(px(7.0))
                 .child(super::page_title("Settings", p))
-                .when(this.settings_unsaved, |el| {
+                .when(this.settings_unsaved || this.services_unsaved(), |el| {
                     el.child(
                         div()
                             .flex()
@@ -89,17 +89,21 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                             .child(
                                 div()
                                     .text_color(p.warning)
-                                    .child("Changes are active but have not been saved."),
+                                    .child(if this.services_unsaved() {
+                                        "Service changes have not been saved. Review them in Services."
+                                    } else {
+                                        "Changes are active but have not been saved."
+                                    }),
                             )
-                            .child(secondary_button(
+                            .when(this.can_retry_settings(cx), |el| el.child(secondary_button(
                                 "retry-settings",
                                 "Retry Save",
                                 p,
                                 |app, _, cx| {
-                                    app.persist_settings(cx);
+                                    app.retry_settings(cx);
                                 },
                                 cx,
-                            )),
+                            ))),
                     )
                 })
                 .child(
@@ -1292,6 +1296,28 @@ fn render_hotkeys(this: &CinlumApp, p: Palette) -> AnyElement {
         .into_any_element()
 }
 
+fn clear_export_failure(banner: &mut Option<String>) {
+    if banner
+        .as_deref()
+        .is_some_and(|error| error.starts_with("Could not export settings:"))
+    {
+        *banner = None;
+    }
+}
+
+#[test]
+fn successful_export_clears_only_the_export_error() {
+    let mut banner = Some("Could not export settings: read error".into());
+    clear_export_failure(&mut banner);
+    assert!(banner.is_none());
+    banner = Some("Could not save settings: write error".into());
+    clear_export_failure(&mut banner);
+    assert_eq!(
+        banner.as_deref(),
+        Some("Could not save settings: write error")
+    );
+}
+
 fn render_data(_this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let mpv_status = if crate::mpv::is_libmpv_available() {
         "Detected & Ready (macOS / Windows / Linux)".to_string()
@@ -1341,6 +1367,7 @@ fn render_data(_this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
                             match app.engine.export_settings_json() {
                                 Ok(json) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(json));
+                                    clear_export_failure(&mut app.error_banner);
                                     app.toast = Some(
                                         "Copied settings without API keys or access tokens".into(),
                                     );

@@ -420,6 +420,80 @@ fn manual_join_reserves_the_saved_relay_and_allows_a_different_recent_room() {
     assert!(engine.wt_request_latest(second));
 }
 
+#[derive(PartialEq, Eq)]
+struct ServiceForm {
+    seerr_url: String,
+    seerr_key: String,
+    consent: Option<String>,
+    trakt: String,
+    relay: String,
+}
+
+impl ServiceForm {
+    fn candidate(&self, current: &AppSettings) -> AppSettings {
+        let optional = |value: &str| (!value.is_empty()).then(|| value.to_owned());
+        AppSettings {
+            seerr_url: optional(&self.seerr_url),
+            seerr_api_key: optional(&self.seerr_key),
+            seerr_http_allowed_url: crate::state::seerr_permission(
+                &self.seerr_url,
+                self.consent.as_deref(),
+            ),
+            trakt_client_id: optional(&self.trakt),
+            watch_together_relay_url: self.relay.clone(),
+            ..current.clone()
+        }
+    }
+
+    fn retry(&self, current: &Self, settings: &AppSettings) -> Option<AppSettings> {
+        (self == current).then(|| current.candidate(settings))
+    }
+}
+
+#[test]
+fn service_retry_requires_unchanged_inputs_and_preserves_other_settings() {
+    let form = || ServiceForm {
+        seerr_url: "https://service.invalid".into(),
+        seerr_key: "fixture".into(),
+        consent: None,
+        trakt: "client".into(),
+        relay: "https://relay.invalid".into(),
+    };
+    let failed = form();
+    let mut settings = AppSettings::default();
+    let candidate = failed.candidate(&settings);
+    assert_ne!(settings.seerr_url, candidate.seerr_url);
+    settings.language_code = "de".into();
+    for changed in [
+        ServiceForm {
+            seerr_url: String::new(),
+            ..form()
+        },
+        ServiceForm {
+            seerr_key: String::new(),
+            ..form()
+        },
+        ServiceForm {
+            consent: Some("other".into()),
+            ..form()
+        },
+        ServiceForm {
+            trakt: String::new(),
+            ..form()
+        },
+        ServiceForm {
+            relay: String::new(),
+            ..form()
+        },
+    ] {
+        assert!(failed.retry(&changed, &settings).is_none());
+    }
+    let retry = failed.retry(&form(), &settings).unwrap();
+    assert_eq!(retry.language_code, "de");
+    assert_eq!(retry.seerr_url, candidate.seerr_url);
+    assert_ne!(settings.seerr_url, candidate.seerr_url);
+}
+
 fn save_profile_settings(
     engine: &CinlumEngine,
     settings: &AppSettings,
@@ -575,6 +649,7 @@ pub struct CinlumApp {
 
     pub settings: AppSettings,
     pub settings_unsaved: bool,
+    failed_service_save: Option<ServiceForm>,
     pub profiles: Vec<UserProfile>,
     pub active_profile: Option<UserProfile>,
     pub servers: Vec<ServerConnection>,
@@ -776,19 +851,33 @@ impl CinlumApp {
                     });
                 })
         });
+        let owner = cx.entity().downgrade();
+        let service_changed = move |_: &str, _: &mut Window, cx: &mut Context<TextInput>| {
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if app.failed_service_save.is_some() {
+                        cx.notify();
+                    }
+                });
+            });
+        };
         let settings_seerr_key_input = cx.new(|cx| {
             TextInput::new("Seerr API Key", cx)
                 .password()
                 .with_value(settings.seerr_api_key.clone().unwrap_or_default())
+                .on_change(service_changed.clone())
         });
         let settings_trakt_input = cx.new(|cx| {
             TextInput::new("Trakt client ID (optional)", cx)
                 .with_value(settings.trakt_client_id.clone().unwrap_or_default())
+                .on_change(service_changed.clone())
         });
         let settings_relay_input = cx.new(|cx| {
             TextInput::new("Custom Watch Together Relay (optional)", cx)
                 .with_icon("icons/users.svg")
                 .with_value(settings.watch_together_relay_url.clone())
+                .on_change(service_changed.clone())
         });
 
         let quit_sub = cx.on_app_quit(|app, _| {
@@ -862,6 +951,7 @@ impl CinlumApp {
             seerr_http_consent: settings.seerr_http_allowed_url.clone(),
             settings,
             settings_unsaved: false,
+            failed_service_save: None,
             profiles,
             active_profile,
             servers,
@@ -5934,6 +6024,7 @@ impl CinlumApp {
         self.settings = self.engine.get_settings().unwrap_or_default();
         self.seerr_requests.update_settings(&self.settings);
         self.settings_unsaved = false;
+        self.failed_service_save = None;
         self.refresh_all(cx);
         self.restore_remote(cx);
         self.settings_trakt_input.update(cx, |i, cx| {
@@ -6175,6 +6266,11 @@ impl CinlumApp {
             self.error_banner = Some(format!("Could not save settings: {error}"));
             return false;
         }
+        self.settings_saved(cx);
+        true
+    }
+
+    fn settings_saved(&mut self, cx: &mut Context<Self>) {
         if self.seerr_requests.update_settings(&self.settings) {
             self.secondary.invalidate_seerr();
             self.refresh_visible_explore(cx);
@@ -6193,48 +6289,71 @@ impl CinlumApp {
         {
             self.error_banner = None;
         }
-        true
+    }
+
+    fn service_form(&self, cx: &Context<Self>) -> ServiceForm {
+        ServiceForm {
+            seerr_url: self.settings_seerr_url_input.read(cx).text().trim().into(),
+            seerr_key: self.settings_seerr_key_input.read(cx).text().trim().into(),
+            consent: self.seerr_http_consent.clone(),
+            trakt: self.settings_trakt_input.read(cx).text().trim().into(),
+            relay: self.settings_relay_input.read(cx).text().trim().into(),
+        }
+    }
+
+    pub fn services_unsaved(&self) -> bool {
+        self.failed_service_save.is_some()
+    }
+
+    pub fn can_retry_settings(&self, cx: &Context<Self>) -> bool {
+        self.failed_service_save
+            .as_ref()
+            .is_none_or(|failed| *failed == self.service_form(cx))
+    }
+
+    pub fn retry_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(failed) = &self.failed_service_save else {
+            self.persist_settings(cx);
+            return;
+        };
+        let form = self.service_form(cx);
+        if let Some(candidate) = failed.retry(&form, &self.settings) {
+            self.commit_service_settings(form, candidate, cx);
+        }
     }
 
     pub fn save_service_settings(&mut self, cx: &mut Context<Self>) {
-        let seerr_url = self
-            .settings_seerr_url_input
-            .read(cx)
-            .text()
-            .trim()
-            .to_string();
-        let seerr_key = self
-            .settings_seerr_key_input
-            .read(cx)
-            .text()
-            .trim()
-            .to_string();
-        let relay = self.settings_relay_input.read(cx).text().trim().to_string();
-        self.settings.seerr_http_allowed_url =
-            crate::state::seerr_permission(&seerr_url, self.seerr_http_consent.as_deref());
-        let blocked = crate::state::http_seerr_target(&seerr_url).is_some()
-            && self.settings.seerr_http_allowed_url.is_none()
-            && !seerr_key.is_empty();
-        self.settings.seerr_url = if seerr_url.is_empty() {
-            None
+        let form = self.service_form(cx);
+        let candidate = form.candidate(&self.settings);
+        self.commit_service_settings(form, candidate, cx);
+    }
+
+    fn commit_service_settings(
+        &mut self,
+        form: ServiceForm,
+        candidate: AppSettings,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if let Err(error) = save_profile_settings(&self.engine, &candidate, self.profile_loading) {
+            self.failed_service_save = Some(form);
+            self.error_banner = Some(format!("Could not save settings: {error}"));
+            self.toast = None;
+            return;
+        }
+        let blocked = crate::state::http_seerr_target(&form.seerr_url).is_some()
+            && candidate.seerr_http_allowed_url.is_none()
+            && !form.seerr_key.is_empty();
+        self.settings = candidate;
+        self.failed_service_save = None;
+        self.settings_unsaved = false;
+        self.settings_saved(cx);
+        self.toast = Some(if blocked {
+            "Settings saved. Seerr is inactive until you use HTTPS or allow HTTP for this address."
+                .into()
         } else {
-            Some(seerr_url)
-        };
-        self.settings.seerr_api_key = if seerr_key.is_empty() {
-            None
-        } else {
-            Some(seerr_key)
-        };
-        let client_id = self.settings_trakt_input.read(cx).text().trim().to_string();
-        self.settings.trakt_client_id = (!client_id.is_empty()).then_some(client_id);
-        self.settings.watch_together_relay_url = relay;
-        self.toast = self
-            .persist_settings(cx)
-            .then(|| if blocked {
-                "Settings saved. Seerr is inactive until you use HTTPS or allow HTTP for this address.".into()
-            } else {
-                "Saved service settings".into()
-            });
+            "Saved service settings".into()
+        });
     }
 
     pub fn toggle_sidebar_hidden(&mut self, key: &str, cx: &mut Context<Self>) {
