@@ -256,12 +256,18 @@ struct HistoryUpdate {
     generation: u64,
     title: Option<String>,
     warning: &'static str,
+    save: Arc<SaveRoomHistory>,
 }
 
 struct RoomHistory {
     save: Arc<SaveRoomHistory>,
-    writer: blocking::SyncSender<HistorySignal>,
-    pending: Option<HistoryUpdate>,
+    writer: HistoryWriter,
+}
+
+#[derive(Clone)]
+struct HistoryWriter {
+    signal: blocking::SyncSender<HistorySignal>,
+    pending: Arc<Mutex<VecDeque<HistoryUpdate>>>,
 }
 
 enum HistorySignal {
@@ -269,22 +275,38 @@ enum HistorySignal {
     Flush(blocking::Sender<()>),
 }
 
-// Only the latest confirmed title needs saving. Stage it in snapshot order
-// under the room lock, then signal after unlocking. An older wake-up can
-// drain a newer title, but can never publish an older one over it.
+impl RoomHistory {
+    // Stage under the room lock in confirmation order. The writer owns the
+    // pending data independently of leave, reconnect and profile changes.
+    fn stage(&self, generation: u64, title: Option<String>, warning: &'static str) {
+        let mut pending = self.writer.pending.lock().unwrap();
+        if pending
+            .back()
+            .is_some_and(|last| last.generation == generation)
+        {
+            pending.pop_back();
+        }
+        pending.push_back(HistoryUpdate {
+            generation,
+            title,
+            warning,
+            save: self.save.clone(),
+        });
+    }
+}
+
 fn wake_history(
-    writer: &blocking::SyncSender<HistorySignal>,
+    writer: &HistoryWriter,
     internals: &Mutex<SessionInternals>,
     events: &Mutex<VecDeque<WatchTogetherEvent>>,
 ) {
-    // A full channel already has a wake-up or flush waiting to drain the slot.
-    if let Err(blocking::TrySendError::Disconnected(_)) = writer.try_send(HistorySignal::Changed) {
-        let mut state = internals.lock().unwrap();
-        if let Some(update) = state
-            .history
-            .as_mut()
-            .and_then(|history| history.pending.take())
-        {
+    // A full channel already has a wake-up or flush waiting to drain the queue.
+    if let Err(blocking::TrySendError::Disconnected(_)) =
+        writer.signal.try_send(HistorySignal::Changed)
+    {
+        let state = internals.lock().unwrap();
+        let updates = std::mem::take(&mut *writer.pending.lock().unwrap());
+        if let Some(update) = updates.back().filter(|u| u.generation == state.generation) {
             push_event(
                 &mut events.lock().unwrap(),
                 notice("warning", update.warning),
@@ -359,7 +381,7 @@ impl SessionInternals {
 }
 
 pub struct WatchTogetherService {
-    history_writer: OnceLock<blocking::SyncSender<HistorySignal>>,
+    history_writer: OnceLock<HistoryWriter>,
     internals: Arc<Mutex<SessionInternals>>,
     events: Arc<Mutex<VecDeque<WatchTogetherEvent>>>,
     session: Mutex<Option<RoomSession>>,
@@ -529,36 +551,34 @@ impl WatchTogetherService {
 
     // One blocking consumer across room generations. It holds no room or
     // event lock while saving and cannot keep the service alive on shutdown.
-    fn start_history_writer(&self) -> blocking::SyncSender<HistorySignal> {
-        let (writer, receiver) = blocking::sync_channel(1);
+    fn start_history_writer(&self) -> HistoryWriter {
+        let (signal, receiver) = blocking::sync_channel(1);
+        let writer = HistoryWriter {
+            signal,
+            pending: Arc::default(),
+        };
+        let queue = writer.pending.clone();
         let internals = Arc::downgrade(&self.internals);
         let events = Arc::downgrade(&self.events);
         let started = std::thread::Builder::new()
             .name("room-history".into())
             .spawn(move || {
                 while let Ok(signal) = receiver.recv() {
-                    let pending = {
-                        let Some(room) = internals.upgrade() else {
-                            break;
-                        };
-                        let mut state = room.lock().unwrap();
-                        let generation = state.generation;
-                        state.history.as_mut().and_then(|history| {
-                            let update = history.pending.take()?;
-                            (update.generation == generation)
-                                .then(|| (history.save.clone(), update))
-                        })
-                    };
-                    if let Some((save, update)) = pending
-                        && save(update.title.as_deref()).is_err()
-                        && let (Some(room), Some(events)) = (internals.upgrade(), events.upgrade())
-                    {
-                        let state = room.lock().unwrap();
-                        if state.generation == update.generation {
-                            push_event(
-                                &mut events.lock().unwrap(),
-                                notice("warning", update.warning),
-                            );
+                    // A flush covers every confirmation staged before its signal.
+                    // Never hold the queue or the room lock while writing SQLite.
+                    let batch = std::mem::take(&mut *queue.lock().unwrap());
+                    for update in batch {
+                        if (update.save)(update.title.as_deref()).is_err()
+                            && let (Some(room), Some(events)) =
+                                (internals.upgrade(), events.upgrade())
+                        {
+                            let state = room.lock().unwrap();
+                            if state.generation == update.generation {
+                                push_event(
+                                    &mut events.lock().unwrap(),
+                                    notice("warning", update.warning),
+                                );
+                            }
                         }
                     }
                     if let HistorySignal::Flush(done) = signal {
@@ -578,7 +598,7 @@ impl WatchTogetherService {
     pub(crate) fn flush_history(&self) {
         if let Some(writer) = self.history_writer.get() {
             let (done, wait) = blocking::channel();
-            if writer.send(HistorySignal::Flush(done)).is_ok() {
+            if writer.signal.send(HistorySignal::Flush(done)).is_ok() {
                 let _ = wait.recv();
             }
         }
@@ -603,15 +623,12 @@ impl WatchTogetherService {
             .as_ref()
             .map_or(joined_title, |room| room.current_title.as_deref())
             .map(str::to_owned);
-        state.history = Some(RoomHistory {
+        let history = RoomHistory {
             save: save.into(),
             writer: writer.clone(),
-            pending: Some(HistoryUpdate {
-                generation,
-                title,
-                warning: JOIN_HISTORY_WARNING,
-            }),
-        });
+        };
+        history.stage(generation, title, JOIN_HISTORY_WARNING);
+        state.history = Some(history);
         drop(state);
         wake_history(writer, &self.internals, &self.events);
         true
@@ -1481,13 +1498,9 @@ fn apply_room_snapshot(
             .current_title
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-        && let Some(history) = &mut lock.history
+        && let Some(history) = &lock.history
     {
-        history.pending = Some(HistoryUpdate {
-            generation,
-            title: Some(title.to_owned()),
-            warning: TITLE_HISTORY_WARNING,
-        });
+        history.stage(generation, Some(title.to_owned()), TITLE_HISTORY_WARNING);
         Some(history.writer.clone())
     } else {
         None
@@ -1750,7 +1763,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn history_writer_serializes_generations_and_discards_retired_titles_and_warnings() {
+    fn history_writer_serializes_confirmed_titles_and_suppresses_retired_warnings() {
         let service = history_fixture();
         let (saved, writes) = blocking::channel();
         let (started, ready) = blocking::channel();
@@ -1804,9 +1817,61 @@ mod lifecycle_tests {
         release.send(()).unwrap();
         service.flush_history();
         assert_eq!(writes.try_recv().unwrap(), "Blocked");
+        assert_eq!(writes.try_recv().unwrap(), "Retired");
         assert_eq!(writes.try_recv().unwrap(), "New");
         assert!(writes.try_recv().is_err());
         assert!(service.drain_events().is_empty());
+    }
+
+    #[test]
+    fn leaving_preserves_confirmed_history_before_listing_or_joining_another_room() {
+        for rejoin in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let storage = Arc::new(
+                crate::storage::Storage::open(directory.path().join("history.db")).unwrap(),
+            );
+            let service = history_fixture();
+            let (started, ready) = blocking::channel();
+            let (release, wait) = blocking::channel();
+            let wait = Mutex::new(wait);
+            let first = storage.clone();
+            assert!(service.track_history(
+                0,
+                None,
+                Box::new(move |title| {
+                    if title == Some("Joined") {
+                        started.send(()).unwrap();
+                        wait.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(3))
+                            .unwrap();
+                    }
+                    first.upsert_recent_watch_room("default", "K7MQ2X", title, "first")
+                })
+            ));
+            ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            confirm_title(&service, 2, "Confirmed before leaving");
+            service.leave_room();
+            if rejoin {
+                let second = storage.clone();
+                assert!(service.track_history(
+                    service.begin_room(),
+                    Some("Successor"),
+                    Box::new(move |title| {
+                        second.upsert_recent_watch_room("default", "ABCD23", title, "next")
+                    })
+                ));
+            }
+            release.send(()).unwrap();
+            service.flush_history();
+            let rows = storage.list_recent_watch_rooms("default").unwrap();
+            assert_eq!(rows.len(), if rejoin { 2 } else { 1 });
+            assert!(rows.iter().any(|r| r.code == "K7MQ2X"
+                && r.last_title.as_deref() == Some("Confirmed before leaving")));
+            if rejoin {
+                assert!(rows.iter().any(|r| r.code == "ABCD23" && r.last_title.as_deref() == Some("Successor")));
+            }
+        }
     }
 
     #[test]
