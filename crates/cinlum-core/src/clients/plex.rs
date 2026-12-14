@@ -1011,7 +1011,17 @@ impl PlexClient {
                 message: format!("Plex item {} not found", item_id),
             })?;
 
+        let wrong_item = || CinlumError::Protocol {
+            message: "Plex did not return the requested item.".into(),
+        };
+        if item_id.trim().is_empty() || meta["ratingKey"].as_str() != Some(item_id) {
+            return Err(wrong_item());
+        }
         let mut item = parse_plex_item(server, meta);
+        // Folder navigation can derive a different ID from the key.
+        if item.id != item_id {
+            return Err(wrong_item());
+        }
         item.library_title = item.library_title.or_else(|| {
             json["MediaContainer"]["librarySectionTitle"]
                 .as_str()
@@ -3385,6 +3395,28 @@ mod detail_loading_tests {
         let (_, url) = PlexClient::lyric_stream(&detail.versions).unwrap();
         assert!(url.starts_with(&format!("{}/lyrics?", resolved.base_url)));
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_and_season_lookups_require_the_requested_rating_key() {
+        let path = "GET /library/metadata/A?";
+        let (server, fixture) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"B","type":"season"}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"key":"A","type":"movie"}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"A","type":"movie","title":"Updated"}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.get_overview(&server, "A").await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        assert!(matches!(
+            client.get_playback_detail(&server, "A").await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        let detail = client.get_playback_detail(&server, "A").await.unwrap();
+        assert_eq!(detail.item.title, "Updated");
+        fixture.await.unwrap();
     }
 
     #[tokio::test]

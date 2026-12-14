@@ -682,6 +682,11 @@ impl JellyfinClient {
         let json = self
             .get_json(server, &format!("/Users/{}/Items/{}", uid, item_id))
             .await?;
+        if item_id.trim().is_empty() || json["Id"].as_str() != Some(item_id) {
+            return Err(CinlumError::Protocol {
+                message: "The server did not return the requested item.".into(),
+            });
+        }
         let item = parse_jf_item(server, &json);
 
         let versions = parse_jf_versions(server, &json);
@@ -2014,6 +2019,28 @@ mod authentication_tests {
         ids.tmdb = None;
         assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_checks_requested_id_before_loading_children() {
+        let path = "GET /Users/user/Items/A ";
+        let (mut server, fixture) = responses(vec![
+            (path, 200, r#"{"Id":"B","Type":"Season"}"#),
+            (path, 200, r#"{"Type":"Movie"}"#),
+            (path, 200, r#"{"Id":"A","Type":"Movie","Name":"Updated"}"#),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        for kind in [ServerType::Jellyfin, ServerType::Emby] {
+            server.server_type = kind;
+            assert!(matches!(
+                client.get_playback_detail(&server, "A").await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        let detail = client.get_playback_detail(&server, "A").await.unwrap();
+        assert_eq!(detail.item.title, "Updated");
+        fixture.await.unwrap();
     }
 
     #[tokio::test]
