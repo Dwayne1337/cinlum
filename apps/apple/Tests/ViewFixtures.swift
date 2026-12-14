@@ -2,6 +2,14 @@ import SwiftUI
 
 @MainActor
 enum ViewFixtures {
+    static func checkDiscovery() {
+        let jellyfin = DiscoveredServer(id: "j", name: "Jellyfin", address: "jellyfin", serverType: .jellyfin)
+        let emby = DiscoveredServer(id: "e", name: "Emby", address: "emby", serverType: .emby)
+        precondition(AddServerSheet.matchingServers([jellyfin, emby], isEmby: false) == [jellyfin])
+        precondition(AddServerSheet.matchingServers([jellyfin, emby], isEmby: true) == [emby])
+        precondition(AddServerSheet.matchingServers([emby], isEmby: false).isEmpty)
+    }
+
     static func checkTheme() {
         precondition(Color(hex: "E5A00D") == Color(red: 229 / 255, green: 160 / 255, blue: 13 / 255))
         precondition(Color(hex: " #e5a00d ") == Color(hex: "E5A00D"))

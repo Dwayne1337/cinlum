@@ -22,6 +22,7 @@ struct AddServerSheet: View {
     @State private var username = ""
     @State private var password = ""
     @State private var discovered: [DiscoveredServer] = []
+    @State private var discoveredAddress: String?
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
@@ -44,6 +45,8 @@ struct AddServerSheet: View {
             errorMessage = nil
             statusMessage = nil
             password = ""
+            if serverUrl == discoveredAddress { serverUrl = "" }
+            discoveredAddress = nil
             discovered = []
         }
         .task {
@@ -195,10 +198,11 @@ struct AddServerSheet: View {
                 Button("Scan LAN") {
                     auth.scanTask?.cancel()
                     auth.scanTask = Task {
-                        let servers = (try? await appState.engine.discoverLocalJellyfinServers()) ?? []
+                        let results = (try? await appState.engine.discoverLocalJellyfinServers()) ?? []
                         guard !Task.isCancelled else { return }
+                        let servers = Self.matchingServers(results, isEmby: isEmby)
                         discovered = servers
-                        statusMessage = servers.isEmpty ? "No servers found. Enter the server URL instead." : nil
+                        statusMessage = servers.isEmpty ? "No \(isEmby ? "Emby" : "Jellyfin") servers found. Enter the server URL instead." : nil
                     }
                 }
             }
@@ -212,6 +216,7 @@ struct AddServerSheet: View {
                     HStack {
                         ForEach(discovered, id: \.address) { srv in
                             Button("\(srv.name) (\(srv.address))") {
+                                discoveredAddress = srv.address
                                 serverUrl = srv.address
                             }
                             .buttonStyle(.bordered)
@@ -360,6 +365,10 @@ struct AddServerSheet: View {
                 errorMessage = error.userFacingMessage
             }
         }
+    }
+
+    static func matchingServers(_ servers: [DiscoveredServer], isEmby: Bool) -> [DiscoveredServer] {
+        servers.filter { $0.serverType == (isEmby ? .emby : .jellyfin) }
     }
 
     private func connectJellyfin(isEmby: Bool) {
