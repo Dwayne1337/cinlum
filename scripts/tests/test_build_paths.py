@@ -49,6 +49,34 @@ class BuildPathTests(unittest.TestCase):
                                         capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.splitlines(), [expected, ":app:assembleDebug", "--offline"])
 
+    def test_apple_bindings_use_host_cargo_output_before_cross_compilation(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("cargo", "xcodegen", "xcodebuild"):
+            stub = tools / name
+            stub.write_text(
+                '#!/bin/bash\n'
+                '[[ "$CARGO_TARGET_DIR" == "$PROJECT/target" && -z "${CARGO_BUILD_TARGET+x}" ]] || exit 1\n'
+                'if [[ ${0##*/} == cargo ]]; then echo "$*" >> "$LOG"; fi\n'
+            )
+            stub.chmod(0o755)
+        for platform in ("ios", "tvos"):
+            script = self.project / f"scripts/build-{platform}.sh"
+            shutil.copyfile(SCRIPTS / script.name, script)
+            for mode, suffix in (("simulator", "-sim"), ("device", "")):
+                with self.subTest(platform=platform, mode=mode):
+                    log = self.root / f"{platform}-{mode}"
+                    env = {"PATH": f"{tools}:{os.defpath}", "PROJECT": str(self.project), "LOG": str(log),
+                           "CARGO_TARGET_DIR": "elsewhere", "CARGO_BUILD_TARGET": "aarch64-apple-ios"}
+                    subprocess.run(["bash", str(script), mode], cwd=self.root, env=env, check=True,
+                                   capture_output=True, text=True)
+                    build, bindgen, app = log.read_text().splitlines()
+                    self.assertTrue(build.startswith("build "))
+                    self.assertNotIn("--target", build)
+                    self.assertTrue(bindgen.startswith("run "))
+                    self.assertIn("--library target/release/libcinlum_core.dylib", bindgen)
+                    self.assertIn(f"--target aarch64-apple-{platform}{suffix}", app)
+
     def test_test_script_reports_apple_results_only_on_darwin(self):
         script = self.project / "scripts/test.sh"
         shutil.copyfile(SCRIPTS / script.name, script)

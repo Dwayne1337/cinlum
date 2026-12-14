@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 # Xcode and the Swift binding and home-loading checks all link this tree.
 export CARGO_TARGET_DIR="$PWD/target"
+# Build the dylib and run bindgen on the host. The app build passes --target.
+unset CARGO_BUILD_TARGET
 
 TARGET="${1:-simulator}" # simulator | device
 [[ "$TARGET" == simulator || "$TARGET" == device ]] || {
