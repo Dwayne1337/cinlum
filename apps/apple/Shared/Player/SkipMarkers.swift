@@ -36,6 +36,23 @@ extension MarkerKind {
     }
 }
 
+/// A live AV item may keep changing duration. Only its first usable sample
+/// should revise the chapter boundaries computed for this item.
+struct MarkerRuntime {
+    private(set) var resolved: Int64 = 0
+    private var sampled = false
+
+    mutating func beginItem() { sampled = false }
+
+    mutating func didResolve(_ duration: Int64) { resolved = duration }
+
+    mutating func needsResolution(_ duration: Int64) -> Bool {
+        guard !sampled, duration > 0 else { return false }
+        sampled = true
+        return duration != resolved
+    }
+}
+
 /// Resolve server markers and explicit chapter names. When an episode has no
 /// detected opening marker, offer its short first chapter as a manual boundary.
 enum SkipMarkers {

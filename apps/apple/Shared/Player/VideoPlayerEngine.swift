@@ -90,7 +90,7 @@ final class VideoPlayerEngine: ObservableObject {
     private var serverMarkers: [MediaMarker] = []
     @Published private(set) var currentChapters: [Chapter] = []
     private var episodePlayback = false
-    private var knownDurationMs: Int64 = 0
+    private var markerRuntime = MarkerRuntime()
     private var embeddedChaptersLoaded = false
     private var chapterChecks = 0
     private var observedMarker: MediaMarker?
@@ -170,7 +170,7 @@ final class VideoPlayerEngine: ObservableObject {
         self.serverMarkers = session.markers
         self.currentChapters = session.chapters
         self.episodePlayback = isEpisode
-        self.knownDurationMs = durationMs
+        self.markerRuntime.didResolve(durationMs)
         self.embeddedChaptersLoaded = false
         self.chapterChecks = 0
         self.markers = SkipMarkers.resolve(chapters: session.chapters, markers: session.markers, durationMs: durationMs, isEpisode: isEpisode)
@@ -339,6 +339,7 @@ final class VideoPlayerEngine: ObservableObject {
         if audioOnly && !session.isOffline { item.preferredPeakBitRate = currentSettings?.audioQuality.preferredBitRate ?? 0 }
         #endif
         avPlayer.replaceCurrentItem(with: item)
+        markerRuntime.beginItem()
         setupAVObservers(item)
         if isPlaying { monitorStall(item) }
         avStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -604,6 +605,11 @@ final class VideoPlayerEngine: ObservableObject {
                     let durSecs = CMTimeGetSeconds(dur)
                     if durSecs.isFinite && durSecs > 0 {
                         self.durationMs = Int64(durSecs * 1000)
+                        if self.markerRuntime.needsResolution(self.durationMs) {
+                            self.markers = SkipMarkers.resolve(chapters: self.currentChapters, markers: self.serverMarkers,
+                                durationMs: self.durationMs, isEpisode: self.episodePlayback)
+                            self.markerRuntime.didResolve(self.durationMs)
+                        }
                     }
                 }
                 if let settings = self.currentSettings {
@@ -700,7 +706,8 @@ final class VideoPlayerEngine: ObservableObject {
         guard !embedded.isEmpty else { return }
         embeddedChaptersLoaded = true
         if currentChapters.isEmpty { currentChapters = embedded }
-        let runtime = max(knownDurationMs, durationMs)
+        let runtime = max(markerRuntime.resolved, durationMs)
+        markerRuntime.didResolve(runtime)
         let fromServer = SkipMarkers.resolve(chapters: currentChapters, markers: serverMarkers, durationMs: runtime, isEpisode: episodePlayback)
         let fromFile = SkipMarkers.resolve(chapters: embedded, markers: serverMarkers, durationMs: runtime, isEpisode: episodePlayback)
         let knownKinds = Set(fromServer.map(\.kind))

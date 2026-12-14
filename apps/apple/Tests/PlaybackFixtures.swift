@@ -704,6 +704,18 @@ enum PlaybackFixtures {
                 durationMs: 120_000, isEpisode: false)
             precondition((detected.first?.kind == .credits) == title.hasSuffix("Credits"))
         }
+        var runtime = MarkerRuntime()
+        let finalChapter = [chapter("Credits", 100_000, 0)]
+        precondition(SkipMarkers.resolve(chapters: finalChapter, markers: [], durationMs: runtime.resolved, isEpisode: false).isEmpty)
+        precondition(!runtime.needsResolution(0) && runtime.needsResolution(120_000))
+        runtime.didResolve(120_000)
+        precondition(SkipMarkers.resolve(chapters: finalChapter, markers: [], durationMs: runtime.resolved,
+            isEpisode: false) == [MediaMarker(kind: .credits, startMs: 100_000, endMs: 120_000)])
+        precondition(!runtime.needsResolution(120_001))
+        runtime.beginItem()
+        precondition(!runtime.needsResolution(120_000) && !runtime.needsResolution(120_001))
+        runtime.beginItem()
+        precondition(runtime.needsResolution(110_000))
         let badEnd = [chapter("Scene", 0, 600_000), chapter("Credits", 100_000, 120_000),
                       chapter("Credits", 150_000, 180_000)]
         precondition(SkipMarkers.resolve(chapters: badEnd, markers: [], durationMs: 120_000,
