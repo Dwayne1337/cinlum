@@ -73,6 +73,25 @@ fn apply_audio_command(
     true
 }
 
+fn toggle_request(settings: &mut cinlum_core::AppSettings) {
+    // The preference holds the requested state until a save succeeds.
+    // The pairing code tracks only the live listener.
+    settings.companion_remote_enabled = !settings.companion_remote_enabled;
+}
+
+#[test]
+fn second_click_cancels_an_unsaved_remote_enable_before_a_later_save() {
+    let mut settings = cinlum_core::AppSettings {
+        companion_remote_enabled: false,
+        ..Default::default()
+    };
+    toggle_request(&mut settings);
+    assert!(settings.companion_remote_enabled);
+    // No listener or pairing code was created by the failed save.
+    toggle_request(&mut settings);
+    assert!(!settings.companion_remote_enabled);
+}
+
 impl CinlumApp {
     pub(crate) fn stop_remote(&mut self) {
         let _ = self
@@ -114,9 +133,7 @@ impl CinlumApp {
         if self.profile_loading || self.active_profile.is_none() {
             return;
         }
-        // The switch reflects the live listener. Keep the requested value for
-        // Retry Save even if persisting it fails repeatedly.
-        self.settings.companion_remote_enabled = self.remote_pairing.is_none();
+        toggle_request(&mut self.settings);
         if !self.persist_settings(cx) {
             self.stop_remote();
         }

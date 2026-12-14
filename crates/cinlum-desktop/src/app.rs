@@ -609,7 +609,7 @@ fn manual_join_reserves_the_saved_relay_and_allows_a_different_recent_room() {
     assert!(engine.wt_request_latest(second));
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ServiceForm {
     seerr_url: String,
     seerr_key: String,
@@ -681,6 +681,34 @@ fn service_retry_requires_unchanged_inputs_and_preserves_other_settings() {
     assert_eq!(retry.language_code, "de");
     assert_eq!(retry.seerr_url, candidate.seerr_url);
     assert_ne!(settings.seerr_url, candidate.seerr_url);
+}
+
+#[test]
+fn preference_retry_saves_theme_without_an_edited_service_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+    let mut current = engine.get_settings().unwrap();
+    let saved_relay = current.watch_together_relay_url.clone();
+    let failed = ServiceForm {
+        seerr_url: String::new(),
+        seerr_key: String::new(),
+        consent: None,
+        trakt: String::new(),
+        relay: "https://first.invalid".into(),
+    };
+    current.theme_mode = cinlum_core::ThemeMode::Oled;
+    assert!(save_profile_settings(&engine, &current, true).is_err());
+    let mut edited = ServiceForm {
+        relay: "https://edited.invalid".into(),
+        ..failed.clone()
+    };
+    assert!(failed.retry(&edited, &current).is_none());
+    save_profile_settings(&engine, &current, false).unwrap();
+    let saved = engine.get_settings().unwrap();
+    assert_eq!(saved.theme_mode, cinlum_core::ThemeMode::Oled);
+    assert_eq!(saved.watch_together_relay_url, saved_relay);
+    edited.relay.clone_from(&failed.relay);
+    assert!(failed.retry(&edited, &saved).is_some());
 }
 
 fn save_profile_settings(
@@ -6549,15 +6577,14 @@ impl CinlumApp {
         self.failed_service_save.is_some()
     }
 
-    pub fn can_retry_settings(&self, cx: &Context<Self>) -> bool {
+    pub fn can_retry_services(&self, cx: &Context<Self>) -> bool {
         self.failed_service_save
             .as_ref()
-            .is_none_or(|failed| *failed == self.service_form(cx))
+            .is_some_and(|failed| *failed == self.service_form(cx))
     }
 
-    pub fn retry_settings(&mut self, cx: &mut Context<Self>) {
+    pub fn retry_services(&mut self, cx: &mut Context<Self>) {
         let Some(failed) = &self.failed_service_save else {
-            self.persist_settings(cx);
             return;
         };
         let form = self.service_form(cx);

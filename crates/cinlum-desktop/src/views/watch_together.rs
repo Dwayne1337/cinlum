@@ -416,12 +416,11 @@ pub fn render_watch_together(
                                         .text_color(crate::theme::accent_ink(p))
                                         .child(SharedString::from(r.formatted_code.clone())),
                                 )
-                                .child(div().text_size(px(12.5)).text_color(p.text_muted).child(
-                                    SharedString::from(relay_label(
-                                        r.relay_url.as_deref(),
-                                        &this.secondary.wt_recent,
-                                    )),
-                                ))
+                                .child(
+                                    div().text_size(px(12.5)).text_color(p.text_muted).child(
+                                        SharedString::from(relay_label(r.relay_url.as_deref())),
+                                    ),
+                                )
                                 .when_some(
                                     this.secondary.room_removal_errors.get(&key),
                                     |el, error| {
@@ -515,57 +514,43 @@ pub fn render_watch_together(
     page.into_any_element()
 }
 
-// Keep relay URLs out of GPUI identifiers, including any private query values.
-fn relay_label(relay: Option<&str>, rows: &[cinlum_core::RecentWatchRoom]) -> String {
+// Use only the public origin and an opaque identifier for the destination.
+// A room's position, title and code are independent of its saved relay.
+fn relay_label(relay: Option<&str>) -> String {
     let Some(relay) = relay else {
         return "Current relay".into();
     };
-    let origin = |url: &str| {
-        reqwest::Url::parse(url)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "ws" | "wss" | "http" | "https") && url.has_host())
-            .map_or_else(
-                || "Custom relay".into(),
-                |url| url.origin().ascii_serialization(),
-            )
-    };
-    let label = origin(relay);
-    // Private proxy paths and query strings can differ on the same origin.
-    // Number distinct destinations locally without printing those components.
-    let mut peers = Vec::new();
-    for other in rows.iter().filter_map(|row| row.relay_url.as_deref()) {
-        if !peers.contains(&other) && origin(other) == label {
-            peers.push(other);
-        }
-    }
-    if peers.len() > 1
-        && let Some(index) = peers.iter().position(|&peer| peer == relay)
-    {
-        format!("{label} · Relay {}", index + 1)
-    } else {
-        label
-    }
+    let origin = reqwest::Url::parse(relay)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "ws" | "wss" | "http" | "https") && url.has_host())
+        .map_or_else(
+            || "Custom relay".into(),
+            |url| url.origin().ascii_serialization(),
+        );
+    let alias = recent_room_key(None, "", Some(relay)) & 0xff_ffff_ffff;
+    format!("{origin} · Relay {alias:010X}")
 }
 
 #[test]
 fn relay_labels_distinguish_untitled_destinations_without_private_components() {
-    let rows = [
-        "wss://user:pass@relay.invalid:8443/path?q=hidden",
+    let mut rows = [
+        "wss://user:pass@relay.invalid:8443/path?q=hidden#fragment",
         "wss://relay.invalid:8443/other",
         "wss://second.invalid/ws",
-    ]
-    .map(|url| cinlum_core::RecentWatchRoom {
-        code: "ABCDEF".into(),
-        formatted_code: "ABC-DEF".into(),
-        relay_url: Some(url.into()),
-        last_title: None,
-        last_joined_epoch: 0,
-    });
-    let label = |i: usize| relay_label(rows[i].relay_url.as_deref(), &rows);
-    assert_eq!(label(0), "wss://relay.invalid:8443 · Relay 1");
-    assert_ne!(label(0), label(1));
-    assert_eq!(label(2), "wss://second.invalid");
-    assert_eq!(relay_label(None, &rows), "Current relay");
+    ];
+    let labels = rows.map(|relay| relay_label(Some(relay)));
+    let alias = labels[0]
+        .strip_prefix("wss://relay.invalid:8443 · Relay ")
+        .unwrap();
+    assert_eq!(alias.len(), 10);
+    assert!(alias.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(labels[0], labels[1]);
+    rows.reverse();
+    assert_eq!(
+        rows.map(|relay| relay_label(Some(relay))),
+        [labels[2].clone(), labels[1].clone(), labels[0].clone()]
+    );
+    assert_eq!(relay_label(None), "Current relay");
 }
 
 fn recent_room_key(profile: Option<&str>, code: &str, relay: Option<&str>) -> u64 {

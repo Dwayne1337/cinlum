@@ -80,7 +80,7 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                 .flex_col()
                 .gap(px(7.0))
                 .child(super::page_title("Settings", p))
-                .when(this.settings_unsaved || this.services_unsaved(), |el| {
+                .when(this.settings_unsaved, |el| {
                     el.child(
                         div()
                             .flex()
@@ -89,21 +89,37 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                             .child(
                                 div()
                                     .text_color(p.warning)
-                                    .child(if this.services_unsaved() {
-                                        "Service changes have not been saved. Review them in Services."
-                                    } else {
-                                        "Changes are active but have not been saved."
-                                    }),
+                                    .child("Preferences have not been saved."),
                             )
-                            .when(this.can_retry_settings(cx), |el| el.child(secondary_button(
+                            .child(secondary_button(
                                 "retry-settings",
-                                "Retry Save",
+                                "Retry preferences",
                                 p,
                                 |app, _, cx| {
-                                    app.retry_settings(cx);
+                                    app.persist_settings(cx);
                                 },
                                 cx,
-                            ))),
+                            )),
+                    )
+                })
+                .when(this.services_unsaved(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_color(p.warning).child(
+                                "Service changes have not been saved. Review them in Services.",
+                            ))
+                            .when(this.can_retry_services(cx), |el| {
+                                el.child(secondary_button(
+                                    "retry-services",
+                                    "Retry services",
+                                    p,
+                                    |app, _, cx| app.retry_services(cx),
+                                    cx,
+                                ))
+                            }),
                     )
                 })
                 .child(
@@ -759,6 +775,36 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
         .into_any_element()
 }
 
+fn shader_choices(preset: &str, supported: bool) -> (String, Vec<(&'static str, SettingValue)>) {
+    let mut options = vec![("Off", SettingValue::Shader("none"))];
+    if supported {
+        options.extend([
+            ("Anime4K Fast", SettingValue::Shader("anime4k_fast")),
+            ("Anime4K High Quality", SettingValue::Shader("anime4k_hq")),
+            ("ArtCNN", SettingValue::Shader("artcnn")),
+            ("NVIDIA Image Scaling", SettingValue::Shader("nvscaler")),
+        ]);
+    }
+    let label = options
+        .iter()
+        .find_map(|(label, value)| {
+            matches!(value, SettingValue::Shader(id) if *id == preset).then_some(*label)
+        })
+        .map_or_else(|| format!("{preset} (unavailable)"), str::to_owned);
+    (label, options)
+}
+
+#[test]
+fn software_only_shader_choices_keep_saved_presets_visible_but_unavailable() {
+    let (label, choices) = shader_choices("artcnn", false);
+    assert!(label.contains("unavailable"));
+    assert_eq!(choices.len(), 1);
+    assert!(matches!(choices[0].1, SettingValue::Shader("none")));
+    assert_eq!(shader_choices("none", false).0, "Off");
+    assert_eq!(shader_choices("artcnn", true).0, "ArtCNN");
+    assert_eq!(shader_choices("none", true).1.len(), 5);
+}
+
 fn render_playback_defaults(
     this: &CinlumApp,
     p: Palette,
@@ -766,6 +812,8 @@ fn render_playback_defaults(
 ) -> AnyElement {
     let s = &this.settings;
     let d = s.playback_defaults.normalized();
+    let (shader_label, shader_options) =
+        shader_choices(&s.shader_preset, cfg!(target_os = "macos"));
     let percent = |value: f64| format!("{}%", (value * 100.0).round() as i32);
     let playback_rows = vec![
         setting_number(
@@ -1005,26 +1053,7 @@ fn render_playback_defaults(
         setting_row(
             "Shader",
             "Requires the GPU video renderer",
-            setting_select(
-                this,
-                "default-shader",
-                match s.shader_preset.as_str() {
-                    "anime4k_fast" => "Anime4K Fast",
-                    "anime4k_hq" => "Anime4K High Quality",
-                    "artcnn" => "ArtCNN",
-                    "nvscaler" => "NVIDIA Image Scaling",
-                    _ => "Off",
-                },
-                vec![
-                    ("Off", SettingValue::Shader("none")),
-                    ("Anime4K Fast", SettingValue::Shader("anime4k_fast")),
-                    ("Anime4K High Quality", SettingValue::Shader("anime4k_hq")),
-                    ("ArtCNN", SettingValue::Shader("artcnn")),
-                    ("NVIDIA Image Scaling", SettingValue::Shader("nvscaler")),
-                ],
-                p,
-                cx,
-            ),
+            setting_select(this, "default-shader", shader_label, shader_options, p, cx),
             p,
         ),
         setting_row(
@@ -1199,8 +1228,12 @@ fn render_services(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 discord_setting(this, p, cx),
                 setting_row(
                     "Companion Remote Server",
-                    "Paired playback controls over unencrypted WebSocket. Use only on a trusted network.",
-                    toggle_button("set-companion", this.remote_pairing.is_some(), p, |app, _, cx| app.toggle_remote(cx), cx),
+                    if this.settings.companion_remote_enabled && this.remote_pairing.is_none() {
+                        "Waiting for preferences to save. Turn off to cancel. Use only on a trusted network."
+                    } else {
+                        "Paired playback controls over unencrypted WebSocket. Use only on a trusted network."
+                    },
+                    toggle_button("set-companion", this.settings.companion_remote_enabled, p, |app, _, cx| app.toggle_remote(cx), cx),
                     p,
                 ),
                 div()
