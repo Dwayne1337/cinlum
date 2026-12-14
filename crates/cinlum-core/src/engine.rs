@@ -4820,9 +4820,23 @@ mod home_tests {
         // A paused account-scoped transfer can only be resumed by its owner.
         let mut paused = new_copy;
         paused.status = DownloadStatus::Paused;
+        paused.downloaded_bytes = 4;
         let partial = paused.local_path.as_ref().unwrap();
         std::fs::write(partial, b"part").unwrap();
         engine.storage.upsert_download(&paused).unwrap();
+        // Model a flushed pause at byte four so the owner's request reaches
+        // the range handler instead of failing local prefix verification.
+        use sha2::{Digest, Sha256};
+        let mut checkpoint = engine
+            .storage
+            .download_resume_state(&paused.id, &paused.profile_id)
+            .unwrap()
+            .unwrap();
+        checkpoint.prefix_sha256 = crate::encoding::hex_lower(&Sha256::digest(b"part"));
+        engine
+            .storage
+            .set_download_resume_state(&paused.id, &paused.profile_id, Some(&checkpoint))
+            .unwrap();
         assert!(matches!(
             engine.resume_download(paused.id.clone()).await,
             Err(CinlumError::InvalidInput { .. })
