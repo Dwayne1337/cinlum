@@ -380,6 +380,64 @@ fn queued_progress_stays_with_provider_user_across_account_replacement() {
 }
 
 #[tokio::test]
+async fn shared_directory_skips_live_stops_and_recovers_abandoned_reports() {
+    use tokio::time::{Duration, timeout};
+    let (data, first) = engine();
+    let profile = first.active_profile().unwrap().id;
+    let mut connection = server(&profile, "account", ServerType::Jellyfin);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+    first.add_manual_server(connection.clone()).unwrap();
+    let second = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
+    let owner = ProgressOwner::from(&connection);
+    let stage = || {
+        first
+            .stage_playback_progress(owner.clone(), "item".into(), 5, 100)
+            .unwrap()
+    };
+    timeout(Duration::from_secs(5), async {
+        let stop = stage();
+        tokio::select! {
+            result = second.sync_offline_watch_states() => assert_eq!(result.unwrap(), 0),
+            _ = listener.accept() => panic!("replayed a live Stop"),
+        }
+        let (sent, event) = tokio::join!(
+            first.deliver_playback_progress(
+                stop,
+                owner.clone(),
+                "item".into(),
+                5,
+                100,
+                "stopped".into()
+            ),
+            watch_event(&listener, "/Sessions/Playing/Stopped", "204 No Content")
+        );
+        sent.unwrap();
+        assert_eq!(event["PositionTicks"], 50_000);
+        assert!(second.offline_watch_replay(&profile).unwrap().is_empty());
+        for abandoned in [false, true] {
+            let pending = stage();
+            let path = first.watch_claim_path(pending.id());
+            drop(pending);
+            assert!(!path.exists());
+            if abandoned {
+                // A terminated process leaves the file but releases its lock.
+                std::fs::File::create_new(&path).unwrap();
+            }
+            let (synced, event) = tokio::join!(
+                second.sync_offline_watch_states(),
+                watch_event(&listener, "/Sessions/Playing/Progress", "204 No Content")
+            );
+            assert_eq!(synced.unwrap(), 1);
+            assert_eq!(event["PositionTicks"], 50_000);
+            assert!(!path.exists());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn shared_directory_orders_replay_and_live_delivery_without_blocking_staging() {
     use tokio::io::AsyncWriteExt;
     use tokio::time::{Duration, timeout};

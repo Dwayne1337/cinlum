@@ -83,8 +83,6 @@ type HomeRefreshLocks = std::sync::Mutex<
     std::collections::HashMap<(String, String), std::sync::Weak<tokio::sync::Mutex<()>>>,
 >;
 
-type LiveWatchRows = Arc<std::sync::Mutex<std::collections::HashSet<i64>>>;
-
 /// A single-use report for clients that stage locally ahead of their network FIFO.
 /// The caller cannot accidentally pair a checkpoint with another item's owner.
 #[derive(uniffi::Object)]
@@ -116,7 +114,8 @@ pub struct WatchedChange {
 /// available to recovery, including on cancellation or queue shutdown.
 pub struct StagedProgress {
     id: i64,
-    live: LiveWatchRows,
+    path: PathBuf,
+    claim: std::fs::File,
 }
 
 impl StagedProgress {
@@ -127,7 +126,10 @@ impl StagedProgress {
 
 impl Drop for StagedProgress {
     fn drop(&mut self) {
-        self.live.lock().unwrap().remove(&self.id);
+        // Row IDs are never reused. If cleanup is interrupted, the OS
+        // releases the lock and replay can reclaim the abandoned row.
+        let _ = self.claim.unlock();
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -144,7 +146,6 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
-    live_watch_rows: LiveWatchRows,
     resume_reads: std::sync::Mutex<Vec<std::sync::Weak<ResumeRead>>>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
@@ -172,7 +173,6 @@ impl CinlumEngine {
             data_dir: dir,
             home_refreshes: Default::default(),
             watch_writes: tokio::sync::Mutex::new(()),
-            live_watch_rows: LiveWatchRows::default(),
             resume_reads: Default::default(),
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
@@ -2380,18 +2380,25 @@ impl CinlumEngine {
     ) -> Result<StagedProgress> {
         let watched =
             duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
-        // Hold the registry across the insert so replay can never see a newly
-        // committed live tick without also seeing its pending delivery.
-        let mut live = self.live_watch_rows.lock().unwrap();
         let mut reads = self.resume_reads.lock().unwrap();
-        let id = self.storage.stage_watch_timeline(
+        let staged = self.storage.stage_watch_timeline_with(
             &owner,
             &item_id,
             position_ms,
             watched,
             Some(duration_ms),
+            |id| {
+                let path = self.watch_claim_path(id);
+                let claim = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&path)?;
+                claim.try_lock().map_err(std::io::Error::from)?;
+                Ok(StagedProgress { id, path, claim })
+            },
         )?;
-        live.insert(id);
         if duration_ms > 0 && position_ms >= 0 {
             Self::update_resume_reads(
                 &mut reads,
@@ -2404,10 +2411,29 @@ impl CinlumEngine {
                 },
             );
         }
-        Ok(StagedProgress {
-            id,
-            live: self.live_watch_rows.clone(),
-        })
+        Ok(staged)
+    }
+
+    fn watch_claim_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join(format!("watch-live-{id}.lock"))
+    }
+
+    fn watch_row_is_live(&self, id: i64) -> Result<bool> {
+        let path = self.watch_claim_path(id);
+        let claim = match std::fs::File::options().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match claim.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+            Ok(()) => {
+                drop(claim);
+                let _ = std::fs::remove_file(path);
+                Ok(false)
+            }
+        }
     }
 
     pub async fn deliver_playback_progress(
@@ -2450,30 +2476,31 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
-        // Inspect the row and its live handle together. A coalesced tick
-        // can replace both between two separate reads.
-        let (current, newer_live) = {
-            let live = self.live_watch_rows.lock().unwrap();
-            let current = self.storage.item_watch_update_id(&server, &item_id)?;
-            (
-                current,
-                current.is_some_and(|next| next > id && live.contains(&next)),
-            )
-        };
-        if current != Some(id) {
+        while let Some(next) = self.storage.item_watch_update_id(&server, &item_id)? {
+            if next == id {
+                let result = self
+                    .send_progress(&server, &item_id, position_ms, duration_ms, &state)
+                    .await;
+                self.acknowledge_offline_watch_state(id, result)?;
+                break;
+            }
             // A newer live checkpoint supersedes the stored position. Keep
             // pause/stop boundaries in the live provider session FIFO
             // without acknowledging or replaying the replacement here.
-            if matches!(state.as_str(), "paused" | "stopped") && newer_live {
+            if next <= id || !matches!(state.as_str(), "paused" | "stopped") {
+                break;
+            }
+            if self.watch_row_is_live(next)? {
                 self.send_progress(&server, &item_id, position_ms, duration_ms, &state)
                     .await?;
+                break;
             }
-            return Ok(());
+            // A coalesced tick may have replaced the row and dropped its
+            // handle between reads. Check the replacement before giving up.
+            if self.storage.item_watch_update_id(&server, &item_id)? == Some(next) {
+                break;
+            }
         }
-        let result = self
-            .send_progress(&server, &item_id, position_ms, duration_ms, &state)
-            .await;
-        self.acknowledge_offline_watch_state(id, result)?;
         Ok(())
     }
 
@@ -3382,7 +3409,7 @@ impl CinlumEngine {
     ) -> Result<Vec<(crate::storage::OfflineWatchEntry, ServerConnection)>> {
         let mut replay = Vec::new();
         for entry in self.storage.take_offline_watch_queue(profile_id)? {
-            if self.live_watch_rows.lock().unwrap().contains(&entry.0) {
+            if self.watch_row_is_live(entry.0)? {
                 continue;
             }
             match self.storage.get_server_for_profile(&entry.1, profile_id) {

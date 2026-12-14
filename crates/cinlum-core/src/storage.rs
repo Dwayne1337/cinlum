@@ -1581,7 +1581,20 @@ impl Storage {
         is_watched: bool,
         duration_ms: Option<i64>,
     ) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
+        self.stage_watch_timeline_with(owner, item_id, position_ms, is_watched, duration_ms, Ok)
+    }
+
+    pub(crate) fn stage_watch_timeline_with<T>(
+        &self,
+        owner: &ProgressOwner,
+        item_id: &str,
+        position_ms: i64,
+        is_watched: bool,
+        duration_ms: Option<i64>,
+        before_commit: impl FnOnce(i64) -> Result<T>,
+    ) -> Result<T> {
+        let mut connection = self.conn.lock().unwrap();
+        let conn = connection.transaction()?;
         // Queue before sending. A newer position replaces only the matching
         // account and item and gets a new ID, even if a send is cancelled.
         let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account,duration_ms)
@@ -1593,7 +1606,11 @@ impl Storage {
                 message: "The playback profile was deleted.".into(),
             });
         }
-        Ok(conn.last_insert_rowid())
+        // Publish the live delivery claim before any other connection can
+        // read this row. No provider request runs inside the transaction.
+        let staged = before_commit(conn.last_insert_rowid())?;
+        conn.commit()?;
+        Ok(staged)
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {
