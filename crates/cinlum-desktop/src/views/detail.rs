@@ -92,13 +92,7 @@ fn render_detail_view(
     let target = dv.playback_target(item);
     let item_for_watched = item.clone();
     let item_for_fav = item.clone();
-    let download_target = target.clone().filter(|(item, _)| {
-        item.media_type != MediaType::Album
-            || detail
-                .children
-                .iter()
-                .any(|child| child.media_type == MediaType::Track)
-    });
+    let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
     let runtime = format_runtime_short(item.duration_ms);
     let sub = media_subtitle_line(item);
@@ -760,6 +754,7 @@ fn render_version_picker(
                                                 Some(choice.clone());
                                             app.detail_view.playback_chosen_by_user = true;
                                             app.detail_view.version_menu_open = false;
+                                            app.resolve_album_copy(cx);
                                             cx.notify();
                                         }))
                                         .into_any_element()

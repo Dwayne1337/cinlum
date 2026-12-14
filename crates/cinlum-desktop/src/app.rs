@@ -2441,15 +2441,66 @@ impl CinlumApp {
         };
         self.detail_view.error = None;
         self.detail_view.detail = Some(detail);
+        self.resolve_album_copy(cx);
         if let Some((sid, season)) = first_season {
             self.select_season(sid, season, cx);
         }
+    }
+
+    pub fn resolve_album_copy(&mut self, cx: &mut Context<Self>) {
+        let view = &mut self.detail_view;
+        let Some(detail) = &view.detail else { return };
+        if detail.item.media_type != MediaType::Album {
+            return;
+        }
+        let Some((album, _)) = view.playback_target(&detail.item) else {
+            return;
+        };
+        if view.download_children(&album).is_some() {
+            view.loading_album = None;
+            return;
+        }
+        let key = (album.server_id, album.id);
+        if view.loading_album.as_ref() == Some(&key) {
+            return;
+        }
+        view.loading_album = Some(key.clone());
+        let visit = view.visit.clone();
+        let engine = self.engine.clone();
+        let (server, id) = key.clone();
+        let request = self
+            .tokio
+            .spawn(async move { engine.get_media_overview(server, id).await });
+        cx.spawn(async move |weak, cx| {
+            let result = request.await;
+            let _ = weak.update(cx, |app, cx| {
+                let view = &mut app.detail_view;
+                if !view.same_visit(&visit) || view.loading_album.as_ref() != Some(&key) {
+                    return;
+                }
+                view.loading_album = None;
+                match result {
+                    Ok(Ok(detail)) if detail.item.server_id == key.0 && detail.item.id == key.1 => {
+                        view.album_children.insert(key, detail.children);
+                    }
+                    _ => {
+                        app.error_banner = Some(
+                            "Could not load album tracks. Select the album copy again to retry."
+                                .into(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_detail_copies(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());
+        let visit = self.detail_view.visit.clone();
         let key = (
             self.detail_view.server_id.clone(),
             self.detail_view.item_id.clone(),
@@ -2507,10 +2558,11 @@ impl CinlumApp {
                 if app.active_profile.as_ref().map(|p| p.id.clone()) != profile {
                     return;
                 }
-                if (
-                    app.detail_view.server_id.clone(),
-                    app.detail_view.item_id.clone(),
-                ) != key
+                if !app.detail_view.same_visit(&visit)
+                    || (
+                        app.detail_view.server_id.clone(),
+                        app.detail_view.item_id.clone(),
+                    ) != key
                 {
                     return;
                 }
@@ -2615,6 +2667,7 @@ impl CinlumApp {
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
         self.detail_view.selected_season_id = Some(season_id.clone());
         self.detail_view.episodes.clear();
+        let visit = self.detail_view.visit.clone();
         let request = self.detail_view.season_refresh.start(1);
         cx.notify();
         let engine = Arc::clone(&self.engine);
@@ -2630,7 +2683,8 @@ impl CinlumApp {
                 if app.profile_generation != profile_generation {
                     return;
                 }
-                if app.detail_view.server_id != server_id
+                if !app.detail_view.same_visit(&visit)
+                    || app.detail_view.server_id != server_id
                     || app.detail_view.selected_season_id.as_deref() != Some(&season_id)
                     || !app.detail_view.season_refresh.finish(request)
                 {
@@ -4605,12 +4659,10 @@ impl CinlumApp {
             return;
         };
         let title = item.title.clone();
-        let children = self
-            .detail_view
-            .detail
-            .as_ref()
-            .filter(|d| d.item.server_id == item.server_id && d.item.id == item.id)
-            .map_or(&[][..], |d| d.children.as_slice());
+        let Some(children) = self.detail_view.download_children(&item) else {
+            self.resolve_album_copy(cx);
+            return;
+        };
         let targets = crate::playback::download_targets(item, version_id, children);
         if targets.is_empty() {
             self.error_banner = Some("This album has no downloadable tracks.".into());

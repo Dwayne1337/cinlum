@@ -1009,6 +1009,10 @@ impl Default for LibraryViewState {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct DetailViewState {
+    // Replaced on navigation, shared by overview, retry and child lookups.
+    pub visit: std::rc::Rc<()>,
+    pub album_children: HashMap<(String, String), Vec<MediaItem>>,
+    pub loading_album: Option<(String, String)>,
     pub server_id: String,
     pub item_id: String,
     pub detail: Option<MediaDetail>,
@@ -1086,6 +1090,38 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    pub fn same_visit(&self, visit: &std::rc::Rc<()>) -> bool {
+        std::rc::Rc::ptr_eq(&self.visit, visit)
+    }
+
+    pub fn download_children(&self, item: &MediaItem) -> Option<&[MediaItem]> {
+        if item.media_type != cinlum_core::MediaType::Album {
+            return Some(&[]);
+        }
+        if let Some(detail) = &self.detail
+            && detail.item.server_id == item.server_id
+            && detail.item.id == item.id
+        {
+            return Some(&detail.children);
+        }
+        self.album_children
+            .get(&(item.server_id.clone(), item.id.clone()))
+            .map(Vec::as_slice)
+    }
+
+    pub fn can_download(&self, item: &MediaItem) -> bool {
+        use cinlum_core::MediaType;
+        match item.media_type {
+            MediaType::Artist => false,
+            MediaType::Album => self.download_children(item).is_some_and(|children| {
+                children
+                    .iter()
+                    .any(|child| child.media_type == MediaType::Track)
+            }),
+            _ => true,
+        }
+    }
+
     pub fn playback_target(&self, item: &MediaItem) -> Option<(MediaItem, Option<String>)> {
         if item.media_type == cinlum_core::MediaType::Show {
             let episode = self
@@ -2495,6 +2531,65 @@ mod tests {
             ["1-1", "1-2", "1-3"]
         );
         assert_eq!(next.unwrap().id, "1-3");
+    }
+
+    #[test]
+    fn download_visibility_uses_only_the_selected_album_copy() {
+        use cinlum_core::MediaType;
+        let mut view = DetailViewState::default();
+        let mut item = search_item("a");
+        item.media_type = MediaType::Artist;
+        assert!(!view.can_download(&item));
+        item.media_type = MediaType::Track;
+        assert!(view.can_download(&item));
+        let song = item.clone();
+        item.media_type = MediaType::Album;
+        view.detail = Some(MediaDetail {
+            item: item.clone(),
+            children: vec![song.clone()],
+            versions: vec![],
+            chapters: vec![],
+            markers: vec![],
+            cast: vec![],
+            directors: vec![],
+            extras: vec![],
+            related: vec![],
+            tracker_scores: vec![],
+        });
+        assert!(view.can_download(&item));
+        item.server_id = "other".into();
+        assert!(view.download_children(&item).is_none());
+        let key = (item.server_id.clone(), item.id.clone());
+        view.album_children.insert(key.clone(), vec![]);
+        assert!(!view.can_download(&item));
+        view.album_children.insert(
+            key,
+            vec![MediaItem {
+                id: "alternate".into(),
+                ..song
+            }],
+        );
+        assert!(view.can_download(&item));
+        assert_eq!(view.download_children(&item).unwrap()[0].id, "alternate");
+        item.id = "different".into();
+        assert!(!view.can_download(&item));
+    }
+
+    #[test]
+    fn detail_visit_survives_retry_but_not_reopening_the_same_season() {
+        let mut first = DetailViewState::default();
+        let visit = first.visit.clone();
+        let token = first.season_refresh.start(1);
+        let mut reads = DetailReads::default();
+        let _retry = reads.start((first.server_id.clone(), first.item_id.clone()));
+        assert!(first.same_visit(&visit));
+        let mut next = DetailViewState::default();
+        assert_eq!(next.season_refresh.start(1), token);
+        assert!(!(next.same_visit(&visit) && next.season_refresh.finish(token)));
+        assert!(next.season_refresh.loading());
+        let current = next.season_refresh.start(1);
+        assert!(!next.season_refresh.finish(token));
+        assert!(next.season_refresh.finish(current));
     }
 
     #[test]
