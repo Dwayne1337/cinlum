@@ -225,9 +225,16 @@ where
     Err(changed_library())
 }
 
+// Only retain playlist identities at the two edges that will be re-read.
+// The same media ID can legitimately appear on both sides of a join.
+struct PageBoundary {
+    offset: usize,
+    entries: [Option<String>; 2],
+}
+
 async fn boundaries_match<F, Fut>(
     snapshot: &LibraryPage,
-    boundaries: Vec<usize>,
+    boundaries: Vec<PageBoundary>,
     fetch: &mut F,
 ) -> Result<bool>
 where
@@ -235,7 +242,7 @@ where
     Fut: Future<Output = Result<ItemPage>>,
 {
     use futures_util::{StreamExt, stream};
-    let matches = |start: usize, probe: &LibraryPage| {
+    let matches = |start: usize, expected: &[Option<String>], (probe, playlist): &ItemPage| {
         !probe.items.is_empty()
             && probe
                 .total_count
@@ -243,31 +250,43 @@ where
             && probe
                 .items
                 .iter()
-                .take(2)
                 .zip(&snapshot.items[start..])
-                .all(|(a, b)| a.server_id == b.server_id && a.id == b.id)
+                .zip(expected)
+                .enumerate()
+                .all(|(index, ((a, b), entry))| {
+                    a.server_id == b.server_id
+                        && a.id == b.id
+                        && entry.as_ref().is_none_or(|id| {
+                            playlist
+                                .as_ref()
+                                .and_then(|p| p.entry_ids.get(index))
+                                .and_then(Option::as_ref)
+                                == Some(id)
+                        })
+                })
     };
     let mut missing = Vec::new();
     let probes = boundaries.into_iter().map(|boundary| {
-        let start = boundary - 1;
+        let start = boundary.offset - 1;
         let request = fetch(start as i32, 2);
-        async move { (start, request.await) }
+        async move { (start, boundary.entries, request.await) }
     });
     let mut probes = stream::iter(probes).buffered(6);
-    while let Some((start, result)) = probes.next().await {
-        let (probe, _) = result?;
-        if !matches(start, &probe) {
+    while let Some((start, entries, result)) = probes.next().await {
+        let probe = result?;
+        if !matches(start, &entries, &probe) {
             return Ok(false);
         }
-        if probe.items.len() == 1 {
-            missing.push(start + 1);
+        if probe.0.items.len() == 1 {
+            let [_, right] = entries;
+            missing.push((start + 1, right));
         }
     }
     drop(probes);
     // A one-row server cap needs a separate read for the other edge.
-    for start in missing {
-        let (probe, _) = fetch(start as i32, 1).await?;
-        if !matches(start, &probe) {
+    for (start, entry) in missing {
+        let probe = fetch(start as i32, 1).await?;
+        if !matches(start, &[entry], &probe) {
             return Ok(false);
         }
     }
@@ -278,7 +297,7 @@ async fn collect_remaining_pages<F, Fut>(
     (first, playlist): ItemPage,
     page_size: i32,
     mut fetch: F,
-) -> Result<(LibraryPage, Vec<usize>)>
+) -> Result<(LibraryPage, Vec<PageBoundary>)>
 where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<ItemPage>>,
@@ -288,8 +307,33 @@ where
     let stride = first.items.len();
     let mut boundaries = Vec::new();
     let mut seen = PageHistory::default();
+    let last_entry = |page: &Option<PlaylistPage>| {
+        page.as_ref()
+            .and_then(|p| p.entry_ids.last())
+            .cloned()
+            .flatten()
+    };
+    let mut previous = last_entry(&playlist);
     seen.validate(&first.items, playlist)?;
     let mut items = first.items;
+    let mut append = |items: &mut Vec<crate::MediaItem>,
+                      page: LibraryPage,
+                      playlist: Option<PlaylistPage>|
+     -> Result<()> {
+        let next = playlist
+            .as_ref()
+            .and_then(|p| p.entry_ids.first())
+            .cloned()
+            .flatten();
+        boundaries.push(PageBoundary {
+            offset: items.len(),
+            entries: [previous.take(), next],
+        });
+        previous = last_entry(&playlist);
+        seen.validate(&page.items, playlist)?;
+        items.extend(page.items);
+        Ok(())
+    };
     if let Some(total) = expected {
         if stride == 0 && total > 0 {
             return Err(incomplete_library());
@@ -314,9 +358,7 @@ where
                 if page.items.len() != stride.min(total - offset) {
                     return Err(incomplete_library());
                 }
-                seen.validate(&page.items, playlist)?;
-                boundaries.push(items.len());
-                items.extend(page.items);
+                append(&mut items, page, playlist)?;
             }
         }
     } else if stride > 0 {
@@ -330,9 +372,7 @@ where
             if page.items.is_empty() {
                 break;
             }
-            seen.validate(&page.items, playlist)?;
-            boundaries.push(items.len());
-            items.extend(page.items);
+            append(&mut items, page, playlist)?;
             if expected.is_some_and(|total| items.len() == total) {
                 break;
             }

@@ -2283,6 +2283,57 @@ mod authentication_tests {
     }
 
     #[tokio::test]
+    async fn playlist_boundary_checks_entry_ids_on_both_edges_even_with_a_one_row_cap() {
+        let first = (
+            "GET /Users/user/Items?ParentId=1 ",
+            200,
+            r#"{"TotalRecordCount":2,"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"}]}"#,
+        );
+        let second = (
+            "GET /Users/user/Items?ParentId=1&StartIndex=1&Limit=1 ",
+            200,
+            r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#,
+        );
+        let probe = "GET /Users/user/Items?ParentId=1&StartIndex=0&Limit=2 ";
+        let moved_left = (
+            probe,
+            200,
+            r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"other"},{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#,
+        );
+        let moved_right = (
+            second.0,
+            200,
+            r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"other"}]}"#,
+        );
+        let capped = (probe, 200, first.2);
+        let (server, task) = responses(vec![
+            first,
+            second,
+            moved_left,
+            first,
+            second,
+            capped,
+            moved_right,
+            first,
+            second,
+            capped,
+            second,
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        let load =
+            || client.required_items(&server, "/Users/user/Items?ParentId=1", MediaType::Playlist);
+        // Both attempts moved despite identical track IDs and totals.
+        assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        let stable = load().await.unwrap();
+        assert_eq!(
+            stable.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["7", "7"]
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn paged_playlist_preserves_repeats_but_rejects_a_wrong_start_index() {
         let metadata = (
             "GET /Users/user/Items/1 ",

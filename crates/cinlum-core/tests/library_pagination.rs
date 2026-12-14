@@ -189,7 +189,7 @@ async fn jellyfin_preserves_filtered_total_and_pages_without_repeating_items() {
 async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
+    let mut task = tokio::spawn(async move {
         let mut paths = Vec::new();
         for _ in 0..5 {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -227,7 +227,14 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
     assert_eq!(snapshot.items.len(), 345);
     assert_eq!(snapshot.total_count, Some(345));
     assert_eq!(snapshot.items.last().unwrap().id, "344");
-    let paths = task.await.unwrap();
+    let paths = tokio::time::timeout(std::time::Duration::from_secs(3), &mut task)
+        .await
+        .unwrap_or_else(|_| {
+            task.abort();
+            panic!("Expected three library pages and two boundary probes");
+        })
+        .unwrap();
+    assert_eq!(paths.len(), 5);
     for offset in [0, 120, 240] {
         assert!(
             paths
