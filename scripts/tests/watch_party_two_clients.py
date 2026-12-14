@@ -8,6 +8,7 @@ an OWP-compatible relay URL. Leaves logs/results in a fresh directory under /tmp
 No user data or media-server credentials are read or copied.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -79,26 +80,36 @@ class Client:
             self.log.close()
 
 
-def wait_states(clients, predicate, label, timeout=25):
-    """Poll every client in the same round under one monotonic deadline."""
+def within_drift(states, elapsed):
+    # Each player samples somewhere between request and response. Even
+    # overlapping requests can hide up to a round of playback at this rate.
+    host, guest = (state['playback'] for state in states)
+    uncertainty = elapsed * 1000 * max(host['speed'], guest['speed'])
+    return abs(host['position_ms'] - guest['position_ms']) + uncertainty < 1500
+
+
+def wait_states(clients, predicate, label, timeout=25, *, check_drift=False):
+    """Request snapshots concurrently, sharing one monotonic deadline."""
     deadline = time.monotonic() + timeout
     states = []
-    while time.monotonic() < deadline:
-        batch = []
-        for client in clients:
-            remaining = deadline - time.monotonic()
+
+    def read(client):
+        remaining = deadline - time.monotonic()
+        return client.state(timeout=remaining) if remaining > 0 else None
+
+    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+        while (started := time.monotonic()) < deadline:
+            states = [read(clients[0])] if len(clients) == 1 else list(pool.map(read, clients))
+            finished = time.monotonic()
+            remaining = deadline - finished
             if remaining <= 0:
                 break
-            batch.append(client.state(timeout=remaining))
-        if len(batch) != len(clients):
-            break
-        states = batch
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        if predicate(*states):
-            return states
-        time.sleep(min(.15, remaining))
+            elapsed = finished - started
+            if len(clients) > 1 and elapsed > .25:
+                continue
+            if predicate(*states) and (not check_drift or within_drift(states, elapsed)):
+                return states
+            time.sleep(min(.15, remaining))
     names = ', '.join(client.root.name for client in clients)
     raise AssertionError(f'{names}: {label}: {json.dumps(states)}')
 
@@ -142,11 +153,16 @@ def verify_guest_seek(host, guest):
                'host seek propagated')
 
 
-def wait_for_resume(host, guest):
-    def playing(*states):
-        return all(ready(s) and s['playback']['is_playing']
-                   and (s.get('watch_together') or {}).get('phase') == 'playing' for s in states)
+def playing(*states):
+    return all(ready(s) and s['playback']['is_playing']
+               and (s.get('watch_together') or {}).get('phase') == 'playing' for s in states)
 
+
+def wait_for_playing_join(host, guest):
+    return wait_states((host, guest), playing, 'playing late join within 1.5 seconds', check_drift=True)
+
+
+def wait_for_resume(host, guest):
     clients = host, guest
     initial = wait_states(clients, playing, 'host resume propagated and relay released barrier')
     start = [s['playback']['position_ms'] for s in initial]
@@ -155,9 +171,9 @@ def wait_for_resume(host, guest):
         if not playing(h, g):
             return False
         hp, gp = h['playback']['position_ms'], g['playback']['position_ms']
-        return hp > start[0] and gp > start[1] and abs(hp - gp) < 1500
+        return hp > start[0] and gp > start[1]
 
-    wait_states(clients, advanced, 'both players advancing within 1.5 seconds')
+    return wait_states(clients, advanced, 'both players advancing within 1.5 seconds', check_drift=True)
 
 
 def verify_guest_controls(host, guest):
@@ -276,8 +292,9 @@ def main():
     server = start_media_server(root)
     results = []
 
-    def passed(label, host, guest):
-        snapshot = dict(check=label, host=host.state(), guest=guest.state())
+    def passed(label, host, guest, states=None):
+        h, g = states or wait_states((host, guest), lambda *_: True, label)
+        snapshot = dict(check=label, host=h, guest=g)
         results.append(snapshot)
         (root / 'results.json').write_text(json.dumps(results, indent=2))
         print(f'PASS {label}', flush=True)
@@ -311,10 +328,10 @@ def main():
         guest.wait(ready, 'late-join decoded video')
         guest.wait(lambda s: not s['playback']['is_playing'] and s['playback']['speed'] == 1.25,
                    'late-join pause and speed')
-        h, g = host.state(), guest.state()
+        h, g = wait_states((host, guest), lambda *_: True, 'paused late join')
         assert abs(h['playback']['position_ms'] - g['playback']['position_ms']) < 1500
         assert len(g['watch_together']['participants']) == 2
-        passed('two processes: late join adopts media, paused position and 1.25x', host, guest)
+        passed('two processes: late join adopts media, paused position and 1.25x', host, guest, (h, g))
 
         before = guest.state()['playback']
         guest.command('player_action', name='play_pause')
@@ -324,16 +341,13 @@ def main():
         passed('host-only guest cannot control playback', host, guest)
 
         host.command('player_action', name='play_pause')
-        wait_for_resume(host, guest)
-        passed('host resume advances both players within 1.5 seconds', host, guest)
+        states = wait_for_resume(host, guest)
+        passed('host resume advances both players within 1.5 seconds', host, guest, states)
         guest.command('wt_leave')
         guest.command('close_video')
         guest.command('wt_join', code=code)
-        guest.wait(ready, 'playing late join decoded video')
-        guest.wait(lambda s: s['playback']['is_playing'], 'playing late join resumes')
-        h, g = host.state()['playback'], guest.state()['playback']
-        assert abs(h['position_ms'] - g['position_ms']) < 1500, (h, g)
-        passed('late join while host is playing', host, guest)
+        states = wait_for_playing_join(host, guest)
+        passed('late join while host is playing', host, guest, states)
         host.command('player_action', name='play_pause')
         guest.wait(lambda s: not s['playback']['is_playing'], 'host pause propagated')
         passed('host pause propagated', host, guest)

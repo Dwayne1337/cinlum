@@ -5,6 +5,7 @@ import importlib.util
 import io
 from pathlib import Path
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -26,7 +27,7 @@ class WatchPartyTests(unittest.TestCase):
     @staticmethod
     def playback(position, playing=True, item="one"):
         return {"app": {"playback": {"item_id": item, "has_frame": True, "is_buffering": False,
-                                     "error": None, "position_ms": position, "is_playing": playing,
+                                     "error": None, "position_ms": position, "is_playing": playing, "speed": 1.25,
                                      "confirmed_position_ms": position},
                         "watch_together": {"phase": "playing" if playing else "paused",
                                            "position_ms": position}}}
@@ -141,6 +142,41 @@ class WatchPartyTests(unittest.TestCase):
             party.wait_for_resume(host, guest)
         self.assertEqual((host.command.call_count, guest.command.call_count), (6, 6))
         self.assertEqual(sleep.call_count, 4)
+
+    def test_playing_join_retries_when_sampling_delay_masks_drift(self):
+        host, guest = self.client("host"), self.client("guest")
+        # Both requests must be in flight before the guest advances the clock.
+        together = threading.Barrier(2, timeout=2)
+        now = 10.0
+        samples = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def host_state(action, timeout):
+            position = round(now * 1250)
+            together.wait()
+            return self.playback(position)
+
+        def guest_state(action, timeout):
+            together.wait()
+            delay, lag = next(rounds)
+            advance(delay)
+            position = round(now * 1250) - lag
+            samples.append(position)
+            return self.playback(position)
+
+        # First pair looks aligned despite 2s of drift. The next pair
+        # appears 1350ms apart even though the true lag is still 1600ms.
+        rounds = iter(((1.6, 2000), (.2, 1600), (0, 1600), (0, 100)))
+        host.command.side_effect = host_state
+        guest.command.side_effect = guest_state
+        with mock.patch.object(party.time, "monotonic", side_effect=lambda: now), \
+                mock.patch.object(party.time, "sleep", side_effect=advance):
+            h, g = party.wait_for_playing_join(host, guest)
+        self.assertEqual(len(samples), 4)
+        self.assertEqual(h["playback"]["position_ms"] - g["playback"]["position_ms"], 100)
 
     def test_rejoin_waits_for_both_clients_before_each_guest_toggle(self):
         host, guest = self.client("host"), self.client("guest")
