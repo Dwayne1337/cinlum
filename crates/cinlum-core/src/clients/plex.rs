@@ -1917,9 +1917,9 @@ impl PlexClient {
             })
             .collect();
 
-        let activities = acts_res
-            .ok()
-            .and_then(|j| j["MediaContainer"]["Activity"].as_array().cloned())
+        let rows = acts_res.and_then(|json| plex_container_rows(json, "Activity"));
+        let activities_loaded = rows.is_ok();
+        let activities = rows
             .unwrap_or_default()
             .into_iter()
             .map(|a| AdminActivity {
@@ -2050,6 +2050,7 @@ impl PlexClient {
             server_name: server.name.clone(),
             active_sessions,
             activities,
+            activities_loaded,
             recent_history,
             libraries: libs_res.unwrap_or_default(),
             shared_servers_loaded,
@@ -2763,6 +2764,25 @@ fn history_page(json: Value) -> Result<(Vec<Value>, i64)> {
         });
     }
     Ok((rows, total))
+}
+
+#[test]
+fn dashboard_activities_require_a_valid_list_or_explicit_zero() {
+    use serde_json::json;
+    let parse = |value| plex_container_rows(value, "Activity");
+    assert!(parse(json!({})).is_err());
+    assert!(parse(json!({"MediaContainer":{"size":1,"Activity":[]}})).is_err());
+    assert!(
+        parse(json!({"MediaContainer":{"size":0}}))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        parse(json!({"MediaContainer":{"Activity":[{"uuid":"scan"}]}}))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

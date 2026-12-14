@@ -1212,6 +1212,8 @@ pub struct AdminDashboardSnapshot {
     pub server_name: String,
     pub active_sessions: Vec<AdminActiveSession>,
     pub activities: Vec<AdminActivity>,
+    #[serde(default)]
+    pub activities_loaded: bool,
     pub recent_history: Vec<AdminHistoryEntry>,
     pub libraries: Vec<LibrarySection>,
     #[serde(default)]
