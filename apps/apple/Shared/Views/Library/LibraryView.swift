@@ -21,6 +21,7 @@ struct LibraryView: View {
     @State private var selectedLetter: String?
     @State private var folderStack: [(id: String, title: String)] = []
     @State private var selectedItem: MediaItem?
+    @State private var shuffle = LibraryShuffle()
 
     private let alphabet = ["#"] + (65...90).map { String(UnicodeScalar($0)) }
 
@@ -137,6 +138,9 @@ struct LibraryView: View {
         .navigationDestination(item: $selectedItem) { item in
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
         }
+        .onAppear { shuffle.show(section.scopedID) }
+        .onChange(of: section.scopedID) { _, id in shuffle.show(id) }
+        .onDisappear { shuffle.show(nil) }
         .task(id: section.scopedID) {
             folderMode = section.kind == .homeVideos
             folderStack = []
@@ -355,19 +359,26 @@ struct LibraryView: View {
 
     private var shuffleButton: some View {
         Button {
-            guard let intent = appState.reservePlayback(in: scene) else { return }
+            let library = section.scopedID
+            guard shuffle.accepts(library), let intent = appState.reservePlayback(in: scene) else { return }
             let folder = folderStack.last?.id
-            Task {
+            shuffle.task?.cancel()
+            shuffle.task = Task {
+                @MainActor func current() -> Bool {
+                    shuffle.accepts(library) && appState.isCurrent(intent) && folder == folderStack.last?.id
+                }
+                guard current() else { return }
                 do {
                     let shuffled = try await section.shuffledItem(in: folder, engine: appState.engine)
-                    guard appState.isCurrent(intent), folder == folderStack.last?.id else { return }
+                    guard current() else { return }
                     guard let first = shuffled else {
                         if folder != nil { appState.errorBanner = "No playable items in this folder." }
                         return
                     }
+                    shuffle.task = nil
                     await appState.playMedia(first, scene: scene)
                 } catch {
-                    if appState.isCurrent(intent), folder == folderStack.last?.id { appState.errorBanner = error.userFacingMessage }
+                    if current() { appState.errorBanner = error.userFacingMessage }
                 }
             }
         } label: {

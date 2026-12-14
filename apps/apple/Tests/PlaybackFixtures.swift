@@ -1561,6 +1561,23 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: offline))
         let library = LibrarySection(id: "library", serverId: "A", serverName: "Local", serverType: .plex,
                                      title: "Music", kind: .music, itemCount: nil, artUrl: nil)
+        let shuffle = LibraryShuffle()
+        for destination: String? in [nil, "B::library", library.scopedID] {
+            shuffle.show(library.scopedID)
+            let intent = state.reservePlayback(in: nil)!
+            var accepted = false
+            let pending = Task {
+                await engine.responses.prepareTrack()
+                accepted = shuffle.accepts(library.scopedID) && state.isCurrent(intent)
+            }
+            shuffle.task = pending
+            try await wait { await engine.responses.waitingTrack != nil }
+            shuffle.show(destination)
+            await engine.responses.finishTrack()
+            await pending.value
+            precondition(accepted == (destination == library.scopedID))
+            precondition(pending.isCancelled == (destination != library.scopedID))
+        }
         let rootItem = try await library.shuffledItem(in: nil, engine: engine)
         let emptyFolderItem = try await library.shuffledItem(in: "folder", engine: engine)
         precondition(rootItem == track && emptyFolderItem == nil, "An empty folder must not fall back to root shuffle")

@@ -36,6 +36,22 @@ struct ServerAuthSession {
     }
 }
 
+/// SwiftUI can reuse the same view storage for another library.
+@MainActor
+final class LibraryShuffle {
+    private(set) var libraryID: String?
+    var task: Task<Void, Never>?
+
+    func show(_ id: String?) {
+        guard id != libraryID else { return }
+        task?.cancel()
+        task = nil
+        libraryID = id
+    }
+
+    func accepts(_ id: String) -> Bool { libraryID == id && !Task.isCancelled }
+}
+
 private struct PlaybackSceneKey: EnvironmentKey {
     static let defaultValue: UUID? = nil
 }
