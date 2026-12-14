@@ -98,6 +98,10 @@ PLIST
 
     cinlum_phase desktop_icon cinlum_macos_icon "$ROOT_DIR/assets/cinlum.png" \
         "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$TARGET_DIR/.cinlum-cache/icons"
+    if [[ ! -s "$APP_BUNDLE/Contents/Resources/AppIcon.icns" ]]; then
+        echo "ERROR: Missing required macOS bundle icon AppIcon.icns." >&2
+        exit 1
+    fi
 
     cinlum_phase desktop_shaders_copy cp -R "$ROOT_DIR/assets/shaders" "$APP_BUNDLE/Contents/Resources/shaders"
     cinlum_phase desktop_bundle_guard verify_no_debug_bridge "$APP_BUNDLE/Contents/MacOS/Cinlum"

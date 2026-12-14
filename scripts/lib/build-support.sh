@@ -37,9 +37,13 @@ cinlum_macos_icon() (
     local source="$1" destination="$2" cache="$3"
     local sips_tool iconutil_tool recipe source_hash tool_hash os_build key
     local cached_icon cached_checksum size double_size output_hash
-    if [[ ! -f "$source" ]] || ! command -v sips >/dev/null || ! command -v iconutil >/dev/null; then
-        echo "BENCH_ICON_CACHE skipped (source or macOS icon tools unavailable)"
-        return 0
+    if [[ ! -f "$source" || ! -s "$source" ]] || ! command -v sips >/dev/null || ! command -v iconutil >/dev/null; then
+        if [[ "${4:-}" == "--allow-missing" ]]; then
+            echo "BENCH_ICON_CACHE skipped (source or macOS icon tools unavailable)"
+            return 0
+        fi
+        echo "ERROR: AppIcon.icns requires $source, sips and iconutil." >&2
+        return 1
     fi
 
     sips_tool="$(command -v sips)"

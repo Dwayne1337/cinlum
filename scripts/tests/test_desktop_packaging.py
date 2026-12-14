@@ -504,9 +504,29 @@ class DesktopPackagingTests(unittest.TestCase):
                 self.assertFalse(self.icon.exists())
                 self.assertEqual(set(self.cache.iterdir()), {sentinel})
 
+    def test_missing_required_icon_stops_macos_packaging_before_signing(self):
+        project, env = self.fixture_project()
+        (project / "assets/cinlum.png").unlink()
+        result = self.run_project(project, env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AppIcon.icns requires", result.stderr)
+        self.assertEqual(self.calls("codesign"), [])
+
+    def test_each_missing_icon_tool_fails_by_default(self):
+        for tool in ("sips", "iconutil"):
+            directory = self.root / ("only-" + tool)
+            directory.mkdir()
+            (directory / tool).symlink_to(self.bin / tool)
+            result = self.shell('PATH="$4"; cinlum_macos_icon "$1" "$2" "$3"',
+                                self.source, self.icon, self.cache, directory)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("AppIcon.icns requires", result.stderr)
+            self.assertFalse(self.icon.exists())
+
     def test_missing_optional_icon_source_still_skips(self):
         self.source.unlink()
-        result = self.make_icon()
+        result = self.shell('cinlum_phase icon cinlum_macos_icon "$1" "$2" "$3" --allow-missing',
+                            self.source, self.icon, self.cache)
         self.assert_ok(result)
         self.assertIn("BENCH_ICON_CACHE skipped", result.stdout)
         self.assertFalse(self.cache.exists())

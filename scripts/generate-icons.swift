@@ -112,11 +112,22 @@ try writeWindowsIcon()
 try render("apps/apple/iOS/Assets.xcassets/AppIcon.appiconset/Cinlum.png", width: 1024, height: 1024, mode: "app")
 try render("apps/apple/tvOS/Assets.xcassets/CinlumMark.imageset/Mark.png", width: 512, height: 512, mode: "mark")
 let tvRoot = "apps/apple/tvOS/Assets.xcassets/App Icon & Top Shelf Image.brandassets"
-if let entries = fm.enumerator(at: root.appendingPathComponent(tvRoot), includingPropertiesForKeys: nil) {
-    for case let file as URL in entries where file.pathExtension == "png" {
-        guard let old = NSBitmapImageRep(data: try Data(contentsOf: file)) else { continue }
-        let relative = String(file.path.dropFirst(root.path.count+1))
-        let mode = relative.contains("/Back.") ? "back" : relative.contains("/Front.") ? "front" : "app"
-        try render(relative, width: old.pixelsWide, height: old.pixelsHigh, mode: mode)
+// Output dimensions come from the brand asset catalog, even on a clean run.
+for (stack, width, height, scales) in [
+    ("App Icon.imagestack", 400, 240, [1, 2]),
+    ("App Icon - App Store.imagestack", 1280, 768, [1])
+] {
+    for layer in ["Front", "Back"] {
+        let directory = "\(tvRoot)/\(stack)/\(layer).imagestacklayer/Content.imageset"
+        for scale in scales {
+            try render("\(directory)/\(layer)@\(scale)x.png", width: width * scale,
+                       height: height * scale, mode: layer.lowercased())
+        }
+    }
+}
+for (shelf, width) in [("Top Shelf Image", 1920), ("Top Shelf Image Wide", 2320)] {
+    for scale in [1, 2] {
+        try render("\(tvRoot)/\(shelf).imageset/Shelf@\(scale)x.png",
+                   width: width * scale, height: 720 * scale, mode: "app")
     }
 }
