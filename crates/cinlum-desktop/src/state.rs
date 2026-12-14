@@ -1183,6 +1183,22 @@ impl DetailViewState {
         std::rc::Rc::ptr_eq(&self.visit, visit)
     }
 
+    pub fn cache_album_tracks(
+        &mut self,
+        key: (String, String),
+        detail: Option<MediaDetail>,
+    ) -> bool {
+        let Some(detail) = detail.filter(|d| {
+            d.item.media_type == cinlum_core::MediaType::Album
+                && d.item.server_id == key.0
+                && d.item.id == key.1
+        }) else {
+            return false;
+        };
+        self.album_children.insert(key, detail.children);
+        true
+    }
+
     pub fn download_children(&self, item: &MediaItem) -> Option<&[MediaItem]> {
         if item.media_type != cinlum_core::MediaType::Album {
             return Some(&[]);
@@ -2905,15 +2921,23 @@ mod tests {
         item.server_id = "other".into();
         assert!(view.download_children(&item).is_none());
         let key = (item.server_id.clone(), item.id.clone());
-        view.album_children.insert(key.clone(), vec![]);
-        assert!(!view.can_download(&item));
-        view.album_children.insert(
-            key,
-            vec![MediaItem {
-                id: "alternate".into(),
-                ..song
-            }],
+        assert!(!view.cache_album_tracks(key.clone(), None));
+        assert!(!view.cache_album_tracks(key.clone(), view.detail.clone()));
+        assert!(
+            view.download_children(&item).is_none(),
+            "failed lookup must remain retryable"
         );
+        let mut recovered = view.detail.clone().unwrap();
+        recovered.item = item.clone();
+        recovered.children.clear();
+        assert!(view.cache_album_tracks(key.clone(), Some(recovered.clone())));
+        assert!(!view.can_download(&item));
+        assert_eq!(view.download_children(&item).unwrap().len(), 0);
+        recovered.children = vec![MediaItem {
+            id: "alternate".into(),
+            ..song
+        }];
+        assert!(view.cache_album_tracks(key, Some(recovered)));
         assert!(view.can_download(&item));
         assert_eq!(view.download_children(&item).unwrap()[0].id, "alternate");
         item.id = "different".into();

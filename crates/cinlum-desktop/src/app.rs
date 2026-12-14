@@ -2561,9 +2561,11 @@ impl CinlumApp {
         let visit = view.visit.clone();
         let engine = self.engine.clone();
         let (server, id) = key.clone();
+        // Overview may return an empty list when a child request fails.
+        // Only full detail distinguishes that failure from an empty album.
         let request = self
             .tokio
-            .spawn(async move { engine.get_media_overview(server, id).await });
+            .spawn(async move { engine.get_media_detail(server, id).await });
         cx.spawn(async move |weak, cx| {
             let result = request.await;
             let _ = weak.update(cx, |app, cx| {
@@ -2572,16 +2574,10 @@ impl CinlumApp {
                     return;
                 }
                 view.loading_album = None;
-                match result {
-                    Ok(Ok(detail)) if detail.item.server_id == key.0 && detail.item.id == key.1 => {
-                        view.album_children.insert(key, detail.children);
-                    }
-                    _ => {
-                        app.error_banner = Some(
-                            "Could not load album tracks. Select the album copy again to retry."
-                                .into(),
-                        );
-                    }
+                if !view.cache_album_tracks(key, result.ok().and_then(Result::ok)) {
+                    app.error_banner = Some(
+                        "Could not load album tracks. Select the album copy again to retry.".into(),
+                    );
                 }
                 cx.notify();
             });
