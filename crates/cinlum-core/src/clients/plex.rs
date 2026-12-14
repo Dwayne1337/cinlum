@@ -775,14 +775,20 @@ impl PlexClient {
                     });
                 }
             };
-            if rows.is_empty()
-                && (plex_flag(&h["more"])
-                    || ["size", "totalSize"]
-                        .iter()
-                        .any(|key| h.get(*key).is_some_and(|n| n != 0)))
+            // The page size describes this response. A capped hub may have
+            // more items in the full list, but must still supply this page.
+            let count = rows.len() as u64;
+            if h.get("size")
+                .is_some_and(|size| size.as_u64() != Some(count))
+                || h.get("totalSize").is_some_and(|total| {
+                    total
+                        .as_u64()
+                        .is_none_or(|n| n < count || (count == 0 && n > 0))
+                })
+                || (rows.is_empty() && plex_flag(&h["more"]))
             {
                 return Err(CinlumError::Protocol {
-                    message: "Plex omitted the advertised home hub items.".into(),
+                    message: "Invalid Plex home hub item count.".into(),
                 });
             }
             let items: Vec<_> = rows.iter().map(|v| parse_plex_item(server, v)).collect();
@@ -1945,7 +1951,7 @@ impl PlexClient {
 
         let history = hist_res.and_then(history_page);
         let history_loaded = history.is_ok();
-        let (rows, total_history_count) = history.unwrap_or_default();
+        let (rows, total_history_count) = history.unwrap_or((Vec::new(), -1));
         let recent_history = rows
             .iter()
             .map(|h| {
@@ -2789,13 +2795,14 @@ fn history_page(json: Value) -> Result<(Vec<Value>, i64)> {
     let total = json["MediaContainer"]["totalSize"].as_i64();
     let rows = plex_container_rows(json, "Metadata")?;
     let count = rows.len() as i64;
-    let total = total.unwrap_or(count);
-    if total < count || (count == 0 && total > 0) {
+    if total.is_some_and(|n| n < count || (count == 0 && n > 0)) {
         return Err(CinlumError::Protocol {
             message: "Incomplete Plex history page.".into(),
         });
     }
-    Ok((rows, total))
+    // The FFI field is signed and nonoptional. A page length cannot
+    // establish the total number of plays.
+    Ok((rows, total.unwrap_or(-1)))
 }
 
 #[test]
@@ -2824,8 +2831,15 @@ fn dashboard_history_distinguishes_empty_from_unavailable() {
     assert!(history_page(json!({"MediaContainer":{"size":0,"totalSize":3}})).is_err());
     assert_eq!(
         history_page(json!({"MediaContainer":{"size":0}})).unwrap(),
+        (vec![], -1)
+    );
+    assert_eq!(
+        history_page(json!({"MediaContainer":{"size":0,"totalSize":0}})).unwrap(),
         (vec![], 0)
     );
+    let row = json!({"title":"Test"});
+    let page = history_page(json!({"MediaContainer":{"size":1,"Metadata":[row]}})).unwrap();
+    assert_eq!(page, (vec![row], -1));
     assert_eq!(
         history_page(json!({"MediaContainer":{"Metadata":[{"title":"Test"}],"totalSize":42}}))
             .unwrap()
@@ -2932,7 +2946,11 @@ fn plex_library_page(
     let metadata = rows("Metadata")?;
     let returned = (directories.len() + metadata.len()) as u64;
     let offset = u64::try_from(requested_offset).map_err(|_| invalid())?;
-    if count("offset")?.is_some_and(|start| start != offset)
+    if (!container.contains_key("Directory")
+        && !container.contains_key("Metadata")
+        && size.is_none()
+        && total.is_none())
+        || count("offset")?.is_some_and(|start| start != offset)
         || size.is_some_and(|size| size != returned)
         || total.is_some_and(|total| total.saturating_sub(offset) < returned)
         || (returned == 0 && total.unwrap_or(0) > offset)
@@ -3959,6 +3977,26 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn home_hub_size_must_match_the_page_even_when_the_total_is_larger() {
+        let path = "GET /hubs?";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"size":2,"Metadata":[{"ratingKey":"7"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"size":0,"Metadata":[{"ratingKey":"7"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"size":"one","Metadata":[{"ratingKey":"7"}]}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"size":1,"totalSize":42,"more":1,"Metadata":[{"ratingKey":"7"}]}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        for _ in 0..3 {
+            assert!(matches!(
+                client.get_hubs(&server).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        assert_eq!(client.get_hubs(&server).await.unwrap()[0].items[0].id, "7");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn home_hubs_require_a_list_or_an_explicit_zero_size() {
         let path = "GET /hubs?";
         let (server, task) = plex_responses(vec![
@@ -4113,6 +4151,8 @@ mod detail_loading_tests {
         for body in [
             "{}",
             r#"{"MediaContainer":[]}"#,
+            r#"{"MediaContainer":{}}"#,
+            r#"{"MediaContainer":{"offset":0}}"#,
             r#"{"MediaContainer":{"Metadata":{}}}"#,
             r#"{"MediaContainer":{"size":1}}"#,
             r#"{"MediaContainer":{"size":1,"Metadata":[]}}"#,
@@ -4125,7 +4165,7 @@ mod detail_loading_tests {
             assert!(plex_library_page(&server, &serde_json::from_str(body).unwrap(), 0).is_err());
         }
         for body in [
-            r#"{"MediaContainer":{}}"#,
+            r#"{"MediaContainer":{"Directory":[]}}"#,
             r#"{"MediaContainer":{"size":0}}"#,
             r#"{"MediaContainer":{"size":0,"Directory":[],"Metadata":[]}}"#,
             r#"{"MediaContainer":{"Metadata":[]}}"#,
@@ -4143,6 +4183,25 @@ mod detail_loading_tests {
             .unwrap();
             assert_eq!(page.items[0].id, "1");
             assert_eq!(page.total_count, None);
+        }
+    }
+
+    #[test]
+    fn sparse_library_pages_require_evidence_of_exhaustion() {
+        let server = fixture_server("http://fixture".into());
+        for offset in [0, 5] {
+            let parse = |container| {
+                plex_library_page(
+                    &server,
+                    &serde_json::json!({"MediaContainer":container}),
+                    offset,
+                )
+            };
+            assert!(parse(serde_json::json!({"offset":offset})).is_err());
+            assert!(parse(serde_json::json!({"totalSize":offset + 1})).is_err());
+            let empty = parse(serde_json::json!({"totalSize":offset})).unwrap();
+            assert!(empty.items.is_empty());
+            assert_eq!(empty.total_count, Some(offset));
         }
     }
 
