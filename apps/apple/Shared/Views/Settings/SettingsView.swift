@@ -311,13 +311,7 @@ struct SettingsView: View {
                 skipModePicker("Intros", kind: .intro)
                 skipModePicker("Recaps", kind: .recap)
                 skipModePicker("Credits", kind: .credits)
-                Picker("Auto-skip delay", selection: Binding(
-                    get: { appState.settings.autoSkipDelaySeconds ?? 5 },
-                    set: { appState.settings.autoSkipDelaySeconds = $0 })) {
-                    ForEach([UInt16(0), 3, 5, 10], id: \.self) { seconds in
-                        Text(seconds == 0 ? "Immediately" : "\(seconds) seconds").tag(seconds)
-                    }
-                }
+                autoSkipDelayPicker
             }
         }.navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
     }
@@ -342,7 +336,7 @@ struct SettingsView: View {
     #elseif os(tvOS)
     private var navigationLayout: some View {
         List {
-            ForEach(SettingsSection.allCases) { section in
+            ForEach(SettingsSection.allCases.filter { $0 != .shortcuts }) { section in
                 NavigationLink {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
@@ -718,17 +712,22 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "Auto-Skip Delay", subtitle: "Keep the skip button visible before skipping automatically") {
-                        Picker("Auto-Skip Delay", selection: Binding<UInt16>(
-                            get: { appState.settings.autoSkipDelaySeconds ?? 5 },
-                            set: { appState.settings.autoSkipDelaySeconds = $0 }
-                        )) {
-                            Text("Immediately").tag(UInt16(0))
-                            Text("3 seconds").tag(UInt16(3))
-                            Text("5 seconds").tag(UInt16(5))
-                            Text("10 seconds").tag(UInt16(10))
-                        }.labelsHidden().frame(width: CinlumLayout.tv(160, 420))
+                        autoSkipDelayPicker.labelsHidden().frame(width: CinlumLayout.tv(160, 420))
                     }
                 }
+            }
+        }
+    }
+
+    private var autoSkipDelayPicker: some View {
+        let delay = Binding<UInt16>(
+            get: { appState.settings.autoSkipDelaySeconds ?? 5 },
+            set: { appState.settings.autoSkipDelaySeconds = $0 }
+        )
+        let options = Set([0, 3, 5, 10, delay.wrappedValue]).sorted()
+        return Picker("Auto-skip delay", selection: delay) {
+            ForEach(options, id: \.self) { seconds in
+                Text(seconds == 0 ? "Immediately" : seconds == 1 ? "1 second" : "\(seconds) seconds").tag(seconds)
             }
         }
     }
@@ -780,7 +779,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $appState.settings.centerChannelBoost).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Loudness Normalization", subtitle: "Level volume differences across titles") {
+                    settingsRow(title: "Loudness Normalization", subtitle: normalizationDescription) {
                         Toggle("", isOn: $appState.settings.loudnessNormalization).labelsHidden()
                     }
                 }
@@ -788,7 +787,7 @@ struct SettingsView: View {
 
             settingsCard(title: "Subtitles & Track Memory") {
                 VStack(spacing: 0) {
-                    settingsRow(title: "Subtitle Font Size", subtitle: "\(appState.settings.subtitleFontSize) pt") {
+                    settingsRow(title: "Subtitle Font Size", subtitle: subtitleSizeDescription) {
                         CinlumStepper(label: "", value: $appState.settings.subtitleFontSize, range: 18...84, step: 2)
                             .frame(width: CinlumLayout.tv(110, 300))
                     }
@@ -809,6 +808,22 @@ struct SettingsView: View {
             Text("ArtCNN").tag("artcnn")
             Text("NVScaler").tag("nvscaler")
         }
+    }
+
+    private var normalizationDescription: String {
+        #if os(tvOS)
+        "Export only. Apple TV does not apply loudness normalization."
+        #else
+        "Level volume differences across titles"
+        #endif
+    }
+
+    private var subtitleSizeDescription: String {
+        #if os(tvOS)
+        "\(appState.settings.subtitleFontSize) pt for export only. Apple TV does not apply this size."
+        #else
+        "\(appState.settings.subtitleFontSize) pt"
+        #endif
     }
 
     private var decodingDescription: String {
