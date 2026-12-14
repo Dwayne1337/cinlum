@@ -4,6 +4,9 @@ mod imp {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    const INITIAL_RETRY: Duration = Duration::from_millis(250);
 
     pub struct DiscordRpc {
         latest: Arc<Mutex<Option<serde_json::Value>>>,
@@ -27,33 +30,51 @@ mod imp {
                 .name("cinlum-presence".into())
                 .spawn(move || {
                     let mut socket = None;
-                    while rx.recv().is_ok() {
-                        let Some(activity) = pending.lock().unwrap().take() else {
+                    let mut retry = None;
+                    let mut delay = INITIAL_RETRY;
+                    loop {
+                        if retry.is_some() {
+                            match rx.recv_timeout(delay) {
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    delay = (delay * 2).min(Duration::from_secs(30));
+                                }
+                                Ok(()) => {}
+                            }
+                        } else if rx.recv().is_err() {
+                            break;
+                        }
+                        // A newer submission interrupts backoff. Check again
+                        // after connecting in case the handshake was slow.
+                        let latest = pending.lock().unwrap().take();
+                        if latest.is_some() {
+                            delay = INITIAL_RETRY;
+                        }
+                        let Some(activity) = latest.or(retry.take()) else {
                             continue;
                         };
-                        // A stale socket can survive a Discord restart. Retry a
-                        // failed write once, checking for a newer title or clear
-                        // on both sides of the potentially slow reconnect.
-                        for _ in 0..2 {
-                            if pending.lock().unwrap().is_some() {
-                                break;
+                        if socket.is_none() {
+                            if activity.is_null() {
+                                continue;
                             }
-                            if socket.is_none() && !activity.is_null() {
-                                socket = connect();
-                            }
-                            let Some(stream) = socket.as_mut() else { break };
-                            if pending.lock().unwrap().is_some() {
-                                break;
-                            }
+                            socket = connect();
+                        }
+                        if pending.lock().unwrap().is_some() {
+                            continue;
+                        }
+                        if let Some(stream) = socket.as_mut() {
                             let payload = json!({
                                 "cmd":"SET_ACTIVITY",
                                 "args":{"pid":std::process::id(),"activity":activity},
                                 "nonce":uuid::Uuid::new_v4().to_string(),
                             });
                             if write_frame(stream, 1, &payload.to_string()).is_ok() {
-                                break;
+                                continue;
                             }
                             socket = None;
+                        }
+                        if !activity.is_null() {
+                            retry = Some(activity);
                         }
                     }
                 });
@@ -176,6 +197,58 @@ mod imp {
             let (client, peer) = UnixStream::pair().unwrap();
             drop(peer);
             assert!(handshake(client, "123").is_err());
+        }
+
+        #[test]
+        fn unavailable_discord_retries_without_another_submission() {
+            let (client, mut peer) = UnixStream::pair().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut first = true;
+            let mut client = Some(client);
+            let start = std::time::Instant::now();
+            let rpc = DiscordRpc::with_connector(move || {
+                if std::mem::take(&mut first) {
+                    None
+                } else {
+                    client.take()
+                }
+            });
+            rpc.update_presence("Film", None, true, None);
+            let frame = read_frame(&mut peer).unwrap();
+            assert!(start.elapsed() >= INITIAL_RETRY);
+            assert_eq!(frame["args"]["activity"]["details"], "Film");
+        }
+
+        #[test]
+        fn newer_title_or_clear_replaces_an_unavailable_activity() {
+            for clear in [false, true] {
+                let (client, mut peer) = UnixStream::pair().unwrap();
+                let timeout = Duration::from_secs(2);
+                peer.set_read_timeout(Some(timeout)).unwrap();
+                let (attempt, attempts) = mpsc::channel();
+                let mut first = true;
+                let mut client = Some(client);
+                let rpc = DiscordRpc::with_connector(move || {
+                    attempt.send(()).unwrap();
+                    if std::mem::take(&mut first) {
+                        None
+                    } else {
+                        client.take()
+                    }
+                });
+                rpc.update_presence("Old", None, true, None);
+                attempts.recv_timeout(timeout).unwrap();
+                if clear {
+                    rpc.clear_presence();
+                    assert!(matches!(
+                        attempts.recv_timeout(INITIAL_RETRY * 2),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ));
+                }
+                rpc.update_presence("New", None, true, None);
+                let frame = read_frame(&mut peer).unwrap();
+                assert_eq!(frame["args"]["activity"]["details"], "New");
+            }
         }
 
         #[test]
