@@ -1,6 +1,6 @@
 use crate::error::{CinlumError, Result};
 use crate::models::{DownloadItem, DownloadStatus, MediaItem, ProgressOwner};
-use crate::storage::{DownloadResumeState, Storage, scoped_download_id};
+use crate::storage::{DownloadClaim, DownloadResumeState, Storage, scoped_download_id};
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, header};
 use sha2::{Digest, Sha256};
@@ -163,9 +163,11 @@ async fn open_download_destination(
     offset: u64,
     resume: bool,
     control: watch::Receiver<DownloadControl>,
+    claim: Option<Arc<DownloadClaim>>,
 ) -> Result<tokio::fs::File> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
+        let _claim = claim;
         // Synchronize the actual filesystem open with cancellation. Dropping
         // a Tokio fs future alone cannot cancel a queued blocking operation.
         let state = control.borrow();
@@ -228,6 +230,7 @@ type ActiveDownloads = Mutex<HashMap<String, watch::Sender<DownloadControl>>>;
 struct DownloadRegistration {
     id: String,
     active: Weak<ActiveDownloads>,
+    claim: Arc<DownloadClaim>,
 }
 
 impl Drop for DownloadRegistration {
@@ -379,12 +382,14 @@ impl DownloadManager {
         // the orphaned row. Check registration and storage under the same lock
         // used by spawn_download to publish the queued row and worker.
         let active = self.active_cancels.lock().unwrap();
+        let registry = self.storage.download_registry()?;
         let mut rows = self.storage.list_downloads(profile_id)?;
         for row in &mut rows {
             if matches!(
                 row.status,
                 DownloadStatus::Downloading | DownloadStatus::Queued
             ) && !active.contains_key(&row.id)
+                && !registry.is_live(&row.id)?
             {
                 row.status = DownloadStatus::Failed;
                 row.error_message = Some(
@@ -520,6 +525,8 @@ impl DownloadManager {
         {
             return Ok(None);
         }
+        let registry = self.storage.download_registry()?;
+        registry.require_idle(&selected.id)?;
         let Some(stored) = self
             .storage
             .list_downloads(&selected.profile_id)?
@@ -567,6 +574,7 @@ impl DownloadManager {
         mut retry: Option<RetryMode>,
     ) -> Result<DownloadItem> {
         let (tx, mut rx) = watch::channel(DownloadControl::Running);
+        let claim;
         {
             let mut active = self.active_cancels.lock().unwrap();
             if active.contains_key(&dl.id) {
@@ -574,6 +582,8 @@ impl DownloadManager {
                     message: "This download is already queued or running.".into(),
                 });
             }
+            let mut registry = self.storage.download_registry()?;
+            claim = registry.claim(&dl.id)?;
             // The resolved edition may have finished while metadata was loading.
             // Recheck under the worker registry lock before replacing its row.
             if let Some(existing) = self
@@ -678,7 +688,7 @@ impl DownloadManager {
                     message: "The download queue is full. Wait for a download to finish.".into(),
                 });
             }
-            self.storage.upsert_download(&dl)?;
+            self.storage.queue_download(&dl)?;
             self.pending_completions.lock().unwrap().remove(&dl.id);
             active.insert(dl.id.clone(), tx);
         }
@@ -686,6 +696,7 @@ impl DownloadManager {
         let registration = DownloadRegistration {
             id: dl.id.clone(),
             active: Arc::downgrade(&self.active_cancels),
+            claim,
         };
 
         let http = self.http.clone();
@@ -694,7 +705,7 @@ impl DownloadManager {
         let pending_completions = self.pending_completions.clone();
 
         tokio::spawn(async move {
-            let _registration = registration;
+            let worker = registration;
             let _permit = tokio::select! {
                 biased;
                 _ = rx.changed() => {
@@ -850,20 +861,26 @@ impl DownloadManager {
                         return;
                     }
                 };
-                let mut file =
-                    match open_download_destination(&path, plan.offset, resume, rx.clone()).await {
-                        Ok(f) => f,
-                        Err(e) => {
-                            if requested_offset > 0 {
-                                let _ =
-                                    storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
-                            }
-                            dl.status = DownloadStatus::Failed;
-                            dl.error_message = Some(e.to_string());
-                            save_worker_status(&storage, &dl, &rx).await;
-                            return;
+                let mut file = match open_download_destination(
+                    &path,
+                    plan.offset,
+                    resume,
+                    rx.clone(),
+                    Some(worker.claim.clone()),
+                )
+                .await
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        if requested_offset > 0 {
+                            let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                         }
-                    };
+                        dl.status = DownloadStatus::Failed;
+                        dl.error_message = Some(e.to_string());
+                        save_worker_status(&storage, &dl, &rx).await;
+                        return;
+                    }
+                };
 
                 dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
                 dl.downloaded_bytes = plan.offset as i64;
@@ -1068,12 +1085,21 @@ impl DownloadManager {
     pub(crate) fn delete_profile(&self, profile_id: &str) -> Result<()> {
         self.storage.require_deletable_profile(profile_id)?;
         let active = self.active_cancels.lock().unwrap();
-        for row in self.storage.list_downloads(profile_id)? {
+        let registry = self.storage.download_registry()?;
+        let rows = self.storage.list_downloads(profile_id)?;
+        // Check foreign owners first so refusing deletion doesn't interrupt
+        // any of this manager's own workers.
+        for row in &rows {
+            if !active.contains_key(&row.id) {
+                registry.require_idle(&row.id)?;
+            }
+        }
+        for row in rows {
             if let Some(tx) = active.get(&row.id) {
                 self.retire_worker(tx, &row.id, profile_id)?;
             }
         }
-        self.storage.delete_profile(profile_id)?;
+        self.storage.delete_retired_profile(profile_id, &registry)?;
         self.pending_completions
             .lock()
             .unwrap()
@@ -1083,13 +1109,17 @@ impl DownloadManager {
 
     pub fn cancel_and_delete(&self, download_id: &str, profile_id: &str) -> Result<()> {
         let active = self.active_cancels.lock().unwrap();
+        let registry = self.storage.download_registry()?;
         if !self.storage.owns_download(download_id, profile_id)? {
             return Ok(());
         }
         if let Some(tx) = active.get(download_id) {
             self.retire_worker(tx, download_id, profile_id)?;
+        } else {
+            registry.require_idle(download_id)?;
         }
-        self.storage.remove_download(download_id, profile_id)?;
+        self.storage
+            .remove_retired_download(download_id, profile_id, &registry)?;
         self.pending_completions.lock().unwrap().remove(download_id);
         Ok(())
     }
@@ -1654,6 +1684,164 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn another_instance_cannot_repair_replace_or_delete_live_workers() {
+        const CHILD_DIRECTORY: &str = "CINLUM_TEST_DOWNLOAD_OBSERVER";
+        let observe = |directory: &Path| {
+            let other = Arc::new(Storage::open(directory.join("downloads.sqlite3")).unwrap());
+            let manager = DownloadManager::new(other.clone());
+            let profile = other.active_profile().unwrap().id;
+            let rows = manager.list_downloads(&profile).unwrap();
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                let expected = if row.item_id == "queued" {
+                    DownloadStatus::Queued
+                } else {
+                    DownloadStatus::Downloading
+                };
+                assert_eq!(row.status, expected);
+                assert!(manager.pause_checked(&row.id, &profile).is_err());
+                assert!(manager.cancel_and_delete(&row.id, &profile).is_err());
+                assert!(other.remove_download(&row.id, &profile).is_err());
+                assert!(
+                    manager
+                        .register_download(
+                            row,
+                            "http://fixture".into(),
+                            vec![],
+                            Some(RetryMode::Restart)
+                        )
+                        .is_err()
+                );
+            }
+            assert!(manager.delete_profile(&profile).is_err());
+            assert!(other.delete_profile(&profile).is_err());
+        };
+
+        if let Some(directory) = std::env::var_os(CHILD_DIRECTORY) {
+            observe(Path::new(&directory));
+            return;
+        }
+        let (dir, storage, manager) = setup();
+        let profile = storage
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        storage.switch_profile(&profile.id, None).unwrap();
+        let mut server = Server::new(b"").await;
+        let running = item(dir.path(), &storage, "running");
+        let path = running.local_path.as_ref().unwrap();
+        std::fs::write(path, b"partial").unwrap();
+        manager
+            .spawn_download(running.clone(), server.url.clone(), vec![])
+            .unwrap();
+        server.wait_ready().await;
+        let permits = manager
+            .slots
+            .acquire_many((MAX_CONCURRENT_DOWNLOADS - 1) as u32)
+            .await
+            .unwrap();
+        let queued = item(dir.path(), &storage, "queued");
+        manager
+            .spawn_download(queued.clone(), server.url.clone(), vec![])
+            .unwrap();
+        observe(dir.path());
+
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            // Run the same assertions in a fresh process with no shared Rust state.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "services::downloads::lifecycle_tests::another_instance_cannot_repair_replace_or_delete_live_workers"])
+                .env(CHILD_DIRECTORY, dir.path())
+                .output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+        }
+        assert_eq!(std::fs::read(path).unwrap(), b"partial");
+        assert_eq!(storage.list_downloads(&profile.id).unwrap().len(), 2);
+        manager.pause_checked(&running.id, &profile.id).unwrap();
+        manager.pause_checked(&queued.id, &profile.id).unwrap();
+        drop(permits);
+        wait_idle(&manager).await;
+        assert!(
+            storage
+                .list_downloads(&profile.id)
+                .unwrap()
+                .iter()
+                .all(|row| row.status == DownloadStatus::Paused)
+        );
+        manager.delete_profile(&profile.id).unwrap();
+        assert!(!Path::new(path).exists());
+        assert!(
+            manager
+                .spawn_download(running, server.url.clone(), vec![])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn startup_recovers_only_released_download_claims_and_defers_live_cleanup() {
+        let (dir, storage, _manager) = setup();
+        let path = dir.path().join("downloads.sqlite3");
+        let mut live = item(dir.path(), &storage, "live");
+        live.id = scoped_download_id(&live.profile_id, &live.server_id, &live.item_id, "");
+        let mut abandoned = item(dir.path(), &storage, "abandoned");
+        abandoned.id = scoped_download_id(
+            &abandoned.profile_id,
+            &abandoned.server_id,
+            &abandoned.item_id,
+            "",
+        );
+        abandoned.status = DownloadStatus::Downloading;
+        let claim = storage
+            .download_registry()
+            .unwrap()
+            .claim(&live.id)
+            .unwrap();
+        let stale = storage
+            .download_registry()
+            .unwrap()
+            .claim(&abandoned.id)
+            .unwrap();
+        storage.upsert_download(&live).unwrap();
+        storage.upsert_download(&abandoned).unwrap();
+        {
+            // Model a terminated process leaving the unlocked file in place.
+            let _registry = storage.download_registry().unwrap();
+            drop(stale);
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO pending_profile_cleanup VALUES (?1,?2)",
+            rusqlite::params![live.id, live.local_path],
+        )
+        .unwrap();
+        let reopened = Storage::open(&path).unwrap();
+        let rows = reopened.list_downloads(&live.profile_id).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter().find(|row| row.id == live.id).unwrap().status,
+            DownloadStatus::Queued
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.id == abandoned.id)
+                .unwrap()
+                .status,
+            DownloadStatus::Paused
+        );
+        drop(claim);
+        let restarted = Storage::open(&path).unwrap();
+        assert!(!restarted.owns_download(&live.id, &live.profile_id).unwrap());
+        assert!(
+            restarted
+                .owns_download(&abandoned.id, &abandoned.profile_id)
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn pause_cancels_a_request_stalled_before_headers() {
         let (dir, storage, manager) = setup();
         let mut server = Server::new(b"").await;
@@ -1810,7 +1998,7 @@ mod lifecycle_tests {
         assert!(!Path::new(finished.local_path.as_ref().unwrap()).exists());
         let path = Path::new(dl.local_path.as_ref().unwrap());
         assert!(
-            open_download_destination(path, 0, false, control.clone())
+            open_download_destination(path, 0, false, control.clone(), None)
                 .await
                 .is_err()
         );
@@ -2524,9 +2712,15 @@ mod lifecycle_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("resume.mkv");
         assert!(
-            open_download_destination(&path, 4, true, watch::channel(DownloadControl::Running).1)
-                .await
-                .is_err()
+            open_download_destination(
+                &path,
+                4,
+                true,
+                watch::channel(DownloadControl::Running).1,
+                None
+            )
+            .await
+            .is_err()
         );
         assert!(!path.exists());
         for contents in [b"pa".as_slice(), b"prefix".as_slice()] {
@@ -2536,7 +2730,8 @@ mod lifecycle_tests {
                     &path,
                     4,
                     true,
-                    watch::channel(DownloadControl::Running).1
+                    watch::channel(DownloadControl::Running).1,
+                    None
                 )
                 .await
                 .is_err()
@@ -2544,10 +2739,15 @@ mod lifecycle_tests {
             assert_eq!(std::fs::read(&path).unwrap(), contents);
         }
         std::fs::write(&path, b"part").unwrap();
-        let file =
-            open_download_destination(&path, 4, true, watch::channel(DownloadControl::Running).1)
-                .await
-                .unwrap();
+        let file = open_download_destination(
+            &path,
+            4,
+            true,
+            watch::channel(DownloadControl::Running).1,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(file.metadata().await.unwrap().len(), 4);
         drop(file);
         assert_eq!(std::fs::read(&path).unwrap(), b"part");

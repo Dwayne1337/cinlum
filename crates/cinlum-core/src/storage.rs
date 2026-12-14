@@ -5,8 +5,10 @@ use crate::models::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 type StoredProfileRow = (
     String,
@@ -98,7 +100,102 @@ pub fn database_path(directory: &Path) -> PathBuf {
     directory.join("cinlum.sqlite3")
 }
 
+// A worker holds only its own file lock across awaits. The short registry
+// lock serializes registration, repair and deletion (including the gap
+// between journaling and unlink). Ordinary database users need neither lock.
+pub(crate) struct DownloadClaim {
+    lock: Option<(File, PathBuf)>,
+}
+
+impl Drop for DownloadClaim {
+    fn drop(&mut self) {
+        if let Some((file, path)) = self.lock.take() {
+            // Never wait on the registry from Drop. If another operation has
+            // it, the next ownership probe will clear the unlocked file.
+            if let Ok(gate) = File::options()
+                .read(true)
+                .write(true)
+                .open(path.with_file_name("registry.lock"))
+                && gate.try_lock().is_ok()
+            {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+pub(crate) struct DownloadRegistry<'a> {
+    directory: Option<&'a Path>,
+    _gate: Option<File>,
+    // SQLite in-memory databases have no lock directory.
+    local: MutexGuard<'a, HashMap<String, Weak<DownloadClaim>>>,
+}
+
+impl DownloadRegistry<'_> {
+    fn path(&self, id: &str) -> Option<PathBuf> {
+        self.directory
+            .map(|dir| dir.join(crate::encoding::hex_lower(&Sha256::digest(id.as_bytes()))))
+    }
+
+    pub(crate) fn is_live(&self, id: &str) -> Result<bool> {
+        let Some(path) = self.path(id) else {
+            return Ok(self.local.get(id).and_then(Weak::upgrade).is_some());
+        };
+        let file = match File::options().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+            Ok(()) => {
+                // All claimants open under the registry lock, so nobody can
+                // acquire the old inode between closing and unlinking it.
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                Ok(false)
+            }
+        }
+    }
+
+    pub(crate) fn require_idle(&self, id: &str) -> Result<()> {
+        if self.is_live(id)? {
+            return Err(CinlumError::InvalidInput {
+                message: "Another worker is downloading this item. Pause it there first.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn claim(&mut self, id: &str) -> Result<Arc<DownloadClaim>> {
+        self.require_idle(id)?;
+        let lock = self
+            .path(id)
+            .map(|path| {
+                let file = File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&path)?;
+                file.try_lock().map_err(std::io::Error::from)?;
+                Ok::<_, std::io::Error>((file, path))
+            })
+            .transpose()?;
+        let claim = Arc::new(DownloadClaim { lock });
+        if self.directory.is_none() {
+            self.local.retain(|_, claim| claim.strong_count() > 0);
+            self.local.insert(id.to_owned(), Arc::downgrade(&claim));
+        }
+        Ok(claim)
+    }
+}
+
 pub struct Storage {
+    download_lock_dir: Option<PathBuf>,
+    download_claims: Mutex<HashMap<String, Weak<DownloadClaim>>>,
     conn: Mutex<Connection>,
     // Revisions only cover in-flight fetches in this process, across all queries for the server.
     library_revisions: Mutex<std::collections::HashMap<(String, String), u64>>,
@@ -109,7 +206,12 @@ impl Storage {
         if let Some(parent) = db_path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut conn = Connection::open(db_path)?;
+        let conn = Connection::open(db_path.as_ref())?;
+        let download_lock_dir = if conn.path().is_some_and(|path| !path.is_empty()) {
+            Some(std::fs::canonicalize(db_path)?.with_added_extension("download-locks"))
+        } else {
+            None
+        };
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -341,10 +443,6 @@ impl Storage {
             // Legacy validators have no destination identity. Restart these once.
             conn.execute("ALTER TABLE download_resume ADD COLUMN final_url_digest TEXT NOT NULL DEFAULT ''",[])?;
         }
-        conn.execute(
-            "UPDATE downloads SET status='paused' WHERE status IN ('queued','downloading')",
-            [],
-        )?;
         if conn.query_row(
             "SELECT count(*) FROM pragma_table_info('sync_rules') WHERE pk>0",
             [],
@@ -364,8 +462,9 @@ impl Storage {
                 COMMIT;",
             )?;
         }
-        Self::reconcile_profile_cleanup(&mut conn)?;
         let storage = Self {
+            download_lock_dir,
+            download_claims: Mutex::default(),
             conn: Mutex::new(conn),
             library_revisions: Mutex::default(),
         };
@@ -373,7 +472,10 @@ impl Storage {
         // Linked Plex server IDs already scope owner, Home member and machine.
         // Persist that stable scope for connections written before this migration.
         storage.conn.lock().unwrap().execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
-        storage.migrate_download_ids()?;
+        {
+            let registry = storage.download_registry()?;
+            storage.repair_downloads(&registry)?;
+        }
         Ok(storage)
     }
 
@@ -548,18 +650,31 @@ impl Storage {
         Ok(())
     }
 
-    fn reconcile_profile_cleanup(db: &mut Connection) -> Result<()> {
-        let tx = db.transaction()?;
+    fn reconcile_profile_cleanup(
+        db: &mut Connection,
+        registry: &DownloadRegistry<'_>,
+        retired_profile: Option<&str>,
+        retired_download: Option<&str>,
+    ) -> Result<()> {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let pending = {
-            let mut query =
-                tx.prepare("SELECT download_id, local_path FROM pending_profile_cleanup")?;
+            let mut query = tx.prepare(
+                "SELECT p.download_id, p.local_path FROM pending_profile_cleanup p
+                 JOIN downloads d ON d.id=p.download_id
+                 WHERE (?1 IS NULL OR d.profile_id=?1) AND (?2 IS NULL OR d.id=?2)",
+            )?;
             query
-                .query_map([], |row| {
+                .query_map(params![retired_profile, retired_download], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, path) in pending {
+            // After rollback, the caller has retired every worker in the
+            // deletion set. At startup other processes may still own rows.
+            if retired_profile.is_none() && registry.is_live(&id)? {
+                continue;
+            }
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -581,12 +696,24 @@ impl Storage {
     }
 
     pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
+        let registry = self.download_registry()?;
+        for row in self.list_downloads(profile_id)? {
+            registry.require_idle(&row.id)?;
+        }
+        self.delete_retired_profile(profile_id, &registry)
+    }
+
+    pub(crate) fn delete_retired_profile(
+        &self,
+        profile_id: &str,
+        registry: &DownloadRegistry<'_>,
+    ) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
         let mut db = self.conn.lock().unwrap();
         let paths = Self::journal_download_cleanup(&mut db, profile_id, None)?;
         let result = Self::remove_profile_data(&mut db, profile_id, paths);
         if result.is_err() {
-            Self::reconcile_profile_cleanup(&mut db)?;
+            Self::reconcile_profile_cleanup(&mut db, registry, Some(profile_id), None)?;
         }
         result
     }
@@ -598,7 +725,7 @@ impl Storage {
         profile_id: &str,
         download_id: Option<&str>,
     ) -> Result<Vec<String>> {
-        let journal = db.transaction()?;
+        let journal = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let paths = {
             let mut query = journal.prepare(
                 "SELECT DISTINCT local_path FROM downloads AS d
@@ -1217,9 +1344,42 @@ impl Storage {
 
     // ---- Downloads ----
 
-    fn migrate_download_ids(&self) -> Result<()> {
+    pub(crate) fn download_registry(&self) -> Result<DownloadRegistry<'_>> {
+        let local = self.download_claims.lock().unwrap();
+        let directory = self.download_lock_dir.as_deref();
+        let gate = if let Some(dir) = directory {
+            std::fs::create_dir_all(dir)?;
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join("registry.lock"))?;
+            file.lock()?;
+            Some(file)
+        } else {
+            None
+        };
+        Ok(DownloadRegistry {
+            directory,
+            _gate: gate,
+            local,
+        })
+    }
+
+    fn repair_downloads(&self, registry: &DownloadRegistry<'_>) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        Self::reconcile_profile_cleanup(&mut conn, registry, None, None)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let interrupted = tx
+            .prepare("SELECT id FROM downloads WHERE status IN ('queued','downloading')")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in interrupted {
+            if !registry.is_live(&id)? {
+                tx.execute("UPDATE downloads SET status='paused' WHERE id=?1", [id])?;
+            }
+        }
         let legacy = {
             let mut query = tx.prepare(
                 "SELECT id, profile_id, server_id, item_id FROM downloads
@@ -1237,6 +1397,9 @@ impl Storage {
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
         for (old_id, profile, server, item) in legacy {
+            if registry.is_live(&old_id)? {
+                continue;
+            }
             // Legacy rows did not record the edition. Keep their files available
             // for default offline playback, without claiming an explicit edition.
             let id = scoped_download_id(&profile, &server, &item, "");
@@ -1245,6 +1408,29 @@ impl Storage {
                 params![id, old_id],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn queue_download(&self, item: &DownloadItem) -> Result<()> {
+        // Source resolution can outlive a profile in another engine. Publish
+        // only for an existing profile and retire any old cleanup intent.
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1)",
+            [&item.profile_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(CinlumError::NotFound {
+                message: "Download profile no longer exists.".into(),
+            });
+        }
+        Self::write_download(&tx, item)?;
+        tx.execute(
+            "DELETE FROM pending_profile_cleanup WHERE download_id=?1",
+            [&item.id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1467,6 +1653,20 @@ impl Storage {
     }
 
     pub fn remove_download(&self, download_id: &str, profile_id: &str) -> Result<()> {
+        let registry = self.download_registry()?;
+        if !self.owns_download(download_id, profile_id)? {
+            return Ok(());
+        }
+        registry.require_idle(download_id)?;
+        self.remove_retired_download(download_id, profile_id, &registry)
+    }
+
+    pub(crate) fn remove_retired_download(
+        &self,
+        download_id: &str,
+        profile_id: &str,
+        registry: &DownloadRegistry<'_>,
+    ) -> Result<()> {
         let mut db = self.conn.lock().unwrap();
         let paths = Self::journal_download_cleanup(&mut db, profile_id, Some(download_id))?;
         let result = (|| {
@@ -1482,7 +1682,12 @@ impl Storage {
             Ok(())
         })();
         if result.is_err() {
-            Self::reconcile_profile_cleanup(&mut db)?;
+            Self::reconcile_profile_cleanup(
+                &mut db,
+                registry,
+                Some(profile_id),
+                Some(download_id),
+            )?;
         }
         result
     }
