@@ -1439,6 +1439,70 @@ async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery()
 }
 
 #[tokio::test]
+async fn stop_after_manual_recovery_rechecks_account_and_uses_the_current_route() {
+    use tokio::io::AsyncWriteExt;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for switched in [true, false] {
+            let (_data, engine) = engine();
+            let initial = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let refreshed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut user = server("default", "A", ServerType::Jellyfin);
+            user.base_url = format!("http://{}", initial.local_addr().unwrap());
+            engine.storage.upsert_server(&user).unwrap();
+            let owner = ProgressOwner::from(&user);
+            engine
+                .storage
+                .journal_watched_change(&owner, "1", false, None)
+                .unwrap();
+            let stop = engine
+                .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
+                .unwrap();
+            let id = stop.id();
+            let respond = async {
+                let (mut socket, _) = initial.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("DELETE /Users/A/PlayedItems/1 "));
+                let mut current = user.clone();
+                current.base_url = format!("http://{}", refreshed.local_addr().unwrap());
+                current.access_token = "refreshed".into();
+                if switched {
+                    current.user_id = Some("B".into());
+                }
+                engine.storage.upsert_server(&current).unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                if !switched {
+                    let event =
+                        watch_event(&refreshed, "/Sessions/Playing/Stopped", "204 No Content")
+                            .await;
+                    assert_eq!(event["PositionTicks"], 800000);
+                }
+            };
+            let (result, ()) = tokio::join!(
+                engine.deliver_playback_progress(
+                    stop,
+                    owner,
+                    "1".into(),
+                    80,
+                    100,
+                    "stopped".into()
+                ),
+                respond
+            );
+            result.unwrap();
+            assert_eq!(
+                engine.storage.item_watch_update_id(&user, "1").unwrap(),
+                switched.then_some(id)
+            );
+        }
+    })
+    .await
+    .expect("Stop used a retired session or failed to reach the refreshed route");
+}
+
+#[tokio::test]
 async fn desktop_stop_persists_while_a_provider_write_is_pending() {
     use tokio::io::AsyncWriteExt;
     let (data, engine) = engine();

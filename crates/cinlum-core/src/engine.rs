@@ -2598,6 +2598,11 @@ impl CinlumEngine {
         };
         self.recover_watched_change(&server, &owner, &item_id)
             .await?;
+        // Recovery can await a provider while a sign-in replaces the
+        // connection. A refreshed session may still belong to this owner.
+        let Some(server) = self.playback_server(&owner)? else {
+            return Ok(());
+        };
         while let Some(next) = self.storage.item_watch_update_id(&server, &item_id)? {
             if next == id {
                 let result = self
