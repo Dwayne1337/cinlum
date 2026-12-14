@@ -6,7 +6,9 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +24,73 @@ def load(name):
 RESULTS = load("github-test-results")
 SIMULATOR = load("github-simulator")
 ANDROID_AUDIT = load("github-android-audit")
+
+
+def workflow_job(workflow, name):
+    return re.split(r"\n  \S", workflow.split(f"\n  {name}:\n", 1)[1])[0]
+
+
+class SourceToolchain(unittest.TestCase):
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+    def test_selected_checkout_supplies_ci_and_release_toolchain(self):
+        quality = workflow_job(self.ci, "quality")
+        self.assertLess(quality.index("ref: ${{ inputs.ref }}"), quality.index("id: rust"))
+        self.assertLess(quality.index("id: rust"), quality.index('rustup toolchain install "$RUSTUP_TOOLCHAIN"'))
+        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", quality)
+        self.assertIn("value: ${{ jobs.quality.outputs.rust_toolchain }}", self.ci)
+        self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", workflow_job(self.release, "checks"))
+        for workflow, dependency, jobs in (
+            (self.ci, "quality", ["desktop", "media-integration", "apple-simulator",
+                                 "apple-device", "android", "android-emulator"]),
+            (self.release, "checks", ["desktop", "android", "source", "publish"]),
+        ):
+            self.assertNotIn("RUSTUP_TOOLCHAIN:", workflow.split("\njobs:\n")[0])
+            for name in jobs:
+                with self.subTest(dependency=dependency, job=name):
+                    job = workflow_job(workflow, name)
+                    self.assertIn("      RUSTUP_TOOLCHAIN: ${{ needs." + dependency + ".outputs.rust_toolchain }}",
+                                  job.split("    steps:\n")[0])
+
+    def test_resolver_and_android_setup_use_fixture_pin_without_installing(self):
+        step = workflow_job(self.ci, "quality").split("        id: rust\n        run: |\n", 1)[1]
+        command = textwrap.dedent(step.split("\n      - ", 1)[0])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = root / "scripts/ci/github-android-setup.sh"
+            script.parent.mkdir(parents=True)
+            script.symlink_to(ROOT / "scripts/ci/github-android-setup.sh")
+            (root / "python3").symlink_to(sys.executable)
+            for name, body in (("rustup", 'echo "$@"'), ("sdkmanager", "exit 0")):
+                stub = root / name
+                stub.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+                stub.chmod(0o755)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_ENV": str(root / "env"),
+                   "GITHUB_OUTPUT": str(root / "output")}
+
+            def run(*args, **extra):
+                return subprocess.run(["bash", "-e", *args], env=dict(env, **extra),
+                                      cwd=root, capture_output=True, text=True)
+
+            pin = root / "rust-toolchain.toml"
+            for invalid in ("stable", "1.90", "1.90.0\nother=value", 123):
+                with self.subTest(invalid=invalid):
+                    pin.write_text(f"[toolchain]\nchannel = {json.dumps(invalid)}\n", encoding="utf-8")
+                    self.assertNotEqual(run("-c", command).returncode, 0)
+                    self.assertNotEqual(run(script).returncode, 0)
+                    self.assertFalse((root / "env").exists())
+                    self.assertFalse((root / "output").exists())
+            pin.write_text("[toolchain]\nchannel = '1.89.2' # selected source\n", encoding="utf-8")
+            result = run("-c", command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "env").read_text(), "RUSTUP_TOOLCHAIN=1.89.2\n")
+            self.assertEqual((root / "output").read_text(), "channel=1.89.2\n")
+            for override in ("", "1.90.0"):
+                result = run(script, RUSTUP_TOOLCHAIN=override)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), f"toolchain install {override or '1.89.2'} --profile minimal "
+                                 "--target aarch64-linux-android --target x86_64-linux-android")
 
 
 class WorkflowQueues(unittest.TestCase):
@@ -47,7 +116,7 @@ class WorkflowQueues(unittest.TestCase):
 
     def test_android_release_environment_is_limited_to_main_after_checks(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        job = re.split(r"\n  \S", release.split("\n  android:\n", 1)[1])[0]
+        job = workflow_job(release, "android")
         self.assertIn("    needs: [prepare, checks]", job)
         self.assertIn("    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'", job)
         self.assertIn("    environment: android-release", job)
@@ -66,7 +135,7 @@ class WorkflowQueues(unittest.TestCase):
 
     def test_tvos_icon_regression_runs_on_macos(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = re.split(r"\n  \S", ci.split("\n  apple-device:\n", 1)[1])[0]
+        job = workflow_job(ci, "apple-device")
         self.assertIn("    runs-on: macos-", job)
         self.assertIn("        if: matrix.platform == 'tvOS'\n        run: |\n"
                       "          swift --version\n"

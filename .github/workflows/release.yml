@@ -51,7 +51,6 @@ concurrency:
   queue: max
 
 env:
-  RUSTUP_TOOLCHAIN: '1.100.1'
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   PYTHONUTF8: '1'
@@ -150,6 +149,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
@@ -219,6 +219,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
@@ -315,6 +316,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
@@ -377,6 +379,7 @@ jobs:
       id-token: write
       attestations: write
     env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}

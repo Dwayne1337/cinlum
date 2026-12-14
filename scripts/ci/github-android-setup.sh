@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-: "${RUSTUP_TOOLCHAIN:=1.100.1}"
+# CI passes the version resolved by the quality job. Standalone runs use
+# the same checkout pin unless the caller explicitly selected a toolchain.
+if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]]; then
+  RUSTUP_TOOLCHAIN="$(python3 -I - <<'PY'
+import re, tomllib
+with open("rust-toolchain.toml", "rb") as source:
+    channel = tomllib.load(source)["toolchain"]["channel"]
+if not isinstance(channel, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", channel):
+    raise SystemExit("rust-toolchain.toml must pin an exact Rust version")
+print(channel)
+PY
+)"
+fi
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
   --target aarch64-linux-android --target x86_64-linux-android
 

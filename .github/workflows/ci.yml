@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    outputs:
+      rust_toolchain:
+        description: Exact Rust version from the selected application source
+        value: ${{ jobs.quality.outputs.rust_toolchain }}
     inputs:
       ref:
         description: Exact source commit selected by the release workflow
@@ -27,7 +31,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTUP_TOOLCHAIN: '1.100.1'
   CARGO_INCREMENTAL: '0'
   PYTHONUTF8: '1'
   # Shared runner IPs can hit Central's rate limit before Gradle resolves its plugins.
@@ -45,6 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
+      rust_toolchain: ${{ steps.rust.outputs.channel }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
       media_matrix: ${{ steps.scope.outputs.media_matrix }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
@@ -73,6 +77,21 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      # Keep the resolver in this workflow so older sources need no new helper.
+      - name: Resolve Rust from the selected source
+        id: rust
+        run: |
+          python3 -I - <<'PYTHON'
+          import os, re, tomllib
+          with open("rust-toolchain.toml", "rb") as source:
+              channel = tomllib.load(source)["toolchain"]["channel"]
+          if not isinstance(channel, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", channel):
+              raise SystemExit("rust-toolchain.toml must pin an exact Rust version")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print(f"RUSTUP_TOOLCHAIN={channel}", file=env)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"channel={channel}", file=output)
+          PYTHON
       - name: Install pinned Rust tools
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -92,6 +111,8 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.has_desktop == 'true'
     strategy:
       fail-fast: false
@@ -142,6 +163,8 @@ jobs:
   media-integration:
     name: Native playback and audio lifecycle (${{ matrix.runner }})
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.has_media == 'true'
     strategy:
       fail-fast: false
@@ -180,6 +203,8 @@ jobs:
   apple-simulator:
     name: ${{ matrix.platform }} (${{ matrix.family }} Simulator)
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.full == 'true'
     strategy:
       fail-fast: false
@@ -225,6 +250,8 @@ jobs:
   apple-device:
     name: ${{ matrix.platform }} device compile
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.full == 'true'
     strategy:
       fail-fast: false
@@ -263,6 +290,8 @@ jobs:
   android:
     name: Android unit tests, lint and all release ABIs
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.has_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -302,6 +331,8 @@ jobs:
   android-emulator:
     name: Android instrumented tests (API ${{ matrix.api }})
     needs: quality
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
     if: needs.quality.outputs.has_android == 'true'
     strategy:
       fail-fast: false
