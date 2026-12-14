@@ -444,6 +444,10 @@ fn keyless_tuners_with_the_same_channel_have_distinct_rows() {
     let first = channel_row_id(&channel);
     channel.lineup_id = Some("B".into());
     assert_ne!(first, channel_row_id(&channel));
+    assert!(crate::state::channel_unavailable(true, &channel).is_some());
+    assert!(crate::state::channel_unavailable(false, &channel).is_none());
+    channel.dvr_key = Some(5);
+    assert!(crate::state::channel_unavailable(true, &channel).is_none());
 }
 
 pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
@@ -496,22 +500,25 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
             .live_channels
             .iter()
             .map(|ch| {
+                let unavailable = this.channel_unavailable(ch);
                 let channel = ch.clone();
                 div()
                     .id(channel_row_id(ch))
                     .p(px(14.0))
                     .rounded(px(12.0))
                     .bg(p.surface)
-                    .hover(|s| s.bg(p.surface_hover))
                     .border_1()
                     .border_color(p.border)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.play_channel(channel.clone(), window, cx);
-                    }))
+                    .when(unavailable.is_none(), |el| {
+                        el.hover(|s| s.bg(p.surface_hover))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.play_channel(channel.clone(), window, cx);
+                            }))
+                    })
                     .child(
                         div()
                             .flex()
@@ -538,17 +545,35 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                                     }),
                             ),
                     )
-                    .child(badge_pill("LIVE", rgba(0xEF444430), p.danger))
+                    .when(unavailable.is_none(), |el| {
+                        el.child(badge_pill("LIVE", rgba(0xEF444430), p.danger))
+                    })
+                    .when_some(unavailable, |el, reason| {
+                        el.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(reason),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
         page = page.child(div().flex().flex_col().gap(px(10.0)).children(rows));
     }
 
-    if !this.secondary.dvr_recordings.is_empty() {
+    if this.secondary.dvr_unavailable || !this.secondary.dvr.failed_server_ids.is_empty() {
+        page = page.child(
+            div()
+                .text_color(p.warning)
+                .child("Some recording schedules could not be refreshed. Try Refresh again."),
+        );
+    }
+    if !this.secondary.dvr.recordings.is_empty() {
         let recs: Vec<AnyElement> = this
             .secondary
-            .dvr_recordings
+            .dvr
+            .recordings
             .iter()
             .map(|r| {
                 div()
@@ -563,6 +588,9 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                         "{} • {}",
                         r.title, r.channel_name
                     ))))
+                    .when(this.secondary.dvr_stale(r), |el| {
+                        el.child(badge_pill("STALE", p.elevated, p.warning))
+                    })
                     .child(badge_pill(r.status.clone(), p.elevated, p.text_muted))
                     .into_any_element()
             })

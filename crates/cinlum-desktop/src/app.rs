@@ -4573,6 +4573,17 @@ impl CinlumApp {
         .detach();
     }
 
+    pub fn channel_unavailable(
+        &self,
+        channel: &cinlum_core::LiveTvChannel,
+    ) -> Option<&'static str> {
+        let plex = self
+            .servers
+            .iter()
+            .any(|s| s.id == channel.server_id && s.server_type == ServerType::Plex);
+        crate::state::channel_unavailable(plex, channel)
+    }
+
     pub fn play_channel(
         &mut self,
         channel: cinlum_core::LiveTvChannel,
@@ -4585,6 +4596,11 @@ impl CinlumApp {
             .any(|s| s.id == channel.server_id && s.server_type == ServerType::Plex)
         {
             self.play_by_id(channel.server_id, channel.id, channel.name, window, cx);
+            return;
+        }
+        if let Some(reason) = self.channel_unavailable(&channel) {
+            self.error_banner = Some(reason.into());
+            cx.notify();
             return;
         }
         if !RoomMedia::permits_launch(None, self.engine.wt_state().as_ref()) {
@@ -4645,7 +4661,7 @@ impl CinlumApp {
             let res = tk
                 .spawn(async move {
                     let ch = engine.get_live_tv_lineup().await;
-                    let dvr = engine.get_dvr_recordings().await;
+                    let dvr = engine.get_dvr_schedule().await;
                     (ch, dvr)
                 })
                 .await;
@@ -4667,15 +4683,12 @@ impl CinlumApp {
                             }
                             Err(e) => app.secondary.live_refresh.error = Some(e.to_string()),
                         }
-                        match recordings {
-                            Ok(dvr) => app.secondary.dvr_recordings = dvr,
-                            Err(e) => {
-                                app.error_banner =
-                                    Some(format!("Could not refresh recordings: {e}"))
-                            }
-                        }
+                        app.secondary.refresh_dvr(recordings.ok());
                     }
-                    Err(e) => app.secondary.live_refresh.error = Some(e.to_string()),
+                    Err(e) => {
+                        app.secondary.live_refresh.error = Some(e.to_string());
+                        app.secondary.refresh_dvr(None);
+                    }
                 }
                 cx.notify();
             });

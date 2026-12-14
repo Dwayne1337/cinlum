@@ -1309,6 +1309,11 @@ impl Refresh {
     }
 }
 
+pub fn channel_unavailable(plex: bool, channel: &LiveTvChannel) -> Option<&'static str> {
+    (plex && channel.dvr_key.is_none())
+        .then_some("Cannot play this channel because Plex provided no DVR key.")
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SecondaryData {
     pub playlist_refresh: Refresh,
@@ -1329,7 +1334,8 @@ pub struct SecondaryData {
     pub suggestions_failed: bool,
     pub catalog_request_busy: bool,
     pub live_channels: Vec<LiveTvChannel>,
-    pub dvr_recordings: Vec<DvrRecording>,
+    pub dvr: cinlum_core::DvrSchedule,
+    pub dvr_unavailable: bool,
     pub downloads: Vec<DownloadItem>,
     pub download_error: Option<String>,
     pub download_removal_errors: HashMap<String, String>,
@@ -1348,6 +1354,23 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn refresh_dvr(&mut self, schedule: Option<cinlum_core::DvrSchedule>) {
+        self.dvr_unavailable = schedule.is_none();
+        if let Some(mut schedule) = schedule {
+            schedule.recordings.extend(
+                self.dvr
+                    .recordings
+                    .drain(..)
+                    .filter(|row| schedule.failed_server_ids.contains(&row.server_id)),
+            );
+            self.dvr = schedule;
+        }
+    }
+
+    pub fn dvr_stale(&self, row: &DvrRecording) -> bool {
+        self.dvr_unavailable || self.dvr.failed_server_ids.contains(&row.server_id)
+    }
+
     pub fn dashboard_refresh_failed(&mut self, silent: bool, error: impl std::fmt::Display) {
         // Keep the dashboard visible, but require a new share list before editing or saving.
         if let Some(snapshot) = &mut self.admin_snapshot {
@@ -2268,6 +2291,39 @@ pub enum PlayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dvr_retains_only_failed_servers_and_clears_on_empty_success() {
+        let row = |server: &str, title: &str| DvrRecording {
+            id: "1".into(),
+            server_id: server.into(),
+            title: title.into(),
+            channel_name: "A".into(),
+            start_epoch: 0,
+            end_epoch: 1,
+            status: "Scheduled".into(),
+            is_series_rule: false,
+        };
+        let mut data = SecondaryData::default();
+        data.dvr.recordings = vec![row("a", "A"), row("b", "B"), row("c", "C")];
+        data.refresh_dvr(Some(cinlum_core::DvrSchedule {
+            recordings: vec![row("b", "new")],
+            failed_server_ids: vec!["a".into()],
+        }));
+        assert_eq!(
+            data.dvr
+                .recordings
+                .iter()
+                .map(|r| (r.title.as_str(), data.dvr_stale(r)))
+                .collect::<Vec<_>>(),
+            [("new", false), ("A", true)]
+        );
+        data.refresh_dvr(None);
+        assert_eq!(data.dvr.recordings.len(), 2);
+        assert!(data.dvr.recordings.iter().all(|r| data.dvr_stale(r)));
+        data.refresh_dvr(Some(Default::default()));
+        assert!(data.dvr.recordings.is_empty() && !data.dvr_unavailable);
+    }
 
     #[test]
     fn incomplete_person_lookup_preserves_biography_during_retry() {
