@@ -3550,7 +3550,7 @@ mod detail_loading_tests {
         let tune = (
             "POST /livetv/dvrs/3/channels/2.1/tune ",
             "200 OK",
-            r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/test/index.m3u8"}]}]}]}}"#,
+            r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/first.m3u8?x=1#fragment"},{"key":"/livetv/sessions/test/index.m3u8"}]}]}]}}"#,
         );
         let (server, task) = plex_responses(vec![
             (
@@ -3567,6 +3567,9 @@ mod detail_loading_tests {
             tune,
             mapping,
             tune,
+            mapping,
+            ("POST /livetv/dvrs/3/channels/2.1/tune ", "200 OK",
+             r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/only.m3u8?x=1#fragment"}]}]}]}}"#),
             (
                 "GET /livetv/dvrs/3 ",
                 "200 OK",
@@ -3595,6 +3598,10 @@ mod detail_loading_tests {
             );
             assert_eq!(playback.detail.unwrap().item.id, "guide");
         }
+        assert!(matches!(
+            client.tune_channel(server.clone(), channel.clone()).await,
+            Err(CinlumError::Protocol { .. })
+        ));
         assert!(matches!(
             client.tune_channel(server, channel).await,
             Err(CinlumError::NotFound { .. })

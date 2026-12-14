@@ -26,11 +26,6 @@ impl PlexClient {
                 message: "This channel has no enabled tuner mapping on the Plex DVR.".into(),
             }
         })?;
-        if number == "." || number == ".." {
-            return Err(CinlumError::InvalidInput {
-                message: "Invalid DVR channel number.".into(),
-            });
-        }
         // Use the same verified route for the tune request and its playlist.
         server.base_url = route;
         let url = format!(
@@ -68,7 +63,7 @@ fn mapped_channel<'a>(container: &'a Value, guide: &str) -> Option<&'a str> {
         row["deviceIdentifier"]
             .as_str()
             .map(str::trim)
-            .filter(|id| !id.is_empty())
+            .filter(|id| !matches!(*id, "" | "." | ".."))
     })
 }
 
@@ -80,21 +75,21 @@ fn live_playback(
     let metadata = &tuned["MediaContainer"]["Metadata"][0];
     // Use the playlist supplied for this consumer. A media UUID alone
     // doesn't identify a consumer and must not be used as a library ID.
-    let key = metadata["Media"]
+    let stream_url = metadata["Media"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|m| m["Part"].as_array().into_iter().flatten())
         .filter_map(|part| part["key"].as_str())
-        .find(|key| {
+        .filter(|key| {
             key.starts_with("/livetv/sessions/")
                 && key.split('?').next().is_some_and(|p| p.ends_with(".m3u8"))
         })
+        .find_map(|key| plex_part_url(&server.base_url, key, &server.access_token).ok())
         .ok_or_else(|| CinlumError::Protocol {
             message: "The Plex DVR did not return a playable live playlist for this channel."
                 .into(),
         })?;
-    let stream_url = plex_part_url(&server.base_url, key, &server.access_token)?;
     let mut item = parse_plex_item(server, metadata);
     item.media_type = MediaType::Channel;
     item.id = channel.id;
@@ -143,7 +138,9 @@ fn channel_mapping_skips_unusable_matches_before_the_first_enabled_device() {
         {"enabled":1, "lineupIdentifier":"guide"},
         {"enabled":false, "channelKey":"guide", "deviceIdentifier":"1.0"},
         {"enabled":true, "channelKey":"other", "deviceIdentifier":"1.1"},
-        {"enabled":"1", "lineupIdentifier":"guide", "deviceIdentifier":"2.1"},
+        {"enabled":true, "channelKey":"guide", "deviceIdentifier":" . "},
+        {"enabled":true, "channelKey":"guide", "deviceIdentifier":".."},
+        {"enabled":"1", "lineupIdentifier":"guide", "deviceIdentifier":" 2.1 "},
         {"enabled":true, "channelKey":"guide", "deviceIdentifier":"3.1"}
     ]);
     for container in [
