@@ -3024,13 +3024,25 @@ impl CinlumEngine {
                 message: "No playable episode is available.".into(),
             };
             if detail.item.media_type == MediaType::Show {
-                let season = detail
+                let mut seasons: Vec<_> = detail
                     .children
                     .iter()
                     .filter(|item| item.media_type == MediaType::Season && !item.id.is_empty())
-                    .min_by_key(|item| (item.index_number == Some(0), item.is_watched))
-                    .ok_or_else(no_episode)?;
-                detail = self.playback_season(&server, &season.id).await?;
+                    .collect();
+                seasons.sort_by_key(|item| (item.index_number == Some(0), item.is_watched));
+                let mut selected = None;
+                for season in seasons {
+                    let candidate = self.playback_season(&server, &season.id).await?;
+                    if candidate
+                        .children
+                        .iter()
+                        .any(|item| item.media_type == MediaType::Episode && !item.id.is_empty())
+                    {
+                        selected = Some(candidate);
+                        break;
+                    }
+                }
+                detail = selected.ok_or_else(no_episode)?;
             }
             let ep = detail
                 .children
@@ -4833,7 +4845,7 @@ mod home_tests {
                         0 => ("200 OK", serde_json::json!({"Id":item,"Type":kind})),
                         1 if fail => (
                             "200 OK",
-                            serde_json::json!({"Items":[{"Id":"season","Type":"Season"}]}),
+                            serde_json::json!({"Items":[{"Id":"season","Type":"Season"},{"Id":"later","Type":"Season"}]}),
                         ),
                         1 => ("200 OK", serde_json::json!({"Items":[]})),
                         _ => {
@@ -4887,7 +4899,12 @@ mod home_tests {
                         "Playback must not wait for recommendations"
                     );
                     let metadata = if path.starts_with("/library/metadata/show/children") {
-                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"empty","type":"season","title":"Season 4","index":4},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                    } else if path.starts_with("/library/metadata/empty?") {
+                        serde_json::json!([{"ratingKey":"empty","type":"season","title":"Season 4","index":4}])
+                    } else if path.starts_with("/library/metadata/empty/children") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!([])
                     } else if path.starts_with("/library/metadata/season/children") {
                         counter.fetch_add(1, Ordering::SeqCst);
                         serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","parentRatingKey":"season","parentIndex":5,"index":5}, {"ratingKey":"next","type":"episode","title":"Next episode","index":6}])
@@ -4941,12 +4958,13 @@ mod home_tests {
         assert_eq!(next_episode(choices(), 5).unwrap().index_number, Some(7));
         assert!(next_episode(choices(), 9).is_none());
         assert!(next_episode(choices(), i32::MAX).is_none());
-        assert_eq!(season_reads.load(Ordering::SeqCst), 2);
+        // Empty season, playable season and the optional Up Next read.
+        assert_eq!(season_reads.load(Ordering::SeqCst), 3);
         let mut show = detail.item;
         show.id = "show".into();
         show.media_type = MediaType::Show;
         let download = engine.enqueue_download(show).await.unwrap();
-        assert_eq!(season_reads.load(Ordering::SeqCst), 3);
+        assert_eq!(season_reads.load(Ordering::SeqCst), 5);
         assert_eq!(download.item_id, "episode");
         assert_eq!(download.media_type, MediaType::Episode);
         engine.delete_download(download.id).unwrap();
