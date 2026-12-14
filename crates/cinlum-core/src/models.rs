@@ -1222,6 +1222,8 @@ pub struct AdminDashboardSnapshot {
     pub shared_servers_loaded: bool,
     pub users: Vec<AdminManagedUser>,
     pub total_history_count: i64,
+    #[serde(default)]
+    pub history_loaded: bool,
 }
 
 /// Per-server home data can be displayed as soon as that server responds.

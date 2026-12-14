@@ -1925,44 +1925,35 @@ impl PlexClient {
             })
             .collect();
 
-        let (recent_history, total_history_count) = match hist_res {
-            Ok(j) => {
-                let total = j["MediaContainer"]["totalSize"].as_i64().unwrap_or(0);
-                let entries = j["MediaContainer"]["Metadata"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|h| {
-                                let acct_id = h["accountID"].as_i64().unwrap_or(0);
-                                let user_name = account_map
-                                    .get(&acct_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("User #{}", acct_id));
-                                let subtitle =
-                                    h["grandparentTitle"].as_str().map(|s| s.to_string());
-                                AdminHistoryEntry {
-                                    history_id: h["historyKey"].as_str().unwrap_or("").to_string(),
-                                    item_id: h["ratingKey"].as_str().unwrap_or("").to_string(),
-                                    title: h["title"].as_str().unwrap_or("Untitled").to_string(),
-                                    subtitle,
-                                    media_type: h["type"].as_str().unwrap_or("movie").to_string(),
-                                    user_name,
-                                    viewed_at_epoch: h["viewedAt"].as_i64().unwrap_or(0),
-                                    thumb_url: Self::image_url(
-                                        server,
-                                        h["grandparentThumb"]
-                                            .as_str()
-                                            .or_else(|| h["thumb"].as_str()),
-                                    ),
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (entries, total)
-            }
-            Err(_) => (Vec::new(), 0),
-        };
+        let history = hist_res.and_then(history_page);
+        let history_loaded = history.is_ok();
+        let (rows, total_history_count) = history.unwrap_or_default();
+        let recent_history = rows
+            .iter()
+            .map(|h| {
+                let acct_id = h["accountID"].as_i64().unwrap_or(0);
+                let user_name = account_map
+                    .get(&acct_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("User #{}", acct_id));
+                let subtitle = h["grandparentTitle"].as_str().map(|s| s.to_string());
+                AdminHistoryEntry {
+                    history_id: h["historyKey"].as_str().unwrap_or("").to_string(),
+                    item_id: h["ratingKey"].as_str().unwrap_or("").to_string(),
+                    title: h["title"].as_str().unwrap_or("Untitled").to_string(),
+                    subtitle,
+                    media_type: h["type"].as_str().unwrap_or("movie").to_string(),
+                    user_name,
+                    viewed_at_epoch: h["viewedAt"].as_i64().unwrap_or(0),
+                    thumb_url: Self::image_url(
+                        server,
+                        h["grandparentThumb"]
+                            .as_str()
+                            .or_else(|| h["thumb"].as_str()),
+                    ),
+                }
+            })
+            .collect();
 
         // An unavailable or malformed response cannot establish that the
         // user has no share. Keep lookup status separate from row counts.
@@ -2061,6 +2052,7 @@ impl PlexClient {
             shareable_sections: catalog.unwrap_or_default(),
             users,
             total_history_count,
+            history_loaded,
         })
     }
 
@@ -2738,6 +2730,36 @@ fn plex_channel_id(row: &Value) -> Option<&str> {
     ["key", "identifier", "vcn"]
         .into_iter()
         .find_map(|field| row[field].as_str().filter(|id| !id.trim().is_empty()))
+}
+
+fn history_page(json: Value) -> Result<(Vec<Value>, i64)> {
+    let total = json["MediaContainer"]["totalSize"].as_i64();
+    let rows = plex_container_rows(json, "Metadata")?;
+    let count = rows.len() as i64;
+    let total = total.unwrap_or(count);
+    if total < count || (count == 0 && total > 0) {
+        return Err(CinlumError::Protocol {
+            message: "Incomplete Plex history page.".into(),
+        });
+    }
+    Ok((rows, total))
+}
+
+#[test]
+fn dashboard_history_distinguishes_empty_from_unavailable() {
+    use serde_json::json;
+    assert!(history_page(json!({})).is_err());
+    assert!(history_page(json!({"MediaContainer":{"size":0,"totalSize":3}})).is_err());
+    assert_eq!(
+        history_page(json!({"MediaContainer":{"size":0}})).unwrap(),
+        (vec![], 0)
+    );
+    assert_eq!(
+        history_page(json!({"MediaContainer":{"Metadata":[{"title":"Test"}],"totalSize":42}}))
+            .unwrap()
+            .1,
+        42
+    );
 }
 
 fn plex_container_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
