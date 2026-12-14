@@ -150,8 +150,31 @@ struct LibraryView: View {
         }
     }
 
+    // Pagination changes the read token, but the cards still belong to the same query.
+    private var browseQuery: LibraryQuery? {
+        guard !collectionsMode else { return nil }
+        return LibraryQuery(
+            serverId: section.serverId,
+            libraryId: section.id,
+            sortBy: sortBy,
+            sortDescending: sortDescending,
+            unwatchedOnly: unwatchedOnly,
+            favoritesOnly: favoritesOnly,
+            genre: nil,
+            year: nil,
+            letter: selectedLetter,
+            // The recursive Jellyfin/Emby endpoint also returns every season and episode.
+            // Browse the root of TV libraries first; drill down through the show detail.
+            folderMode: folderMode || fixedShowRoot,
+            folderId: folderStack.last?.id,
+            offset: 0,
+            limit: 120
+        )
+    }
+
     private func libraryGrid(columns: [GridItem], width: CGFloat? = nil) -> some View {
-        ScrollView {
+        let query = browseQuery
+        return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
                 ForEach(items, id: \.id) { item in
                     MediaCardView(
@@ -171,8 +194,10 @@ struct LibraryView: View {
                             Task { await appState.playMedia(item, scene: scene) }
                         },
                         onWatchedChanged: { updated in
+                            guard shuffle.accepts(section.scopedID), query == browseQuery,
+                                  items.contains(where: { $0.scopedID == updated.scopedID }) else { return }
                             items.updateWatched(updated)
-                            if unwatchedOnly && updated.isWatched { reload() }
+                            if query?.unwatchedOnly == true && updated.isWatched { reload() }
                         }
                     )
                 }
@@ -441,30 +466,14 @@ struct LibraryView: View {
         isLoading = true
         loadError = nil
         defer { if token == loadToken { isLoading = false } }
-        if collectionsMode {
+        guard var query = browseQuery else {
             do {
                 let result = try await appState.engine.getCollections(serverId: section.serverId, libraryId: section.id)
                 if token == loadToken { items = result }
             } catch { if token == loadToken { loadError = error.userFacingMessage } }
             return
         }
-        let query = LibraryQuery(
-            serverId: section.serverId,
-            libraryId: section.id,
-            sortBy: sortBy,
-            sortDescending: sortDescending,
-            unwatchedOnly: unwatchedOnly,
-            favoritesOnly: favoritesOnly,
-            genre: nil,
-            year: nil,
-            letter: selectedLetter,
-            // The recursive Jellyfin/Emby endpoint also returns every season and episode.
-            // Browse the root of TV libraries first; drill down through the show detail.
-            folderMode: folderMode || fixedShowRoot,
-            folderId: folderStack.last?.id,
-            offset: offset,
-            limit: 120
-        )
+        query.offset = offset
         do {
             let page = try await appState.engine.getLibraryPage(query: query)
             guard token == loadToken, !Task.isCancelled else { return }

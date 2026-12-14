@@ -192,7 +192,8 @@ struct MediaCardView: View {
             Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
                 guard let action = appState.mediaAction(for: item) else { return }
                 let change = appState.toggleWatched(item, action: action)
-                Task {
+                // Keep the initiating card and its browse context together across the write.
+                Task { [item, onWatchedChanged] in
                     guard await change.value, action.revision == appState.profileRevision else { return }
                     var updated = item
                     updated.isWatched.toggle()
