@@ -1,6 +1,10 @@
 import SwiftUI
 
 extension AdminDashboardSnapshot {
+    var recentPlaysHeading: String {
+        totalHistoryCount < 0 ? "Recent Plays" : "Recent Plays (\(totalHistoryCount.formatted()) total)"
+    }
+
     func hasMaintenanceActivity(_ action: String) -> Bool {
         activities.contains {
             $0.title.lowercased().contains(action == "optimize" ? "optimiz" : "bundle")
@@ -676,7 +680,7 @@ struct AdminDashboardView: View {
     private func historyTab(_ snap: AdminDashboardSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if snap.historyLoaded {
-                Text("Recent Plays (\(snap.totalHistoryCount) total)")
+                Text(snap.recentPlaysHeading)
                     .font(.headline)
             } else {
                 Text("Watch history is unavailable.").font(.headline)

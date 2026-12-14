@@ -105,6 +105,14 @@ enum ViewFixtures {
         var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
             activities: [], activitiesLoaded: false, recentHistory: [], libraries: [], shareableSections: [],
             shareableSectionsLoaded: true, sharedServersLoaded: true, users: [], totalHistoryCount: 0, historyLoaded: true)
+        precondition(dashboard.recentPlaysHeading == "Recent Plays (0 total)")
+        dashboard.recentHistory = [AdminHistoryEntry(historyId: "1", itemId: "film", title: "Movie", subtitle: nil,
+            mediaType: "movie", userName: "Viewer", viewedAtEpoch: 0, thumbUrl: nil)]
+        dashboard.totalHistoryCount = -1
+        precondition(dashboard.recentPlaysHeading == "Recent Plays" && dashboard.recentHistory.count == 1)
+        dashboard.totalHistoryCount = 42
+        precondition(dashboard.recentPlaysHeading == "Recent Plays (42 total)")
+
         let now = Date()
         let sent = now.addingTimeInterval(-15)
         let requests = ["optimize": sent, "clean_bundles": sent]
