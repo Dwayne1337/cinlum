@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
-use tokio_tungstenite::{accept_async_with_config, tungstenite::protocol::WebSocketConfig};
+use tokio_tungstenite::{
+    accept_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
 
 const MAX_CONTROLLERS: usize = 8;
 const MAX_PAIRINGS: usize = 8;
@@ -195,19 +198,22 @@ async fn pair_controller(stream: tokio::net::TcpStream, code: &str) -> Option<Co
     let hello =
         json!({ "type": "hello", "client": "Cinlum", "version": env!("CARGO_PKG_VERSION") });
     let pair = tokio::time::timeout(Duration::from_secs(30), async {
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            hello.to_string().into(),
-        ))
-        .await
-        .ok()?;
-        ws.next().await?.ok()
+        ws.send(Message::Text(hello.to_string().into()))
+            .await
+            .ok()?;
+        loop {
+            match ws.next().await?.ok()? {
+                Message::Ping(_) | Message::Pong(_) => continue,
+                Message::Text(text) => return Some(text),
+                _ => return None,
+            }
+        }
     })
     .await
     .ok()??;
-    if !pair.is_text()
-        || serde_json::from_slice::<Value>(&pair.into_data())
-            .ok()
-            .is_none_or(|v| v["pair"].as_str() != Some(code))
+    if serde_json::from_str::<Value>(&pair)
+        .ok()
+        .is_none_or(|v| v["pair"].as_str() != Some(code))
     {
         return None;
     }
@@ -340,13 +346,26 @@ mod tests {
 
     #[tokio::test]
     async fn paired_client_delivers_playback_commands() {
-        use tokio_tungstenite::tungstenite::Message;
-        let (service, addr) = start_fixture().await;
-        let code = service.start(addr.port()).unwrap();
+        check_pairing([]).await;
+    }
+
+    #[tokio::test]
+    async fn paired_client_delivers_playback_commands_after_control_frames() {
+        check_pairing([Message::Ping(Default::default())]).await;
+        check_pairing([Message::Pong(Default::default())]).await;
+    }
+
+    async fn check_pairing(frames: impl IntoIterator<Item = Message>) {
+        let service = CompanionRemoteService::new();
+        let (port, code) = service.start_ephemeral().unwrap();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
             .await
             .unwrap();
         client.next().await.unwrap().unwrap();
+        for frame in frames {
+            client.send(frame).await.unwrap();
+        }
         for msg in [json!({"pair":code}), json!({"command":"play"})] {
             client
                 .send(Message::Text(msg.to_string().into()))
