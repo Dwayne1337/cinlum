@@ -23,6 +23,26 @@ ANDROID_AUDIT = load("github-android-audit")
 
 
 class WorkflowQueues(unittest.TestCase):
+    def test_release_downloads_require_matching_digests(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        downloads = re.findall(r"actions/download-artifact@(\w+).*?\n        with:\n((?:          [^\n]+\n)+)", release)
+        self.assertEqual(len(downloads), 2)
+        for pin, inputs in downloads:
+            self.assertRegex(pin, r"^[0-9a-f]{40}$")
+            self.assertIn("          digest-mismatch: error\n", inputs)
+        self.assertIn("pattern: release-*", downloads[0][1])
+        self.assertIn("name: android-signing-identity", downloads[1][1])
+
+    def test_all_release_stamps_include_the_baseline_commit(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("previous_commit: ${{ steps.version.outputs.previous_commit }}", release)
+        self.assertEqual(release.count("PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}"), 4)
+        stamps = [line for line in release.splitlines() if "version.py --root . stamp" in line]
+        self.assertEqual(len(stamps), 4)
+        for stamp in stamps:
+            self.assertIn('--previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT"', stamp)
+
+
     def test_android_release_environment_is_limited_to_main_after_checks(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         job = re.split(r"\n  \S", release.split("\n  android:\n", 1)[1])[0]
