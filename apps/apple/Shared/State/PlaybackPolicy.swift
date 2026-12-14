@@ -412,11 +412,18 @@ extension MediaItem {
 }
 
 extension LiveTvChannel {
-    static func matching(_ channel: String, server: String?, in channels: [Self]) -> Self? {
-        channels.first {
+    static func matching(_ channel: String, server: String?, in channels: [Self], servers: [ServerConnection]) -> Self? {
+        guard let match = channels.first(where: {
             (server == nil || $0.serverId == server) &&
             ($0.id == channel || $0.number == channel || $0.callSign.caseInsensitiveCompare(channel) == .orderedSame)
+        }) else { return nil }
+        guard match.dvrKey == nil, servers.first(where: { $0.id == match.serverId })?.serverType == .plex else {
+            return match
         }
+        // A Plex channel can appear in both a keyless lineup and a tunable one.
+        return channels.first {
+            $0.serverId == match.serverId && $0.id == match.id && $0.dvrKey != nil
+        } ?? match
     }
 
     func requiresPlexTune(provider: ServerType) -> Bool { provider == .plex }

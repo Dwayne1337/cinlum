@@ -249,13 +249,30 @@ enum PlaybackFixtures {
         }
         precondition(channels[0].requiresPlexTune(provider: .plex))
         precondition(!channels[1].requiresPlexTune(provider: .jellyfin))
-        precondition(LiveTvChannel.matching("1", server: "B", in: channels) == channels[1])
-        precondition(LiveTvChannel.matching("abc", server: nil, in: channels) == channels[0])
-        precondition(LiveTvChannel.matching("same", server: "C", in: channels) == nil)
+        let plex = ServerConnection(id: "A", name: "A", serverType: .plex, baseUrl: "", alternateUrls: [],
+            accessToken: "", userId: nil, machineId: "fixture", isOwned: true, isOnline: true, profileId: "A")
+        precondition(LiveTvChannel.matching("1", server: "B", in: channels, servers: [plex]) == channels[1])
+        precondition(LiveTvChannel.matching("abc", server: nil, in: channels, servers: [plex]) == channels[0])
+        precondition(LiveTvChannel.matching("same", server: "C", in: channels, servers: [plex]) == nil)
         var firstTuner = channels[0]
         firstTuner.dvrKey = 17
         var secondTuner = firstTuner
         secondTuner.dvrKey = 18
+        var otherChannel = firstTuner
+        otherChannel.id = "different"
+        var otherServer = firstTuner
+        otherServer.serverId = "B"
+        let ambiguous = [channels[0], otherServer, otherChannel]
+        precondition(LiveTvChannel.matching("1", server: nil, in: ambiguous, servers: [plex]) == channels[0])
+        let duplicates = ambiguous + [firstTuner, secondTuner]
+        for query in ["abc", "same", "1"] {
+            precondition(LiveTvChannel.matching(query, server: nil, in: duplicates, servers: [plex]) == firstTuner)
+        }
+        for provider: ServerType in [.jellyfin, .emby] {
+            var server = plex
+            server.serverType = provider
+            precondition(LiveTvChannel.matching("1", server: "A", in: duplicates, servers: [server]) == channels[0])
+        }
         precondition(Set((channels + [firstTuner, secondTuner]).map(\.scopedID)).count == 4)
         let partial = LiveTvLineup(channels: [firstTuner], failedServerIds: ["A", "B"], failedDvrKeys: ["A": [18]], failedLineupIds: [:], failedTuners: [])
         let cached = [firstTuner, secondTuner, channels[1]]
@@ -2023,7 +2040,7 @@ extension PlaybackFixtures {
 
         var replacement = channel
         replacement.dvrKey = 99
-        await engine.responses.setSecondLineup(LiveTvLineup(channels: [replacement], failedServerIds: [],
+        await engine.responses.setSecondLineup(LiveTvLineup(channels: [channel, replacement], failedServerIds: [],
             failedDvrKeys: [:], failedLineupIds: [:], failedTuners: []))
         let link = Task { await state.openLiveChannel("1", server: "A", scene: nil) }
         try await wait { await engine.responses.waitingLineup != nil }
@@ -2031,7 +2048,7 @@ extension PlaybackFixtures {
         await engine.responses.finishLink(channel)
         await link.value
         let tuned = await engine.responses.tuned
-        precondition(tuned == replacement && state.liveChannels == [replacement])
+        precondition(tuned == replacement && state.liveChannels == [channel, replacement])
         state.errorBanner = nil
 
         let refresh = Task { await state.refreshAll() }

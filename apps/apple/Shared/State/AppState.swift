@@ -1414,7 +1414,7 @@ final class AppState: ObservableObject {
         selection = .liveTV
         let lineup = await refreshLiveTV()
         guard isCurrent(intent) else { return }
-        if let match = LiveTvChannel.matching(channel, server: server, in: lineup) {
+        if let match = LiveTvChannel.matching(channel, server: server, in: lineup, servers: servers) {
             await tune(match, scene: scene)
         } else if server.map({ failedLineupServers?.contains($0) ?? true }) ?? incompleteLineup {
             errorBanner = "The channel lookup was incomplete. Retry the link when the server is available."
