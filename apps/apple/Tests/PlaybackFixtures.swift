@@ -981,15 +981,28 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         sentSeerrRequests.append(payload)
     }
 
-    override func configureCompanionRemote(enabled: Bool, port: UInt16) throws -> String? { nil }
-    override func saveSettings(settings: AppSettings) throws {}
+    var listenerChanges = [UInt16?]()
+    var rejectSettings = false
+    override func configureCompanionRemote(enabled: Bool, port: UInt16) throws -> String? {
+        listenerChanges.append(enabled ? port : nil)
+        return enabled ? "fixture" : nil
+    }
+    override func drainRemoteCommands() -> [String] { [] }
+    override func saveSettings(settings: AppSettings) throws {
+        if rejectSettings { throw CinlumError.Storage(message: "Save failed") }
+    }
     var profileID = "A"
-    override func listProfiles() throws -> [UserProfile] { [try activeProfile()] }
+    override func listProfiles() throws -> [UserProfile] {
+        [try activeProfile(), UserProfile(id: "locked", name: "Locked", avatarUrl: nil,
+            plexHomeUuid: nil, isPinProtected: true, isActive: false)]
+    }
     override func linkedPlexAccounts() throws -> [LinkedPlexAccount] { [] }
     override func listServers() throws -> [ServerConnection] { [] }
     override func getCachedHome() throws -> [ServerHomeSnapshot] { [] }
     override func getSettings() throws -> AppSettings { throw CinlumError.NotFound(message: "Use defaults") }
     override func switchProfileAuthenticated(identifier: String, pin: String?) async throws -> UserProfile {
+        if identifier == "pending" { await responses.prepareTrack() }
+        if identifier == "locked", pin == nil { throw CinlumError.Auth(message: "PIN required") }
         profileID = identifier
         return try activeProfile()
     }
@@ -1018,13 +1031,21 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         return LibraryPage(items: nestedShow.map { [$0] } ?? [], totalCount: nil)
     }
     override func parseDeepLink(rawUrl: String) throws -> DeepLinkAction {
+        if rawUrl.contains("type=invalid") { throw CinlumError.InvalidInput(message: "Unsupported media type") }
+        if rawUrl.hasPrefix("cinlum://open?profile=") {
+            return .open(profile: String(rawUrl.dropFirst("cinlum://open?profile=".count)))
+        }
         if rawUrl.hasPrefix("cinlum://play") {
             return .playByExternalId(mediaType: .show, tmdb: "42", tvdb: nil, imdb: nil,
                                      plex: nil, mode: "next", profile: nil)
         }
         return .tuneLiveChannel(channel: "1", serverId: "A", start: "live", profile: nil)
     }
-    override func getLiveTvLineup() async throws -> LiveTvLineup { await responses.lineup() }
+    var failLineup = false
+    override func getLiveTvLineup() async throws -> LiveTvLineup {
+        if failLineup { throw CinlumError.Network(message: "Offline") }
+        return await responses.lineup()
+    }
     override func getDvrSchedule() async throws -> DvrSchedule { DvrSchedule(recordings: [], failedServerIds: []) }
     override func tunePlexChannel(channel: LiveTvChannel) async throws -> PreparedPlayback {
         await responses.tune(channel)
@@ -1642,6 +1663,53 @@ extension PlaybackFixtures {
         let changed = await home.toggleWatched(item, action: watchAction).value
         precondition(changed && acknowledged())
 
+        let remoteEngine = FeedFixtureEngine(noHandle: .init())
+        let preferences = AppState(engine: remoteEngine, settings: AppState.defaultSettings())
+        preferences.activeProfile = try remoteEngine.activeProfile()
+        remoteEngine.rejectSettings = true
+        preferences.settings.companionRemoteEnabled = true
+        preferences.saveSettings()
+        precondition(!preferences.settings.companionRemoteEnabled && remoteEngine.listenerChanges.isEmpty)
+        remoteEngine.rejectSettings = false
+        preferences.settings.companionRemoteEnabled = true
+        preferences.saveSettings()
+        let port = preferences.settings.companionRemotePort
+        precondition(remoteEngine.listenerChanges == [port] && preferences.pairingCode == "fixture")
+        remoteEngine.rejectSettings = true
+        preferences.settings.playbackDefaults.speed = 2
+        preferences.saveSettings()
+        precondition(preferences.pairingCode == "fixture" && preferences.settings.companionRemoteEnabled)
+        preferences.settings.companionRemoteEnabled = false
+        preferences.settings.companionRemotePort = port &+ 1
+        preferences.saveSettings()
+        precondition(remoteEngine.listenerChanges == [port] && preferences.pairingCode == "fixture")
+        precondition(preferences.settings.companionRemoteEnabled && preferences.settings.companionRemotePort == port)
+        preferences.setRemoteForeground(false)
+
+        for target in ["latest", "closed", "locked"] {
+            let links = FeedFixtureEngine(noHandle: .init())
+            let destination = AppState(engine: links, settings: AppState.defaultSettings())
+            destination.activeProfile = try links.activeProfile()
+            let scene = UUID()
+            destination.connectScene(scene)
+            destination.handleDeepLink(URL(string: "cinlum://open?profile=pending")!, scene: scene)
+            try await wait { await links.responses.waitingTrack != nil }
+            destination.handleDeepLink(URL(string: "cinlum://open?profile=superseded")!, scene: scene)
+            await Task.yield()
+            destination.handleDeepLink(URL(string: "cinlum://open?profile=\(target)")!, scene: scene)
+            await Task.yield()
+            if target == "closed" { destination.disconnectScene(scene) }
+            await links.responses.finishTrack()
+            await destination.linkTask?.value
+            precondition(destination.errorBanner == nil)
+            precondition(destination.activeProfile?.id == (target == "latest" ? target : "pending"))
+            precondition(destination.pendingLinkProfile?.id == (target == "locked" ? target : nil))
+            precondition(destination.showProfileSwitcher == (target == "locked"))
+        }
+        state.handleDeepLink(URL(string: "cinlum://play?type=invalid&tmdb=42")!)
+        precondition(state.errorBanner == "Unsupported media type")
+        state.errorBanner = nil
+
         let authEngine = FeedFixtureEngine(noHandle: .init())
         let owner = AppState(engine: authEngine, settings: AppState.defaultSettings())
         owner.activeProfile = try authEngine.activeProfile()
@@ -1741,6 +1809,25 @@ extension PlaybackFixtures {
             precondition(feeds.liveChannels == [old, fresh] && feeds.incompleteLineup && merged == feeds.liveChannels)
             await engine.responses.setSecondLineup(nil)
         }
+
+        let liveEngine = FeedFixtureEngine(noHandle: .init())
+        let channels = AppState(engine: liveEngine, settings: AppState.defaultSettings())
+        channels.activeProfile = try liveEngine.activeProfile()
+        liveEngine.failLineup = true
+        await channels.openLiveChannel("absent", server: "A", scene: nil)
+        precondition(channels.errorBanner?.contains("Retry") == true)
+        liveEngine.failLineup = false
+        await liveEngine.responses.setSecondLineup(LiveTvLineup(channels: [], failedServerIds: ["B"],
+            failedDvrKeys: [:], failedLineupIds: [:], failedTuners: []))
+        let pendingChannels = Task { await channels.refreshLiveTV() }
+        try await wait { await liveEngine.responses.waitingLineup != nil }
+        for server: String? in ["A", "B", nil] {
+            channels.errorBanner = nil
+            await channels.openLiveChannel("absent", server: server, scene: nil)
+            precondition(channels.errorBanner?.contains(server == "A" ? "unavailable" : "Retry") == true)
+        }
+        await liveEngine.responses.finishLink(channel)
+        _ = await pendingChannels.value
 
         precondition(state.waitingForLineup)
         state.handleDeepLink(URL(string: "cinlum://live?channel=1&server=A")!)

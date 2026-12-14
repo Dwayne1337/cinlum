@@ -128,7 +128,10 @@ final class AppState: ObservableObject {
     @Published private(set) var exploreFailed = false
     @Published private(set) var pendingRequests = Set<SeerrTarget.Reservation>()
     @Published var liveChannels: [LiveTvChannel] = []
-    @Published private(set) var incompleteLineup = false
+    // nil means the entire request failed. Use the same publication order
+    // for the warning and link lookup, including overlapping view refreshes.
+    @Published private var failedLineupServers: Set<String>? = []
+    var incompleteLineup: Bool { failedLineupServers?.isEmpty != true }
     private var lineupRequest = 0
     private var publishedLineup = 0
     private var lineupCoverage = [Int: LiveTVCoverage]()
@@ -205,7 +208,7 @@ final class AppState: ObservableObject {
     }
 
     // Active Video Player Overlay
-    private var linkTask: Task<Void, Never>?
+    private(set) var linkTask: Task<Void, Never>?
     private var launchID = UUID()
     private var matchedEpoch: RoomEpoch?
     private var pendingOffset: RoomEpoch?
@@ -216,6 +219,7 @@ final class AppState: ObservableObject {
     let roomUpdates = PassthroughSubject<RoomUpdate, Never>()
     let playerMessages = PassthroughSubject<String, Never>()
     private var switchingProfile = false
+    private var profileSwitchWaiters = [CheckedContinuation<Void, Never>]()
     @Published private(set) var videoID = UUID()
     private(set) var videoReporter: PlaybackReporter?
     @Published var activeVideoItem: MediaItem?
@@ -232,6 +236,7 @@ final class AppState: ObservableObject {
     let videoCommands = PassthroughSubject<String, Never>()
     private var remoteTask: Task<Void, Never>?
     private var remoteForeground = true
+    private var savedRemote: (enabled: Bool, port: UInt16)
 
     // Watch Together
     @Published var watchTogetherState: WatchTogetherRoomState?
@@ -242,6 +247,7 @@ final class AppState: ObservableObject {
     init(engine: CinlumEngine, settings: AppSettings) {
         self.engine = engine
         self.settings = settings
+        savedRemote = (settings.companionRemoteEnabled, settings.companionRemotePort)
         musicPlayer.acceptsScene = { [weak self] in self?.playbackScenes.accepts($0) == true }
         musicPlayer.willPlay = { [weak self] in
             guard let self else { return }
@@ -364,7 +370,11 @@ final class AppState: ObservableObject {
     func switchProfile(identifier: String, pin: String?) async throws {
         guard !switchingProfile else { throw CinlumError.InvalidInput(message: "Profile change already in progress.") }
         switchingProfile = true
-        defer { switchingProfile = false }
+        defer {
+            switchingProfile = false
+            for waiter in profileSwitchWaiters { waiter.resume() }
+            profileSwitchWaiters.removeAll()
+        }
         if let pendingLink, identifier != pendingLink.profileID,
            pendingLinkProfile?.name.caseInsensitiveCompare(identifier) != .orderedSame {
             cancelPendingLink()
@@ -418,7 +428,7 @@ final class AppState: ObservableObject {
             pendingLineups.removeAll()
             lineupCoverage.removeAll()
             refreshingLiveTV = false
-            incompleteLineup = false
+            failedLineupServers = []
             restoreCachedHome()
         } else {
             servers = zip(nextServers, servers).map { server, previous in
@@ -430,6 +440,7 @@ final class AppState: ObservableObject {
         downloads = (try? engine.listDownloads()) ?? []
         syncRules = (try? engine.listSyncRules()) ?? []
         settings = (try? engine.getSettings()) ?? Self.defaultSettings()
+        savedRemote = (settings.companionRemoteEnabled, settings.companionRemotePort)
         seerrNeedsSave = false
         reconcileRemote()
     }
@@ -693,7 +704,7 @@ final class AppState: ObservableObject {
         }
         if request > publishedLineup {
             publishedLineup = request
-            incompleteLineup = lineup?.failedServerIds.isEmpty != true
+            failedLineupServers = lineup.map { Set($0.failedServerIds) }
         }
         return liveChannels
     }
@@ -704,24 +715,25 @@ final class AppState: ObservableObject {
         if activeVideoSession != nil { reconcileRoomPlayer() }
     }
 
-    private func reconcileRemote(savingSettings: Bool = false) {
+    private func reconcileRemote() {
         let revision = profileRevision
         remoteTask?.cancel()
         remoteTask = nil
-        let enabled = remoteForeground && settings.companionRemoteEnabled &&
+        let enabled = remoteForeground && savedRemote.enabled &&
             activeProfile != nil && activeProfile?.id == (try? engine.activeProfile().id)
         do {
-            pairingCode = try engine.configureCompanionRemote(enabled: enabled, port: settings.companionRemotePort)
+            pairingCode = try engine.configureCompanionRemote(enabled: enabled, port: savedRemote.port)
         } catch {
             pairingCode = nil
-            engine.setCompanionRemoteEnabled(enabled: false, port: settings.companionRemotePort)
+            engine.setCompanionRemoteEnabled(enabled: false, port: savedRemote.port)
+            savedRemote.enabled = false
             settings.companionRemoteEnabled = false
             errorBanner = "Companion Remote could not start. \(error.userFacingMessage)"
             // Foreground and startup also rebind without a Settings view to save the change.
-            guard !savingSettings, let owner = activeProfile?.id else { return }
+            guard let owner = activeProfile?.id else { return }
             do {
                 var saved = try engine.getSettings()
-                guard saved.companionRemoteEnabled, saved.companionRemotePort == settings.companionRemotePort,
+                guard saved.companionRemoteEnabled, saved.companionRemotePort == savedRemote.port,
                       try engine.activeProfile().id == owner else { return }
                 saved.companionRemoteEnabled = false
                 try engine.saveSettings(settings: saved)
@@ -750,15 +762,18 @@ final class AppState: ObservableObject {
 
     func saveSettings() {
         guard let owner = activeProfile?.id, owner == (try? engine.activeProfile().id) else { return }
-        reconcileRemote(savingSettings: true)
         do {
             try engine.saveSettings(settings: settings)
             if seerrNeedsSave { seerrNeedsSave = false }
-        } catch {
-            if pairingCode != nil {
-                settings.companionRemoteEnabled = false
+            let remote = (enabled: settings.companionRemoteEnabled, port: settings.companionRemotePort)
+            if remote != savedRemote || (remote.enabled && pairingCode == nil) {
+                savedRemote = remote
                 reconcileRemote()
             }
+        } catch {
+            // Keep the paired listener and its code until a write succeeds.
+            settings.companionRemoteEnabled = savedRemote.enabled
+            settings.companionRemotePort = savedRemote.port
             errorBanner = "Failed to save settings: \(error.userFacingMessage)"
         }
     }
@@ -1322,19 +1337,31 @@ final class AppState: ObservableObject {
                 break
             }
         }
-        guard let action = try? engine.parseDeepLink(rawUrl: url.absoluteString) else { return }
         linkTask?.cancel()
+        let action: DeepLinkAction
+        do {
+            action = try engine.parseDeepLink(rawUrl: url.absoluteString)
+        } catch {
+            errorBanner = error.userFacingMessage
+            return
+        }
         if let message = action.playbackOptionError {
             errorBanner = message
             return
         }
         linkTask = Task {
-            guard !Task.isCancelled else { return }
+            // A cancelled link may still be settling its authenticated switch.
+            // Only the most recent link may proceed after that switch finishes.
+            while switchingProfile {
+                guard !Task.isCancelled, playbackScenes.accepts(scene) else { return }
+                await withCheckedContinuation { profileSwitchWaiters.append($0) }
+            }
+            guard !Task.isCancelled, playbackScenes.accepts(scene) else { return }
             if let identifier = action.requestedProfile {
                 do {
                     try await switchProfile(identifier: identifier, pin: nil)
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, playbackScenes.accepts(scene) else { return }
                     profiles = (try? engine.listProfiles()) ?? profiles
                     if case CinlumError.Auth = error,
                        let target = UserProfile.linkTarget(identifier, profiles: profiles), target.isPinProtected {
@@ -1375,6 +1402,8 @@ final class AppState: ObservableObject {
         guard isCurrent(intent) else { return }
         if let match = LiveTvChannel.matching(channel, server: server, in: lineup) {
             await tune(match, scene: scene)
+        } else if server.map({ failedLineupServers?.contains($0) ?? true }) ?? incompleteLineup {
+            errorBanner = "The channel lookup was incomplete. Retry the link when the server is available."
         } else {
             errorBanner = "This live channel is unavailable on the requested server."
         }
