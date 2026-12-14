@@ -755,6 +755,10 @@ fn countdown_clears_the_transport_bar_and_hides_on_failure() {
     assert_eq!(prompt.mini_inset(), 7.0);
 }
 
+pub fn same_video_item(previous: &MediaItem, next: &MediaItem) -> bool {
+    previous.server_id == next.server_id && previous.id == next.id
+}
+
 // Skip keys include kind and source interval. A different edition only
 // recognizes cancellations for markers that still match.
 pub fn replacement_cancellations(
@@ -763,7 +767,7 @@ pub fn replacement_cancellations(
     next_up: bool,
     auto_skip: &HashSet<String>,
 ) -> (bool, HashSet<String>) {
-    if previous.server_id == next.server_id && previous.id == next.id {
+    if same_video_item(previous, next) {
         (next_up, auto_skip.clone())
     } else {
         Default::default()
@@ -3622,6 +3626,9 @@ mod tests {
         let mut other = original.clone();
         other.server_id = "another".into();
         assert_eq!(carry(&other), Default::default());
+        assert!(same_video_item(&original, &original));
+        assert!(!same_video_item(&original, &other));
+        assert!(!same_video_item(&original, &search_item("another")));
     }
 
     #[test]

@@ -1265,10 +1265,11 @@ impl CinlumApp {
                 return;
             }
             if let Some(error) = &st.error {
-                if v.error.is_none()
-                    && let Some(media) = &v.room_media
-                {
-                    media.report(&self.engine, "idle", Some("unmatched"));
+                if v.error.is_none() {
+                    self.engine.clear_discord_presence();
+                    if let Some(media) = &v.room_media {
+                        media.report(&self.engine, "idle", Some("unmatched"));
+                    }
                 }
                 v.error = Some(format!("Playback failed: {error}"));
                 v.is_playing = false;
@@ -1301,6 +1302,17 @@ impl CinlumApp {
             if observe_video_clock(&mut v.confirmed_ms, &mut v.ended_notified, &st) {
                 v.last_reported_ms = -1;
                 video_start = Progress::video(v, "started");
+                if st.running {
+                    self.engine.update_discord_presence(
+                        v.item.title.clone(),
+                        v.item
+                            .grandparent_title
+                            .clone()
+                            .or_else(|| v.item.subtitle.clone()),
+                        true,
+                        Some(v.duration_ms.saturating_sub(v.current_time_ms).max(0) / 1000),
+                    );
+                }
             }
             // Report immediately when duration becomes known, then every 10s
             if v.confirmed_ms.is_some()
@@ -1380,6 +1392,7 @@ impl CinlumApp {
                 && let Some(position) =
                     consume_video_eof(&mut v.confirmed_ms, &mut v.ended_notified, v.duration_ms)
             {
+                self.engine.clear_discord_presence();
                 report_payload = Progress::video_at(v, "stopped", position);
                 if can_advance
                     && self.settings.auto_play_next
@@ -3444,7 +3457,7 @@ impl CinlumApp {
             // The handle was reused. Reopen the previous session at its last
             // confirmed position without changing the displayed item or quality.
             let mut session = v.session.clone();
-            session.resume_position_ms = v.current_time_ms;
+            session.resume_position_ms = v.confirmed_ms.unwrap_or(session.resume_position_ms);
             let audio = session
                 .audio_streams
                 .iter()
@@ -3482,6 +3495,7 @@ impl CinlumApp {
                 }
                 Err(error) => {
                     v.player = None;
+                    self.engine.clear_discord_presence();
                     v.error = Some(format!("Could not resume previous video: {error}"));
                     v.transitioning = false;
                     v.is_buffering = false;
@@ -3518,7 +3532,8 @@ impl CinlumApp {
                     );
             }
             video.sleep_deadline = previous.sleep_deadline;
-            video.sleep_at_end = previous.sleep_at_end;
+            video.sleep_at_end =
+                previous.sleep_at_end && crate::state::same_video_item(&previous.item, &video.item);
             if let Some(target) = &mut restore {
                 target.refresh_transport(
                     previous.transition_transport,
@@ -3566,16 +3581,11 @@ impl CinlumApp {
             }
         }
 
-        self.engine.update_discord_presence(
-            video.item.title.clone(),
-            video
-                .item
-                .grandparent_title
-                .clone()
-                .or_else(|| video.item.subtitle.clone()),
-            true,
-            Some(((video.item.duration_ms - video.session.resume_position_ms).max(0)) / 1000),
-        );
+        // A staged open can still roll back until activation. Retire the old
+        // activity here and publish the replacement on its first running clock.
+        if self.active_video.is_some() {
+            self.engine.clear_discord_presence();
+        }
 
         video.current_frame = previous_frame;
         self.active_video = Some(video);
@@ -7090,20 +7100,6 @@ impl Render for CinlumApp {
                     cx,
                 ))
             })
-            // Global error toast
-            .when_some(self.error_banner.clone(), |el, err| {
-                el.child(error_toast_banner(
-                    "global-error",
-                    format!("Error: {err} (click to dismiss)"),
-                    260.0,
-                    p,
-                    |app, _, cx| {
-                        app.error_banner = None;
-                        cx.notify();
-                    },
-                    cx,
-                ))
-            })
             // Full-window GPU video player overlay
             .when(
                 self.active_video.is_some()
@@ -7124,6 +7120,20 @@ impl Render for CinlumApp {
                     }
                 },
             )
+            // Global error toast
+            .when_some(self.error_banner.clone(), |el, err| {
+                el.child(error_toast_banner(
+                    "global-error",
+                    format!("Error: {err} (click to dismiss)"),
+                    260.0,
+                    p,
+                    |app, _, cx| {
+                        app.error_banner = None;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
             // Modal overlay
             .when_some(views::settings::render_modal(self, p, cx), |el, modal| {
                 el.child(modal)

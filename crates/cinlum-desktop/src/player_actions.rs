@@ -10,7 +10,7 @@ use std::{
 };
 
 struct ThumbnailRequest {
-    generation: u64,
+    session: u64,
     bif: Arc<crate::playback::BifIndex>,
     position: i64,
     index: usize,
@@ -33,8 +33,8 @@ impl ThumbnailWorker {
         }
     }
 
-    fn next(&mut self, generation: u64) -> Option<ThumbnailRequest> {
-        let next = self.pending.take().filter(|r| r.generation == generation);
+    fn next(&mut self, session: Option<u64>) -> Option<ThumbnailRequest> {
+        let next = self.pending.take().filter(|r| Some(r.session) == session);
         self.busy = next.is_some();
         next
     }
@@ -49,7 +49,7 @@ fn rapid_scrubbing_replaces_the_pending_decode() {
     bytes[76..80].copy_from_slice(&90u32.to_le_bytes());
     let bif = Arc::new(crate::playback::BifIndex::parse(bytes).unwrap());
     let request = |index| ThumbnailRequest {
-        generation: 1,
+        session: 1,
         bif: bif.clone(),
         position: 0,
         index,
@@ -59,10 +59,13 @@ fn rapid_scrubbing_replaces_the_pending_decode() {
     for i in 1..100 {
         assert!(worker.submit(request(i)).is_none());
     }
-    assert_eq!(worker.next(1).unwrap().index, 99);
+    assert_eq!(worker.next(Some(1)).unwrap().index, 99);
     assert!(worker.submit(request(100)).is_none());
-    assert!(worker.next(2).is_none());
+    assert!(worker.next(Some(2)).is_none());
     assert!(worker.submit(request(101)).is_some());
+    assert!(worker.submit(request(102)).is_none());
+    assert!(worker.next(None).is_none());
+    assert!(worker.submit(request(103)).is_some());
 }
 
 fn create_screenshot(
@@ -781,7 +784,7 @@ impl CinlumApp {
         v.bif_preview_index = Some(index);
         cx.notify();
         let Some(mut request) = self.thumbnail_worker.submit(ThumbnailRequest {
-            generation: self.playback_generation,
+            session: v.video_requests.session(),
             bif,
             position: position as i64,
             index,
@@ -792,7 +795,7 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 let ThumbnailRequest {
-                    generation,
+                    session,
                     bif,
                     position,
                     index,
@@ -806,8 +809,8 @@ impl CinlumApp {
                     .ok()
                     .flatten();
                 let Ok(Some(next)) = weak.update_in(cx, |app, window, cx| {
-                    if app.playback_generation == generation
-                        && let Some(v) = &mut app.active_video
+                    if let Some(v) = &mut app.active_video
+                        && v.video_requests.is_current(session)
                         && v.bif_preview_index == Some(index)
                     {
                         if let Some(old) = v.bif_preview.take() {
@@ -816,7 +819,11 @@ impl CinlumApp {
                         v.bif_preview = image;
                         cx.notify();
                     }
-                    app.thumbnail_worker.next(app.playback_generation)
+                    app.thumbnail_worker.next(
+                        app.active_video
+                            .as_ref()
+                            .map(|v| v.video_requests.session()),
+                    )
                 }) else {
                     break;
                 };

@@ -50,8 +50,15 @@ pub fn render_video_player(
         .flex_col()
         .on_mouse_move(cx.listener(|app, ev: &gpui::MouseMoveEvent, window, cx| {
             app.video_touch_hud(cx);
-            let seek = app.active_video.as_ref().is_some_and(|v| v.seek_dragging);
-            let volume = app.active_video.as_ref().is_some_and(|v| v.volume_dragging);
+            let Some(v) = &mut app.active_video else {
+                return;
+            };
+            if ev.pressed_button != Some(MouseButton::Left) {
+                v.seek_dragging = false;
+                v.volume_dragging = false;
+                return;
+            }
+            let (seek, volume) = (v.seek_dragging, v.volume_dragging);
             if seek {
                 app.video_hover_seek(ev.position.x, window, cx);
             }

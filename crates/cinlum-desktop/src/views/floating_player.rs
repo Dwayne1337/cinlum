@@ -9,11 +9,43 @@ use std::{
 };
 use velorra::PressIconButton;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SkipIdentity {
+    session: u64,
+    key: String,
+}
+
+impl SkipIdentity {
+    fn matches(&self, session: u64, key: Option<&str>) -> bool {
+        self.session == session && key == Some(self.key.as_str())
+    }
+
+    fn current(&self, app: &CinlumApp) -> bool {
+        app.active_video.as_ref().is_some_and(|v| {
+            !v.transitioning
+                && v.visible_skip().is_some()
+                && self.matches(v.video_requests.session(), v.active_skip_key.as_deref())
+        })
+    }
+}
+
+#[test]
+fn pip_prompt_requires_both_session_and_source_marker() {
+    let identity = SkipIdentity {
+        session: 8,
+        key: "Intro:0:10000".into(),
+    };
+    assert!(identity.matches(8, Some("Intro:0:10000")));
+    assert!(!identity.matches(9, Some("Intro:0:10000")));
+    assert!(!identity.matches(8, Some("Credits:0:10000")));
+    assert!(!identity.matches(8, None));
+}
+
 pub struct FloatingPlayer {
     app: Entity<CinlumApp>,
     frame: Option<Arc<RenderImage>>,
     error: Option<String>,
-    skip: Option<crate::state::ActiveSkipPrompt>,
+    skip: Option<(SkipIdentity, crate::state::ActiveSkipPrompt)>,
     playing: bool,
     zoom: f64,
     fit: VideoFit,
@@ -57,7 +89,17 @@ impl FloatingPlayer {
                                     v.is_playing,
                                     v.zoom,
                                     v.fit_mode,
-                                    v.active_skip.clone(),
+                                    v.visible_skip().zip(v.active_skip_key.as_ref()).map(
+                                        |(prompt, key)| {
+                                            (
+                                                SkipIdentity {
+                                                    session: v.video_requests.session(),
+                                                    key: key.clone(),
+                                                },
+                                                prompt.clone(),
+                                            )
+                                        },
+                                    ),
                                 )
                             })
                         });
@@ -247,7 +289,9 @@ impl Render for FloatingPlayer {
         )
         .when_some(
             self.skip.as_ref().filter(|_| self.error.is_none()),
-            |el, skip| {
+            |el, (identity, skip)| {
+                let cancel = identity.clone();
+                let seek = identity.clone();
                 let label = skip.auto_skip_countdown.map_or_else(
                     || skip.label.clone(),
                     |seconds| format!("{} ({seconds}s)", skip.label),
@@ -271,10 +315,12 @@ impl Render for FloatingPlayer {
                                     .p(px(8.))
                                     .cursor_pointer()
                                     .child("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
-                                            app.video_cancel_auto_skip(false, cx)
+                                            if cancel.current(app) {
+                                                app.video_cancel_auto_skip(false, cx);
+                                            }
                                         });
                                     })),
                             )
@@ -285,10 +331,13 @@ impl Render for FloatingPlayer {
                                 .p(px(8.))
                                 .cursor_pointer()
                                 .child(label)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.app
-                                        .update(cx, |app, cx| app.video_skip_active_marker(cx));
+                                    this.app.update(cx, |app, cx| {
+                                        if seek.current(app) {
+                                            app.video_skip_active_marker(cx);
+                                        }
+                                    });
                                 })),
                         ),
                 )
