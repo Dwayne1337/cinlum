@@ -634,7 +634,10 @@ impl Storage {
     }
 
     pub fn switch_profile(&self, identifier: &str, pin: Option<&str>) -> Result<UserProfile> {
-        let conn = self.conn.lock().unwrap();
+        let mut db = self.conn.lock().unwrap();
+        // A deletion on another connection must not retire the selected
+        // profile between validation and deactivating the previous profile.
+        let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row: Option<StoredProfileRow> = conn
             .query_row(
                 "SELECT id, name, avatar_url, plex_home_uuid, pin_hash FROM profiles
@@ -661,6 +664,7 @@ impl Storage {
         }
 
         conn.execute("UPDATE profiles SET is_active = (id = ?1)", params![id])?;
+        conn.commit()?;
 
         Ok(UserProfile {
             id,
@@ -2310,6 +2314,54 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn profile_selection_serializes_with_deletion_before_pin_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.db");
+        let store = Storage::open(&path).unwrap();
+        let other = store
+            .create_profile("Other".into(), None, None, Some("1234".into()))
+            .unwrap();
+        let mut writer = Connection::open(&path).unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+        let remove = writer.transaction().unwrap();
+        remove
+            .execute("DELETE FROM profiles WHERE id=?1", [&other.id])
+            .unwrap();
+        // A deferred transaction would still see the old PIN here.
+        assert!(matches!(
+            store.switch_profile(&other.id, None),
+            Err(CinlumError::Storage { .. })
+        ));
+        remove.commit().unwrap();
+        assert!(matches!(
+            store.switch_profile(&other.id, Some("1234")),
+            Err(CinlumError::NotFound { .. })
+        ));
+        assert_eq!(store.active_profile().unwrap().id, "default");
+
+        let next = store
+            .create_profile("Other".into(), None, None, Some("1234".into()))
+            .unwrap();
+        assert!(matches!(
+            store.switch_profile(&next.id, None),
+            Err(CinlumError::Auth { .. })
+        ));
+        assert_eq!(store.active_profile().unwrap().id, "default");
+        store.switch_profile(&next.id, Some("1234")).unwrap();
+        assert_eq!(store.active_profile().unwrap().id, next.id);
+        Storage::open(&path)
+            .unwrap()
+            .delete_profile(&next.id)
+            .unwrap();
+        assert_eq!(store.active_profile().unwrap().id, "default");
     }
 
     #[test]
