@@ -147,8 +147,10 @@ async fn plex_preserves_filtered_total_and_pages_without_repeating_items() {
     assert_eq!(second.items.first().unwrap().id, "120");
     let paths = task.await.unwrap();
     assert!(paths[1].contains("X-Plex-Container-Start=120"));
-    assert!(paths[0].contains("sort=addedAt:desc"));
-    assert!(paths[0].contains("unwatched=1"));
+    for path in paths {
+        assert!(path.contains("sort=addedAt:desc"), "{path}");
+        assert!(path.contains("unwatched=1"), "{path}");
+    }
 }
 
 #[tokio::test]
@@ -176,8 +178,11 @@ async fn jellyfin_preserves_filtered_total_and_pages_without_repeating_items() {
     assert_eq!(second.items.first().unwrap().id, "120");
     let paths = task.await.unwrap();
     assert!(paths[1].contains("StartIndex=120"));
-    assert!(paths[0].contains("SortBy=DateCreated"));
-    assert!(paths[0].contains("IsPlayed=false"));
+    for path in paths {
+        assert!(path.contains("SortBy=DateCreated"), "{path}");
+        assert!(path.contains("SortOrder=Descending"), "{path}");
+        assert!(path.contains("IsPlayed=false"), "{path}");
+    }
 }
 
 #[tokio::test]

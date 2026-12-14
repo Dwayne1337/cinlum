@@ -161,6 +161,7 @@ where
         .total_count
         .is_none_or(|n| n as usize == first.items.len())
     {
+        PageHistory::default().validate(&first.items, playlist)?;
         return Ok(first.items);
     }
     let stride = i32::try_from(first.items.len()).map_err(|_| changed_library())?;
@@ -365,6 +366,20 @@ mod tests {
             items: (start..end).map(|id| parse_plex_item(&server, &serde_json::json!({
                 "ratingKey": id.to_string(), "title": format!("Title {id}"), "type": "show",
             }))).collect(), total_count,
+        }
+    }
+
+    #[tokio::test]
+    async fn single_page_children_reject_repeated_episode_ids_with_or_without_a_total() {
+        for total in [None, Some(2)] {
+            let result = collect_declared_items(|_, _| async move {
+                let mut episodes = page(0, 1, total);
+                episodes.items[0].media_type = crate::MediaType::Episode;
+                episodes.items.push(episodes.items[0].clone());
+                Ok((episodes, None))
+            })
+            .await;
+            assert!(matches!(result, Err(CinlumError::Protocol { .. })));
         }
     }
 

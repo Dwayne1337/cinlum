@@ -2057,6 +2057,28 @@ mod authentication_tests {
     }
 
     #[tokio::test]
+    async fn single_page_playlist_validates_jellyfin_entry_ids() {
+        let path = "GET /Users/user/Items?ParentId=1";
+        let (server, task) = responses(vec![
+            (path, 200, r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"},{"Id":"8","Type":"Audio","PlaylistItemId":"one"}]}"#),
+            (path, 200, r#"{"TotalRecordCount":2,"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"},{"Id":"7","Type":"Audio","PlaylistItemId":"one"}]}"#),
+            (path, 200, r#"{"TotalRecordCount":2,"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"},{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#),
+        ]).await;
+        let client = JellyfinClient::new("test".into());
+        let load =
+            || client.required_items(&server, "/Users/user/Items?ParentId=1", MediaType::Playlist);
+        for _ in 0..2 {
+            assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        }
+        let items = load().await.unwrap();
+        assert_eq!(
+            items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["7", "7"]
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn paged_playlist_without_start_index_distinguishes_entry_ids() {
         let path = "GET /Users/user/Items?ParentId=1";
         let first =

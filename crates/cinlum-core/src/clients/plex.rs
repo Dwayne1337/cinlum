@@ -3778,6 +3778,27 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn single_page_playlist_validates_plex_entry_ids() {
+        let path = "GET /playlists/1/items ";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"8","playlistItemID":"10"}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"7","playlistItemID":10}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"7","playlistItemID":11}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
+        for _ in 0..2 {
+            assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        }
+        let items = load().await.unwrap();
+        assert_eq!(
+            items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["7", "7"]
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn paged_playlist_requires_evidence_for_cross_page_repeats() {
         let first = "GET /playlists/1/items ";
         let second = "GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ";
