@@ -1042,7 +1042,8 @@ impl CinlumApp {
         app.hydrate_cached_home();
         app.refresh_profile_avatars(cx);
         app.secondary.refresh_downloads(app.engine.list_downloads());
-        app.secondary.wt_recent = app.engine.wt_list_recent_rooms().unwrap_or_default();
+        app.secondary
+            .refresh_rooms(app.engine.wt_list_recent_rooms());
         app.start_frame_and_event_loop(window, cx);
         app
     }
@@ -4918,7 +4919,7 @@ impl CinlumApp {
     // ---- Watch Together ----
 
     pub fn leave_room(&mut self, end: bool, cx: &mut Context<Self>) {
-        self.secondary.pending_join = None;
+        self.secondary.room_request = None;
         self.room_generation = self.room_generation.wrapping_add(1);
         self.observed_media = None;
         if end {
@@ -4931,7 +4932,8 @@ impl CinlumApp {
 
     pub fn sync_wt_state(&mut self, cx: &mut Context<Self>) {
         self.secondary.wt_state = self.engine.wt_state();
-        self.secondary.wt_recent = self.engine.wt_list_recent_rooms().unwrap_or_default();
+        self.secondary
+            .refresh_rooms(self.engine.wt_list_recent_rooms());
         cx.notify();
     }
 
@@ -5019,6 +5021,9 @@ impl CinlumApp {
     }
 
     pub fn wt_create_room(&mut self, cx: &mut Context<Self>) {
+        if self.secondary.creating_room() {
+            return;
+        }
         let name = self
             .wt_display_name_input
             .read(cx)
@@ -5037,7 +5042,7 @@ impl CinlumApp {
                 return;
             }
         };
-        self.secondary.pending_join = None;
+        self.secondary.room_request = Some(crate::state::RoomRequest::Creating);
         cx.notify();
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
@@ -5051,9 +5056,12 @@ impl CinlumApp {
                 })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation
-                    || app.room_generation != request
-                    || !app.engine.wt_request_latest(reservation)
+                if app.profile_generation != profile_generation || app.room_generation != request {
+                    return;
+                }
+                app.secondary.room_request = None;
+                cx.notify();
+                if !app.engine.wt_request_latest(reservation)
                     || (matches!(&res, Ok(Ok(_))) && !app.engine.wt_request_current(reservation))
                 {
                     return;
@@ -5061,8 +5069,8 @@ impl CinlumApp {
                 match res {
                     Ok(Ok(room)) => {
                         app.secondary.wt_state = Some(room);
-                        app.secondary.wt_recent =
-                            app.engine.wt_list_recent_rooms().unwrap_or_default();
+                        app.secondary
+                            .refresh_rooms(app.engine.wt_list_recent_rooms());
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
@@ -5091,20 +5099,17 @@ impl CinlumApp {
     ) {
         let code = code_override
             .unwrap_or_else(|| self.wt_room_code_input.read(cx).text().trim().to_string());
-        let (join, reservation) = match prepare_join(
-            &self.engine,
-            code,
-            relay,
-            self.secondary.pending_join.as_ref(),
-        ) {
-            Ok(Some(request)) => request,
-            Ok(None) => return,
-            Err(error) => {
-                self.error_banner = Some(error.to_string());
-                cx.notify();
-                return;
-            }
-        };
+        let saved_relay = relay.is_none();
+        let (join, reservation) =
+            match prepare_join(&self.engine, code, relay, self.secondary.pending_join()) {
+                Ok(Some(request)) => request,
+                Ok(None) => return,
+                Err(error) => {
+                    self.error_banner = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            };
         let name = self
             .wt_display_name_input
             .read(cx)
@@ -5118,7 +5123,10 @@ impl CinlumApp {
         };
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        self.secondary.pending_join = Some(join);
+        self.secondary.room_request = Some(crate::state::RoomRequest::Joining {
+            destination: join,
+            saved_relay,
+        });
         cx.notify();
         self.room_generation = self.room_generation.wrapping_add(1);
         let request = self.room_generation;
@@ -5135,7 +5143,7 @@ impl CinlumApp {
                 if app.profile_generation != profile_generation || app.room_generation != request {
                     return;
                 }
-                app.secondary.pending_join = None;
+                app.secondary.room_request = None;
                 cx.notify();
                 if !app.engine.wt_request_latest(reservation)
                     || (matches!(&res, Ok(Ok(_))) && !app.engine.wt_request_current(reservation))
@@ -5145,8 +5153,8 @@ impl CinlumApp {
                 match res {
                     Ok(Ok(room)) => {
                         app.secondary.wt_state = Some(room);
-                        app.secondary.wt_recent =
-                            app.engine.wt_list_recent_rooms().unwrap_or_default();
+                        app.secondary
+                            .refresh_rooms(app.engine.wt_list_recent_rooms());
                         app.poll_watch_together(window, cx);
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
@@ -6051,7 +6059,8 @@ impl CinlumApp {
         });
         self.secondary
             .refresh_downloads(self.engine.list_downloads());
-        self.secondary.wt_recent = self.engine.wt_list_recent_rooms().unwrap_or_default();
+        self.secondary
+            .refresh_rooms(self.engine.wt_list_recent_rooms());
         self.hydrate_cached_home();
     }
 

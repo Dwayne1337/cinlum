@@ -317,7 +317,7 @@ pub fn render_watch_together(
                         .child(primary_icon_button(
                             "wt-create-room-btn",
                             Some("icons/plus.svg"),
-                            "Create Watch Party",
+                            if this.secondary.creating_room() { "Creating…" } else { "Create Watch Party" },
                             p,
                             |app, _, cx| app.wt_create_room(cx),
                             cx,
@@ -351,7 +351,7 @@ pub fn render_watch_together(
                         .child(primary_icon_button(
                             "wt-join-room-btn",
                             Some("icons/users.svg"),
-                            if this.secondary.pending_join.is_some() { "Joining…" } else { "Join Room" },
+                            if this.secondary.pending_join().is_some() { "Joining…" } else { "Join Room" },
                             p,
                             |app, window, cx| app.wt_join_room(None, window, cx),
                             cx,
@@ -359,6 +359,26 @@ pub fn render_watch_together(
                 ),
         );
 
+        if this.secondary.room_history_failed {
+            page = page.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(p.warning)
+                            .child("Could not refresh Recent Rooms."),
+                    )
+                    .child(secondary_button(
+                        "retry-rooms",
+                        "Retry",
+                        p,
+                        |app, _, cx| app.sync_wt_state(cx),
+                        cx,
+                    )),
+            );
+        }
         if !this.secondary.wt_recent.is_empty() {
             let recent_rows: Vec<AnyElement> = this
                 .secondary
@@ -391,6 +411,12 @@ pub fn render_watch_together(
                                         .text_color(crate::theme::accent_ink(p))
                                         .child(SharedString::from(r.formatted_code.clone())),
                                 )
+                                .child(div().text_size(px(12.5)).text_color(p.text_muted).child(
+                                    SharedString::from(relay_label(
+                                        r.relay_url.as_deref(),
+                                        &this.secondary.wt_recent,
+                                    )),
+                                ))
                                 .when_some(
                                     this.secondary.room_removal_errors.get(&key),
                                     |el, error| {
@@ -416,14 +442,8 @@ pub fn render_watch_together(
                                 .gap_2()
                                 .child(secondary_button(
                                     SharedString::from(format!("wt-rejoin-{key}")),
-                                    if this.secondary.pending_join.as_ref().is_some_and(|pending| {
-                                        pending
-                                            == &crate::state::RoomJoin::new(
-                                                &code,
-                                                relay.as_deref().unwrap_or(
-                                                    &this.settings.watch_together_relay_url,
-                                                ),
-                                            )
+                                    if this.secondary.room_request.as_ref().is_some_and(|request| {
+                                        request.matches_row(&code, relay.as_deref())
                                     }) {
                                         "Joining…"
                                     } else if relay.is_some() {
@@ -458,6 +478,8 @@ pub fn render_watch_together(
                                             cx.notify();
                                         } else {
                                             app.secondary.room_removal_errors.remove(&key);
+                                            app.secondary
+                                                .remove_room(&code_del, relay_del.as_deref());
                                             app.sync_wt_state(cx);
                                         }
                                     },
@@ -489,6 +511,58 @@ pub fn render_watch_together(
 }
 
 // Keep relay URLs out of GPUI identifiers, including any private query values.
+fn relay_label(relay: Option<&str>, rows: &[cinlum_core::RecentWatchRoom]) -> String {
+    let Some(relay) = relay else {
+        return "Current relay".into();
+    };
+    let origin = |url: &str| {
+        reqwest::Url::parse(url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "ws" | "wss" | "http" | "https") && url.has_host())
+            .map_or_else(
+                || "Custom relay".into(),
+                |url| url.origin().ascii_serialization(),
+            )
+    };
+    let label = origin(relay);
+    // Private proxy paths and query strings can differ on the same origin.
+    // Number distinct destinations locally without printing those components.
+    let mut peers = Vec::new();
+    for other in rows.iter().filter_map(|row| row.relay_url.as_deref()) {
+        if !peers.contains(&other) && origin(other) == label {
+            peers.push(other);
+        }
+    }
+    if peers.len() > 1
+        && let Some(index) = peers.iter().position(|&peer| peer == relay)
+    {
+        format!("{label} · Relay {}", index + 1)
+    } else {
+        label
+    }
+}
+
+#[test]
+fn relay_labels_distinguish_untitled_destinations_without_private_components() {
+    let rows = [
+        "wss://user:pass@relay.invalid:8443/path?q=hidden",
+        "wss://relay.invalid:8443/other",
+        "wss://second.invalid/ws",
+    ]
+    .map(|url| cinlum_core::RecentWatchRoom {
+        code: "ABCDEF".into(),
+        formatted_code: "ABC-DEF".into(),
+        relay_url: Some(url.into()),
+        last_title: None,
+        last_joined_epoch: 0,
+    });
+    let label = |i: usize| relay_label(rows[i].relay_url.as_deref(), &rows);
+    assert_eq!(label(0), "wss://relay.invalid:8443 · Relay 1");
+    assert_ne!(label(0), label(1));
+    assert_eq!(label(2), "wss://second.invalid");
+    assert_eq!(relay_label(None, &rows), "Current relay");
+}
+
 fn recent_room_key(profile: Option<&str>, code: &str, relay: Option<&str>) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();

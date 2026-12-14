@@ -213,6 +213,31 @@ impl RoomJoin {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum RoomRequest {
+    Creating,
+    Joining {
+        destination: RoomJoin,
+        saved_relay: bool,
+    },
+}
+
+impl RoomRequest {
+    pub fn matches_row(&self, code: &str, relay: Option<&str>) -> bool {
+        let Self::Joining {
+            destination,
+            saved_relay,
+        } = self
+        else {
+            return false;
+        };
+        match relay {
+            Some(url) => *destination == RoomJoin::new(code, url),
+            None => *saved_relay && *destination == RoomJoin::new(code, &destination.relay),
+        }
+    }
+}
+
 #[test]
 fn pending_join_matches_formatted_codes_and_equivalent_relays_only() {
     let pending = RoomJoin::new("K7M-Q2X", "https://relay.invalid/");
@@ -1341,7 +1366,8 @@ pub struct SecondaryData {
     pub download_removal_errors: HashMap<String, String>,
     pub room_removal_errors: HashMap<u64, String>,
     pub sync_rules: Vec<SyncRule>,
-    pub pending_join: Option<RoomJoin>,
+    pub room_request: Option<RoomRequest>,
+    pub room_history_failed: bool,
     pub wt_state: Option<WatchTogetherRoomState>,
     pub wt_recent: Vec<RecentWatchRoom>,
     pub admin_snapshot: Option<AdminDashboardSnapshot>,
@@ -1354,6 +1380,29 @@ pub struct SecondaryData {
 const WATCHLIST: &str = "plex-watchlist";
 
 impl SecondaryData {
+    pub fn creating_room(&self) -> bool {
+        matches!(self.room_request, Some(RoomRequest::Creating))
+    }
+
+    pub fn pending_join(&self) -> Option<&RoomJoin> {
+        match &self.room_request {
+            Some(RoomRequest::Joining { destination, .. }) => Some(destination),
+            _ => None,
+        }
+    }
+
+    pub fn refresh_rooms(&mut self, result: Result<Vec<RecentWatchRoom>, impl std::fmt::Display>) {
+        self.room_history_failed = result.is_err();
+        if let Ok(rooms) = result {
+            self.wt_recent = rooms;
+        }
+    }
+
+    pub fn remove_room(&mut self, code: &str, relay: Option<&str>) {
+        self.wt_recent
+            .retain(|r| r.code != code || r.relay_url.as_deref() != relay);
+    }
+
     pub fn refresh_dvr(&mut self, schedule: Option<cinlum_core::DvrSchedule>) {
         self.dvr_unavailable = schedule.is_none();
         if let Some(mut schedule) = schedule {
@@ -2291,6 +2340,56 @@ pub enum PlayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joining_supersedes_creation_and_tracks_the_reserved_relay() {
+        let mut data = SecondaryData {
+            room_request: Some(RoomRequest::Creating),
+            ..Default::default()
+        };
+        assert!(data.creating_room() && data.pending_join().is_none());
+        let destination = RoomJoin::new("K7M-Q2X", "https://saved.invalid");
+        data.room_request = Some(RoomRequest::Joining {
+            destination: destination.clone(),
+            saved_relay: true,
+        });
+        assert!(!data.creating_room() && data.pending_join() == Some(&destination));
+        let join = data.room_request.as_ref().unwrap();
+        assert!(join.matches_row("K7MQ2X", None));
+        assert!(join.matches_row("K7MQ2X", Some("https://saved.invalid")));
+        assert!(!join.matches_row("K7MQ2X", Some("https://unsaved.invalid")));
+        assert!(!join.matches_row("K7MQ2Y", None));
+        let explicit = RoomRequest::Joining {
+            destination,
+            saved_relay: false,
+        };
+        assert!(!explicit.matches_row("K7MQ2X", None));
+        data.room_request = None;
+        assert!(!data.creating_room() && data.pending_join().is_none());
+    }
+
+    #[test]
+    fn confirmed_room_deletion_survives_failed_history_and_recovers_on_retry() {
+        let row = |relay: &str| RecentWatchRoom {
+            code: "ABCDEF".into(),
+            formatted_code: "ABC-DEF".into(),
+            relay_url: Some(relay.into()),
+            last_title: None,
+            last_joined_epoch: 1,
+        };
+        let mut data = SecondaryData {
+            wt_recent: vec![row("a"), row("b")],
+            ..Default::default()
+        };
+        data.remove_room("ABCDEF", Some("a"));
+        data.refresh_rooms(Err("busy"));
+        assert!(data.room_history_failed);
+        assert_eq!(data.wt_recent.len(), 1);
+        assert_eq!(data.wt_recent[0].relay_url.as_deref(), Some("b"));
+        data.refresh_rooms(Ok::<_, &str>(vec![row("c")]));
+        assert!(!data.room_history_failed);
+        assert_eq!(data.wt_recent[0].relay_url.as_deref(), Some("c"));
+    }
 
     #[test]
     fn dvr_retains_only_failed_servers_and_clears_on_empty_success() {
