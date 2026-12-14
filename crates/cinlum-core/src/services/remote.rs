@@ -10,6 +10,7 @@ use tokio_tungstenite::{accept_async_with_config, tungstenite::protocol::WebSock
 
 const MAX_CONTROLLERS: usize = 8;
 const MAX_PAIRINGS: usize = 8;
+const MAX_PAIRINGS_PER_ADDRESS: usize = 2;
 const MAX_PENDING_COMMANDS: usize = 128;
 
 pub struct CompanionRemoteService {
@@ -161,16 +162,19 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, co
     serve_with_accept(|| listener.accept(), commands, code).await;
 }
 
-// Only pending connections share this queue. When it fills,
-// prefer replacing an older attempt from the same address. A new address
-// can still start pairing without waiting for a handshake timeout.
+// Leave space for other addresses. A retry can retire an older attempt
+// from its own address, but never interrupt another address's pairing.
 fn queue_pairing<T>(waiting: &mut VecDeque<(IpAddr, T)>, address: IpAddr, attempt: T) {
-    if waiting.len() == MAX_PAIRINGS {
-        let oldest = waiting
-            .iter()
-            .position(|(ip, _)| *ip == address)
-            .unwrap_or(0);
+    let mut matching = waiting
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (ip, _))| (*ip == address).then_some(index));
+    if let Some(oldest) = matching.next()
+        && (waiting.len() == MAX_PAIRINGS || matching.count() + 1 >= MAX_PAIRINGS_PER_ADDRESS)
+    {
         waiting.remove(oldest);
+    } else if waiting.len() == MAX_PAIRINGS {
+        return;
     }
     waiting.push_back((address, attempt));
 }
@@ -473,13 +477,29 @@ mod tests {
             queue_pairing(&mut waiting, first, index);
         }
         queue_pairing(&mut waiting, second, MAX_PAIRINGS);
-        assert_eq!(waiting.len(), MAX_PAIRINGS);
-        assert_eq!(waiting.front(), Some(&(first, 1)));
+        assert_eq!(waiting.len(), MAX_PAIRINGS_PER_ADDRESS + 1);
+        assert_eq!(
+            waiting.front(),
+            Some(&(first, MAX_PAIRINGS - MAX_PAIRINGS_PER_ADDRESS))
+        );
         for index in 0..MAX_PAIRINGS {
             queue_pairing(&mut waiting, first, index);
         }
-        assert_eq!(waiting.len(), MAX_PAIRINGS);
+        assert_eq!(waiting.len(), MAX_PAIRINGS_PER_ADDRESS + 1);
         assert_eq!(waiting.front(), Some(&(second, MAX_PAIRINGS)));
+    }
+
+    #[test]
+    fn pending_pairings_keep_their_slot_when_another_address_arrives() {
+        let mut waiting = VecDeque::new();
+        for id in 0..MAX_PAIRINGS {
+            queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, id as u8]), id);
+        }
+        queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, 99]), 99);
+        assert!(waiting.iter().map(|(_, id)| *id).eq(0..MAX_PAIRINGS));
+        waiting.pop_front();
+        queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, 99]), 99);
+        assert_eq!(waiting.back().unwrap().1, 99);
     }
 
     #[test]
