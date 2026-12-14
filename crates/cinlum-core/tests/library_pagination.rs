@@ -215,9 +215,8 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
         }
         paths
     });
-    let directory =
-        std::env::temp_dir().join(format!("cinlum-complete-library-{}", uuid::Uuid::new_v4()));
-    let engine = cinlum_core::CinlumEngine::new(directory.to_string_lossy().into()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let engine = cinlum_core::CinlumEngine::new(directory.path().to_string_lossy().into()).unwrap();
     let mut connection = server(base, ServerType::Jellyfin);
     connection.profile_id = engine.active_profile().unwrap().id;
     engine.add_manual_server(connection).unwrap();
@@ -242,8 +241,6 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
         assert!(path.contains("SortBy=DateCreated"), "{path}");
         assert!(path.contains("SortOrder=Descending"), "{path}");
     }
-    drop(engine);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]
@@ -316,7 +313,7 @@ async fn folders_keep_sort_and_unwatched_and_collections_exclude_movies() {
         && p.contains("sort=addedAt:desc")
         && p.contains("unwatched=1")));
     assert!(paths[1].contains("parent=A%2BB"));
-    let (base, task) = fixture(false).await;
+    let (base, mut task) = fixture(false).await;
     let client = JellyfinClient::new("fixture".into());
     for kind in [ServerType::Jellyfin, ServerType::Emby] {
         assert!(
@@ -327,10 +324,13 @@ async fn folders_keep_sort_and_unwatched_and_collections_exclude_movies() {
                 .is_empty()
         );
     }
-    assert!(
-        task.await
-            .unwrap()
-            .iter()
-            .all(|p| p.contains("IncludeItemTypes=BoxSet"))
-    );
+    let paths = tokio::time::timeout(std::time::Duration::from_secs(3), &mut task)
+        .await
+        .unwrap_or_else(|_| {
+            task.abort();
+            panic!("Missing Jellyfin or Emby collection request (expected two BoxSet requests)");
+        })
+        .unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.iter().all(|p| p.contains("IncludeItemTypes=BoxSet")));
 }
