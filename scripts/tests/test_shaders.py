@@ -88,7 +88,7 @@ class ArtCNNTests(unittest.TestCase):
             stages = path.read_text(encoding="utf-8").split("//!DESC ")[1:]
             self.assertEqual(len(stages), 8)
             self.assertIn("//!SAVE conv2d_6", stages[-2])
-            self.assertIn(f"//!COMPONENTS {1 if width == 4 else 4}", stages[-1])
+            self.assertIn("//!COMPONENTS 1", stages[-1])
             self.assertIn("conv2d_6_tex", stages[-1])
             for layer, stage in enumerate(stages[:-1]):
                 with self.subTest(shader=path.name, layer=layer):

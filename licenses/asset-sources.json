@@ -63,7 +63,7 @@
     },
     {
       "path": "assets/shaders/artcnn/ArtCNN_C4F16_DN.glsl",
-      "sha256": "543ad68405f75bb742861443bf88e0db0f3f86391439f34991109ec85d3af261"
+      "sha256": "c83645164efadffb3084206b970fc8dd01d610d6651ef9f7a02a9622ff310e9e"
     },
     {
       "path": "licenses/assets/ArtCNN_C4F16_DN-NOTICE.txt",
@@ -71,7 +71,7 @@
     },
     {
       "path": "assets/shaders/artcnn/ArtCNN_C4F16_DS.glsl",
-      "sha256": "232565501be8460d934f0f9bc823fed502fd58eb7895ab43202bbd2e7e5ce940"
+      "sha256": "3020008f8e90450ad112d757887170629718cb352c6b2163a6453a02b21017b3"
     },
     {
       "path": "licenses/assets/ArtCNN_C4F16_DS-NOTICE.txt",
