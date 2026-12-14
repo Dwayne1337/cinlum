@@ -38,10 +38,16 @@ def find_marker(stream, chunk_size=CHUNK_SIZE):
 
 
 def scan_file(path):
-    with open(path, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+    # Opening a FIFO for a blocking read waits for a writer before fstat.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "expected a regular file", path)
-        return find_marker(stream)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return find_marker(stream)
+    finally:
+        os.close(fd)
 
 
 def main(argv=None):

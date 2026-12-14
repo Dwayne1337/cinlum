@@ -260,6 +260,15 @@ class DesktopPackagingTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status)
                 self.assertNotIn("BAD_CONTINUATION", result.stdout)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "Requires POSIX FIFOs")
+    def test_fifo_without_writer_is_rejected_without_waiting(self):
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        result = subprocess.run([sys.executable, str(SCANNER_PATH), str(fifo)],
+                                timeout=5, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected a regular file", result.stderr)
+
     def test_directory_input_fails_closed(self):
         result = self.shell('verify_no_debug_bridge "$1"', self.root)
         self.assertEqual(result.returncode, 2)
