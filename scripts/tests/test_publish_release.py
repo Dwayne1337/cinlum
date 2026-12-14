@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish_release as publish
+import finalize_release
+import release
+import release_channel as channel
+import release_notes as notes
 from test_finalize_release import Repository
 
 
@@ -20,18 +24,134 @@ class PublicationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name) / "dist"
+        self.directory.mkdir()
         self.repo = Repository()
         self.write_files()
         self.gh = self.enterContext(mock.patch.object(publish, "gh"))
         self.paused = self.enterContext(mock.patch.object(publish, "nightly_paused", return_value=False))
 
     def write_files(self):
+        (self.directory.parent / "release-notes.md").write_bytes(self.repo.item["body"].encode("utf-8"))
         for asset in self.repo.item["assets"]:
             (self.directory / asset["name"]).write_bytes(self.repo.contents[asset["id"]])
 
     def run_release(self, *, event="workflow_dispatch", public=True):
         publish.create_release(self.repo, self.repo.candidate, self.directory, event=event, publish=public)
+
+    def prepare_notes(self, *, oversized=True, stable=False):
+        self.repo = Repository(channel="stable" if stable else "nightly", platforms=list(channel.ALL_OS))
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "dist"
+        self.directory.mkdir()
+        metadata = {key: value for key, value in self.repo.candidate.items()
+                    if key not in {"artifacts", "release_notes_sha256", "android_signing_certificate_sha256"}}
+        for asset in self.repo.item["assets"]:
+            if asset["name"] not in (channel.MANIFEST, channel.CHECKSUMS):
+                (self.directory / asset["name"]).write_bytes(self.repo.contents[asset["id"]])
+        identity = {"schema_version": 1, "certificate_sha256": "e" * 64,
+                    "apk_sha256": release.digest(next(self.directory.glob("*.apk")))}
+        changes = "\n".join(f"* 日本語 change {i} by @author{i % 10} in https://github.com/owner/repo/pull/{i}"
+                            for i in range(2000 if oversized else 10))
+        full = notes.render(metadata, self.repo.repository, changes, metadata["source_nightly"]).encode()
+        path = self.directory.parent / "release-notes.md"
+        path.write_bytes(full)
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.repo.repository):
+            manifest = release.finalize(self.directory, metadata, identity, notes=path)
+        self.repo.candidate = self.repo.manifests[self.repo.item["id"]] = manifest
+        self.repo.item.update(body=path.read_bytes().decode(), assets=[])
+        for identifier, file in enumerate(sorted(self.directory.iterdir()), start=500):
+            self.repo.contents[identifier] = file.read_bytes()
+            self.repo.item["assets"].append({"name": file.name, "id": identifier, "state": "uploaded",
+                                             "size": file.stat().st_size, "digest": "sha256:" + release.digest(file)})
+        return full
+
+    def test_short_and_oversized_notes_survive_upload_history_and_inspected_publication(self):
+        for oversized, stable in itertools.product((False, True), repeat=2):
+            with self.subTest(oversized=oversized, stable=stable):
+                full = self.prepare_notes(oversized=oversized, stable=stable)
+                item, manifest = self.repo.item, self.repo.candidate
+                self.assertLessEqual(len(item["body"]), 125_000)
+                self.assertIn("@author9", item["body"])
+                self.assertIn("cinlum-history-v1", item["body"])
+                self.assertEqual(notes.listed_manifest(item), manifest)
+                self.assertEqual(len(item["assets"]), 10 if oversized else 9)
+                if oversized:
+                    self.assertIn("2000 changes from 10 contributors", item["body"])
+                    self.assertIn("## Highlights", item["body"])
+                    self.assertIn("/commits/" + manifest["commit"], item["body"])
+                    self.assertNotIn("change 1999", item["body"])
+                    self.assertIn("change 1999", full.decode())
+                    self.assertEqual((self.directory / notes.FULL_NOTES).read_bytes(), full)
+                    self.assertEqual(manifest["full_release_notes"]["bytes"], len(full))
+                else:
+                    self.assertTrue(item["body"].startswith(full.decode() + "\n\n<!--"))
+                    self.assertNotIn("full_release_notes", manifest)
+                self.run_release(public=False)
+                self.assertEqual(self.repo.published, [])
+                verify = mock.Mock()
+                finalize_release.finalize(self.repo, manifest["tag"], self.repo.inspected,
+                                          main_sha="d" * 40, publish=True, verify=verify)
+                self.assertEqual(self.repo.published, [item])
+                self.assertCountEqual([call.args[1].name for call in verify.call_args_list],
+                                      [asset["name"] for asset in item["assets"]])
+                self.repo.published.clear()
+                self.run_release(public=True)
+                self.assertEqual(self.repo.published, [item])
+
+    def test_pre_tag_checks_reject_oversized_or_edited_body_and_missing_or_changed_companion(self):
+        for change in ("over limit", "edited", "missing", "resized", "digest"):
+            self.prepare_notes()
+            path = self.directory / notes.FULL_NOTES
+            if change in ("over limit", "edited"):
+                body = "x" * 125_001 if change == "over limit" else "edited notes"
+                (self.directory.parent / "release-notes.md").write_bytes(body.encode())
+            elif change == "missing":
+                path.unlink()
+            elif change == "resized":
+                path.write_bytes(b"short")
+            else:
+                path.write_bytes(b"x" * path.stat().st_size)
+            error = "125,000-character limit" if change == "over limit" else "release notes|Release notes"
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                self.run_release()
+            self.gh.assert_not_called()
+            self.assertEqual(self.repo.published, [])
+
+    def test_companion_identity_is_required_for_scheduling_promotion_and_finalization(self):
+        self.prepare_notes()
+        item = self.repo.item
+        asset = next(asset for asset in item["assets"] if asset["name"] == notes.FULL_NOTES)
+        with mock.patch.dict(self.repo.contents, {asset["id"]: b"x" * asset["size"]}), \
+                self.assertRaisesRegex(ValueError, "GitHub asset digest differs"):
+            finalize_release.finalize(self.repo, item["tag_name"], self.repo.inspected,
+                                      main_sha="d" * 40, publish=True, verify=mock.Mock())
+        with mock.patch.dict(asset, digest="sha256:" + "0" * 64), \
+                self.assertRaisesRegex(ValueError, "Full release notes"):
+            self.run_release()
+        self.assertEqual(self.gh.call_args.args[:2], ("release", "upload"))
+        self.assertEqual(self.repo.published, [])
+
+        item.update(draft=False, published_at="2026-12-13T01:30:00Z")
+        self.assertEqual(channel.verify_nightly(item, self.repo, "d" * 40), self.repo.candidate)
+        self.assertIn("No new main commits", channel.schedule_skip_reason(
+            self.repo, [item], self.repo.candidate["commit"], channel.publication_time(item)))
+        candidate = channel.resolve(self.repo, channel="stable", event="workflow_dispatch",
+                                    ref="refs/heads/main", sha="d" * 40, build=303,
+                                    nightly_tag=item["tag_name"], nightly_manifest_sha256=self.repo.inspected)
+        self.assertEqual(candidate["source_nightly_identity"]["assets"][notes.FULL_NOTES]["id"], asset["id"])
+        channel.validate_publication(self.repo, candidate)
+        with mock.patch.dict(asset, id=990):
+            with self.assertRaisesRegex(ValueError, "changed after selection"):
+                channel.validate_publication(self.repo, candidate)
+        for change in ({"size": 1}, {"digest": "sha256:" + "0" * 64}):
+            with self.subTest(change=change), mock.patch.dict(asset, change):
+                self.assertIsNone(notes.listed_manifest(item))
+                with self.assertRaisesRegex(ValueError, "Full release notes"):
+                    channel.verify_nightly(item, self.repo, "d" * 40)
+        item["assets"].remove(asset)
+        self.assertIsNone(notes.listed_manifest(item))
+        with self.assertRaisesRegex(ValueError, "Full release notes"):
+            channel.verify_nightly(item, self.repo, "d" * 40)
 
     def test_exact_upload_required_for_every_file_including_integrity_files(self):
         for asset in self.repo.item["assets"]:

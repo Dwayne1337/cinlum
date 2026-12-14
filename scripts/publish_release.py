@@ -11,7 +11,7 @@ from android_signing import validate_manifest_signer
 from finalize_release import (FinalizationRepository, draft_snapshot, finish_verified_draft, parse_json,
                               sha256_file,
                               verify_artifact_inventory)
-from release_channel import MANIFEST, ScheduledNightlySkipped, validate_publication
+from release_channel import CHECKSUMS, MANIFEST, ScheduledNightlySkipped, validate_publication, verify_checksums
 from release_notes import verify_notes
 
 
@@ -55,13 +55,19 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     repo = repository.repository
     tag, sha = manifest["tag"], manifest["commit"]
     nightly = manifest["channel"] == "nightly"
+    notes = directory.parent / "release-notes.md"
+    verify_notes(manifest, notes.read_bytes().decode("utf-8"))
     files = sorted(path for path in directory.iterdir() if path.is_file())
-    expected = {path.name: (path.stat().st_size, "sha256:" + sha256_file(path)) for path in files}
+    expected = {path.name: {"size": path.stat().st_size, "digest": "sha256:" + sha256_file(path)} for path in files}
+    verify_artifact_inventory(manifest, expected)
+    verify_checksums((directory / CHECKSUMS).read_bytes(),
+                     {name: asset["digest"].removeprefix("sha256:") for name, asset in expected.items()
+                      if name != CHECKSUMS})
     if event == "schedule" and nightly_paused(repo, reader):
         raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; no tag created")
     gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
     args = ["release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
-            "--target", sha, "--title", f"Cinlum {manifest['version']}", "--notes-file", "release-notes.md"]
+            "--target", sha, "--title", f"Cinlum {manifest['version']}", "--notes-file", str(notes)]
     if nightly:
         args += ["--prerelease", "--latest=false"]
     gh(*args)
@@ -75,7 +81,7 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     verify_notes(manifest, draft.get("body"))
     assets = snapshot["assets"]
     verify_artifact_inventory(manifest, assets)
-    if {name: (asset["size"], asset["digest"]) for name, asset in assets.items()} != expected:
+    if {name: {key: asset[key] for key in ("size", "digest")} for name, asset in assets.items()} != expected:
         raise ValueError("Uploaded assets differ from local release files; release remains a draft")
 
     def check_hold() -> None:

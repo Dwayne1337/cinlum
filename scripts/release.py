@@ -19,7 +19,7 @@ import zipfile
 
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
 from check_python import require_python
-from release_notes import indexed_notes, manifest_bytes, notes_digest
+from release_notes import FULL_NOTES, manifest_bytes, notes_digest, publication_notes
 from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
 from version import base_version, stamp
 
@@ -312,7 +312,16 @@ def finalize(directory: Path, data: dict, android_identity: dict | None = None, 
         manifest[CERTIFICATE_FIELD] = validate_android_signing_identity(android_identity, apk)
     elif android_identity is not None or CERTIFICATE_FIELD in data:
         raise ValueError("A release without Android cannot include its signing identity")
-    body = indexed_notes(notes.read_bytes().decode("utf-8"), manifest) if isinstance(notes, Path) else notes
+    if isinstance(notes, Path):
+        markdown = notes.read_bytes()
+        body, companion = publication_notes(markdown, manifest, os.environ.get("GITHUB_REPOSITORY", "Dwayne1337/cinlum"))
+        if companion:
+            manifest["full_release_notes"] = companion
+            path = directory / FULL_NOTES
+            path.write_bytes(markdown)
+            files.append(path)
+    else:
+        body = notes
     manifest.update(artifacts=artifacts, release_notes_sha256=notes_digest(body))
     manifest_path = directory / "release-manifest.json"
     manifest_path.write_bytes(manifest_bytes(manifest))

@@ -19,7 +19,7 @@ import tempfile
 from android_signing import validate_manifest_signer
 from release_channel import (CHECKSUMS, MANIFEST, GitHubRepository, ROOT, SHA, SHA256,
                              asset_map, numeric_version, parsed_tag, validate_publication, verify_checksums)
-from release_notes import verify_notes
+from release_notes import verified_companion, verify_notes
 from release_platforms import artifact_suffix, expected_kinds
 
 PREDICATE = "https://cinlum.com/attestations/release/v1"
@@ -179,6 +179,7 @@ def verify_artifact_inventory(manifest: dict, assets: dict[str, dict]) -> dict[s
             raise ValueError("Manifest artifact differs from the uploaded draft")
         kinds.add(kind)
         result[name] = entry
+    result.update(verified_companion(manifest, assets))
     if set(assets) != set(result) | {MANIFEST, CHECKSUMS}:
         raise ValueError("Draft asset set differs from its manifest")
     return result

@@ -197,6 +197,34 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn(body, result)
         self.assertNotIn("Promoted from tested nightly", result)
 
+    def test_limit_counts_characters_including_history_and_only_overflows_above_it(self):
+        markdown = "## What's Changed\n\n* Playback by @alice in https://github.com/example/cinlum/pull/42\n"
+        markdown += "文" * (125_000 - len(notes.indexed_notes(markdown, BASELINED)))
+        body, companion = notes.publication_notes(markdown.encode(), BASELINED, REPO)
+        self.assertEqual(len(body), 125_000)
+        self.assertEqual(body, notes.indexed_notes(markdown, BASELINED))
+        self.assertIsNone(companion)
+        longer = (markdown + "文").encode()
+        body, companion = notes.publication_notes(longer, BASELINED, REPO)
+        self.assertLessEqual(len(body), 125_000)
+        self.assertIn("1 change from 1 contributor", body)
+        self.assertIn("Thank you to @alice.", body)
+        self.assertIn("/compare/v2.9.0...v3.0.0", body)
+        self.assertIn("/releases/download/v3.0.0/release-notes-full.md", body)
+        self.assertEqual(companion["bytes"], len(longer))
+
+    def test_unrepresentable_history_fails_even_after_compaction(self):
+        with self.assertRaisesRegex(ValueError, "125,000-character limit"):
+            notes.publication_notes(b"Release", dict(STABLE, history="x" * 100_000), REPO)
+
+    def test_compact_first_release_keeps_git_author_credit_outside_highlights(self):
+        body = "\n".join(f"* Fix {i} by @alice in https://github.com/{REPO}/commit/{i:040x}" for i in range(9))
+        body += f"\n* Fix by Zoë in https://github.com/{REPO}/commit/{SHA}\n" + "x" * 125_000
+        summary, _ = notes.publication_notes(notes.render(STABLE, REPO, body).encode(), STABLE, REPO)
+        self.assertIn("Thank you to @alice, Zoë.", summary)
+        self.assertNotIn("Fix by Zoë", summary)
+        self.assertIn("/commits/" + SHA, summary)
+
     def test_source_and_workflow_provenance_are_distinct(self):
         metadata = dict(BASELINED, workflow_commit=FUTURE)
         notes.validate(metadata, REPO, "v2.9.0", NIGHTLY["tag"])

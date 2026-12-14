@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 
-from release_notes import history_manifest, resolve_tag_commit
+from release_notes import FULL_NOTES, history_manifest, resolve_tag_commit, verified_companion
 from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
@@ -87,7 +87,7 @@ def published(releases: list[dict], channel: str) -> list[dict]:
 
 def asset_map(release: dict) -> dict[str, dict]:
     assets = release.get("assets")
-    if not isinstance(assets, list) or not 4 <= len(assets) <= 9:
+    if not isinstance(assets, list) or not 4 <= len(assets) <= 10:
         raise ValueError("Release must contain exactly the selected packages and integrity files")
     result, identifiers = {}, set()
     for asset in assets:
@@ -265,7 +265,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         raise ValueError("Invalid nightly build number")
     if numeric_version(repository.source_version(sha)) > numeric_version(data["base_version"]):
         raise ValueError("Nightly version is older than its source VERSION")
-    expected_names = {MANIFEST, CHECKSUMS}
+    expected_names = {MANIFEST, CHECKSUMS, *verified_companion(data, assets)}
     entries = data.get("artifacts")
     required = expected_kinds(data)
     source_nightly_platforms(data)
@@ -353,6 +353,8 @@ def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.da
         # A missing upload cannot prove coverage. Only skip a definite subset
         # here. Unexpected records, failed reads and bad checksums remain fatal.
         required = {f"Cinlum-{tag[1:]}-{kind}{artifact_suffix(kind)}" for kind in ALL_KINDS}
+        if "full_release_notes" in manifest:
+            required.add(FULL_NOTES)
         names = {asset["name"] for asset in assets}
         if len(names) == len(assets) and names < (required | {MANIFEST, CHECKSUMS}):
             continue

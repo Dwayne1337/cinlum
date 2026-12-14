@@ -22,6 +22,8 @@ from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_suffix
                                release_platforms, source_nightly_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
+BODY_LIMIT = 125_000
+FULL_NOTES = "release-notes-full.md"
 
 SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
@@ -114,6 +116,8 @@ def notes_digest(body: str) -> str:
     """Bind the exact UTF-8 release body to the attested manifest."""
     if not isinstance(body, str) or not body.strip():
         raise ValueError("Release notes are missing or empty")
+    if len(body) > BODY_LIMIT:
+        raise ValueError(f"Release notes exceed GitHub's {BODY_LIMIT:,}-character limit")
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -128,9 +132,26 @@ def manifest_bytes(manifest: dict) -> bytes:
 
 def indexed_notes(body: str, metadata: dict) -> str:
     """Include just the fields absent from GitHub's paginated asset listing."""
-    notes_digest(body)  # Reject empty notes before adding the machine-readable footer.
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("Release notes are missing or empty")
     encoded = base64.b64encode(json.dumps(metadata, separators=(",", ":")).encode()).decode("ascii")
     return f"{body}\n\n<!-- cinlum-history-v1 {encoded} -->"
+
+
+def verified_companion(manifest: dict, assets: dict[str, dict]) -> dict[str, dict]:
+    """Only the fixed notes filename may accompany the selected packages."""
+    if "full_release_notes" not in manifest:
+        if FULL_NOTES in assets:
+            raise ValueError("Unexpected full release notes asset")
+        return {}
+    entry = manifest["full_release_notes"]
+    asset = assets.get(FULL_NOTES)
+    if (not isinstance(entry, dict) or entry.get("file") != FULL_NOTES
+            or type(entry.get("bytes")) is not int or not 0 < entry["bytes"] < 2 * 1024**3
+            or not isinstance(entry.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+            or not asset or asset["size"] != entry["bytes"] or asset["digest"] != "sha256:" + entry["sha256"]):
+        raise ValueError("Full release notes asset differs from the manifest")
+    return {FULL_NOTES: entry}
 
 
 def listed_manifest(release: dict) -> dict | None:
@@ -153,6 +174,7 @@ def listed_manifest(release: dict) -> dict | None:
         metadata = json.loads(base64.b64decode(match[1], validate=True))
         if not isinstance(metadata, dict):
             return None
+        verified_companion(metadata, uploaded)
         artifacts = []
         for kind in expected_kinds(metadata):
             filename = f"Cinlum-{metadata['version']}-{kind}{artifact_suffix(kind)}"
@@ -277,24 +299,30 @@ def changelog(metadata: dict, repository: str, previous_tag: str, *, api=gh_api,
     return body
 
 
-def render(metadata: dict, repository: str, body: str, source_nightly: str = "") -> str:
+def render(metadata: dict, repository: str, body: str, source_nightly: str = "", *, compact: bool = False) -> str:
     changes = []
     contributors = set()
+    git_authors = set()
     seen = set()
     unavailable = False
     pattern = re.compile(
-        rf"[*-] .+ (?:by @({LOGIN})|\(author unavailable\)|by .+) in "
-        rf"https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*"
+        rf"[*-] .+ (?:by @(?P<login>{LOGIN})|\(author unavailable\)|by (?P<author>.+)) in "
+        rf"https://github\.com/{re.escape(repository)}/(?P<change>pull/\d+|commit/[0-9a-f]{{40}})\s*"
     )
     for line in body.splitlines():
         match = pattern.fullmatch(line)
-        if match and match[2] not in seen:
-            seen.add(match[2])
+        if match and match["change"] not in seen:
+            seen.add(match["change"])
             changes.append(line)
-            if match[1]:
-                contributors.add(match[1])
+            if match["login"]:
+                contributors.add(match["login"])
             else:
                 unavailable = True
+                # Direct commits may only have an escaped Git author name.
+                # In the expanded notes it is already visible on every entry.
+                if (compact and match["change"].startswith("commit/") and match["author"]
+                        and match["author"] != "unknown author"):
+                    git_authors.add(match["author"])
     count = len(changes)
     title = f"**Cinlum {metadata['version']}**"
     if count:
@@ -314,12 +342,23 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
         if platforms != list(ALL_OS):
             lines += ["**Downloads in this release:** " + ", ".join(DOWNLOAD_NAMES[item] for item in platforms)
                       + ", plus the matching source archive. Unselected OS-specific build and test jobs were skipped.", ""]
-    if count > 8:
+    if compact:
+        highlights = [line for line in changes[:6] if len(line) <= 500]
+        if highlights:
+            lines += ["## Highlights", "", *highlights, ""]
+        base = f"https://github.com/{repository}"
+        lines += [f"[Complete release notes]({base}/releases/download/{metadata['tag']}/{FULL_NOTES})", ""]
+        if metadata.get("previous_tag"):
+            lines.append(f"**Full Changelog:** {base}/compare/{metadata['previous_tag']}...{metadata['tag']}")
+        else:
+            lines.append(f"**Full source history:** {base}/commits/{metadata['commit']}")
+    elif count > 8:
         lines += ["## Highlights", "", *changes[:6], "", "<details>", "<summary>All changes and new contributors</summary>", "", body, "", "</details>"]
     else:
         lines.append(body)
-    if contributors:
-        lines += ["", "## Contributors", "", "Thank you to " + ", ".join("@" + name for name in sorted(contributors, key=str.lower)) + "."]
+    credits = ["@" + name for name in sorted(contributors, key=str.lower)] + sorted(git_authors, key=str.lower)
+    if credits:
+        lines += ["", "## Contributors", "", "Thank you to " + ", ".join(credits) + "."]
     sha = metadata["commit"]
     source = f"https://github.com/{repository}/blob/{sha}"
     lines += [
@@ -351,6 +390,23 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
         "", "</details>", "",
     ]
     return "\n".join(lines)
+
+
+def publication_notes(markdown: bytes, metadata: dict, repository: str) -> tuple[str, dict | None]:
+    """Measure the exact indexed Markdown, including signer and promotion metadata."""
+    full = markdown.decode("utf-8")
+    body = indexed_notes(full, metadata)
+    if len(body) <= BODY_LIMIT:
+        return body, None
+    if len(markdown) >= 2 * 1024**3:
+        raise ValueError("Full release notes exceed GitHub's asset size limit")
+    companion = {"file": FULL_NOTES, "bytes": len(markdown), "sha256": hashlib.sha256(markdown).hexdigest()}
+    # The expanded notes can contain the same PR in highlights and the full
+    # list. render deduplicates by PR/commit URL when collecting credits.
+    summary = render(metadata, repository, full, metadata.get("source_nightly", ""), compact=True)
+    body = indexed_notes(summary.rstrip("\n"), {**metadata, "full_release_notes": companion})
+    notes_digest(body)  # Even the credits and history alone must fit.
+    return body, companion
 
 
 def main() -> None:
