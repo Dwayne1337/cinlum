@@ -286,6 +286,7 @@ struct VideoPlayerOverlayView: View {
                         appState.engine.wtSeek(positionMs: position)
                     }
                 },
+                onActivity: reporter.activity,
                 onProgress: reporter.report,
                 onEnded: {
                     if appState.settings.autoPlayNext, let next = session.nextItem,
@@ -523,7 +524,8 @@ struct VideoPlayerOverlayView: View {
     private func trackChoice(_ title: String, selected: Bool, audio: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             action()
-            rememberTracks(audioChanged: audio)
+            // mpv subtitle choices publish subtitlePreferenceChanged after confirmation.
+            if audio { rememberTracks(audioChanged: true) }
         } label: {
             HStack {
                 Text(title).multilineTextAlignment(.leading)
