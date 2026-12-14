@@ -147,6 +147,9 @@ final class AppState: ObservableObject {
     @Published private(set) var seerrNeedsSave = false
     @Published var settings: AppSettings {
         didSet {
+            if oldValue.discordRpcEnabled && !settings.discordRpcEnabled {
+                engine.clearDiscordPresence()
+            }
             if !settings.sameSeerrConfiguration(as: oldValue) {
                 seerrNeedsSave = true
                 invalidateSeerr()
@@ -1032,7 +1035,10 @@ final class AppState: ObservableObject {
                     return
                 }
             }
-            if activeVideoSession != nil { retiringVideo.send(videoID) }
+            if activeVideoSession != nil {
+                retiringVideo.send(videoID)
+                engine.clearDiscordPresence()
+            }
             musicPlayer.yieldToVideo()
             if live == nil && resolvedItem.mediaType != .channel {
                 resume.apply(to: &session, profile: profile, server: resolvedItem.serverId, item: resolvedItem.id)
@@ -1043,6 +1049,18 @@ final class AppState: ObservableObject {
             let owner = PlaybackOwner(profileID: profile, serverID: resolvedItem.serverId, itemID: resolvedItem.id,
                 provider: live == nil && resolvedItem.mediaType != .channel ? session.progressOwner : nil)
             videoReporter = PlaybackReporter(owner: owner, engine: engine)
+            videoReporter?.activity = { [weak self] activity, position, duration in
+                guard let self, self.videoID == request, let item = self.activeVideoItem,
+                      self.settings.discordRpcEnabled else { return }
+                if activity == .stopped {
+                    self.engine.clearDiscordPresence()
+                    return
+                }
+                let playing = activity == .playing
+                let remaining = playing && duration > 0 ? max(0, duration - max(0, position)) / 1000 : nil
+                self.engine.updateDiscordPresence(title: item.title, subtitle: item.grandparentTitle ?? item.subtitle,
+                    isPlaying: playing, remainingSecs: remaining)
+            }
             activeVideoDetail = prepared.detail
             activeVideoItem = resolvedItem
             activeVideoSession = session
@@ -1065,13 +1083,6 @@ final class AppState: ObservableObject {
                     reportRoomPhase(.failed, epoch: RoomEpoch(wt))
                 }
             }
-
-            engine.updateDiscordPresence(
-                title: resolvedItem.title,
-                subtitle: resolvedItem.grandparentTitle ?? resolvedItem.subtitle,
-                isPlaying: true,
-                remainingSecs: max(0, (resolvedItem.durationMs - session.resumePositionMs) / 1000)
-            )
         } catch {
             guard !(error is CancellationError), isCurrent(intent), activeProfile?.id == profile,
                   (try? engine.activeProfile().id) == profile, roomEpoch?.isCurrent(engine.wtState()) != false else { return }

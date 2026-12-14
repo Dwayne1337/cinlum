@@ -134,6 +134,12 @@ final class PlaybackReporter {
         for read in reads.allObjects { resolve(&read.positions) }
     }
 
+    // Activity reflects the transport, even for broadcasts and other
+    // sessions without a progress owner. Never queue it behind a write.
+    enum Activity { case playing, paused, stopped }
+    typealias ActivityHandler = (Activity, Int64, Int64) -> Void
+    var activity: ActivityHandler?
+
     private var superseded = false
     private(set) var hasStarted = false
     typealias Writer = (PlaybackOwner, Int64, Int64, String) async -> Void

@@ -1169,7 +1169,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let detail = await responses.playback?.detail else { throw CinlumError.NotFound(message: "Missing fixture") }
         return detail
     }
-    override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
+    var activity: (title: String, playing: Bool, remaining: Int64?)?
+    override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {
+        activity = (title, isPlaying, remainingSecs)
+    }
     override func getInstantMix(serverId: String, itemId: String) async throws -> [MediaItem] {
         await responses.album().children
     }
@@ -1224,7 +1227,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         guard let item = await responses.playback?.detail?.item else { throw CinlumError.Network(message: "Missing copy") }
         return SearchResults(failedServers: [], movies: [item], shows: [], episodes: [], music: [], people: [])
     }
-    override func clearDiscordPresence() {}
+    override func clearDiscordPresence() { activity = nil }
 }
 
 extension PlaybackFixtures {
@@ -1465,7 +1468,25 @@ extension PlaybackFixtures {
         let detail = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
                                  directors: [], extras: [], related: [], children: [], trackerScores: [])
         await engine.responses.setPlayback(PreparedPlayback(detail: detail, session: session))
+        state.settings.discordRpcEnabled = true
         await state.playMedia(movie)
+        guard let activity = state.videoReporter?.activity else { fatalError("Missing video activity callback") }
+        precondition(engine.activity == nil)
+        activity(.playing, 10_000, 100_000)
+        precondition(engine.activity?.title == movie.title && engine.activity?.remaining == 90)
+        activity(.paused, 25_000, 100_000)
+        precondition(engine.activity?.playing == false && engine.activity?.remaining == nil)
+        activity(.playing, 45_000, 100_000)
+        precondition(engine.activity?.playing == true && engine.activity?.remaining == 55)
+        activity(.stopped, 100_000, 100_000)
+        precondition(engine.activity == nil)
+        activity(.playing, 0, 0)
+        precondition(engine.activity?.playing == true && engine.activity?.remaining == nil)
+        state.settings.discordRpcEnabled = false
+        activity(.playing, 10_000, 100_000)
+        precondition(engine.activity == nil)
+        state.settings.discordRpcEnabled = true
+        activity(.playing, 20_000, 100_000)
         state.updateRoomPlayer(.ready, duration: 100_000, position: 10_000, video: state.videoID)
         state.sampleRoomPosition(60_000, video: state.videoID)
         state.sampleRoomPosition(99_000, video: UUID())
@@ -1495,6 +1516,11 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
         await state.playMedia(episode.item)
         precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
+        activity(.paused, 25_000, 100_000)
+        precondition(engine.activity == nil)
+        state.videoReporter?.activity?(.playing, 0, 100_000)
+        activity(.stopped, 25_000, 100_000)
+        precondition(engine.activity?.remaining == 100)
         state.servers = [ServerConnection(id: "A", name: "A", serverType: .plex, baseUrl: "",
             alternateUrls: [], accessToken: "", userId: nil, machineId: "fixture", isOwned: true, isOnline: true, profileId: "A")]
         let channel = LiveTvChannel(id: "local-channel", serverId: "A", serverName: "A", number: "1", callSign: "ABC",

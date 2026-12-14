@@ -107,7 +107,21 @@ final class VideoPlayerEngine: ObservableObject {
     private var lastReportedMs: Int64 = -1
     private var hasStarted = false
 
+    private var onActivity: PlaybackReporter.ActivityHandler?
+    private var confirmedActivity = PlaybackReporter.Activity.stopped
+
+    private func confirmActivity(_ activity: PlaybackReporter.Activity) {
+        guard confirmedActivity != activity, activity == .stopped || endState == .active else { return }
+        confirmedActivity = activity
+        var position = currentTimeMs
+        if activity == .playing, !usesMpvBackend, let time = avPlayer.currentItem?.currentTime(), time.isNumeric {
+            position = max(0, time.convertScale(1000, method: .default).value)
+        }
+        onActivity?(activity, position, durationMs)
+    }
+
     private func playbackStarted() {
+        confirmActivity(.playing)
         guard !hasStarted, endState == .active else { return }
         hasStarted = true
         onProgressReport?(currentTimeMs, durationMs, "started")
@@ -116,6 +130,7 @@ final class VideoPlayerEngine: ObservableObject {
     private func playbackEnded() {
         guard endState == .active else { return }
         endState = .ended
+        confirmActivity(.stopped)
         hasStarted = false
         lastReportedMs = -1
         isPlaying = false
@@ -159,6 +174,7 @@ final class VideoPlayerEngine: ObservableObject {
         preferredTracks: ScopedTrackPref? = nil,
         permitsAutoSkip: (() -> Bool)? = nil,
         onAutoSkip: ((Int64) -> Void)? = nil,
+        onActivity: PlaybackReporter.ActivityHandler? = nil,
         onProgress: @escaping (Int64, Int64, String) -> Void,
         onEnded: @escaping () -> Void
     ) {
@@ -182,6 +198,7 @@ final class VideoPlayerEngine: ObservableObject {
         self.audioStreams = session.audioStreams
         self.subtitleStreams = session.subtitleStreams
         self.currentSettings = settings
+        self.onActivity = onActivity
         self.onProgressReport = onProgress
         self.onEnded = onEnded
         self.permitsAutoSkip = permitsAutoSkip
@@ -303,6 +320,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     private func beginPlayback(restarting: Bool) {
         guard let session = avSession, let url = avRoute.reloadURL(burning: plexSubtitleID) else {
+            confirmActivity(.stopped)
             isBuffering = false
             playbackError = "The server did not provide a playable address."
             return
@@ -320,6 +338,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     private func startAVItem(_ url: URL, session: PlaybackSessionInfo, restarting: Bool = false) {
         clearAVObservers()
+        confirmActivity(.stopped)
         opened = false
         playbackError = nil
         isBuffering = true
@@ -402,6 +421,7 @@ final class VideoPlayerEngine: ObservableObject {
                         self.avPlayer.rate = Float(self.playbackSpeed)
                     } else {
                         // An already paused fallback emits no time-control transition.
+                        self.confirmActivity(.paused)
                         self.isBuffering = false
                         self.stallTask?.cancel()
                     }
@@ -436,6 +456,7 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         clearAVObservers()
+        confirmActivity(.stopped)
         avPlayer.replaceCurrentItem(with: nil)
         isBuffering = false
         isPlaying = false
@@ -569,16 +590,16 @@ final class VideoPlayerEngine: ObservableObject {
                 }
                 let eof = self.mpvBackend.getFlag("eof-reached")
                 if eof == false { self.endState = .active }
-                if let paused = self.mpvBackend.getFlag("pause") {
-                    self.isPlaying = !paused && eof != true
-                }
+                let paused = self.mpvBackend.getFlag("pause")
+                if let paused { self.isPlaying = !paused && eof != true }
                 let pausedForCache = self.mpvBackend.getFlag("paused-for-cache") ?? false
                 let coreIdle = self.mpvBackend.getFlag("core-idle") ?? false
                 self.isBuffering = pausedForCache || (coreIdle && self.durationMs == 0)
 
-                if self.isPlaying, !pausedForCache, self.mpvBackend.getFlag("core-idle") == false,
-                   eof != true {
+                if paused == false, !pausedForCache, self.mpvBackend.getFlag("core-idle") == false, eof != true {
                     self.playbackStarted()
+                } else if paused == true, eof != true {
+                    self.confirmActivity(.paused)
                 }
                 self.loadEmbeddedChaptersIfReady()
                 if let settings = self.currentSettings {
@@ -605,9 +626,11 @@ final class VideoPlayerEngine: ObservableObject {
             Task { @MainActor in
                 guard let self, self.avPlayer.currentItem === item, item.status == .readyToPlay,
                       !self.initialSeekPending else { return }
-                self.isBuffering = self.avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                self.isPlaying = self.avPlayer.timeControlStatus != .paused
-                if self.avPlayer.timeControlStatus == .playing { self.playbackStarted() }
+                let status = self.avPlayer.timeControlStatus
+                self.isBuffering = status == .waitingToPlayAtSpecifiedRate
+                self.isPlaying = status != .paused
+                if status == .playing { self.playbackStarted() }
+                else if status == .paused, self.opened { self.confirmActivity(.paused) }
                 if self.isBuffering { self.monitorStall(item) } else { self.stallTask?.cancel() }
             }
         }
@@ -662,6 +685,9 @@ final class VideoPlayerEngine: ObservableObject {
             #endif
         }
         #endif
+        if settings.discordRpcEnabled, currentSettings?.discordRpcEnabled == false, confirmedActivity != .stopped {
+            onActivity?(confirmedActivity, currentTimeMs, durationMs)
+        }
         currentSettings = settings
         observedMarker = nil
         updateActiveMarker(settings: settings)
@@ -974,6 +1000,8 @@ final class VideoPlayerEngine: ObservableObject {
     }
 
     func stop() {
+        confirmActivity(.stopped)
+        onActivity = nil
         opened = false
         sleepTimer?.invalidate()
         sleepTimer = nil
