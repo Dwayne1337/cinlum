@@ -115,6 +115,11 @@ class ArtCNNTests(unittest.TestCase):
 class NVScalerTests(unittest.TestCase):
     source = (SHADERS / "nvscaler/NVScaler.glsl").read_text(encoding="utf-8")
 
+    def test_negative_luma_cannot_reverse_the_sharpening_clamp(self):
+        self.assertIn("y_sharpness_limit = (y_scale * kSharpLimitScale + kSharpLimitMin) * max(y, 0.0);",
+                      self.source)
+        self.assertIn("min(y_sharpness_limit, max(-y_sharpness_limit, y_usm))", self.source)
+
     def test_axis_and_diagonal_phases_stay_inside_both_filter_banks(self):
         count = int(re.search(r"#define kPhaseCount\s+(\d+)", self.source)[1])
         self.assertEqual(self.source.count(f"//!SIZE 2 {count}\n"), 2)

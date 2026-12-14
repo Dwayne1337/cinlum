@@ -216,7 +216,7 @@ float EvalPoly6(const float pxl[6], int phase_int)
 	y_usm *= y_sharpness;
 
 	// scale the ramp to limit USM as a function of luma
-	const float y_sharpness_limit = (y_scale * kSharpLimitScale + kSharpLimitMin) * y;
+	const float y_sharpness_limit = (y_scale * kSharpLimitScale + kSharpLimitMin) * max(y, 0.0);
 
 	y_usm = min(y_sharpness_limit, max(-y_sharpness_limit, y_usm));
 	// reduce ringing
