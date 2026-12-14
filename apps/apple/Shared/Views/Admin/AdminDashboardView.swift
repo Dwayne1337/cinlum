@@ -1,5 +1,45 @@
 import SwiftUI
 
+extension AdminDashboardSnapshot {
+    func hasMaintenanceActivity(_ action: String) -> Bool {
+        activities.contains {
+            $0.title.lowercased().contains(action == "optimize" ? "optimiz" : "bundle")
+        }
+    }
+
+    func pendingMaintenance(_ requests: [String: Date], now: Date = Date()) -> [String: Date] {
+        guard activitiesLoaded else { return requests }
+        // Plex may accept a command before it appears in the activity feed.
+        return requests.filter { action, requested in
+            now.timeIntervalSince(requested) < 10 || hasMaintenanceActivity(action)
+        }
+    }
+}
+
+enum AdminNotice: Equatable {
+    case success(String)
+    case warning(String)
+
+    init?(creationError: Error) {
+        switch creationError {
+        case CinlumError.ManagedUserCreated, CinlumError.ManagedUserCreationUncertain:
+            self = .warning(creationError.userFacingMessage)
+        default: return nil
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .success(let message), .warning(let message): return message
+        }
+    }
+
+    var isWarning: Bool {
+        if case .warning = self { return true }
+        return false
+    }
+}
+
 struct AdminDashboardView: View {
     @EnvironmentObject private var appState: AppState
     let selectedServerId: String
@@ -11,7 +51,7 @@ struct AdminDashboardView: View {
     @State private var maintenanceRequestedAt: [String: Date] = [:]
     @State private var dashboardAvailable = false
     @State private var emptyTrashTarget: LibrarySection?
-    @State private var statusBanner: String?
+    @State private var statusBanner: AdminNotice?
     @State private var errorMessage: String?
 
     @State private var editingUser: AdminManagedUser?
@@ -58,9 +98,11 @@ struct AdminDashboardView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         if let banner = statusBanner {
+                            let tint: Color = banner.isWarning ? .orange : .green
                             HStack(spacing: 8) {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                Text(banner).font(.subheadline.weight(.medium))
+                                Image(systemName: banner.isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                    .foregroundStyle(tint)
+                                Text(banner.message).font(.subheadline.weight(.medium))
                                 Spacer()
                                 Button { statusBanner = nil } label: {
                                     Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary)
@@ -68,7 +110,12 @@ struct AdminDashboardView: View {
                                 .buttonStyle(.plain)
                             }
                             .padding(12)
-                            .background(.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        if !snap.activitiesLoaded || !dashboardAvailable {
+                            Label("Server activity status is unavailable.", systemImage: "exclamationmark.triangle")
+                                .font(.subheadline).foregroundStyle(.orange)
                         }
 
                         if let err = errorMessage {
@@ -132,7 +179,7 @@ struct AdminDashboardView: View {
         .sheet(item: $editingUser) { user in
             if let snap = snapshot, snap.canEditLibraryAccess {
                 EditUserAccessSheet(serverId: snap.serverId, user: user, sections: snap.shareableSections) { msg in
-                    statusBanner = msg
+                    statusBanner = .success(msg)
                     Task { await refresh() }
                 }
             }
@@ -140,7 +187,7 @@ struct AdminDashboardView: View {
         .sheet(item: $pinUser) { user in
             if let snap = snapshot {
                 ManageProfilePinSheet(serverId: snap.serverId, user: user) {
-                    statusBanner = "Plex PIN updated."
+                    statusBanner = .success("Plex PIN updated.")
                     appState.refreshLocalState()
                     Task { await refresh() }
                 }
@@ -148,8 +195,8 @@ struct AdminDashboardView: View {
         }
         .sheet(isPresented: $showCreateUserSheet) {
             if let snap = snapshot, snap.shareableSectionsLoaded {
-                CreateManagedUserSheet(serverId: snap.serverId, sections: snap.shareableSections) { msg in
-                    statusBanner = msg
+                CreateManagedUserSheet(serverId: snap.serverId, sections: snap.shareableSections) { notice in
+                    statusBanner = notice
                     Task { await refresh() }
                 }
             } else {
@@ -683,9 +730,7 @@ struct AdminDashboardView: View {
     }
 
     private func maintenanceRunning(_ action: String, in snapshot: AdminDashboardSnapshot) -> Bool {
-        maintenanceRequestedAt[action] != nil || snapshot.activities.contains {
-            $0.title.lowercased().contains(action == "optimize" ? "optimiz" : "bundle")
-        }
+        maintenanceRequestedAt[action] != nil || snapshot.hasMaintenanceActivity(action)
     }
 
     @MainActor
@@ -696,7 +741,7 @@ struct AdminDashboardView: View {
         statusBanner = nil
         do {
             try await operation()
-            statusBanner = success
+            statusBanner = .success(success)
             actionInProgress = false
             await refresh()
         } catch {
@@ -717,11 +762,7 @@ struct AdminDashboardView: View {
             let result = try await appState.engine.adminGetDashboard(serverId: serverId)
             guard request == refreshID, serverId == selectedServerId, !Task.isCancelled, appState.canManageServer(serverId) else { return }
             snapshot = result
-            maintenanceRequestedAt = maintenanceRequestedAt.filter { action, requested in
-                Date().timeIntervalSince(requested) < 10 || result.activities.contains {
-                    $0.title.lowercased().contains(action == "optimize" ? "optimiz" : "bundle")
-                }
-            }
+            maintenanceRequestedAt = result.pendingMaintenance(maintenanceRequestedAt)
             if !silent || !dashboardAvailable { errorMessage = nil }
             dashboardAvailable = true
         } catch {
@@ -908,7 +949,7 @@ private struct EditUserAccessSheet: View {
 private struct CreateManagedUserSheet: View {
     let serverId: String
     let sections: [AdminSectionAccess]
-    let onCreated: (String) -> Void
+    let onFinished: (AdminNotice) -> Void
 
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
@@ -919,10 +960,10 @@ private struct CreateManagedUserSheet: View {
     @State private var isSaving = false
     @State private var errorMsg: String?
 
-    init(serverId: String, sections: [AdminSectionAccess], onCreated: @escaping (String) -> Void) {
+    init(serverId: String, sections: [AdminSectionAccess], onFinished: @escaping (AdminNotice) -> Void) {
         self.serverId = serverId
         self.sections = sections
-        self.onCreated = onCreated
+        self.onFinished = onFinished
         _selectedSectionIds = State(initialValue: Set(sections.map(\.sectionId)))
     }
 
@@ -980,21 +1021,22 @@ private struct CreateManagedUserSheet: View {
         isSaving = true
         errorMsg = nil
         Task {
+            defer { isSaving = false }
             do {
                 try await appState.engine.adminCreateManagedUserWithPin(
                     serverId: serverId,
                     name: name.trimmingCharacters(in: .whitespaces),
                     librarySectionIds: Array(selectedSectionIds).sorted(), pin: pin.isEmpty ? nil : pin
                 )
-                onCreated("Created managed profile \"\(name)\".")
-                dismiss()
-            } catch let error as CinlumError where error.isPartialCreation {
-                onCreated(error.userFacingMessage)
-                dismiss()
+                onFinished(.success("Created managed profile \"\(name)\"."))
             } catch {
-                errorMsg = error.userFacingMessage
+                guard let warning = AdminNotice(creationError: error) else {
+                    errorMsg = error.userFacingMessage
+                    return
+                }
+                onFinished(warning)
             }
-            isSaving = false
+            dismiss()
         }
     }
 }
@@ -1038,13 +1080,5 @@ private struct ManageProfilePinSheet: View {
             } catch { self.error = error.userFacingMessage; pin = ""; currentPin = "" }
             isSaving = false
         }
-    }
-}
-
-
-private extension CinlumError {
-    var isPartialCreation: Bool {
-        if case .ManagedUserCreated = self { return true }
-        return false
     }
 }

@@ -18,6 +18,7 @@ swiftc -O -parse-as-library \
     apps/apple/Shared/Player/SkipMarkers.swift \
     apps/apple/Shared/Theme/CinlumTheme.swift \
     apps/apple/Shared/Theme/PlatformBridge.swift \
+    apps/apple/Shared/Views/Admin/AdminDashboardView.swift \
     apps/apple/Shared/Views/Auth/AuthSheets.swift \
     apps/apple/Shared/Views/Components/ProfileAvatar.swift \
     apps/apple/Shared/Views/Components/MediaCardView.swift \

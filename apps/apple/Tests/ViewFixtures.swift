@@ -2,6 +2,30 @@ import SwiftUI
 
 @MainActor
 enum ViewFixtures {
+    static func checkAdministration() {
+        var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
+            activities: [], activitiesLoaded: false, recentHistory: [], libraries: [], shareableSections: [],
+            shareableSectionsLoaded: true, sharedServersLoaded: true, users: [], totalHistoryCount: 0, historyLoaded: true)
+        let now = Date()
+        let sent = now.addingTimeInterval(-15)
+        let requests = ["optimize": sent, "clean_bundles": sent]
+        precondition(dashboard.pendingMaintenance(requests, now: now) == requests)
+        dashboard.activitiesLoaded = true
+        precondition(dashboard.pendingMaintenance(requests, now: sent) == requests)
+        precondition(dashboard.pendingMaintenance(requests, now: now).isEmpty)
+        for (title, action) in [("Optimizing database", "optimize"), ("Clean Bundles", "clean_bundles")] {
+            dashboard.activities = [AdminActivity(uuid: "1", title: title, subtitle: "", progress: 5)]
+            precondition(dashboard.pendingMaintenance(requests, now: now) == [action: sent])
+        }
+
+        let partial = CinlumError.ManagedUserCreated(userId: "7", recovery: "Set a PIN.")
+        let uncertain = CinlumError.ManagedUserCreationUncertain(message: "Check for the profile before retrying.")
+        precondition(AdminNotice(creationError: partial) == .warning("Plex created profile 7. Set a PIN."))
+        precondition(AdminNotice(creationError: uncertain) == .warning("Check for the profile before retrying."))
+        precondition(AdminNotice(creationError: CinlumError.Auth(message: "Rejected")) == nil)
+        precondition(!AdminNotice.success("Created").isWarning && AdminNotice.warning("Incomplete").isWarning)
+    }
+
     static func checkDiscovery() {
         let jellyfin = DiscoveredServer(id: "j", name: "Jellyfin", address: "jellyfin", serverType: .jellyfin)
         let emby = DiscoveredServer(id: "e", name: "Emby", address: "emby", serverType: .emby)
