@@ -487,8 +487,10 @@ impl JellyfinClient {
         let latest = self.get_json(server, &path).await?;
         let items = latest["Items"]
             .as_array()
-            .into_iter()
-            .flatten()
+            .ok_or_else(|| CinlumError::Protocol {
+                message: "Invalid Recently Added item list.".into(),
+            })?
+            .iter()
             .map(|value| {
                 let mut item = parse_jf_item(server, value);
                 item.library_title = Some(library.title.clone());
@@ -2006,6 +2008,35 @@ mod authentication_tests {
         let full = client.get_detail(&server, "ep").await.unwrap();
         assert_eq!(full.extras[0].id, "extra");
         assert_eq!(full.related[0].id, "similar");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recently_added_requires_an_explicit_items_array() {
+        let path = "GET /Users/user/Items?ParentId=1&";
+        let (server, task) = responses(vec![
+            (
+                "GET /Users/user/Views ",
+                200,
+                r#"{"Items":[{"Id":"1","Name":"Movies","CollectionType":"movies"}]}"#,
+            ),
+            (path, 200, "{}"),
+            (path, 200, r#"{"Items":null}"#),
+            (path, 200, r#"{"Items":{}}"#),
+            (path, 200, r#"{"Items":[]}"#),
+            (path, 200, r#"{"Items":[{"Id":"7","Type":"Movie"}]}"#),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        let libraries = client.get_libraries(&server).await.unwrap();
+        let load = || client.get_library_recently_added(&server, &libraries[0]);
+        for _ in 0..3 {
+            assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        }
+        assert!(load().await.unwrap().items.is_empty());
+        let hub = load().await.unwrap();
+        assert_eq!(hub.items[0].id, "7");
+        assert_eq!(hub.items[0].library_title.as_deref(), Some("Movies"));
         task.await.unwrap();
     }
 

@@ -792,16 +792,24 @@ impl PlexClient {
             "/library/sections/{}/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=24",
             urlencoding(&library.id)
         );
-        let json = self.get_json(server, &path).await?;
-        let items = json["MediaContainer"]["Metadata"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| parse_plex_item(server, item))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (json, base_url) = self.get_json_with_route(server, &path).await?;
+        let resolved = ServerConnection {
+            base_url,
+            ..server.clone()
+        };
+        // Unlike folder browsing, this feed must explicitly report its
+        // metadata or confirm an empty list before replacing a cached row.
+        let container = &json["MediaContainer"];
+        if (container.get("Metadata").is_none() && container["size"].as_u64() != Some(0))
+            || container["Directory"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        {
+            return Err(CinlumError::Protocol {
+                message: "Invalid Plex Recently Added container.".into(),
+            });
+        }
+        let items = plex_library_page(&resolved, &json, 0)?.items;
         Ok(Hub {
             id: format!("recent_library:{}:{}", server.id, library.id),
             title: format!("Recently Added · {} — {}", server.name, library.title),
@@ -2598,6 +2606,7 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
         library_title: v["librarySectionTitle"].as_str().map(str::to_string),
         id: v["ratingKey"]
             .as_str()
+            .filter(|id| !id.trim().is_empty())
             .or_else(|| v["key"].as_str())
             .unwrap_or("")
             .to_string(),
@@ -2754,10 +2763,11 @@ fn plex_library_page(
         .iter()
         .chain(metadata)
         .map(|row| {
-            if !row.is_object() {
+            let item = parse_plex_item(server, row);
+            if item.id.trim().is_empty() {
                 return Err(invalid());
             }
-            Ok(parse_plex_item(server, row))
+            Ok(item)
         })
         .collect::<Result<_>>()?;
     Ok(LibraryPage {
@@ -3158,6 +3168,43 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn recently_added_validates_metadata_and_uses_the_serving_route_for_artwork() {
+        let path = "GET /library/sections/1/recentlyAdded?";
+        let (mut server, task) = plex_responses(vec![
+            ("GET /library/sections ", "200 OK", r#"{"MediaContainer":{"Directory":[{"key":"1","type":"movie"}]}}"#),
+            (path, "200 OK", "{}"),
+            (path, "200 OK", r#"{"MediaContainer":{}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0,"Metadata":null}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0,"Metadata":{}}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":1,"Metadata":[]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[{}]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"1","thumb":"/thumb"},{"ratingKey":"2","thumb":"/poster"}]}}"#),
+        ]).await;
+        let route = std::mem::replace(&mut server.base_url, "http://127.0.0.1:1".into());
+        server.alternate_urls = vec![route.clone()];
+        let client = PlexClient::new("test".into());
+        let libraries = client.get_libraries(&server).await.unwrap();
+        let load = || client.get_library_recently_added(&server, &libraries[0]);
+        for _ in 0..6 {
+            assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
+        }
+        assert!(load().await.unwrap().items.is_empty());
+        assert!(load().await.unwrap().items.is_empty());
+        let hub = load().await.unwrap();
+        assert_eq!(hub.items.len(), 2);
+        for item in hub.items {
+            assert!(
+                item.thumb_url
+                    .unwrap()
+                    .starts_with(&format!("{route}/photo/"))
+            );
+        }
+        task.await.unwrap();
     }
 
     #[tokio::test]
@@ -3611,6 +3658,31 @@ mod detail_loading_tests {
             assert_eq!(page.items[0].id, "1");
             assert_eq!(page.total_count, None);
         }
+    }
+
+    #[test]
+    fn library_rejects_unidentified_rows_and_keeps_folder_keys() {
+        let server = fixture_server("http://fixture".into());
+        for row in [
+            serde_json::json!({}),
+            serde_json::json!({"ratingKey":"   "}),
+            serde_json::json!({"key":""}),
+            serde_json::json!({"title":"Missing ID"}),
+        ] {
+            for field in ["Directory", "Metadata"] {
+                let body = serde_json::json!({"MediaContainer":{field:[{"ratingKey":"1"},row]}});
+                assert!(matches!(
+                    plex_library_page(&server, &body, 0),
+                    Err(CinlumError::Protocol { .. })
+                ));
+            }
+        }
+        let body = serde_json::json!({"MediaContainer":{"Directory":[
+            {"key":"/folder/1"}, {"ratingKey":" ", "key":"/folder/2"}
+        ]}});
+        let page = plex_library_page(&server, &body, 0).unwrap();
+        assert_eq!(page.items[0].id, "/folder/1");
+        assert_eq!(page.items[1].id, "/folder/2");
     }
 
     #[test]
