@@ -22,6 +22,60 @@ impl LinkSource {
     }
 }
 
+// A resource listing can advertise a machine more than once. Consolidate
+// before storage, keeping the first verified route as the preferred one.
+fn scoped_servers(
+    servers: Vec<ServerConnection>,
+    owner: &str,
+    member: &str,
+) -> Result<Vec<ServerConnection>> {
+    let scope = crate::encoding::hex_lower(&Sha256::digest(format!("{owner}\0{member}")));
+    let mut machines = std::collections::HashMap::<String, usize>::new();
+    let mut result = Vec::<ServerConnection>::new();
+    for mut server in servers {
+        if server.machine_id.trim().is_empty() {
+            return Err(CinlumError::Protocol {
+                message: "Plex returned a server without a machine identifier.".into(),
+            });
+        }
+        let mut routes = std::mem::take(&mut server.alternate_urls);
+        let index = *machines
+            .entry(server.machine_id.clone())
+            .or_insert(result.len());
+        if index == result.len() {
+            // Different accounts and Home members may share the same machine.
+            server.id = format!("plex-{scope}-{}", server.machine_id);
+            server.is_owned &= member == owner;
+            result.push(server);
+        } else {
+            let existing = &mut result[index];
+            if existing.access_token != server.access_token || existing.user_id != server.user_id {
+                return Err(CinlumError::Protocol {
+                    message:
+                        "Plex returned conflicting credentials for a server. Please reconnect."
+                            .into(),
+                });
+            }
+            existing.is_owned &= server.is_owned;
+            if !existing.is_online && server.is_online {
+                std::mem::swap(&mut existing.base_url, &mut server.base_url);
+                existing
+                    .alternate_urls
+                    .retain(|url| url != &existing.base_url);
+                existing.is_online = true;
+            }
+            routes.insert(0, server.base_url);
+        }
+        let existing = &mut result[index];
+        for url in routes {
+            if url != existing.base_url && !existing.alternate_urls.contains(&url) {
+                existing.alternate_urls.push(url);
+            }
+        }
+    }
+    Ok(result)
+}
+
 #[derive(uniffi::Object)]
 pub struct PlexLink {
     storage: std::sync::Weak<Storage>,
@@ -118,7 +172,7 @@ impl CinlumEngine {
                     .into(),
             });
         }
-        let mut servers = self
+        let servers = self
             .plex
             .discover_servers(&token, &link.local_profile)
             .await?;
@@ -128,17 +182,7 @@ impl CinlumEngine {
                     .into(),
             });
         }
-        // Two accounts may both have access to the same machine. Scope local IDs by
-        // account and member; keep the real machine identifier for Plex requests.
-        let scope = Sha256::digest(format!("{}\0{}", link.owner.id, member.id));
-        for server in &mut servers {
-            server.id = format!(
-                "plex-{}-{}",
-                crate::encoding::hex_lower(&scope),
-                server.machine_id
-            );
-            server.is_owned &= member.id == link.owner.id;
-        }
+        let servers = scoped_servers(servers, &link.owner.id, &member.id)?;
         let session = self.profile_session.lock().unwrap();
         self.require_profile_context(&session, &context)?;
         link.source.require_current(&session)?;
@@ -220,5 +264,58 @@ impl CinlumEngine {
             Some((token, owner, _)) => Ok(Some((token, owner))),
             None => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(machine: &str, route: &str, online: bool) -> ServerConnection {
+        ServerConnection {
+            id: String::new(),
+            name: machine.into(),
+            server_type: ServerType::Plex,
+            base_url: route.into(),
+            alternate_urls: vec!["relay".into(), "relay".into()],
+            access_token: "fixture".into(),
+            user_id: None,
+            machine_id: machine.into(),
+            is_owned: true,
+            is_online: online,
+            profile_id: "default".into(),
+        }
+    }
+
+    #[test]
+    fn repeated_machines_keep_distinct_routes_and_member_scope() {
+        let mut first = resource("one", "offline", false);
+        first.alternate_urls.push("online".into());
+        let mut later = resource("one", "online", true);
+        later.alternate_urls.push("other".into());
+        let servers = vec![first, resource("two", "second", true), later];
+        let saved = scoped_servers(servers.clone(), "owner", "member").unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved[0].is_online);
+        assert_eq!(saved[0].base_url, "online");
+        assert_eq!(saved[0].alternate_urls, ["relay", "offline", "other"]);
+        assert_eq!(saved[1].base_url, "second");
+        assert_eq!(saved[1].alternate_urls, ["relay"]);
+        assert_ne!(saved[0].id, saved[1].id);
+        assert!(saved.iter().all(|server| !server.is_owned));
+        let owned = scoped_servers(servers, "owner", "owner").unwrap();
+        assert_ne!(saved[0].id, owned[0].id);
+        assert!(owned[0].is_owned);
+    }
+
+    #[test]
+    fn repeated_machine_credentials_must_agree_before_saving() {
+        let first = resource("one", "local", true);
+        let mut later = resource("one", "remote", true);
+        later.access_token = "different".into();
+        assert!(matches!(
+            scoped_servers(vec![first, later], "owner", "owner"),
+            Err(CinlumError::Protocol { .. })
+        ));
     }
 }
