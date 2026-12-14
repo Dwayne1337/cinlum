@@ -733,6 +733,13 @@ final class AppState: ObservableObject {
             playbackScenes.accepts(intent.scene) && !Task.isCancelled
     }
 
+    func startInstantMix(for item: MediaItem, scene: UUID?) -> Task<Void, Never>? {
+        guard let intent = reservePlayback(in: scene) else { return nil }
+        return musicPlayer.startInstantMix(for: item, scene: scene) { [weak self] in
+            self?.isCurrent(intent) == true
+        }
+    }
+
     private func playMusicCollection(_ item: MediaItem, children: [MediaItem]?, intent: PlaybackIntent) async {
         do {
             let entries: [MediaItem]

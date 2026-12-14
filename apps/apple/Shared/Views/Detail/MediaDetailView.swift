@@ -7,6 +7,7 @@ struct MediaDetailView: View {
 
     @Environment(\.playbackScene) private var scene
     @EnvironmentObject private var appState: AppState
+    @State private var mixTask: Task<Void, Never>?
     @State private var details = DetailSources()
     private var sources: [MediaDetail] { details.values }
     @State private var loadedID: String?
@@ -98,6 +99,7 @@ struct MediaDetailView: View {
         #elseif os(macOS)
         .ignoresSafeArea(edges: .top)
         #endif
+        .onDisappear { mixTask?.cancel() }
         .navigationDestination(item: $selectedChild) { child in
             MediaDetailView(serverId: child.serverId, itemId: child.id, previewItem: child)
         }
@@ -356,7 +358,8 @@ struct MediaDetailView: View {
 
                 if item.mediaType == .album || item.mediaType == .artist {
                     Button {
-                        Task { await appState.musicPlayer.startInstantMix(for: item, scene: scene) }
+                        mixTask?.cancel()
+                        mixTask = appState.startInstantMix(for: item, scene: scene)
                     } label: {
                         Label("Instant Mix", systemImage: "sparkles")
                     }

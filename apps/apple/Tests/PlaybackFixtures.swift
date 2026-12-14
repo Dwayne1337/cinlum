@@ -960,6 +960,9 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         return detail
     }
     override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
+    override func getInstantMix(serverId: String, itemId: String) async throws -> [MediaItem] {
+        await responses.album().children
+    }
     var preparedTrack: PlaybackSessionInfo?
     override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
                                        quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
@@ -1616,6 +1619,27 @@ extension PlaybackFixtures {
         await state.playMedia(album.item, scene: second)
         precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
         album.children = [track]
+        for scenario in ["newer", "disconnected", "cancelled", "stopped", "connected"] {
+            let mix = state.startInstantMix(for: album.item, scene: second)!
+            try await wait { await engine.responses.waitingAlbum != nil }
+            switch scenario {
+            case "newer": _ = state.reservePlayback(in: first)
+            case "disconnected": state.disconnectScene(second)
+            case "cancelled": mix.cancel()
+            case "stopped": state.musicPlayer.stop()
+            default: break
+            }
+            await engine.responses.finishAlbum(album)
+            await mix.value
+            if scenario == "connected" {
+                precondition(state.activeVideoSession == nil && state.musicPlayer.currentTrack == track)
+                await engine.responses.setPlayback(PreparedPlayback(detail: video, session: offline))
+                await state.playMedia(video.item, scene: first)
+            } else {
+                precondition(state.playbackScenes.owns(first) && state.activeVideoSession != nil)
+            }
+            state.connectScene(second)
+        }
         var delayed = album.item
         delayed.id = "delay"
         var artist = track

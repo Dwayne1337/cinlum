@@ -191,12 +191,14 @@ final class MusicPlayerEngine: ObservableObject {
         await playTracks(tracks, scene: scene)
     }
 
-    func startInstantMix(for item: MediaItem, scene: UUID? = nil) async {
-        guard let engine else { return }
+    func startInstantMix(for item: MediaItem, scene: UUID?, isCurrent: @escaping () -> Bool) -> Task<Void, Never>? {
+        guard let engine else { return nil }
         let request = UUID()
         mixID = request
-        if let mix = try? await engine.getInstantMix(serverId: item.serverId, itemId: item.id),
-           mixID == request, !Task.isCancelled, !mix.isEmpty {
+        return Task {
+            guard mixID == request, isCurrent(),
+                  let mix = try? await engine.getInstantMix(serverId: item.serverId, itemId: item.id),
+                  mixID == request, isCurrent(), !mix.isEmpty else { return }
             await playTracks(mix, scene: scene)
         }
     }

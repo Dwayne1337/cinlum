@@ -111,6 +111,9 @@ struct MusicMiniPlayerView: View {
 struct MusicNowPlayingSheet: View {
     @ObservedObject var music: MusicPlayerEngine
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.playbackScene) private var scene
+    @State private var mixTask: Task<Void, Never>?
     @State private var selectedTab = 0
 
     var body: some View {
@@ -157,7 +160,8 @@ struct MusicNowPlayingSheet: View {
                     #endif
                     if let current = music.currentTrack {
                         Button("Start Instant Mix", systemImage: "sparkles") {
-                            Task { await music.startInstantMix(for: current) }
+                            mixTask?.cancel()
+                            mixTask = appState.startInstantMix(for: current, scene: scene)
                         }
                         .buttonStyle(.bordered)
                     }
@@ -215,5 +219,6 @@ struct MusicNowPlayingSheet: View {
         }
         .padding(20)
         .cinlumSheetSize(width: 720, height: 480)
+        .onDisappear { mixTask?.cancel() }
     }
 }
