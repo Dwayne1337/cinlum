@@ -1012,7 +1012,14 @@ impl Storage {
             if count <= 12 && weight <= limit as i64 {
                 break;
             }
-            tx.execute("DELETE FROM library_cache WHERE rowid=(SELECT rowid FROM library_cache ORDER BY accessed_at,rowid LIMIT 1)", [])?;
+            // A clock correction can make this write older than every cached row.
+            tx.execute(
+                "DELETE FROM library_cache WHERE rowid=(
+                    SELECT rowid FROM library_cache
+                    WHERE NOT (profile_id=?1 AND server_id=?2 AND cache_key=?3)
+                    ORDER BY accessed_at,rowid LIMIT 1)",
+                params![scope.profile_id, scope.server_id, scope.key],
+            )?;
         }
         tx.commit()?;
         Ok(Some(bytes))

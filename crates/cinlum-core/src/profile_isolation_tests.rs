@@ -959,6 +959,16 @@ async fn download_rechecks_provider_user_after_metadata_load() {
     }
 }
 
+async fn expect_request(mut task: tokio::task::JoinHandle<()>, request: &str) {
+    match tokio::time::timeout(std::time::Duration::from_secs(5), &mut task).await {
+        Ok(result) => result.unwrap(),
+        Err(_) => {
+            task.abort();
+            panic!("Timed out waiting for {request}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn plex_replay_preserves_original_duration_and_update_time_across_restart() {
     use tokio::io::AsyncWriteExt;
@@ -1025,7 +1035,7 @@ async fn plex_replay_preserves_original_duration_and_update_time_across_restart(
             .unwrap()
             .is_empty()
     );
-    endpoint.await.unwrap();
+    expect_request(endpoint, "Plex /:/timeline live and replay requests").await;
 }
 
 #[tokio::test]
@@ -2096,7 +2106,7 @@ async fn aggregate_helpers_retain_the_original_connection_and_cached_home() {
         .search_connection(captured.clone(), "query")
         .await
         .unwrap();
-    fixture.await.unwrap();
+    expect_request(fixture, "GET /Users/first/Items?SearchTerm=").await;
     let home = engine.home_for_server(captured).await.unwrap();
     assert_eq!(home.server.profile_id, profile.id);
     assert_eq!(home.hubs[0].title, "First");

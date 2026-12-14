@@ -294,7 +294,9 @@ mod tests {
         let mut scope = LibraryCacheScope::new(&server(), &query(), false);
         for i in 0..13 {
             scope.key = i.to_string();
-            storage.save_library(&scope, &empty(), i).unwrap();
+            storage
+                .save_library(&scope, &empty(), if i == 12 { 1 } else { i + 100 })
+                .unwrap();
         }
         scope.key = "0".into();
         assert!(storage.cached_library(&scope).unwrap().is_none());
@@ -323,7 +325,8 @@ mod tests {
         )
         .unwrap();
         scope.key = "new".into();
-        storage.save_library(&scope, &empty(), 100).unwrap();
+        storage.save_library(&scope, &empty(), 1).unwrap();
+        assert!(storage.cached_library(&scope).unwrap().is_some());
         let weight: i64 = db
             .query_row("SELECT sum(bytes) FROM library_cache", [], |r| r.get(0))
             .unwrap();
