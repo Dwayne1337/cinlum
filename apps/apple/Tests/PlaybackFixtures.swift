@@ -369,18 +369,51 @@ enum PlaybackFixtures {
         let replacementSub = ["sub-add", "https://subtitle.invalid/new", "select"]
         let embedded = ["set", "sid", "2"]
         let off = ["set", "sid", "no"]
-        var subtitles = MpvStartupSubtitle(external: originalSub)
-        precondition(subtitles.fileLoaded() == ["sub-add", originalSub, "select"])
-        precondition(subtitles.fileLoaded() == nil && subtitles.select(off) == off)
+        let startupSub = ["sub-add", originalSub, "select"]
         for choice in [off, embedded, replacementSub] {
-            subtitles = MpvStartupSubtitle(external: originalSub)
-            precondition(subtitles.select(replacementSub) == nil && subtitles.select(choice) == nil)
-            precondition(subtitles.fileLoaded() == choice && subtitles.fileLoaded() == nil)
+            let subtitles = MpvStartupSubtitle()
+            var submissions = [([String], UInt64)]()
+            var selected = embedded
+            var failures = 0
+            func submit(_ command: [String], _ reply: UInt64) -> Bool {
+                submissions.append((command, reply))
+                return true
+            }
+            func select(_ command: [String]) {
+                subtitles.select(command, submit: submit) { success in
+                    if success { selected = command } else { failures += 1 }
+                }
+            }
+            select(startupSub)
+            select(choice)
+            precondition(submissions.isEmpty)
+            subtitles.fileLoaded(submit: submit)
+            subtitles.fileLoaded(submit: submit)
+            precondition(submissions.count == 1 && submissions[0].0 == choice && submissions[0].1 > 1)
+            precondition(selected == embedded)
+            subtitles.finish(reply: submissions[0].1, success: true)
+            precondition(selected == choice)
+            select(startupSub)
+            select(replacementSub)
+            subtitles.finish(reply: submissions[1].1, success: true)
+            subtitles.finish(reply: submissions[2].1, success: false)
+            subtitles.finish(reply: submissions[2].1, success: true)
+            precondition(selected == choice && failures == 1)
+            subtitles.select(startupSub, submit: { _, _ in false }) { success in
+                if success { selected = startupSub } else { failures += 1 }
+            }
+            precondition(selected == choice && failures == 2)
         }
-        subtitles = MpvStartupSubtitle()
-        precondition(subtitles.select(replacementSub) == nil)
-        subtitles = MpvStartupSubtitle()
-        precondition(subtitles.fileLoaded() == nil)
+        var pending = MpvStartupSubtitle()
+        pending.select(replacementSub, submit: { _, _ in fatalError() }) { _ in fatalError() }
+        pending = MpvStartupSubtitle()
+        pending.fileLoaded { _, _ in fatalError() }
+        var sleep = PlaybackSleepTimer(minutes: 0)
+        precondition(sleep.expireAtEnd() && sleep.minutes == nil && sleep.expired)
+        sleep.expired = false
+        precondition(!sleep.expireAtEnd() && !sleep.expired)
+        sleep.minutes = 2
+        precondition(!sleep.expireAtEnd() && sleep.minutes == 2)
         var startup = MpvStartupSeek()
         let seek = ["seek", "9", "absolute"]
         precondition(!startup.deferIfLoading(["loadfile", "fixture"], ready: false))

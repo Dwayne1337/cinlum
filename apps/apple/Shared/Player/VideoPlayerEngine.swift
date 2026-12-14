@@ -43,10 +43,11 @@ final class VideoPlayerEngine: ObservableObject {
     @Published var selectedSubtitleId: String?
     @Published var activeMarker: MediaMarker?
     @Published var autoSkipCountdown: Int?
-    @Published var sleepTimerMinutesRemaining: Int?
-    @Published private(set) var sleepExpired = false
+    @Published private var sleep = PlaybackSleepTimer()
+    var sleepTimerMinutesRemaining: Int? { sleep.minutes }
+    var sleepExpired: Bool { sleep.expired }
 
-    func resumeAfterSleep() { sleepExpired = false }
+    func resumeAfterSleep() { sleep.expired = false }
     @Published var osdToast: String?
     @Published var playbackError: String?
     @Published var backendName: String = "AVFoundation"
@@ -85,7 +86,6 @@ final class VideoPlayerEngine: ObservableObject {
     private var avStatusObserver: NSKeyValueObservation?
     private var mpvPollTimer: Timer?
     private var sleepTimer: Timer?
-    private var sleepAtEndOfVideo = false
     private var markers: [MediaMarker] = []
     private var serverMarkers: [MediaMarker] = []
     @Published private(set) var currentChapters: [Chapter] = []
@@ -121,11 +121,10 @@ final class VideoPlayerEngine: ObservableObject {
         isPlaying = false
         if durationMs > 0 { currentTimeMs = durationMs }
         onProgressReport?(currentTimeMs, durationMs, "stopped")
-        if !sleepAtEndOfVideo {
-            onEnded?()
-        } else {
-            sleepExpired = true
+        if sleep.expireAtEnd() {
             showToast("Sleep Timer: Playback Stopped")
+        } else {
+            onEnded?()
         }
     }
 
@@ -191,7 +190,7 @@ final class VideoPlayerEngine: ObservableObject {
         self.playbackError = nil
         self.isBuffering = true
         self.selectedAudioId = session.audioStreams.first(where: { $0.isSelected })?.id ?? session.audioStreams.first?.id
-        self.selectedSubtitleId = session.subtitleStreams.first(where: { $0.isSelected })?.id
+        self.selectedSubtitleId = session.subtitleStreams.first(where: { $0.isSelected && !$0.isExternal })?.id
 
         usesMpvBackend = false
         avSession = session
@@ -222,11 +221,7 @@ final class VideoPlayerEngine: ObservableObject {
         if plexSubtitleID == nil, LibMpvLoader.shared.isAvailable {
             let initialAudioIdx = session.audioStreams.filter { !$0.isExternal }.firstIndex(where: { $0.id == self.selectedAudioId })
             let embeddedSubs = session.subtitleStreams.filter { !$0.isExternal }
-            let selectedSub = session.subtitleStreams.first(where: { $0.id == self.selectedSubtitleId })
-            let initialSubIdx = selectedSub.flatMap { sub in
-                sub.isExternal ? nil : embeddedSubs.firstIndex(where: { $0.id == sub.id })
-            }
-            let initialExtSub = (selectedSub?.isExternal == true) ? selectedSub?.externalUrl : nil
+            let initialSubIdx = embeddedSubs.firstIndex { $0.id == selectedSubtitleId }
 
             if mpvBackend.start(
                 url: session.streamUrl,
@@ -235,8 +230,7 @@ final class VideoPlayerEngine: ObservableObject {
                 paused: !isPlaying,
                 settings: settings,
                 initialAudioOrdinal: initialAudioIdx,
-                initialSubtitleOrdinal: initialSubIdx,
-                externalSubtitleUrl: initialExtSub
+                initialSubtitleOrdinal: initialSubIdx
             ) {
                 usesMpvBackend = true
                 backendName = "libmpv (VideoToolbox)"
@@ -537,6 +531,9 @@ final class VideoPlayerEngine: ObservableObject {
 
     #if os(macOS) || os(iOS)
     private func startMpvPolling() {
+        if let initial = subtitleStreams.first(where: { $0.isSelected && $0.isExternal }) {
+            selectSubtitleStream(initial, ordinal: nil, restoring: true)
+        }
         markerRuntime.beginItem()
         mpvPollTimer?.invalidate()
         mpvPollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
@@ -865,34 +862,42 @@ final class VideoPlayerEngine: ObservableObject {
         selectedAudioId = stream.id
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
+            sessionAudioID = stream.id
             mpvBackend.setString("aid", String(ordinal + 1))
         }
         #endif
         showToast("Audio: \(stream.displayTitle)")
     }
 
-    func selectSubtitleStream(_ stream: MediaStream?, ordinal: Int?) {
-        selectedSubtitleId = stream?.id
-        subtitleChoice = stream.map { .native($0.id) } ?? .off
+    func selectSubtitleStream(_ stream: MediaStream?, ordinal: Int?, restoring: Bool = false) {
         #if os(macOS) || os(iOS)
-        if usesMpvBackend {
-            if let stream {
-                if stream.isExternal, let url = stream.externalUrl {
-                    mpvBackend.selectSubtitle(["sub-add", url, "select"])
-                } else {
-                    let embeddedSubs = subtitleStreams.filter { !$0.isExternal }
-                    if let embIdx = embeddedSubs.firstIndex(where: { $0.id == stream.id }) {
-                        mpvBackend.selectSubtitle(["set", "sid", String(embIdx + 1)])
-                    } else if let ordinal {
-                        mpvBackend.selectSubtitle(["set", "sid", String(ordinal + 1)])
-                    }
-                }
+        guard usesMpvBackend else { return }
+        let command: [String]
+        if let stream {
+            if stream.isExternal {
+                guard let url = stream.externalUrl, !url.isEmpty else { return }
+                command = ["sub-add", url, "select"]
             } else {
-                mpvBackend.selectSubtitle(["set", "sid", "no"])
+                let embedded = subtitleStreams.filter { !$0.isExternal }
+                guard let index = embedded.firstIndex(where: { $0.id == stream.id }) ?? ordinal else { return }
+                command = ["set", "sid", String(index + 1)]
             }
+        } else {
+            command = ["set", "sid", "no"]
+        }
+        mpvBackend.selectSubtitle(command) { [weak self] success in
+            guard let self, self.usesMpvBackend else { return }
+            guard success else {
+                self.showToast("Could not load subtitles.")
+                return
+            }
+            self.selectedSubtitleId = stream?.id
+            guard !restoring else { return }
+            self.subtitleChoice = stream.map { .native($0.id) } ?? .off
+            self.subtitlePreferenceChanged.send()
+            self.showToast(stream.map { "Subtitles: \($0.displayTitle)" } ?? "Subtitles Off")
         }
         #endif
-        showToast(stream.map { "Subtitles: \($0.displayTitle)" } ?? "Subtitles Off")
     }
 
     func setAudioDelay(ms: Int32) {
@@ -929,31 +934,30 @@ final class VideoPlayerEngine: ObservableObject {
     func setSleepTimer(minutes: Int?, endOfVideo: Bool = false) {
         sleepTimer?.invalidate()
         sleepTimer = nil
-        sleepAtEndOfVideo = endOfVideo
         if endOfVideo {
-            sleepTimerMinutesRemaining = 0
+            sleep.minutes = 0
             showToast("Sleep at End of Video")
             return
         }
         guard let mins = minutes, mins > 0 else {
-            sleepTimerMinutesRemaining = nil
+            sleep.minutes = nil
             showToast("Sleep Timer Off")
             return
         }
-        sleepTimerMinutesRemaining = mins
+        sleep.minutes = mins
         showToast("Sleep Timer: \(mins)m")
         sleepTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] timer in
             Task { @MainActor in
                 guard let self, self.sleepTimer === timer, let rem = self.sleepTimerMinutesRemaining else { return }
                 if rem <= 1 {
                     self.sleepTimer?.invalidate()
-                    self.sleepTimerMinutesRemaining = nil
-                    self.sleepExpired = true
+                    self.sleepTimer = nil
+                    self.sleep.expire()
                     self.roomStart = nil
                     if self.isPlaying { self.togglePlayPause() }
                     self.showToast("Sleep Timer: Paused")
                 } else {
-                    self.sleepTimerMinutesRemaining = rem - 1
+                    self.sleep.minutes = rem - 1
                 }
             }
         }
@@ -1002,9 +1006,7 @@ final class VideoPlayerEngine: ObservableObject {
         mpvBackend.stop()
         usesMpvBackend = false
         #endif
-        sleepAtEndOfVideo = false
-        sleepExpired = false
-        sleepTimerMinutesRemaining = nil
+        sleep = PlaybackSleepTimer()
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         #if os(tvOS)

@@ -26,7 +26,6 @@ final class MobileMpv {
         started = .now
         ready = false
         expectsAudio = audioOnly || !session.audioStreams.isEmpty
-        subtitle = MpvStartupSubtitle(external: session.subtitleStreams.first { $0.isSelected && $0.isExternal }?.externalUrl)
         func option(_ name: String, _ value: String) {
             mpv_set_option_string(mpv, name, value)
         }
@@ -95,7 +94,10 @@ final class MobileMpv {
             mpv_observe_property(mpv, 0, key, MPV_FORMAT_STRING)
         }
         mpv_observe_property(mpv, 0, "chapter-list", MPV_FORMAT_NODE)
-        command(["loadfile", url.isFileURL ? url.path : session.streamUrl])
+        guard command(["loadfile", url.isFileURL ? url.path : session.streamUrl], reply: 1) else {
+            stop()
+            return false
+        }
         return true
     }
 
@@ -109,7 +111,11 @@ final class MobileMpv {
             case MPV_EVENT_PROPERTY_CHANGE:
                 if let data = event.pointee.data { receive(data.load(as: mpv_event_property.self)) }
             case MPV_EVENT_FILE_LOADED:
-                if let selection = subtitle.fileLoaded() { command(selection) }
+                subtitle.fileLoaded(submit: command)
+            case MPV_EVENT_COMMAND_REPLY:
+                let reply = event.pointee.reply_userdata
+                if reply == 1, event.pointee.error < 0 { return true }
+                subtitle.finish(reply: reply, success: event.pointee.error >= 0)
             case MPV_EVENT_END_FILE:
                 if let data = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self),
                    data.pointee.reason == MPV_END_FILE_REASON_ERROR { return true }
@@ -127,17 +133,18 @@ final class MobileMpv {
         return started.duration(to: .now) > .seconds(15)
     }
 
-    func selectSubtitle(_ selection: [String]) {
-        if let immediate = subtitle.select(selection) { command(immediate) }
+    func selectSubtitle(_ selection: [String], completion: @escaping (Bool) -> Void) {
+        subtitle.select(selection, submit: command, completion: completion)
     }
 
-    func command(_ args: [String]) {
-        guard let handle else { return }
+    @discardableResult
+    func command(_ args: [String], reply: UInt64 = 0) -> Bool {
+        guard let handle else { return false }
         let strings = args.map { strdup($0) }
         defer { strings.forEach { free($0) } }
         var values: [UnsafePointer<CChar>?] = strings.map { $0.map { UnsafePointer($0) } }
         values.append(nil)
-        mpv_command_async(handle, 0, &values)
+        return mpv_command_async(handle, reply, &values) >= 0
     }
     func setString(_ name: String, _ value: String) {
         command(["set", name, value])

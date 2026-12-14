@@ -31,6 +31,24 @@ struct FormatScan {
     }
 }
 
+struct PlaybackSleepTimer {
+    // Zero denotes the end of this video. Expiry is independent of the
+    // schedule so room updates stay suspended until explicit resume.
+    var minutes: Int?
+    var expired = false
+
+    mutating func expire() {
+        minutes = nil
+        expired = true
+    }
+
+    mutating func expireAtEnd() -> Bool {
+        guard minutes == 0 else { return false }
+        expire()
+        return true
+    }
+}
+
 /// mpv can keep reporting EOF until an asynchronous seek takes effect.
 /// During that interval Play must preserve the requested seek target.
 enum PlaybackEndState {
@@ -662,24 +680,34 @@ struct MpvStartupSeek {
 }
 
 /// One instance per mpv handle. FILE_LOADED can precede renderer readiness.
-struct MpvStartupSubtitle {
+final class MpvStartupSubtitle {
+    typealias Submit = ([String], UInt64) -> Bool
     private var loaded = false
     private var pending: [String]?
+    private var replyID: UInt64 = 1 // 0 is untracked, 1 belongs to loadfile.
+    private var completion: ((Bool) -> Void)?
 
-    init(external: String? = nil) {
-        if let external, !external.isEmpty { pending = ["sub-add", external, "select"] }
+    func select(_ command: [String], submit: Submit, completion: @escaping (Bool) -> Void) {
+        replyID += 1
+        self.completion = completion
+        if loaded {
+            if !submit(command, replyID) { finish(reply: replyID, success: false) }
+        } else {
+            pending = command
+        }
     }
 
-    mutating func select(_ command: [String]) -> [String]? {
-        if loaded { return command }
-        pending = command
-        return nil
-    }
-
-    mutating func fileLoaded() -> [String]? {
+    func fileLoaded(submit: Submit) {
         loaded = true
-        defer { pending = nil }
-        return pending
+        guard let command = pending else { return }
+        pending = nil
+        if !submit(command, replyID) { finish(reply: replyID, success: false) }
+    }
+
+    func finish(reply: UInt64, success: Bool) {
+        guard loaded, reply == replyID, let completion else { return }
+        self.completion = nil
+        completion(success)
     }
 }
 

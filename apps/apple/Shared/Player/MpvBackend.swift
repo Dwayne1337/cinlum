@@ -342,8 +342,7 @@ final class MpvBackend {
         paused: Bool,
         settings: AppSettings,
         initialAudioOrdinal: Int? = nil,
-        initialSubtitleOrdinal: Int? = nil,
-        externalSubtitleUrl: String? = nil
+        initialSubtitleOrdinal: Int? = nil
     ) -> Bool {
         stop()
         guard lib.isAvailable, let handle = lib.mpv_create?() else { return false }
@@ -384,7 +383,7 @@ final class MpvBackend {
         }
         if let sid = initialSubtitleOrdinal {
             setOption(handle, "sid", String(sid + 1))
-        } else if externalSubtitleUrl == nil {
+        } else {
             setOption(handle, "sid", "no")
         }
 
@@ -417,7 +416,6 @@ final class MpvBackend {
 
         self.mpv = handle
         pendingURL = url
-        subtitle = MpvStartupSubtitle(external: externalSubtitleUrl)
         started = .now
         glLayer.attach(mpv: handle)
         return true
@@ -437,20 +435,22 @@ final class MpvBackend {
             switch event.id {
             case 0: return false // MPV_EVENT_NONE
             case 1: return true // shutdown
-            case 5 where event.reply == 1 && event.error < 0: return true // loadfile reply
+            case 5: // command reply
+                if event.reply == 1, event.error < 0 { return true }
+                subtitle.finish(reply: event.reply, success: event.error >= 0)
             case 7 where event.data?.load(as: Int32.self) == 4: return true // END_FILE_REASON_ERROR
             case 8: // file loaded
                 ready = true
                 if let seek = startupSeek.take() { command(seek) }
-                if let selection = subtitle.fileLoaded() { command(selection) }
+                subtitle.fileLoaded(submit: command)
             default: break
             }
         }
         return false
     }
 
-    func selectSubtitle(_ selection: [String]) {
-        if let immediate = subtitle.select(selection) { command(immediate) }
+    func selectSubtitle(_ selection: [String], completion: @escaping (Bool) -> Void) {
+        subtitle.select(selection, submit: command, completion: completion)
     }
 
     private func setOption(_ handle: OpaquePointer, _ name: String, _ value: String) {
