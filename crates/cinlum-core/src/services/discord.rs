@@ -103,9 +103,15 @@ mod imp {
             is_playing: bool,
             remaining_secs: Option<i64>,
         ) {
+            // Preserve the episode context without letting it hide a pause.
+            let state = match (is_playing, subtitle.filter(|s| !s.trim().is_empty())) {
+                (true, subtitle) => subtitle.unwrap_or("Watching on Cinlum").to_owned(),
+                (false, Some(subtitle)) => format!("Paused · {subtitle}"),
+                (false, None) => "Paused".into(),
+            };
             let mut activity = json!({
                 "details":title,
-                "state":subtitle.unwrap_or(if is_playing {"Watching on Cinlum"} else {"Paused"}),
+                "state":state,
                 "type":3,
                 "assets":{"large_image":"cinlum_icon","large_text":"Cinlum for macOS"}
             });
@@ -341,6 +347,49 @@ mod imp {
                 "New"
             );
             assert!(disconnected.elapsed() >= INITIAL_RETRY);
+        }
+
+        #[test]
+        fn pause_supersedes_reconnect_and_resume_uses_the_new_remaining_time() {
+            let (first, mut old) = UnixStream::pair().unwrap();
+            let (next, mut fresh) = UnixStream::pair().unwrap();
+            let timeout = Duration::from_secs(3);
+            old.set_read_timeout(Some(timeout)).unwrap();
+            fresh.set_read_timeout(Some(timeout)).unwrap();
+            let (started, waiting) = mpsc::channel();
+            let (resume, delay) = mpsc::channel();
+            let mut first = Some(first);
+            let mut next = Some(next);
+            let rpc = DiscordRpc::with_connector(move || {
+                if let Some(stream) = first.take() {
+                    return Some(stream);
+                }
+                started.send(()).unwrap();
+                delay.recv_timeout(timeout).unwrap();
+                next.take()
+            });
+            rpc.update_presence("Pilot", Some("Series"), true, Some(3600));
+            let original = read_frame(&mut old).unwrap();
+            assert!(original["args"]["activity"]["timestamps"]["end"].is_number());
+            write_frame(&mut old, 2, "{}").unwrap();
+            waiting.recv_timeout(timeout).unwrap();
+            rpc.update_presence("Pilot", Some("Series"), false, Some(3600));
+            resume.send(()).unwrap();
+            let paused = read_frame(&mut fresh).unwrap();
+            assert_eq!(paused["args"]["activity"]["state"], "Paused · Series");
+            assert!(paused["args"]["activity"].get("timestamps").is_none());
+
+            let before = crate::services::library_cache::now_seconds();
+            rpc.update_presence("Pilot", Some("Series"), true, Some(90));
+            let playing = read_frame(&mut fresh).unwrap();
+            let after = crate::services::library_cache::now_seconds();
+            assert_eq!(playing["args"]["activity"]["state"], "Series");
+            let end = playing["args"]["activity"]["timestamps"]["end"]
+                .as_i64()
+                .unwrap();
+            assert!((before + 90..=after + 90).contains(&end));
+            rpc.clear_presence();
+            assert!(read_frame(&mut fresh).unwrap()["args"]["activity"].is_null());
         }
 
         #[test]

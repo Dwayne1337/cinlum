@@ -346,16 +346,22 @@ mod tests {
 
     #[tokio::test]
     async fn paired_client_delivers_playback_commands() {
-        check_pairing([]).await;
+        paired_fixture([]).await;
     }
 
     #[tokio::test]
     async fn paired_client_delivers_playback_commands_after_control_frames() {
-        check_pairing([Message::Ping(Default::default())]).await;
-        check_pairing([Message::Pong(Default::default())]).await;
+        paired_fixture([Message::Ping(Default::default())]).await;
+        paired_fixture([Message::Pong(Default::default())]).await;
     }
 
-    async fn check_pairing(frames: impl IntoIterator<Item = Message>) {
+    async fn paired_fixture(
+        frames: impl IntoIterator<Item = Message>,
+    ) -> (
+        CompanionRemoteService,
+        std::net::SocketAddr,
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    ) {
         let service = CompanionRemoteService::new();
         let (port, code) = service.start_ephemeral().unwrap();
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -384,6 +390,7 @@ mod tests {
         })
         .await
         .unwrap();
+        (service, addr, client)
     }
 
     async fn wait_for_hello(addr: std::net::SocketAddr) {
@@ -412,11 +419,8 @@ mod tests {
 
     #[tokio::test]
     async fn stop_releases_idle_listener_and_connected_clients() {
-        let (service, addr) = start_fixture().await;
-        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
-            .await
-            .unwrap();
-        assert!(client.next().await.unwrap().unwrap().is_text());
+        // The helper waits until a paired controller has delivered a command.
+        let (service, addr, mut client) = paired_fixture([]).await;
         service.stop();
         let result = tokio::time::timeout(Duration::from_secs(1), client.next())
             .await
