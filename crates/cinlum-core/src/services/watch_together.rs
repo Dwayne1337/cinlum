@@ -6,7 +6,7 @@ use crate::models::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc as blocking};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -247,7 +247,51 @@ impl PublicationTarget<'_> {
     }
 }
 
-type RoomHistory = Box<dyn Fn(Option<&str>) -> Result<()> + Send>;
+const JOIN_HISTORY_WARNING: &str = "Connected, but could not save this room to history.";
+const TITLE_HISTORY_WARNING: &str = "Could not save this title to room history.";
+
+type SaveRoomHistory = dyn Fn(Option<&str>) -> Result<()> + Send + Sync;
+
+struct HistoryUpdate {
+    generation: u64,
+    title: Option<String>,
+    warning: &'static str,
+}
+
+struct RoomHistory {
+    save: Arc<SaveRoomHistory>,
+    writer: blocking::SyncSender<HistorySignal>,
+    pending: Option<HistoryUpdate>,
+}
+
+enum HistorySignal {
+    Changed,
+    Flush(blocking::Sender<()>),
+}
+
+// Only the latest confirmed title needs saving. Stage it in snapshot order
+// under the room lock, then signal after unlocking. An older wake-up can
+// drain a newer title, but can never publish an older one over it.
+fn wake_history(
+    writer: &blocking::SyncSender<HistorySignal>,
+    internals: &Mutex<SessionInternals>,
+    events: &Mutex<VecDeque<WatchTogetherEvent>>,
+) {
+    // A full channel already has a wake-up or flush waiting to drain the slot.
+    if let Err(blocking::TrySendError::Disconnected(_)) = writer.try_send(HistorySignal::Changed) {
+        let mut state = internals.lock().unwrap();
+        if let Some(update) = state
+            .history
+            .as_mut()
+            .and_then(|history| history.pending.take())
+        {
+            push_event(
+                &mut events.lock().unwrap(),
+                notice("warning", update.warning),
+            );
+        }
+    }
+}
 
 struct SessionInternals {
     history: Option<RoomHistory>,
@@ -315,6 +359,7 @@ impl SessionInternals {
 }
 
 pub struct WatchTogetherService {
+    history_writer: OnceLock<blocking::SyncSender<HistorySignal>>,
     internals: Arc<Mutex<SessionInternals>>,
     events: Arc<Mutex<VecDeque<WatchTogetherEvent>>>,
     session: Mutex<Option<RoomSession>>,
@@ -421,6 +466,7 @@ impl Default for WatchTogetherService {
 impl WatchTogetherService {
     pub fn new() -> Self {
         Self {
+            history_writer: OnceLock::new(),
             internals: Arc::new(Mutex::new(SessionInternals::default())),
             events: Arc::new(Mutex::new(VecDeque::new())),
             session: Mutex::new(None),
@@ -481,14 +527,73 @@ impl WatchTogetherService {
         self.internals.lock().unwrap().generation == generation
     }
 
-    // Install the writer with the same lock used for snapshots and leave.
+    // One blocking consumer across room generations. It holds no room or
+    // event lock while saving and cannot keep the service alive on shutdown.
+    fn start_history_writer(&self) -> blocking::SyncSender<HistorySignal> {
+        let (writer, receiver) = blocking::sync_channel(1);
+        let internals = Arc::downgrade(&self.internals);
+        let events = Arc::downgrade(&self.events);
+        let started = std::thread::Builder::new()
+            .name("room-history".into())
+            .spawn(move || {
+                while let Ok(signal) = receiver.recv() {
+                    let pending = {
+                        let Some(room) = internals.upgrade() else {
+                            break;
+                        };
+                        let mut state = room.lock().unwrap();
+                        let generation = state.generation;
+                        state.history.as_mut().and_then(|history| {
+                            let update = history.pending.take()?;
+                            (update.generation == generation)
+                                .then(|| (history.save.clone(), update))
+                        })
+                    };
+                    if let Some((save, update)) = pending
+                        && save(update.title.as_deref()).is_err()
+                        && let (Some(room), Some(events)) = (internals.upgrade(), events.upgrade())
+                    {
+                        let state = room.lock().unwrap();
+                        if state.generation == update.generation {
+                            push_event(
+                                &mut events.lock().unwrap(),
+                                notice("warning", update.warning),
+                            );
+                        }
+                    }
+                    if let HistorySignal::Flush(done) = signal {
+                        let _ = done.send(());
+                    }
+                }
+            });
+        if let Err(error) = started {
+            // The disconnected sender also routes the usual warning to the UI.
+            tracing::warn!(%error, "Could not start room history writer");
+        }
+        writer
+    }
+
+    // Synchronous history readers and removals must also observe a snapshot
+    // whose title is staged but whose wake-up hasn't been sent yet.
+    pub(crate) fn flush_history(&self) {
+        if let Some(writer) = self.history_writer.get() {
+            let (done, wait) = blocking::channel();
+            if writer.send(HistorySignal::Flush(done)).is_ok() {
+                let _ = wait.recv();
+            }
+        }
+    }
+
     // The relay can already have advanced since the handshake completed.
     pub(crate) fn track_history(
         &self,
         generation: u64,
         joined_title: Option<&str>,
-        save: RoomHistory,
+        save: Box<SaveRoomHistory>,
     ) -> bool {
+        let writer = self
+            .history_writer
+            .get_or_init(|| self.start_history_writer());
         let mut state = self.internals.lock().unwrap();
         if state.generation != generation {
             return false;
@@ -496,14 +601,19 @@ impl WatchTogetherService {
         let title = state
             .state
             .as_ref()
-            .map_or(joined_title, |room| room.current_title.as_deref());
-        if save(title).is_err() {
-            self.notify(
-                "warning",
-                "Connected, but could not save this room to history.",
-            );
-        }
-        state.history = Some(save);
+            .map_or(joined_title, |room| room.current_title.as_deref())
+            .map(str::to_owned);
+        state.history = Some(RoomHistory {
+            save: save.into(),
+            writer: writer.clone(),
+            pending: Some(HistoryUpdate {
+                generation,
+                title,
+                warning: JOIN_HISTORY_WARNING,
+            }),
+        });
+        drop(state);
+        wake_history(writer, &self.internals, &self.events);
         true
     }
 
@@ -1366,19 +1476,22 @@ fn apply_room_snapshot(
     let Some(next_state) = projected_state(&mut lock) else {
         return;
     };
-    if new_epoch
+    let writer = if new_epoch
         && let Some(title) = next_state
             .current_title
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-        && let Some(save) = &lock.history
-        && save(Some(title)).is_err()
+        && let Some(history) = &mut lock.history
     {
-        push_event(
-            &mut events_ref.lock().unwrap(),
-            notice("warning", "Could not save this title to room history."),
-        );
-    }
+        history.pending = Some(HistoryUpdate {
+            generation,
+            title: Some(title.to_owned()),
+            warning: TITLE_HISTORY_WARNING,
+        });
+        Some(history.writer.clone())
+    } else {
+        None
+    };
     let mut events = events_ref.lock().unwrap();
     if new_epoch {
         push_event(
@@ -1421,6 +1534,11 @@ fn apply_room_snapshot(
                 },
             );
         }
+    }
+    drop(events);
+    drop(lock);
+    if let Some(writer) = writer {
+        wake_history(&writer, internals_ref, events_ref);
     }
 }
 
@@ -1563,6 +1681,183 @@ fn build_state_from_room(
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    fn history_fixture() -> WatchTogetherService {
+        let service = WatchTogetherService::new();
+        apply_joined_snapshot(
+            &service.internals,
+            &default_public_relays()[0],
+            &json!({"code":"K7MQ2X", "you":{"peerId":"self"},
+                "room":{"rev":1,"epoch":1,"media":{"title":"Joined"}}}),
+            0,
+            None,
+        )
+        .unwrap();
+        service
+    }
+
+    fn confirm_title(service: &WatchTogetherService, revision: i64, title: &str) {
+        apply_room_snapshot(
+            &service.internals,
+            &service.events,
+            &json!({"rev":revision,"epoch":revision,"media":{"title":title}}),
+            0,
+        );
+    }
+
+    #[test]
+    fn history_writer_keeps_snapshots_responsive_and_coalesces_in_revision_order() {
+        let service = history_fixture();
+        confirm_title(&service, 2, "Already confirmed");
+        let (saved, writes) = blocking::channel();
+        let (release, wait) = blocking::channel();
+        let wait = Mutex::new(wait);
+        let caller = std::thread::current().id();
+        assert!(service.track_history(
+            0,
+            Some("Joined"),
+            Box::new(move |title| {
+                assert_ne!(std::thread::current().id(), caller);
+                saved.send(title.unwrap().to_owned()).unwrap();
+                if title == Some("Already confirmed") {
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap();
+                }
+                Ok(())
+            })
+        ));
+        assert_eq!(
+            writes.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "Already confirmed"
+        );
+        assert!(service.internals.try_lock().is_ok());
+        for revision in 3..100 {
+            confirm_title(&service, revision, "Intermediate");
+        }
+        confirm_title(&service, 100, "Latest");
+        confirm_title(&service, 98, "Stale");
+        assert_eq!(
+            service.current_state().unwrap().current_title.as_deref(),
+            Some("Latest")
+        );
+        assert!(writes.try_recv().is_err());
+        release.send(()).unwrap();
+        service.flush_history();
+        assert_eq!(writes.try_recv().unwrap(), "Latest");
+        assert!(writes.try_recv().is_err());
+    }
+
+    #[test]
+    fn history_writer_serializes_generations_and_discards_retired_titles_and_warnings() {
+        let service = history_fixture();
+        let (saved, writes) = blocking::channel();
+        let (started, ready) = blocking::channel();
+        let (release, wait) = blocking::channel();
+        let wait = Mutex::new(wait);
+        let old_saved = saved.clone();
+        assert!(service.track_history(
+            0,
+            None,
+            Box::new(move |title| {
+                if title == Some("Blocked") {
+                    started.send(()).unwrap();
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(3))
+                        .unwrap();
+                }
+                old_saved.send(title.unwrap().to_owned()).unwrap();
+                Err(CinlumError::Storage {
+                    message: "fixture".into(),
+                })
+            })
+        ));
+        service.flush_history();
+        assert_eq!(writes.try_recv().unwrap(), "Joined");
+        assert_eq!(
+            service.drain_events()[0].message.as_deref(),
+            Some(JOIN_HISTORY_WARNING)
+        );
+        confirm_title(&service, 2, "Failed title");
+        service.flush_history();
+        assert_eq!(writes.try_recv().unwrap(), "Failed title");
+        assert_eq!(
+            service.drain_events().last().unwrap().message.as_deref(),
+            Some(TITLE_HISTORY_WARNING)
+        );
+        confirm_title(&service, 3, "Blocked");
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        confirm_title(&service, 4, "Retired");
+        let generation = service.begin_room();
+        assert!(service.track_history(
+            generation,
+            Some("New"),
+            Box::new(move |title| {
+                saved.send(title.unwrap().to_owned()).unwrap();
+                Ok(())
+            })
+        ));
+        assert!(!service.track_history(0, Some("Stale"), Box::new(|_| panic!("stale join"))));
+        assert!(writes.try_recv().is_err());
+        release.send(()).unwrap();
+        service.flush_history();
+        assert_eq!(writes.try_recv().unwrap(), "Blocked");
+        assert_eq!(writes.try_recv().unwrap(), "New");
+        assert!(writes.try_recv().is_err());
+        assert!(service.drain_events().is_empty());
+    }
+
+    #[test]
+    fn dropping_service_releases_room_state_while_history_finishes_after_profile_deletion() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage =
+            Arc::new(crate::storage::Storage::open(directory.path().join("history.db")).unwrap());
+        let profile = storage
+            .create_profile("Room".into(), None, None, None)
+            .unwrap();
+        let service = history_fixture();
+        let room = Arc::downgrade(&service.internals);
+        let events = Arc::downgrade(&service.events);
+        let (started, ready) = blocking::channel();
+        let (release, wait) = blocking::channel();
+        let wait = Mutex::new(wait);
+        let (finished, done) = blocking::channel();
+        let writer = storage.clone();
+        let id = profile.id.clone();
+        assert!(service.track_history(
+            0,
+            None,
+            Box::new(move |title| {
+                started.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+                writer.upsert_recent_watch_room(&id, "K7MQ2X", title, "fixture")?;
+                finished.send(()).unwrap();
+                Ok(())
+            })
+        ));
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(service);
+        assert!(room.upgrade().is_none());
+        assert!(events.upgrade().is_none());
+        storage.delete_profile(&profile.id).unwrap();
+        release.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(2)),
+            Err(blocking::RecvTimeoutError::Disconnected)
+        );
+        assert!(
+            storage
+                .list_recent_watch_rooms(&profile.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn invalid_room_or_relay_preserves_existing_session() {

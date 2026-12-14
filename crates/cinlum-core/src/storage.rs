@@ -2284,7 +2284,7 @@ impl Storage {
         let now = crate::services::library_cache::now_seconds();
         conn.execute(
             "INSERT INTO recent_watch_rooms (profile_id, code, last_title, last_joined_epoch,relay_url)
-             VALUES (?1, ?2, ?3, ?4,?5)
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
              ON CONFLICT(profile_id, code, relay_url) DO UPDATE SET
                 last_title = COALESCE(excluded.last_title, recent_watch_rooms.last_title),
                 last_joined_epoch = excluded.last_joined_epoch",
