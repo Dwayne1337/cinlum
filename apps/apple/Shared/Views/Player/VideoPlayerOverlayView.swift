@@ -263,7 +263,8 @@ struct VideoPlayerOverlayView: View {
                         initial.audioStreams[i].isSelected = initial.audioStreams[i].id == pref.audioStreamId
                     }
                 }
-                if pref.subtitleStreamId == nil || initial.subtitleStreams.contains(where: { $0.id == pref.subtitleStreamId }) {
+                if pref.plexSubtitleID == nil,
+                   pref.subtitleStreamId == nil || initial.subtitleStreams.contains(where: { $0.id == pref.subtitleStreamId }) {
                     for i in initial.subtitleStreams.indices {
                         initial.subtitleStreams[i].isSelected = initial.subtitleStreams[i].id == pref.subtitleStreamId
                     }
@@ -510,7 +511,7 @@ struct VideoPlayerOverlayView: View {
         guard appState.settings.rememberTracksPerTitle, appState.videoID == videoID,
               reporter.owner.profileID == (try? appState.engine.activeProfile().id) else { return }
         let preference = ScopedTrackPref(itemKey: trackKey,
-            audioStreamId: player.selectedAudioId, subtitleStreamId: player.selectedSubtitleId,
+            audioStreamId: player.selectedAudioId, subtitleStreamId: player.subtitleIDForPersistence,
             audioDelayMs: player.audioDelayMs, subtitleDelayMs: player.subtitleDelayMs)
         player.preferredTracks = preference
         do { try appState.engine.saveScopedTrackPref(pref: preference) }
@@ -554,14 +555,17 @@ struct VideoPlayerOverlayView: View {
                 }
             } else if let selected = player.plexSubtitleID {
                 Text(player.subtitleStreams.first { $0.id == selected }?.displayTitle ?? "Plex subtitles")
-                Button("Reload Without Plex Subtitles") { player.reloadPlexSubtitles(nil) }
+                Button("Reload Without Plex Subtitles") {
+                    if player.reloadPlexSubtitles(nil) { rememberTracks() }
+                }
             } else if let group = player.avSubtitles { trackOptions(group) }
             else { Text("No embedded subtitles in this stream").foregroundStyle(.secondary) }
             if !session.isOffline && item.serverType == .plex {
                 if !player.usesMpvBackend, session.hlsStreamUrl != nil {
                     ForEach(player.subtitleStreams.filter { $0.isExternal && $0.id != player.plexSubtitleID }, id: \.id) { stream in
                         Button("Reload with " + stream.displayTitle) {
-                            player.reloadPlexSubtitles(stream)
+                            guard player.reloadPlexSubtitles(stream) else { return }
+                            rememberTracks()
                             showTracksPopover = false
                         }
                     }
