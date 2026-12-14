@@ -913,7 +913,7 @@ impl PlexClient {
         collect_declared_items(
             MissingTotal::ContinueUntilEmpty,
             |offset, limit| async move {
-                let path = if offset == 0 {
+                let path = if offset == 0 && limit == 0 {
                     path.to_owned()
                 } else {
                     format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
@@ -4247,6 +4247,7 @@ mod detail_loading_tests {
     async fn paged_playlist_requires_evidence_for_cross_page_repeats() {
         let first = "GET /playlists/1/items ";
         let second = "GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ";
+        let boundary = "GET /playlists/1/items?X-Plex-Container-Start=1&X-Plex-Container-Size=2 ";
         let tracks = r#"{"MediaContainer":{"totalSize":4,"Metadata":[{"ratingKey":"A"},{"ratingKey":"B"}]}}"#;
         let entries = r#"{"MediaContainer":{"totalSize":4,"Metadata":[{"ratingKey":"A","playlistItemID":10},{"ratingKey":"B","playlistItemID":11}]}}"#;
         let (server, task) = plex_responses(vec![
@@ -4256,10 +4257,13 @@ mod detail_loading_tests {
             (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"A","playlistItemID":"10"},{"ratingKey":"B","playlistItemID":12}]}}"#),
             (first, "200 OK", tracks),
             (second, "200 OK", r#"{"MediaContainer":{"offset":2,"Metadata":[{"ratingKey":"A"},{"ratingKey":"B"}]}}"#),
+            (boundary, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"B"},{"ratingKey":"A"}]}}"#),
             (first, "200 OK", entries),
             (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"A","playlistItemID":"12"},{"ratingKey":"B","playlistItemID":13}]}}"#),
+            (boundary, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"B","playlistItemID":11},{"ratingKey":"A","playlistItemID":12}]}}"#),
             (first, "200 OK", tracks),
             (second, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"C"},{"ratingKey":"D"}]}}"#),
+            (boundary, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"B"},{"ratingKey":"C"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
         let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
@@ -4286,6 +4290,7 @@ mod detail_loading_tests {
             ("GET /library/metadata/1?", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"playlist"}]}}"#),
             ("GET /playlists/1/items ", "200 OK", r#"{"MediaContainer":{"totalSize":3,"Metadata":[{"ratingKey":"7","playlistItemID":10},{"ratingKey":"8","playlistItemID":11}]}}"#),
             ("GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":2,"totalSize":3,"Metadata":[{"ratingKey":"7","playlistItemID":12}]}}"#),
+            ("GET /playlists/1/items?X-Plex-Container-Start=1&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":1,"totalSize":3,"Metadata":[{"ratingKey":"8","playlistItemID":11},{"ratingKey":"7","playlistItemID":12}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
         let detail = client.get_detail(&server, "1").await.unwrap();
@@ -4306,6 +4311,7 @@ mod detail_loading_tests {
             ("GET /library/sections/1/collections ", "200 OK", r#"{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"1"},{"ratingKey":"2"}]}}"#),
             ("GET /library/sections/1/collections?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":2,"Metadata":[{"ratingKey":"3"}]}}"#),
             ("GET /library/sections/1/collections?X-Plex-Container-Start=3&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            ("GET /library/sections/1/collections?X-Plex-Container-Start=1&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"offset":1,"Metadata":[{"ratingKey":"2"},{"ratingKey":"3"}]}}"#),
         ]).await;
         let items = PlexClient::new("test".into())
             .get_collections(&server, "1")
@@ -4329,6 +4335,8 @@ mod detail_loading_tests {
             ("GET /library/sections/1/collections?X-Plex-Container-Start=1&X-Plex-Container-Size=1 ", "503 Unavailable", ""),
             ("GET /library/metadata/1?", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"album"}]}}"#),
             ("GET /library/metadata/1/children ", "200 OK", r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"2"}]}}"#),
+            ("GET /library/metadata/1/children?X-Plex-Container-Start=1&X-Plex-Container-Size=1 ", "200 OK", r#"{"MediaContainer":{"offset":1,"totalSize":2,"Metadata":[{"ratingKey":"3"}]}}"#),
+            ("GET /library/metadata/1/children?X-Plex-Container-Start=0&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"ratingKey":"2"}]}}"#),
             ("GET /library/metadata/1/children?X-Plex-Container-Start=1&X-Plex-Container-Size=1 ", "200 OK", r#"{"MediaContainer":{"offset":1,"totalSize":2,"Metadata":[{"ratingKey":"3"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());

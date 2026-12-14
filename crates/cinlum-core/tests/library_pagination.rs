@@ -191,7 +191,7 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
         let mut paths = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..5 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let path = request_target(&mut socket).await;
             let start: usize = url::Url::parse(&format!("http://localhost{path}"))
@@ -202,8 +202,9 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
                 .1
                 .parse()
                 .unwrap();
+            let limit = if path.contains("Limit=2&") { 2 } else { 120 };
             paths.push(path);
-            let items: Vec<_> = (start..(start + 120).min(345))
+            let items: Vec<_> = (start..(start + limit).min(345))
                 .map(|id| {
                     serde_json::json!({
                         "Id": id.to_string(), "Name": format!("D title {id}"), "Type": "Movie",
@@ -234,8 +235,18 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
                 .any(|path| path.contains(&format!("StartIndex={offset}")))
         );
     }
+    for offset in [119, 239] {
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.contains(&format!("StartIndex={offset}&Limit=2&")))
+        );
+    }
     for path in &paths {
-        assert!(path.contains("Limit=2000"), "{path}");
+        assert!(
+            path.contains("Limit=2000&") || path.contains("Limit=2&"),
+            "{path}"
+        );
         assert!(path.contains("NameStartsWith=D"), "{path}");
         assert!(path.contains("IsPlayed=false"), "{path}");
         assert!(path.contains("SortBy=DateCreated"), "{path}");

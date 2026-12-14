@@ -158,21 +158,13 @@ pub(crate) enum MissingTotal {
 
 pub(crate) async fn collect_declared_items<F, Fut>(
     missing: MissingTotal,
-    mut fetch: F,
+    fetch: F,
 ) -> Result<Vec<crate::MediaItem>>
 where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<ItemPage>>,
 {
-    let (first, playlist) = fetch(0, 0).await?;
-    if first.total_count.is_none() && matches!(missing, MissingTotal::SingleResponse) {
-        PageHistory::default().validate(&first.items, playlist)?;
-        return Ok(first.items);
-    }
-    let stride = i32::try_from(first.items.len()).map_err(|_| changed_library())?;
-    Ok(collect_remaining_pages((first, playlist), stride, fetch)
-        .await?
-        .items)
+    Ok(collect_pages(0, missing, fetch, |_| {}).await?.items)
 }
 
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
@@ -187,19 +179,106 @@ where
     Fut: Future<Output = Result<LibraryPage>>,
 {
     use futures_util::TryFutureExt;
-    let first = fetch(0, page_size).await?;
-    preview(&first.items);
-    collect_remaining_pages((first, None), page_size, |offset, limit| {
-        fetch(offset, limit).map_ok(|page| (page, None))
-    })
+    collect_pages(
+        page_size,
+        MissingTotal::ContinueUntilEmpty,
+        |offset, limit| fetch(offset, limit).map_ok(|page| (page, None)),
+        preview,
+    )
     .await
+}
+
+// Neither provider supplies a revision token for these offset queries. Even
+// with stable totals and unique IDs, a deletion before an offset can skip a
+// title. Re-read the joins after assembly and restart once if they moved.
+async fn collect_pages<F, Fut>(
+    first_limit: i32,
+    missing: MissingTotal,
+    mut fetch: F,
+    preview: impl FnOnce(&[crate::MediaItem]),
+) -> Result<LibraryPage>
+where
+    F: FnMut(i32, i32) -> Fut,
+    Fut: Future<Output = Result<ItemPage>>,
+{
+    let mut preview = Some(preview);
+    for _ in 0..2 {
+        let (first, playlist) = fetch(0, first_limit).await?;
+        if let Some(preview) = preview.take() {
+            preview(&first.items);
+        }
+        if first.total_count.is_none() && matches!(missing, MissingTotal::SingleResponse) {
+            PageHistory::default().validate(&first.items, playlist)?;
+            return Ok(first);
+        }
+        let limit = if first_limit == 0 {
+            i32::try_from(first.items.len()).map_err(|_| changed_library())?
+        } else {
+            first_limit
+        };
+        let (page, boundaries) =
+            collect_remaining_pages((first, playlist), limit, &mut fetch).await?;
+        if boundaries_match(&page, boundaries, &mut fetch).await? {
+            return Ok(page);
+        }
+    }
+    Err(changed_library())
+}
+
+async fn boundaries_match<F, Fut>(
+    snapshot: &LibraryPage,
+    boundaries: Vec<usize>,
+    fetch: &mut F,
+) -> Result<bool>
+where
+    F: FnMut(i32, i32) -> Fut,
+    Fut: Future<Output = Result<ItemPage>>,
+{
+    use futures_util::{StreamExt, stream};
+    let matches = |start: usize, probe: &LibraryPage| {
+        !probe.items.is_empty()
+            && probe
+                .total_count
+                .is_none_or(|n| Some(n) == snapshot.total_count)
+            && probe
+                .items
+                .iter()
+                .take(2)
+                .zip(&snapshot.items[start..])
+                .all(|(a, b)| a.server_id == b.server_id && a.id == b.id)
+    };
+    let mut missing = Vec::new();
+    let probes = boundaries.into_iter().map(|boundary| {
+        let start = boundary - 1;
+        let request = fetch(start as i32, 2);
+        async move { (start, request.await) }
+    });
+    let mut probes = stream::iter(probes).buffered(6);
+    while let Some((start, result)) = probes.next().await {
+        let (probe, _) = result?;
+        if !matches(start, &probe) {
+            return Ok(false);
+        }
+        if probe.items.len() == 1 {
+            missing.push(start + 1);
+        }
+    }
+    drop(probes);
+    // A one-row server cap needs a separate read for the other edge.
+    for start in missing {
+        let (probe, _) = fetch(start as i32, 1).await?;
+        if !matches(start, &probe) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 async fn collect_remaining_pages<F, Fut>(
     (first, playlist): ItemPage,
     page_size: i32,
     mut fetch: F,
-) -> Result<LibraryPage>
+) -> Result<(LibraryPage, Vec<usize>)>
 where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<ItemPage>>,
@@ -207,6 +286,7 @@ where
     use futures_util::{StreamExt, stream};
     let expected = first.total_count.map(|total| total.max(0) as usize);
     let stride = first.items.len();
+    let mut boundaries = Vec::new();
     let mut seen = PageHistory::default();
     seen.validate(&first.items, playlist)?;
     let mut items = first.items;
@@ -235,6 +315,7 @@ where
                     return Err(incomplete_library());
                 }
                 seen.validate(&page.items, playlist)?;
+                boundaries.push(items.len());
                 items.extend(page.items);
             }
         }
@@ -250,16 +331,20 @@ where
                 break;
             }
             seen.validate(&page.items, playlist)?;
+            boundaries.push(items.len());
             items.extend(page.items);
             if expected.is_some_and(|total| items.len() == total) {
                 break;
             }
         }
     }
-    Ok(LibraryPage {
-        total_count: Some(items.len() as i32),
-        items,
-    })
+    Ok((
+        LibraryPage {
+            total_count: Some(i32::try_from(items.len()).map_err(|_| changed_library())?),
+            items,
+        },
+        boundaries,
+    ))
 }
 
 // Once a server supplies a count it remains binding, even on uncounted pages.
@@ -563,12 +648,16 @@ mod tests {
     async fn collects_all_titles_despite_server_page_caps_before_publishing() {
         let mut offsets = Vec::new();
         let result = collect_all_pages(500, |offset, limit| {
-            assert_eq!(limit, 500);
-            offsets.push(offset);
+            if limit == 500 {
+                offsets.push(offset);
+            } else {
+                assert_eq!(limit, 2);
+                assert_eq!(offset % 120, 119);
+            }
             async move {
                 Ok(page(
                     offset as usize,
-                    (offset as usize + 120).min(1600),
+                    (offset as usize + limit.min(120) as usize).min(1600),
                     Some(1600),
                 ))
             }
@@ -579,6 +668,43 @@ mod tests {
         assert_eq!(result.total_count, Some(1600));
         assert_eq!(result.items.len(), 1600);
         assert_eq!(result.items.last().unwrap().id, "1599");
+    }
+
+    #[tokio::test]
+    async fn shifted_boundaries_retry_once_even_with_unique_ids_and_stable_counts() {
+        for total in [Some(4), None] {
+            for settles in [true, false] {
+                let mut attempts = 0;
+                let mut previews = 0;
+                let result = collect_all_pages_with_preview(
+                    10,
+                    |offset, limit| {
+                        if offset == 0 {
+                            attempts += 1;
+                        }
+                        // Delete the first title and append a new one between requests.
+                        // Each assembled page is unique and the count stays unchanged.
+                        let shift = usize::from(offset != 0 || (settles && attempts == 2));
+                        let start = offset as usize;
+                        let end = (start + limit.min(2) as usize).min(4);
+                        async move { Ok(page(start + shift, end + shift, total)) }
+                    },
+                    |_| previews += 1,
+                )
+                .await;
+                assert_eq!(attempts, 2);
+                assert_eq!(previews, 1);
+                if settles {
+                    let rows = result.unwrap().items;
+                    assert_eq!(
+                        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                        ["1", "2", "3", "4"]
+                    );
+                } else {
+                    assert!(matches!(result, Err(CinlumError::Protocol { .. })));
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -683,7 +809,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(offsets, vec![0, 2, 4, 5]);
+        assert_eq!(offsets, vec![0, 2, 4, 5, 1, 3]);
         assert_eq!(result.total_count, Some(5));
     }
 

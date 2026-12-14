@@ -539,7 +539,7 @@ impl JellyfinClient {
     ) -> Result<Vec<MediaItem>> {
         use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
         collect_declared_items(MissingTotal::SingleResponse, |offset, limit| async move {
-            let path = if offset == 0 {
+            let path = if offset == 0 && limit == 0 {
                 path.to_owned()
             } else {
                 format!("{path}&StartIndex={offset}&Limit={limit}")
@@ -2201,6 +2201,7 @@ mod authentication_tests {
                 200,
                 r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#,
             ),
+            (path, 200, r#"{"Items":[{"Id":"7","Type":"Audio","PlaylistItemId":"one"},{"Id":"7","Type":"Audio","PlaylistItemId":"two"}]}"#),
         ])
         .await;
         let client = JellyfinClient::new("test".into());
@@ -2243,6 +2244,7 @@ mod authentication_tests {
                 200,
                 r#"{"StartIndex":1,"Items":[{"Id":"7","Type":"Audio"}],"TotalRecordCount":2}"#,
             ),
+            ("GET /Users/user/Items?ParentId=1&Fields=Overview,MediaSources,ProviderIds&StartIndex=0&Limit=2 ", 200, r#"{"Items":[{"Id":"7","Type":"Audio"},{"Id":"7","Type":"Audio"}]}"#),
             ("GET /Users/user/Items/1/SpecialFeatures ", 503, ""),
             ("GET /Items/1/Similar?", 503, ""),
         ])
@@ -2278,6 +2280,11 @@ mod authentication_tests {
                 path,
                 200,
                 r#"{"Items":[{"Id":"2","Type":"BoxSet"}],"TotalRecordCount":2}"#,
+            ),
+            (
+                path,
+                200,
+                r#"{"Items":[{"Id":"1","Type":"BoxSet"},{"Id":"2","Type":"BoxSet"}]}"#,
             ),
         ])
         .await;
