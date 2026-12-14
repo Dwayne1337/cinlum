@@ -199,7 +199,7 @@ struct SeerrRequestSheet: View {
         guard revision == appState.seerrRevision, !appState.seerrNeedsSave, let tmdb = item.requestTMDBID else { return nil }
         guard let profile = appState.activeProfile?.id else { return nil }
         return SeerrTarget(profile: profile,
-                           address: appState.settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                           settings: appState.settings,
                            type: item.mediaType, tmdb: tmdb)
     }
 
@@ -253,7 +253,7 @@ struct SeerrRequestSheet: View {
                     }
                 }
                 .cinlumProminent()
-                .disabled(submitting || submitted || target.map(appState.pendingRequests.contains) == true)
+                .disabled(submitting || submitted || target.map { appState.pendingRequests.contains($0.reservation) } == true)
             }
         }
         .padding(22)

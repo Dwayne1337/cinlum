@@ -189,7 +189,8 @@ extension AppSettings {
     var seerrHTTPAddress: String? {
         let address = seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URLComponents(string: address), url.scheme?.lowercased() == "http",
-              let host = url.host, !host.isEmpty else { return nil }
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
         return address
     }
 
@@ -210,20 +211,23 @@ extension PlaybackDefaults {
 }
 
 struct SeerrTarget: Hashable {
-    let profile: String
-    let address: String
-    let type: MediaType
-    let tmdb: Int64
+    struct Reservation: Hashable {
+        let address: String
+        let apiKey: String
+        let type: MediaType
+        let tmdb: Int64
+    }
 
-    init(profile: String, address: String, type: MediaType, tmdb: Int64) {
+    let profile: String
+    let reservation: Reservation
+
+    init(profile: String, settings: AppSettings, type: MediaType, tmdb: Int64) {
         self.profile = profile
         // Match the request URL construction without changing the saved
         // address used for configuration and explicit HTTP consent checks.
-        var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = settings.seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.last == "/" { base.removeLast() }
-        self.address = base
-        self.type = type
-        self.tmdb = tmdb
+        reservation = Reservation(address: base, apiKey: settings.seerrApiKey ?? "", type: type, tmdb: tmdb)
     }
 }
 
@@ -236,7 +240,7 @@ struct ConfirmedSeerrRequest {
     let seasons: [Int32]
 
     func send(using engine: CinlumEngine) async throws {
-        let payload = SeerrRequestPayload(tmdbId: target.tmdb, mediaType: target.type,
+        let payload = SeerrRequestPayload(tmdbId: target.reservation.tmdb, mediaType: target.reservation.type,
             is4k: is4k, seasons: seasons, serverId: nil, profileId: nil, rootFolder: nil)
         try await engine.requestOnSeerrIfCurrent(profileId: target.profile, payload: payload, expected: settings)
     }

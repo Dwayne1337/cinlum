@@ -78,7 +78,7 @@ final class AppState: ObservableObject {
     @Published var discoverHubs: [Hub] = []
     @Published private(set) var exploreResult: ExploreResult?
     @Published private(set) var exploreFailed = false
-    @Published private(set) var pendingRequests = Set<SeerrTarget>()
+    @Published private(set) var pendingRequests = Set<SeerrTarget.Reservation>()
     @Published var liveChannels: [LiveTvChannel] = []
     @Published private(set) var incompleteLineup = false
     private var lineupRequest = 0
@@ -563,11 +563,11 @@ final class AppState: ObservableObject {
     }
 
     func beginSeerrRequest(_ target: SeerrTarget) -> Bool {
-        pendingRequests.insert(target).inserted
+        pendingRequests.insert(target.reservation).inserted
     }
 
     func finishSeerrRequest(_ target: SeerrTarget) {
-        pendingRequests.remove(target)
+        pendingRequests.remove(target.reservation)
     }
 
     @discardableResult

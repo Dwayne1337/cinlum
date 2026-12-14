@@ -160,6 +160,12 @@ enum PlaybackFixtures {
         precondition(presets.count == 7 && Set(presets).count == 7)
         settings.playbackDefaults.speed = 3
         precondition(settings.playbackDefaults.speedOptions == presets + [3])
+        for address in ["http://fixture.invalid/path?query", "http://fixture.invalid/#fragment",
+                        "http://user@fixture.invalid", "http://user:pass@fixture.invalid"] {
+            settings.seerrAddress = address
+            settings.allowsSeerrHTTP = true
+            precondition(settings.seerrHTTPAddress == nil && settings.seerrHttpAllowedUrl == nil)
+        }
         settings.seerrAddress = " http://fixture.invalid/path "
         precondition(!settings.allowsSeerrHTTP)
         settings.allowsSeerrHTTP = true
@@ -1332,7 +1338,7 @@ extension PlaybackFixtures {
         precondition(changedConsent != state.seerrRevision)
         state.saveSettings()
         precondition(!state.seerrNeedsSave && search != state.seerrRevision)
-        let target = SeerrTarget(profile: state.activeProfile!.id, address: state.settings.seerrAddress,
+        let target = SeerrTarget(profile: state.activeProfile!.id, settings: state.settings,
                                  type: .movie, tmdb: 42)
         let request = ConfirmedSeerrRequest(target: target, settings: state.settings, is4k: true, seasons: [])
         for change in ["address", "key", "consent"] {
@@ -1354,19 +1360,24 @@ extension PlaybackFixtures {
         precondition(engine.sentSeerrRequests == [SeerrRequestPayload(tmdbId: 42, mediaType: .movie,
             is4k: true, seasons: [], serverId: nil, profileId: nil, rootFolder: nil)])
         precondition(state.beginSeerrRequest(target))
-        let secondProfile = SeerrTarget(profile: "B", address: target.address, type: .movie, tmdb: 42)
+        var shared = state.settings
+        shared.seerrAddress = " " + target.reservation.address + "// "
+        let secondProfile = SeerrTarget(profile: "B", settings: shared, type: .movie, tmdb: 42)
+        precondition(target != secondProfile && !state.beginSeerrRequest(secondProfile))
+        var proxy = shared
+        proxy.seerrAddress = target.reservation.address + "/proxy/"
+        var otherKey = shared
+        otherKey.seerrApiKey = "other-fixture"
+        for different in [SeerrTarget(profile: "B", settings: proxy, type: .movie, tmdb: 42),
+                          SeerrTarget(profile: "B", settings: otherKey, type: .movie, tmdb: 42),
+                          SeerrTarget(profile: "B", settings: shared, type: .show, tmdb: 42),
+                          SeerrTarget(profile: "B", settings: shared, type: .movie, tmdb: 43)] {
+            precondition(state.beginSeerrRequest(different))
+            state.finishSeerrRequest(different)
+        }
+        state.finishSeerrRequest(target)
         precondition(state.beginSeerrRequest(secondProfile))
         state.finishSeerrRequest(secondProfile)
-        let returned = SeerrTarget(profile: "A", address: target.address, type: .movie, tmdb: 42)
-        precondition(!state.beginSeerrRequest(returned))
-        let equivalent = SeerrTarget(profile: "A", address: " " + target.address + "// ", type: .movie, tmdb: 42)
-        precondition(!state.beginSeerrRequest(equivalent))
-        let different = SeerrTarget(profile: "A", address: target.address + "/proxy/", type: .movie, tmdb: 42)
-        precondition(state.beginSeerrRequest(different))
-        state.finishSeerrRequest(different)
-        state.finishSeerrRequest(target)
-        precondition(state.beginSeerrRequest(target))
-        state.finishSeerrRequest(target)
 
         var schedule = RecordingSchedule()
         let rows = ["A", "B"].map {
