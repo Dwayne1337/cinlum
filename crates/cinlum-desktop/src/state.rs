@@ -1654,6 +1654,31 @@ pub struct PersonViewState {
     pub error: Option<String>,
 }
 
+impl PersonViewState {
+    pub fn begin_lookup(&mut self) -> bool {
+        if self.loading || (self.error.is_none() && !self.detail.library_incomplete) {
+            return false;
+        }
+        self.error = None;
+        self.loading = true;
+        true
+    }
+
+    pub fn lookup_warning(&self) -> Option<&str> {
+        self.error.as_deref().or_else(|| {
+            (!self.loading && self.detail.library_incomplete)
+                .then_some("Some libraries could not be checked.")
+        })
+    }
+
+    pub fn no_local_titles(&self) -> bool {
+        !self.loading
+            && self.lookup_warning().is_none()
+            && self.detail.movies.is_empty()
+            && self.detail.shows.is_empty()
+    }
+}
+
 // Exact remote identity is private to the in-memory request tracker. Never
 // log or serialize it. Different local profiles can share one destination.
 #[derive(Default, PartialEq, Eq, Hash)]
@@ -1805,12 +1830,13 @@ impl SeerrRequests {
         status: &mut Option<String>,
     ) {
         let target = self.target(kind, id);
-        // Remember the observation on the submission itself so view eviction
-        // cannot let a late callback overwrite an authoritative read.
+        // A missing status can precede POST acceptance. Only a positive
+        // observation can establish that a later absence is a removal.
         if fresh
             && let Some(submission) = self.in_flight.get_mut(&target)
             && submission.profile == profile
             && started > submission.started
+            && status.is_some()
         {
             submission.observed = true;
         }
@@ -2080,6 +2106,17 @@ pub fn is_sidebar_item_visible(id: &str, settings: &AppSettings) -> bool {
         .any(|hidden| hidden == id || Some(hidden.as_str()) == legacy)
 }
 
+pub fn has_healthy_home_items(hubs: &[Hub], statuses: &[ServerStatus]) -> bool {
+    hubs.iter().any(|hub| {
+        is_home_hub(hub)
+            && hub.items.iter().any(|item| {
+                statuses
+                    .iter()
+                    .any(|status| status.server_id == item.server_id && status.error.is_none())
+            })
+    })
+}
+
 pub fn ordered_home_hubs(hubs: &[Hub], settings: &AppSettings) -> Vec<Hub> {
     let mut order_map: HashMap<&str, usize> = HashMap::new();
     for (idx, id) in settings.home_section_order.iter().enumerate() {
@@ -2198,6 +2235,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_person_lookup_preserves_biography_during_retry() {
+        let mut view = PersonViewState {
+            detail: cinlum_core::PersonDetail {
+                person: cinlum_core::PersonCredit {
+                    id: "1".into(),
+                    name: "Actor".into(),
+                    role: None,
+                    kind: "actor".into(),
+                    thumb_url: None,
+                },
+                biography: Some("Biography".into()),
+                birthday: None,
+                birthplace: None,
+                movies: vec![],
+                shows: vec![],
+                known_for: vec![],
+                library_incomplete: true,
+            },
+            source_server: None,
+            loading: false,
+            error: None,
+        };
+        assert!(view.lookup_warning().is_some());
+        assert!(!view.no_local_titles());
+        assert!(view.begin_lookup());
+        assert_eq!(view.detail.biography.as_deref(), Some("Biography"));
+        assert!(!view.begin_lookup() && !view.no_local_titles());
+        view.loading = false;
+        view.detail.library_incomplete = false;
+        assert!(view.no_local_titles() && !view.begin_lookup());
+        view.detail.movies.push(search_item("movie"));
+        assert!(!view.no_local_titles());
+    }
+
+    #[test]
     fn seerr_submission_survives_profile_and_service_round_trips() {
         use cinlum_core::MediaType::{Movie, Show};
         let mut settings = AppSettings {
@@ -2231,11 +2303,7 @@ mod tests {
     #[test]
     fn seerr_post_does_not_override_a_newer_authoritative_read() {
         use cinlum_core::MediaType::Movie;
-        for status in [
-            None,
-            Some("Processing".to_owned()),
-            Some("Available".to_owned()),
-        ] {
+        for status in [Some("Processing".to_owned()), Some("Available".to_owned())] {
             let mut requests = SeerrRequests::default();
             let post = requests.reserve("p", Movie, 42).unwrap();
             let read = requests.begin_read();
@@ -2253,7 +2321,25 @@ mod tests {
         requests.reconcile("p", Movie, 42, read, true, &mut None);
         requests.retain_catalog_statuses(&HashMap::new());
         requests.finish(post, true);
+        assert_eq!(requests.accepted.len(), 1);
+        let mut status = None;
+        let lag = requests.begin_read();
+        requests.reconcile("p", Movie, 42, lag, true, &mut status);
+        assert_eq!(status.as_deref(), Some("Pending"));
+        let confirmed = requests.begin_read();
+        requests.reconcile(
+            "p",
+            Movie,
+            42,
+            confirmed,
+            true,
+            &mut Some("Processing".into()),
+        );
         assert!(requests.accepted.is_empty());
+        let removed = requests.begin_read();
+        let mut status = None;
+        requests.reconcile("p", Movie, 42, removed, true, &mut status);
+        assert!(status.is_none());
     }
 
     #[test]
@@ -3203,6 +3289,23 @@ mod tests {
             }],
         };
 
+        let recent = make_hub("continue_watching", "continue", "Continue Watching");
+        let mut statuses = vec![ServerStatus {
+            server_id: "s2".into(),
+            server_name: "other".into(),
+            error: Some("Offline".into()),
+        }];
+        assert!(!has_healthy_home_items(
+            std::slice::from_ref(&recent),
+            &statuses
+        ));
+        statuses.push(ServerStatus {
+            server_id: "s1".into(),
+            server_name: "ok".into(),
+            error: None,
+        });
+        assert!(has_healthy_home_items(&[recent], &statuses));
+        assert!(!has_healthy_home_items(&[], &statuses));
         let hubs = vec![
             make_hub(
                 "continue_watching",

@@ -1557,6 +1557,7 @@ impl CinlumApp {
                             entry.error = Some(e.to_string());
                         }
                         Err(e) => {
+                            app.home_refresh.error = Some(e.to_string());
                             app.error_banner = Some(e.to_string());
                         }
                     }
@@ -4101,30 +4102,31 @@ impl CinlumApp {
     ) {
         let key = format!("{:?}:{}:{}", source, person.id, person.name);
         self.navigate(Destination::PersonDetail { key: key.clone() }, cx);
-        if self
-            .person_views
-            .get(&key)
-            .is_some_and(|s| s.error.is_none())
-        {
-            return;
-        }
-        self.person_views.insert(
-            key.clone(),
-            crate::state::PersonViewState {
-                detail: cinlum_core::PersonDetail {
-                    person: person.clone(),
-                    biography: None,
-                    birthday: None,
-                    birthplace: None,
-                    movies: vec![],
-                    shows: vec![],
-                    known_for: vec![],
+        if let Some(view) = self.person_views.get_mut(&key) {
+            if !view.begin_lookup() {
+                return;
+            }
+        } else {
+            self.person_views.insert(
+                key.clone(),
+                crate::state::PersonViewState {
+                    detail: cinlum_core::PersonDetail {
+                        person: person.clone(),
+                        biography: None,
+                        birthday: None,
+                        birthplace: None,
+                        movies: vec![],
+                        shows: vec![],
+                        known_for: vec![],
+                        library_incomplete: false,
+                    },
+                    source_server: source.clone(),
+                    loading: true,
+                    error: None,
                 },
-                source_server: source.clone(),
-                loading: true,
-                error: None,
-            },
-        );
+            );
+        }
+        cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         let profile = self.active_profile.as_ref().map(|p| p.id.clone());

@@ -6,10 +6,11 @@ use crate::views::{badge_pill, danger_icon_button, icon_only_button, secondary_b
 
 fn suggestion_message(
     failed: bool,
+    home_failed: bool,
     has_suggestions: bool,
     has_servers: bool,
 ) -> Option<&'static str> {
-    if failed {
+    if failed || home_failed {
         Some("Could not refresh suggestions. Try Refresh again.")
     } else if has_suggestions {
         None
@@ -24,18 +25,23 @@ fn suggestion_message(
 fn suggestion_failure_remains_visible_alongside_other_results() {
     for has_suggestions in [true, false] {
         assert!(
-            suggestion_message(true, has_suggestions, true)
+            suggestion_message(true, false, has_suggestions, true)
                 .unwrap()
                 .contains("Could not refresh")
         );
     }
-    assert!(suggestion_message(false, true, true).is_none());
+    assert!(suggestion_message(false, false, true, true).is_none());
+    assert!(
+        suggestion_message(false, true, false, true)
+            .unwrap()
+            .starts_with("Could not")
+    );
     assert_eq!(
-        suggestion_message(false, false, true),
+        suggestion_message(false, false, false, true),
         Some("No suggestions available.")
     );
     assert!(
-        suggestion_message(false, false, false)
+        suggestion_message(false, false, false, false)
             .unwrap()
             .starts_with("Connect")
     );
@@ -150,7 +156,7 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                 ));
             }
         }
-        if this.secondary.explore_loading {
+        if this.secondary.explore_loading || this.home_refresh.loading() {
             content = content.child(
                 div()
                     .text_size(px(12.0))
@@ -159,6 +165,8 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
             );
         } else if let Some(message) = suggestion_message(
             this.secondary.suggestions_failed,
+            this.home_refresh.error.is_some()
+                || this.server_statuses.iter().any(|s| s.error.is_some()),
             suggestions,
             !this.servers.is_empty(),
         ) {

@@ -373,7 +373,7 @@ pub fn render_person(
                         }),
                 ),
         );
-    if let Some(error) = &view.error {
+    if let Some(error) = view.lookup_warning() {
         let source = view.source_server.clone();
         let target = person.clone();
         page = page.child(
@@ -386,7 +386,7 @@ pub fn render_person(
                     div()
                         .text_size(px(12.0))
                         .text_color(p.text_muted)
-                        .child(SharedString::from(error.clone())),
+                        .child(SharedString::from(error.to_owned())),
                 )
                 .child(secondary_icon_button(
                     "person-retry",
@@ -428,12 +428,7 @@ pub fn render_person(
             cx,
         ));
     }
-    if !view.loading
-        && view.error.is_none()
-        && detail.movies.is_empty()
-        && detail.shows.is_empty()
-        && detail.known_for.is_empty()
-    {
+    if view.no_local_titles() {
         page = page.child(
             div()
                 .text_size(px(13.0))
