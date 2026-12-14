@@ -628,8 +628,13 @@ struct AdminDashboardView: View {
 
     private func historyTab(_ snap: AdminDashboardSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Recent Plays (\(snap.totalHistoryCount) total)")
-                .font(.headline)
+            if snap.historyLoaded {
+                Text("Recent Plays (\(snap.totalHistoryCount) total)")
+                    .font(.headline)
+            } else {
+                Text("Watch history is unavailable.").font(.headline)
+                Button("Retry") { Task { await refresh() } }.disabled(isLoading)
+            }
 
             VStack(spacing: 8) {
                 ForEach(snap.recentHistory, id: \.historyId) { entry in

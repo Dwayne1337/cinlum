@@ -143,7 +143,7 @@ enum PlaybackFixtures {
         }
         var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
             activities: [], recentHistory: [], libraries: [], shareableSections: [], shareableSectionsLoaded: true,
-            sharedServersLoaded: true, users: [], totalHistoryCount: 0)
+            sharedServersLoaded: true, users: [], totalHistoryCount: 0, historyLoaded: true)
         precondition(dashboard.canEditLibraryAccess && dashboard.shareableSections.isEmpty)
         dashboard.sharedServersLoaded = false
         precondition(!dashboard.canEditLibraryAccess && dashboard.shareableSectionsLoaded)
