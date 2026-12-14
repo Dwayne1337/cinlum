@@ -22,13 +22,13 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     @Published private(set) var lyrics: LyricsState = .idle
-    private var lyricsTask: Task<Void, Never>?
+    private(set) var lyricsTask: Task<Void, Never>?
     @Published var showNowPlayingSheet = false
     @Published var playbackError: String? {
         didSet {
             // The iOS audio binding and AVPlayer's item observer both report
             // terminal errors here, after checking their current load.
-            if playbackError != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+            if playbackError != nil && !videoOwnsTransport { publishNowPlaying(nil) }
         }
     }
 
@@ -61,8 +61,17 @@ final class MusicPlayerEngine: ObservableObject {
     // Collections, direct rows and queue controls can originate in another window.
     var willPlay: (() -> Void)?
 
+    private let publishNowPlaying: ([String: Any]?) -> Void
+
+    init(publishNowPlaying: @escaping ([String: Any]?) -> Void = {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = $0
+    }) {
+        self.publishNowPlaying = publishNowPlaying
+    }
+
     func yieldToVideo() {
         videoOwnsTransport = true
+        publishNowPlaying(nil)
         mixID = UUID()
         if preparingTrack {
             retireTrack()
@@ -72,7 +81,12 @@ final class MusicPlayerEngine: ObservableObject {
         }
     }
 
-    func releaseVideoTransport() { videoOwnsTransport = false }
+    func releaseVideoTransport() {
+        guard videoOwnsTransport else { return }
+        videoOwnsTransport = false
+        updateNowPlayingInfo()
+    }
+
     private var mixID = UUID()
     private(set) var offlineSession: PlaybackSessionInfo?
     #if os(iOS)
@@ -466,7 +480,7 @@ final class MusicPlayerEngine: ObservableObject {
         isPlaying = false
         currentTimeMs = 0
         durationMs = 0
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if !videoOwnsTransport { publishNowPlaying(nil) }
     }
 
     func stop() {
@@ -538,7 +552,7 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
-        guard let track = currentTrack, playbackError == nil else { return }
+        guard !videoOwnsTransport, let track = currentTrack, playbackError == nil else { return }
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.grandparentTitle ?? track.subtitle ?? "",
@@ -547,6 +561,6 @@ final class MusicPlayerEngine: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentTimeMs) / 1000.0,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishNowPlaying(info)
     }
 }

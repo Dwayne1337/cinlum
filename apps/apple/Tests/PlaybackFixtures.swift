@@ -1,6 +1,7 @@
 import AudioToolbox
 import Combine
 import Foundation
+import MediaPlayer
 
 enum PlaybackFixtures {
     @MainActor
@@ -455,6 +456,18 @@ enum PlaybackFixtures {
         var track = movie
         track.mediaType = .track
         try await checkFeeds(channel: channels[0], track: track, offline: offline!.1)
+        var publications = [[String: Any]?]()
+        let paused = MusicPlayerEngine { publications.append($0) }
+        paused.queue = [track]
+        paused.seek(toMs: 1_000)
+        precondition(publications.count == 1 && publications[0]?[MPMediaItemPropertyTitle] as? String == track.title)
+        paused.yieldToVideo()
+        precondition(publications.count == 2 && publications[1] == nil)
+        paused.seek(toMs: 2_000)
+        precondition(publications.count == 2)
+        paused.releaseVideoTransport()
+        precondition(publications.count == 3 && publications[2]?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double == 2)
+        precondition(publications[2]?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0)
         var other = track
         other.id = "other"
         music.queue = [other, track, track, other]
@@ -1770,10 +1783,11 @@ extension PlaybackFixtures {
         try await wait { music.lyrics == .loaded(lines) }
         await state.playMedia(lyricTrack, scene: second)
         try await wait { await engine.responses.waitingLyrics != nil }
+        guard let staleLyrics = music.lyricsTask else { fatalError("Missing pending lyrics task") }
         await state.playMedia(track, scene: second)
         try await wait { music.lyrics == .loaded([]) }
         await engine.responses.finishLyrics(lines)
-        await Task.yield()
+        await staleLyrics.value
         precondition(music.lyrics == .loaded([]))
         music.stop()
         precondition(music.lyrics == .idle)
