@@ -6,6 +6,7 @@ mod imp {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
+    const MONITOR_INTERVAL: Duration = Duration::from_millis(250);
     const INITIAL_RETRY: Duration = Duration::from_millis(250);
 
     pub struct DiscordRpc {
@@ -30,35 +31,46 @@ mod imp {
                 .name("cinlum-presence".into())
                 .spawn(move || {
                     let mut socket = None;
-                    let mut retry = None;
+                    let mut incoming = Vec::new();
+                    let mut activity = serde_json::Value::Null;
                     let mut delay = INITIAL_RETRY;
                     loop {
-                        if retry.is_some() {
-                            match rx.recv_timeout(delay) {
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                                Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    delay = (delay * 2).min(Duration::from_secs(30));
-                                }
-                                Ok(()) => {}
-                            }
-                        } else if rx.recv().is_err() {
-                            break;
-                        }
-                        // A newer submission interrupts backoff. Check again
-                        // after connecting in case the handshake was slow.
-                        let latest = pending.lock().unwrap().take();
-                        if latest.is_some() {
-                            delay = INITIAL_RETRY;
-                        }
-                        let Some(activity) = latest.or(retry.take()) else {
-                            continue;
+                        // Only an active presence needs monitoring or retries.
+                        // A new submission wakes either wait immediately.
+                        let wake = if activity.is_null() {
+                            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                        } else if socket.is_some() {
+                            rx.recv_timeout(MONITOR_INTERVAL)
+                        } else {
+                            rx.recv_timeout(delay)
                         };
+                        match wake {
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if let Some(stream) = socket.as_mut() {
+                                    if monitor(stream, &mut incoming).is_err() {
+                                        socket = None;
+                                    }
+                                    continue;
+                                }
+                                delay = (delay * 2).min(Duration::from_secs(30));
+                            }
+                            Ok(()) => {
+                                let Some(latest) = pending.lock().unwrap().take() else {
+                                    continue;
+                                };
+                                activity = latest;
+                                delay = INITIAL_RETRY;
+                            }
+                        }
                         if socket.is_none() {
                             if activity.is_null() {
                                 continue;
                             }
+                            incoming.clear();
                             socket = connect();
                         }
+                        // A title or clear may have arrived during the handshake.
                         if pending.lock().unwrap().is_some() {
                             continue;
                         }
@@ -69,12 +81,10 @@ mod imp {
                                 "nonce":uuid::Uuid::new_v4().to_string(),
                             });
                             if write_frame(stream, 1, &payload.to_string()).is_ok() {
-                                continue;
+                                delay = INITIAL_RETRY;
+                            } else {
+                                socket = None;
                             }
-                            socket = None;
-                        }
-                        if !activity.is_null() {
-                            retry = Some(activity);
                         }
                     }
                 });
@@ -163,6 +173,42 @@ mod imp {
         stream.flush()
     }
 
+    // Drain replies without delaying UI updates on an idle or partial frame.
+    // Discord can send CLOSE before the transport itself reaches EOF.
+    fn monitor(stream: &mut UnixStream, incoming: &mut Vec<u8>) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let mut buf = [0; 4096];
+        stream.set_nonblocking(true)?;
+        let read = stream.read(&mut buf);
+        stream.set_nonblocking(false)?;
+        match read {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(n) => incoming.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        while incoming.len() >= 8 {
+            let opcode = u32::from_le_bytes(incoming[..4].try_into().unwrap());
+            let len = u32::from_le_bytes(incoming[4..8].try_into().unwrap()) as usize;
+            if opcode == 2 || len > 65536 {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "Discord IPC closed or invalid",
+                ));
+            }
+            if incoming.len() < 8 + len {
+                break;
+            }
+            if opcode == 3 {
+                let ping = std::str::from_utf8(&incoming[8..8 + len])
+                    .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+                write_frame(stream, 4, ping)?;
+            }
+            incoming.drain(..8 + len);
+        }
+        Ok(())
+    }
+
     fn read_frame(stream: &mut UnixStream) -> std::io::Result<serde_json::Value> {
         let mut header = [0u8; 8];
         stream.read_exact(&mut header)?;
@@ -248,6 +294,94 @@ mod imp {
                 rpc.update_presence("New", None, true, None);
                 let frame = read_frame(&mut peer).unwrap();
                 assert_eq!(frame["args"]["activity"]["details"], "New");
+            }
+        }
+
+        #[test]
+        fn monitor_preserves_fragmented_frames_and_replies_to_ping() {
+            let (mut client, mut peer) = UnixStream::pair().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut incoming = Vec::new();
+            // A partial header, an idle poll and then a partial payload.
+            peer.write_all(&3u32.to_le_bytes()).unwrap();
+            monitor(&mut client, &mut incoming).unwrap();
+            monitor(&mut client, &mut incoming).unwrap();
+            peer.write_all(&2u32.to_le_bytes()).unwrap();
+            peer.write_all(b"{").unwrap();
+            monitor(&mut client, &mut incoming).unwrap();
+            peer.write_all(b"}").unwrap();
+            monitor(&mut client, &mut incoming).unwrap();
+            let mut pong = [0; 10];
+            peer.read_exact(&mut pong).unwrap();
+            assert_eq!(pong, [4, 0, 0, 0, 2, 0, 0, 0, b'{', b'}']);
+            assert!(incoming.is_empty());
+        }
+
+        #[test]
+        fn active_disconnect_replays_only_the_latest_presence() {
+            let (first, mut old) = UnixStream::pair().unwrap();
+            let (next, mut fresh) = UnixStream::pair().unwrap();
+            let timeout = Duration::from_secs(3);
+            old.set_read_timeout(Some(timeout)).unwrap();
+            fresh.set_read_timeout(Some(timeout)).unwrap();
+            let mut sockets = [first, next].into_iter();
+            let rpc = DiscordRpc::with_connector(move || sockets.next());
+            for title in ["Old", "New"] {
+                rpc.update_presence(title, None, true, None);
+                assert_eq!(
+                    read_frame(&mut old).unwrap()["args"]["activity"]["details"],
+                    title
+                );
+            }
+            write_frame(&mut old, 1, r#"{"cmd":"SET_ACTIVITY"}"#).unwrap();
+            let disconnected = std::time::Instant::now();
+            drop(old);
+            assert_eq!(
+                read_frame(&mut fresh).unwrap()["args"]["activity"]["details"],
+                "New"
+            );
+            assert!(disconnected.elapsed() >= INITIAL_RETRY);
+        }
+
+        #[test]
+        fn active_close_allows_a_new_title_or_clear_to_supersede_reconnect() {
+            for clear in [false, true] {
+                let (first, mut old) = UnixStream::pair().unwrap();
+                let (next, mut fresh) = UnixStream::pair().unwrap();
+                let timeout = Duration::from_secs(3);
+                old.set_read_timeout(Some(timeout)).unwrap();
+                fresh.set_read_timeout(Some(timeout)).unwrap();
+                let (started, waiting) = mpsc::channel();
+                let (resume, delay) = mpsc::channel();
+                let mut first = Some(first);
+                let mut next = Some(next);
+                let rpc = DiscordRpc::with_connector(move || {
+                    if let Some(stream) = first.take() {
+                        return Some(stream);
+                    }
+                    started.send(()).unwrap();
+                    delay.recv_timeout(timeout).unwrap();
+                    next.take()
+                });
+                rpc.update_presence("Old", None, true, None);
+                assert_eq!(
+                    read_frame(&mut old).unwrap()["args"]["activity"]["details"],
+                    "Old"
+                );
+                write_frame(&mut old, 2, "{}").unwrap();
+                waiting.recv_timeout(timeout).unwrap();
+                if clear {
+                    rpc.clear_presence();
+                } else {
+                    rpc.update_presence("New", None, true, None);
+                }
+                resume.send(()).unwrap();
+                let frame = read_frame(&mut fresh).unwrap();
+                if clear {
+                    assert!(frame["args"]["activity"].is_null());
+                } else {
+                    assert_eq!(frame["args"]["activity"]["details"], "New");
+                }
             }
         }
 
