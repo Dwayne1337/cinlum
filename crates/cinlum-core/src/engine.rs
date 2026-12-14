@@ -1463,8 +1463,9 @@ impl CinlumEngine {
                 message: "Choose a Plex DVR channel.".into(),
             });
         }
+        let owner = ProgressOwner::from(&server);
         let playback = self.plex.tune_channel(server, channel).await?;
-        self.require_profile_context(&self.profile_session.lock().unwrap(), &context)?;
+        self.require_tune_owner(&context, &owner)?;
         Ok(playback)
     }
 
@@ -3010,8 +3011,9 @@ impl CinlumEngine {
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
-        // Resolve next episode if this is an episode
-        if detail.item.media_type == MediaType::Episode
+        // Download preparation only needs the selected episode.
+        if for_playback
+            && detail.item.media_type == MediaType::Episode
             && let (Some(parent_id), Some(cur_idx)) =
                 (&detail.item.parent_id, detail.item.index_number)
             && let Ok(season) = self.playback_season(&server, parent_id).await
@@ -3350,6 +3352,17 @@ impl CinlumEngine {
             owner,
             &session.version_id,
         )
+    }
+
+    fn require_tune_owner(&self, context: &ProfileContext, owner: &ProgressOwner) -> Result<()> {
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        if self.playback_server(owner)?.is_none() {
+            return Err(CinlumError::Auth {
+                message: "The channel's server or account changed. Please tune again.".into(),
+            });
+        }
+        Ok(())
     }
 
     fn profile_context(&self) -> Result<ProfileContext> {
@@ -4706,10 +4719,14 @@ mod home_tests {
     async fn prepared_show_playback_returns_the_resolved_episode_and_skip_markers() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let season_reads = Arc::new(AtomicUsize::new(0));
+        let counter = season_reads.clone();
         let task = tokio::spawn(async move {
             crate::clients::plex::serve_test_identity(&listener, "test").await;
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
+                let counter = counter.clone();
                 tokio::spawn(async move {
                     let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                     let path = request.split_whitespace().nth(1).unwrap_or("");
@@ -4720,18 +4737,19 @@ mod home_tests {
                     let metadata = if path.starts_with("/library/metadata/show/children") {
                         serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
                     } else if path.starts_with("/library/metadata/season/children") {
+                        counter.fetch_add(1, Ordering::SeqCst);
                         serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","parentRatingKey":"season","parentIndex":5,"index":5}, {"ratingKey":"next","type":"episode","title":"Next episode","index":6}])
                     } else if path.starts_with("/library/metadata/show?") {
                         serde_json::json!([{"ratingKey":"show","type":"show","title":"Dexter"}])
                     } else if path.starts_with("/library/metadata/season?") {
-                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                        serde_json::json!([{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
                     } else {
                         serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","grandparentTitle":"Dexter","parentRatingKey":"season","parentIndex":5,"index":5,"duration":3000000,
                             "Marker":[{"type":"intro","startTimeOffset":30000,"endTimeOffset":90000}],
                             "Media":[{"id":1,"container":"mp4","videoCodec":"h264","Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[]}]}]}])
                     };
                     let body =
-                        serde_json::json!({"MediaContainer":{"Metadata":metadata}}).to_string();
+                        serde_json::json!({"MediaContainer":{"totalSize":metadata.as_array().unwrap().len(),"Metadata":metadata}}).to_string();
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
@@ -4771,14 +4789,33 @@ mod home_tests {
         assert_eq!(next_episode(choices(), 5).unwrap().index_number, Some(7));
         assert!(next_episode(choices(), 9).is_none());
         assert!(next_episode(choices(), i32::MAX).is_none());
+        assert_eq!(season_reads.load(Ordering::SeqCst), 2);
         let mut show = detail.item;
         show.id = "show".into();
         show.media_type = MediaType::Show;
         let download = engine.enqueue_download(show).await.unwrap();
+        assert_eq!(season_reads.load(Ordering::SeqCst), 3);
         assert_eq!(download.item_id, "episode");
         assert_eq!(download.media_type, MediaType::Episode);
         engine.delete_download(download.id).unwrap();
         task.abort();
+    }
+
+    #[test]
+    fn tune_requires_the_originating_connection_and_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut source = server("http://localhost".into(), "plex");
+        source.user_id = Some("owner".into());
+        engine.storage.upsert_server(&source).unwrap();
+        let context = engine.profile_context().unwrap();
+        let owner = ProgressOwner::from(&source);
+        engine.require_tune_owner(&context, &owner).unwrap();
+        source.user_id = Some("replacement".into());
+        engine.storage.upsert_server(&source).unwrap();
+        assert!(engine.require_tune_owner(&context, &owner).is_err());
+        engine.storage.remove_server(&source.id).unwrap();
+        assert!(engine.require_tune_owner(&context, &owner).is_err());
     }
 
     #[tokio::test]
