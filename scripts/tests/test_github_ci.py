@@ -104,15 +104,58 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("pattern: release-*", downloads[0][1])
         self.assertIn("name: android-signing-identity", downloads[1][1])
 
-    def test_all_release_stamps_include_the_baseline_commit(self):
-        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("previous_commit: ${{ steps.version.outputs.previous_commit }}", release)
-        self.assertEqual(release.count("PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}"), 4)
-        stamps = [line for line in release.splitlines() if "version.py --root . stamp" in line]
-        self.assertEqual(len(stamps), 4)
-        for stamp in stamps:
+    def previous_commit_binding(self, block, indent, inherited=None):
+        # Inspect only the direct env mapping. Reject unsupported forms rather
+        # than treating an unrecognized override as an inherited value.
+        lines = iter(block.splitlines())
+        for line in lines:
+            if not re.match(" " * indent + r"""["']?env["']?\s*:""", line):
+                continue
+            self.assertEqual(line.strip(), "env:")
+            for entry in lines:
+                if not entry.strip() or entry.lstrip().startswith("#"):
+                    continue
+                if not entry.startswith(" " * (indent + 1)):
+                    break
+                key, separator, value = entry.strip().partition(":")
+                self.assertTrue(separator, entry)
+                self.assertNotEqual(key, "<<")
+                if key.strip().strip("\"'") == "PREVIOUS_COMMIT":
+                    return value.strip()
+            break
+        return inherited
+
+    def assert_release_stamps(self, release):
+        self.assertIn("previous_commit: ${{ steps.version.outputs.previous_commit }}",
+                      workflow_job(release, "prepare"))
+        command = "version.py --root . stamp"
+        self.assertEqual(release.count(command), 4)
+        for name in ("desktop", "android", "source", "publish"):
+            job, steps = workflow_job(release, name).split("    steps:\n", 1)
+            binding = self.previous_commit_binding(job, 4)
+            stamps = [step for step in re.split(r"(?m)^      - ", steps) if command in step]
+            self.assertEqual(len(stamps), 1, name)
+            step = "        " + stamps[0]
+            effective = self.previous_commit_binding(step, 8, binding)
+            self.assertEqual(effective, "${{ needs.prepare.outputs.previous_commit }}", f"{name} PREVIOUS_COMMIT")
+            stamp = next(line for line in step.splitlines() if command in line)
             self.assertIn('--previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT"', stamp)
 
+    def test_all_release_stamps_include_the_baseline_commit(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assert_release_stamps(release)
+
+    def test_stamp_cannot_clear_the_inherited_baseline(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        stamps = list(re.finditer(r"(?m)^      - name: Stamp .*\n", release))
+        self.assertEqual(len(stamps), 4)
+        for stamp in stamps:
+            with self.subTest(step=stamp[0]):
+                prefix = release[:stamp.end()] + "        env:\n          PREVIOUS_COMMIT: "
+                suffix = "\n" + release[stamp.end():]
+                self.assert_release_stamps(prefix + "${{ needs.prepare.outputs.previous_commit }}" + suffix)
+                with self.assertRaisesRegex(AssertionError, "PREVIOUS_COMMIT"):
+                    self.assert_release_stamps(prefix + "''" + suffix)
 
     def test_android_release_environment_is_limited_to_main_after_checks(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
