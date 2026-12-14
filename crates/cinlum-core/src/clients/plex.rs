@@ -1688,9 +1688,6 @@ impl PlexClient {
             } else {
                 self.external_http.get(url)
             };
-            // Leave room for timestamps and line endings beyond the parser's
-            // 4 MiB limit on expanded lyric text.
-            const MAX_LYRIC_BYTES: usize = 8 * 1024 * 1024;
             let response = request.send().await?.error_for_status()?;
             let bytes = read_lyric_body(response, MAX_LYRIC_BYTES).await?;
             return Ok(crate::services::lyrics::parse_for_codec(
@@ -2783,17 +2780,23 @@ fn plex_connection_key(server: &ServerConnection) -> String {
     .expect("Plex connection key contains only strings")
 }
 
+// Allow timestamps and line endings beyond the 4 MiB expanded text limit.
+const MAX_LYRIC_BYTES: usize = 8 * 1024 * 1024;
+
 async fn read_lyric_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let length = response.content_length();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while bytes.len() < limit {
+        let Some(chunk) = response.chunk().await? else {
+            return Ok(bytes);
+        };
         let remaining = limit - bytes.len();
-        if chunk.len() > remaining {
-            bytes.extend_from_slice(&chunk[..remaining]);
-            // Don't publish a partial cue or cut a UTF-8 character in half.
-            bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
-            break;
-        }
-        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    // Never wait for another chunk at the cap. Only a known exact length
+    // establishes that an unterminated final line is complete here.
+    if length != Some(limit as u64) {
+        bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
     }
     Ok(bytes)
 }
@@ -3537,21 +3540,37 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
-    async fn lyric_stream_stops_at_the_byte_limit_without_waiting_for_eof() {
+    async fn lyric_stream_returns_at_the_exact_cap_without_waiting_for_eof() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/lyrics", listener.local_addr().unwrap());
         let client = Client::new();
-        for (tail, expected) in [("0\r\n\r\n", "One\nTwo"), ("2\r\n!!\r\n", "One\n")] {
+        let chunked = "Transfer-Encoding: chunked";
+        for (header, body, limit, expected) in [
+            (
+                chunked,
+                "4\r\nOne\n\r\n3\r\nTwo\r\n0\r\n\r\n",
+                8,
+                "One\nTwo",
+            ),
+            ("Content-Length: 7", "One\nTwo", 7, "One\nTwo"),
+            (chunked, "4\r\nOne\n\r\n3\r\nTwo\r\n", 7, "One\n"),
+            (chunked, "4\r\nOne\n\r\n5\r\nTwo!!\r\n", 7, "One\n"),
+            (chunked, "4\r\nOne\n\r\n", 4, "One\n"),
+        ] {
             let request = async {
                 let response = client.get(&url).send().await.unwrap();
-                read_lyric_body(response, 7).await.unwrap()
+                read_lyric_body(response, limit).await.unwrap()
             };
             let serve = async {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 read_fixture_headers(&mut socket).await;
-                socket.write_all(format!(
-                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nOne\n\r\n3\r\nTwo\r\n{tail}"
-                ).as_bytes()).await.unwrap();
+                socket
+                    .write_all(
+                        format!("HTTP/1.1 200 OK\r\n{header}\r\nConnection: close\r\n\r\n{body}")
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
                 // Keep the connection open even when the response has no final chunk.
                 socket
             };
@@ -3562,6 +3581,37 @@ mod detail_loading_tests {
             .unwrap();
             assert_eq!(bytes, expected.as_bytes());
         }
+    }
+
+    #[tokio::test]
+    async fn eight_mib_chunk_without_a_terminator_does_not_stall_lyrics() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/lyrics", listener.local_addr().unwrap());
+        let request = async {
+            let response = Client::new().get(url).send().await.unwrap();
+            read_lyric_body(response, MAX_LYRIC_BYTES).await.unwrap()
+        };
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_fixture_headers(&mut socket).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n800000\r\n")
+                .await
+                .unwrap();
+            socket.write_all(b"One\n").await.unwrap();
+            socket
+                .write_all(&vec![b'x'; MAX_LYRIC_BYTES - 4])
+                .await
+                .unwrap();
+            socket.write_all(b"\r\n").await.unwrap();
+            socket
+        };
+        let (bytes, _socket) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(bytes, b"One\n");
     }
 
     #[tokio::test]
