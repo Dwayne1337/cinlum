@@ -1,6 +1,11 @@
 use crate::models::LyricsLine;
 use regex::Regex;
 
+// Limit the expanded result, including repeated timestamps and untimed lines.
+// Stop before the first source line that cannot fit in full.
+const MAX_CUES: usize = 16_384;
+const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
 /// Parses both synced LRC lyrics (`[mm:ss.xx] Line`) and plain text lyrics.
 pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
     parse_for_codec(input, "lrc")
@@ -8,11 +13,20 @@ pub fn parse_lyrics(input: &str) -> Vec<LyricsLine> {
 
 pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut remaining = MAX_TEXT_BYTES;
     if codec.eq_ignore_ascii_case("txt") {
         return input
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
+            .take(MAX_CUES)
+            .take_while(|text| {
+                let Some(left) = remaining.checked_sub(text.len()) else {
+                    return false;
+                };
+                remaining = left;
+                true
+            })
             .map(|text| LyricsLine {
                 timestamp_ms: None,
                 text: text.into(),
@@ -36,7 +50,10 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
         .unwrap_or(0);
     let re = Regex::new(r"^\[([0-9]{1,2}):([0-9]{2})(?:\.([0-9]{1,3}))?\]\s*").unwrap();
     let mut lines = Vec::new();
-    for raw_line in input.lines() {
+    'source: for raw_line in input.lines() {
+        if lines.len() == MAX_CUES {
+            break;
+        }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
@@ -44,6 +61,9 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
         let mut text = trimmed;
         let mut timestamps = Vec::new();
         while let Some(caps) = re.captures(text) {
+            if timestamps.len() == MAX_CUES - lines.len() {
+                break 'source;
+            }
             let mins: i64 = caps[1].parse().unwrap_or(0);
             let secs: i64 = caps[2].parse().unwrap_or(0);
             let frac_ms: i64 = caps
@@ -60,12 +80,20 @@ pub fn parse_for_codec(input: &str, codec: &str) -> Vec<LyricsLine> {
             timestamps.push((mins * 60 + secs) * 1000 + frac_ms);
             text = &text[caps[0].len()..];
         }
+        if timestamps.is_empty() && is_lrc_tag(trimmed) {
+            continue;
+        }
+        let bytes = text.len().saturating_mul(timestamps.len().max(1));
+        let Some(left) = remaining.checked_sub(bytes) else {
+            break;
+        };
+        remaining = left;
         if !timestamps.is_empty() {
             lines.extend(timestamps.into_iter().map(|timestamp_ms| LyricsLine {
                 timestamp_ms: Some(timestamp_ms.saturating_sub(offset).max(0)),
                 text: text.into(),
             }));
-        } else if !is_lrc_tag(trimmed) {
+        } else {
             lines.push(LyricsLine {
                 timestamp_ms: None,
                 text: trimmed.to_string(),
@@ -197,4 +225,24 @@ fn late_signed_offset_adjusts_all_cues_but_not_plain_lyrics() {
     let plain = parse_for_codec(source, "txt");
     assert_eq!(plain[1].text, "[offset:+500]");
     assert!(plain.iter().all(|line| line.timestamp_ms.is_none()));
+}
+
+#[test]
+fn lyric_budgets_include_plain_lines_and_all_refrain_copies() {
+    let repeated = "[00:01]".repeat(1024);
+    let text = "é".repeat(MAX_TEXT_BYTES / (1024 * 2));
+    let rows = parse_lyrics(&format!("Intro\n{repeated}{text}"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "Intro");
+    let rows = parse_lyrics(&format!("{repeated}{text}\nOutro"));
+    assert_eq!(rows.len(), 1024);
+    assert_eq!(rows.last().unwrap().text, text);
+    let rows = parse_lyrics(&format!("Intro\n{}Repeat", "[00:01]".repeat(MAX_CUES)));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        parse_for_codec(&"line\n".repeat(MAX_CUES + 1), "txt").len(),
+        MAX_CUES
+    );
+    let txt = format!("Intro\n{}", "x".repeat(MAX_TEXT_BYTES));
+    assert_eq!(parse_for_codec(&txt, "txt").len(), 1);
 }
