@@ -33,13 +33,13 @@ impl PlexClient {
             server.base_url.trim_end_matches('/'),
             urlencoding(number)
         );
-        let tuned = self
-            .http
+        let response = self
+            .write_http
             .post(url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let tuned = super::super::http_policy::confirmed_write(response)?
             .json::<Value>()
             .await?;
         live_playback(&server, channel, &tuned)

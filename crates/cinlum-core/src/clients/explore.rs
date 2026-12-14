@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub struct ExploreClient {
     http: Client,
+    write_http: Client,
 }
 
 impl AppSettings {
@@ -68,12 +69,10 @@ impl ExploreResult {
 
 impl ExploreClient {
     pub fn new() -> Self {
-        let http = Client::builder()
-            .redirect(super::http_policy::credential_redirect_policy())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .expect("reqwest client");
-        Self { http }
+        let (http, write_http) = super::http_policy::provider_clients(|| {
+            Client::builder().timeout(Duration::from_secs(15))
+        });
+        Self { http, write_http }
     }
 
     pub async fn get_explore_result(
@@ -356,7 +355,7 @@ impl ExploreClient {
             body["rootFolder"] = json!(r);
         }
         let response = self
-            .http
+            .write_http
             .post(&url)
             .header("X-Api-Key", api_key)
             .json(&body)
@@ -569,7 +568,7 @@ impl ExploreClient {
             urlencoding(rating_key)
         );
         let response = self
-            .http
+            .write_http
             .put(&url)
             .header("X-Plex-Token", plex_token)
             .send()

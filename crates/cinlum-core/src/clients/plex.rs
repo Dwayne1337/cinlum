@@ -13,6 +13,7 @@ mod live;
 
 pub struct PlexClient {
     http: Client,
+    write_http: Client,
     external_http: Client,
     client_id: String,
     connections: ConnectionCache,
@@ -21,16 +22,15 @@ pub struct PlexClient {
 
 impl PlexClient {
     pub fn new(client_id: String) -> Self {
-        let http = Client::builder()
-            .redirect(super::http_policy::credential_redirect_policy())
-            .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(12))
-            .user_agent(format!(
-                "{}/{} ({})",
-                PLEX_PRODUCT, PLEX_VERSION, PLEX_PLATFORM
-            ))
-            .build()
-            .expect("reqwest client");
+        let (http, write_http) = super::http_policy::provider_clients(|| {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(4))
+                .timeout(Duration::from_secs(12))
+                .user_agent(format!(
+                    "{}/{} ({})",
+                    PLEX_PRODUCT, PLEX_VERSION, PLEX_PLATFORM
+                ))
+        });
         // Public lyric resources may use CDNs. Keep their redirects independent
         // from the credentialed provider client and never send a URL referrer.
         let external_http = Client::builder()
@@ -41,6 +41,7 @@ impl PlexClient {
             .expect("external resource HTTP client");
         Self {
             http,
+            write_http,
             external_http,
             client_id,
             connections: ConnectionCache::default(),
@@ -86,13 +87,13 @@ impl PlexClient {
     }
 
     pub async fn create_pin(&self) -> Result<PlexPinAuth> {
-        let resp: Value = self
-            .http
+        let response = self
+            .write_http
             .post("https://plex.tv/api/v2/pins?strong=true")
             .headers(self.base_headers(None))
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let resp: Value = super::http_policy::confirmed_write(response)?
             .json()
             .await?;
 
@@ -378,7 +379,7 @@ impl PlexClient {
                 message: "Plex profile has no user ID.".into(),
             })?;
         let response = self
-            .http
+            .write_http
             .post(format!(
                 "{}/api/home/users/{}/switch",
                 self.account_base,
@@ -417,7 +418,7 @@ impl PlexClient {
 
     pub async fn set_managed_pin_by_id(&self, token: &str, user_id: &str, pin: &str) -> Result<()> {
         let response = self
-            .http
+            .write_http
             .post(format!(
                 "{}/api/v2/home/users/restricted/{}",
                 self.account_base,
@@ -450,7 +451,7 @@ impl PlexClient {
                 message: "Plex profile has no user ID.".into(),
             })?;
         let request = if owner {
-            self.http
+            self.write_http
                 .put(format!(
                     "{}/api/home/users/{}",
                     self.account_base,
@@ -470,7 +471,7 @@ impl PlexClient {
                             .into(),
                 });
             }
-            self.http
+            self.write_http
                 .post(format!(
                     "{}/api/v2/home/users/restricted/{}",
                     self.account_base,
@@ -1445,13 +1446,7 @@ impl PlexClient {
     }
 
     fn require_success(response: reqwest::Response) -> Result<()> {
-        let status = response.error_for_status()?.status();
-        if !status.is_success() {
-            return Err(CinlumError::Protocol {
-                message: format!("Plex returned HTTP {status}."),
-            });
-        }
-        Ok(())
+        super::http_policy::confirmed_write(response).map(|_| ())
     }
 
     pub(crate) async fn report_timeline(
@@ -1474,7 +1469,7 @@ impl PlexClient {
             url.push_str(&format!("&offline=1&updated={timestamp}"));
         }
         let response = self
-            .http
+            .write_http
             .get(url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
@@ -1496,7 +1491,7 @@ impl PlexClient {
             base, endpoint, item_id
         );
         let response = self
-            .http
+            .write_http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
@@ -1554,7 +1549,7 @@ impl PlexClient {
             urlencoding(download_key)
         );
         let response = self
-            .http
+            .write_http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
@@ -1626,7 +1621,7 @@ impl PlexClient {
             qs.join("&")
         );
         let response = self
-            .http
+            .write_http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
@@ -2121,7 +2116,7 @@ impl PlexClient {
             urlencoding(reason)
         );
         let response = self
-            .http
+            .write_http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
@@ -2140,7 +2135,7 @@ impl PlexClient {
         );
         let body = update.share_body(&server.machine_id);
         let response = self
-            .http
+            .write_http
             .post(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .json(&body)
@@ -2162,13 +2157,13 @@ impl PlexClient {
             self.account_base,
             urlencoding(name)
         );
-        let resp: Value = self
-            .http
+        let response = self
+            .write_http
             .post(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let resp: Value = super::http_policy::confirmed_write(response)?
             .json()
             .await?;
 
@@ -2216,7 +2211,7 @@ impl PlexClient {
         let mut share_body = update.share_body(&server.machine_id);
         share_body["invitedId"] = new_user_id.into();
         let response = self
-            .http
+            .write_http
             .post(format!("{}/api/v2/shared_servers", self.account_base))
             .headers(self.base_headers(Some(&server.access_token)))
             .json(&share_body)
@@ -2232,7 +2227,7 @@ impl PlexClient {
     ) -> Result<()> {
         let url = format!("{}/api/v2/home/users/{}", self.account_base, user_id);
         let response = self
-            .http
+            .write_http
             .delete(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
@@ -2254,7 +2249,7 @@ impl PlexClient {
             format!("{}/library/sections/{}/refresh", base, library_id)
         };
         let response = self
-            .http
+            .write_http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
@@ -2267,7 +2262,7 @@ impl PlexClient {
         let base = route.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         let response = self
-            .http
+            .write_http
             .put(&url)
             .body("")
             .headers(self.base_headers(Some(&server.access_token)))
@@ -2293,7 +2288,7 @@ impl PlexClient {
             }
         };
         let response = self
-            .http
+            .write_http
             .post(format!("{}{}", base, path))
             .body("")
             .header(header::CONTENT_LENGTH, "0")

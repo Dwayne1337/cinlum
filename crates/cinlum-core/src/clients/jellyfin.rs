@@ -59,17 +59,20 @@ fn reconcile_catalog_rows(
 
 pub struct JellyfinClient {
     http: Client,
+    write_http: Client,
     device_id: String,
 }
 
 impl JellyfinClient {
     pub fn new(device_id: String) -> Self {
-        let http = Client::builder()
-            .redirect(super::http_policy::credential_redirect_policy())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("reqwest client");
-        Self { http, device_id }
+        let (http, write_http) = super::http_policy::provider_clients(|| {
+            Client::builder().timeout(Duration::from_secs(20))
+        });
+        Self {
+            http,
+            write_http,
+            device_id,
+        }
     }
 
     fn auth_header(&self, server_type: ServerType, token: Option<&str>) -> header::HeaderMap {
@@ -164,7 +167,7 @@ impl JellyfinClient {
         let base = base_url.trim_end_matches('/');
         let url = format!("{}/Users/AuthenticateByName", base);
         let response = self
-            .http
+            .write_http
             .post(&url)
             .headers(self.auth_header(server_type, None))
             .json(&json!({ "Username": username, "Pw": password }))
@@ -176,7 +179,9 @@ impl JellyfinClient {
                     .into(),
             });
         }
-        let resp: Value = response.error_for_status()?.json().await?;
+        let resp: Value = super::http_policy::confirmed_write(response)?
+            .json()
+            .await?;
 
         let (access_token, user_id) = authentication_credentials(&resp)?;
         let server_id = authentication_server_id(&resp, base, server_type)?;
@@ -222,13 +227,13 @@ impl JellyfinClient {
 
     pub async fn initiate_quick_connect(&self, base_url: &str) -> Result<QuickConnectState> {
         let url = format!("{}/QuickConnect/Initiate", base_url.trim_end_matches('/'));
-        let resp: Value = self
-            .http
+        let response = self
+            .write_http
             .post(&url)
             .headers(self.auth_header(ServerType::Jellyfin, None))
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let resp: Value = super::http_policy::confirmed_write(response)?
             .json()
             .await?;
 
@@ -290,14 +295,14 @@ impl JellyfinClient {
 
         before_exchange()?;
         let auth_url = format!("{}/Users/AuthenticateWithQuickConnect", base);
-        let resp: Value = self
-            .http
+        let response = self
+            .write_http
             .post(&auth_url)
             .headers(self.auth_header(ServerType::Jellyfin, None))
             .json(&json!({ "Secret": secret }))
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let resp: Value = super::http_policy::confirmed_write(response)?
             .json()
             .await?;
 
@@ -1186,13 +1191,7 @@ impl JellyfinClient {
     }
 
     fn require_success(response: reqwest::Response) -> Result<()> {
-        let status = response.error_for_status()?.status();
-        if !status.is_success() {
-            return Err(CinlumError::Protocol {
-                message: format!("Update was not accepted ({status})."),
-            });
-        }
-        Ok(())
+        super::http_policy::confirmed_write(response).map(|_| ())
     }
 
     pub async fn report_progress(
@@ -1219,7 +1218,7 @@ impl JellyfinClient {
             event["IsPaused"] = json!(state != "playing" && state != "started");
         }
         let response = self
-            .http
+            .write_http
             .post(&url)
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
             .json(&event)
@@ -1242,9 +1241,9 @@ impl JellyfinClient {
             item_id
         );
         let req = if watched {
-            self.http.post(&url)
+            self.write_http.post(&url)
         } else {
-            self.http.delete(&url)
+            self.write_http.delete(&url)
         };
         let response = req
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
@@ -1267,9 +1266,9 @@ impl JellyfinClient {
             item_id
         );
         let req = if favorite {
-            self.http.post(&url)
+            self.write_http.post(&url)
         } else {
-            self.http.delete(&url)
+            self.write_http.delete(&url)
         };
         let response = req
             .headers(self.auth_header(server.server_type, Some(&server.access_token)))
