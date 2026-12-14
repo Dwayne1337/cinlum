@@ -380,6 +380,71 @@ fn queued_progress_stays_with_provider_user_across_account_replacement() {
 }
 
 #[tokio::test]
+async fn shared_directory_orders_replay_and_live_delivery_without_blocking_staging() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::time::{Duration, timeout};
+    let (data, first) = engine();
+    let profile = first.active_profile().unwrap().id;
+    let mut connection = server(&profile, "account", ServerType::Jellyfin);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+    first.add_manual_server(connection.clone()).unwrap();
+    let second = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();
+    let owner = ProgressOwner::from(&connection);
+    first
+        .storage
+        .stage_watch_update(&connection, "item", 1, false)
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        let replay = first.sync_offline_watch_states();
+        tokio::pin!(replay);
+        let mut old = tokio::select! {
+            done = &mut replay => panic!("replay finished before provider reply: {done:?}"),
+            socket = listener.accept() => socket.unwrap().0,
+        };
+        let headers = crate::clients::plex::read_fixture_headers(&mut old).await;
+        assert!(headers.starts_with("POST /Sessions/Playing/Progress "));
+        let stop = second
+            .stage_playback_progress(owner.clone(), "item".into(), 5, 100)
+            .unwrap();
+        assert_eq!(
+            first
+                .storage
+                .item_watch_update_id(&connection, "item")
+                .unwrap(),
+            Some(stop.id())
+        );
+        let delivery =
+            second.deliver_playback_progress(stop, owner, "item".into(), 5, 100, "stopped".into());
+        tokio::pin!(delivery);
+        tokio::select! {
+            done = &mut delivery => panic!("delivery bypassed replay: {done:?}"),
+            _ = listener.accept() => panic!("two engines sent overlapping requests"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        old.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(replay.await.unwrap(), 1);
+        let (sent, event) = tokio::join!(
+            delivery,
+            watch_event(&listener, "/Sessions/Playing/Stopped", "204 No Content")
+        );
+        sent.unwrap();
+        assert_eq!(event["PositionTicks"], 50_000);
+        assert!(
+            first
+                .storage
+                .take_offline_watch_queue(&profile)
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn live_success_and_concurrent_replays_cannot_restore_an_old_position() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (_data, engine) = engine();

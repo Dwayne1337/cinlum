@@ -1040,7 +1040,7 @@ impl CinlumEngine {
         if duration_ms <= 0 && !matches!(state.as_str(), "started" | "stopped") {
             return Ok(());
         }
-        let _write = self.watch_writes.lock().await;
+        let _write = self.watch_writer().await?;
         // Start and the matching stop for an unknown-length stream are
         // session events. Neither should replace a saved resume checkpoint.
         if state == "started" || (state == "stopped" && duration_ms <= 0) {
@@ -1149,7 +1149,7 @@ impl CinlumEngine {
         self.require_active_profile(&profile_id)?;
         // Serialize the snapshot, sends and acknowledgements with live
         // writes. No concurrent replay can restore a superseded position.
-        let _write = self.watch_writes.lock().await;
+        let _write = self.watch_writer().await?;
         self.require_active_profile(&profile_id)?;
         let entries = self.offline_watch_replay(&profile_id)?;
         let mut synced = 0;
@@ -2307,6 +2307,29 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    // Serialize provider delivery across launches sharing a database. Keep
+    // checkpoint staging independent so a slow request cannot prevent a Stop
+    // from reaching SQLite. Each waiter owns a fresh descriptor and dropping
+    // the future releases both locks, including on cancellation.
+    async fn watch_writer(&self) -> Result<(tokio::sync::MutexGuard<'_, ()>, std::fs::File)> {
+        let local = self.watch_writes.lock().await;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.data_dir.join("watch-delivery.lock"))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok((local, file)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    }
+
     pub fn prepare_watched_change(
         &self,
         owner: ProgressOwner,
@@ -2330,7 +2353,7 @@ impl CinlumEngine {
             watched,
             pending,
         } = change;
-        let _write = self.watch_writes.lock().await;
+        let _write = self.watch_writer().await?;
         let server = self.mutation_server(&owner)?;
         self.send_watched(&server, &item_id, watched).await?;
         // An earlier Stop may already have been acknowledged. A later one
@@ -2396,7 +2419,7 @@ impl CinlumEngine {
         duration_ms: i64,
         state: String,
     ) -> Result<()> {
-        let _write = self.watch_writes.lock().await;
+        let _write = self.watch_writer().await?;
         self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
             .await
     }
