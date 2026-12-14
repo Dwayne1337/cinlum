@@ -40,6 +40,15 @@ elif name == "sw_vers":
 elif name == "cargo":
     if args and args[0] == "metadata":
         print(json.dumps({"workspace_members": [], "packages": [{"id": "velorra@0.3.0", "name": "velorra", "version": "0.3.0", "license": "MIT", "source": os.environ["FIXTURE_VELORRA_SOURCE"], "manifest_path": os.environ["FIXTURE_VELORRA_MANIFEST"]}]}))
+    elif args and args[0] == "build":
+        assert "--message-format=json-render-diagnostics" in args
+        path = os.environ["FIXTURE_ARTIFACT"]
+        for kind, target, binary in [("bin", "helper", path), ("lib", "cinlum", None),
+                                     ("custom-build", "build-script-build", "/other")]:
+            print(json.dumps(dict(reason="compiler-artifact", target=dict(kind=[kind], name=target), executable=binary)))
+        for _ in range(int(os.environ.get("FIXTURE_ARTIFACT_COUNT", "1"))):
+            print(json.dumps(dict(reason="compiler-artifact", target=dict(kind=["bin"], name="cinlum"), executable=path)))
+        print(json.dumps(dict(reason="build-finished", success=True)))
     sys.exit(int(os.environ.get("FIXTURE_CARGO_FAILURE", "0")))
 elif name == "codesign":
     pass
@@ -107,6 +116,7 @@ class DesktopPackagingTests(unittest.TestCase):
         (project / "scripts/lib").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/build-desktop.sh", project / "scripts/build-desktop.sh")
         shutil.copy2(self.helper, project / "scripts/lib/build-support.sh")
+        shutil.copy2(ROOT / "scripts/lib/desktop-artifact.py", project / "scripts/lib/desktop-artifact.py")
         shutil.copy2(SCANNER_PATH, project / "scripts/lib/verify-no-debug-bridge.py")
         shutil.copy2(ROOT / "scripts/credits.py", project / "scripts/credits.py")
         shutil.copy2(ROOT / "Cargo.lock", project / "Cargo.lock")
@@ -148,7 +158,9 @@ class DesktopPackagingTests(unittest.TestCase):
             (dependency / name).write_text(f"Resolved dependency notice: {name}\n")
         locked = tomllib.loads((project / "Cargo.lock").read_text())
         velorra_source = next(p["source"] for p in locked["package"] if p["name"] == "velorra")
-        env = dict(self.env, FIXTURE_OS=operating_system, CINLUM_CARGO_PROFILE="ci", CARGO_TARGET_DIR=str(project / "target"), FIXTURE_VELORRA_MANIFEST=str(dependency / "Cargo.toml"), FIXTURE_VELORRA_SOURCE=velorra_source)
+        env = dict(self.env, FIXTURE_OS=operating_system, CINLUM_CARGO_PROFILE="ci", FIXTURE_ARTIFACT=str(binary),
+                   CARGO_TARGET_DIR=str(project / "target"), FIXTURE_VELORRA_MANIFEST=str(dependency / "Cargo.toml"),
+                   FIXTURE_VELORRA_SOURCE=velorra_source)
         subprocess.run([sys.executable, str(project / "scripts/credits.py"), "--write"],
                        env=env, check=True, capture_output=True, text=True)
         self.calls_file.unlink(missing_ok=True)
@@ -257,7 +269,7 @@ class DesktopPackagingTests(unittest.TestCase):
         missing = self.shell('PATH=/cinlum-fixture-no-python; cinlum_phase guard verify_no_debug_bridge "$1"; echo BAD_CONTINUATION', binary)
         self.assertEqual(missing.returncode, 127)
         self.assertNotIn("BAD_CONTINUATION", missing.stdout)
-        self.assertIn("status=127", missing.stdout)
+        self.assertIn("status=127", missing.stderr)
         for status in (3, 17):
             with self.subTest(status=status):
                 result = self.shell('cinlum_phase guard verify_no_debug_bridge "$1"; echo BAD_CONTINUATION', binary, env=dict(self.env, FIXTURE_PYTHON_FAILURE=str(status)))
@@ -282,14 +294,14 @@ class DesktopPackagingTests(unittest.TestCase):
         result = self.shell('cinlum_phase guard verify_no_debug_bridge "$1"', self.root / "missing")
         self.assertEqual(result.returncode, 2)
         self.assertIn("Could not check Cinlum binary", result.stderr)
-        self.assertIn("BENCH_PHASE_END guard", result.stdout)
-        self.assertIn("status=2", result.stdout)
+        self.assertIn("BENCH_PHASE_END guard", result.stderr)
+        self.assertIn("status=2", result.stderr)
 
     def test_phase_preserves_nested_errexit_and_callers_exit_trap(self):
         result = self.shell('trap \'printf "OUTER_STATUS=%s\\n" "$?"\' EXIT; fail_inside() { false; echo BAD_INNER; }; cinlum_phase nested fail_inside; echo BAD_OUTER')
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("BAD_", result.stdout)
-        self.assertIn("status=1", result.stdout)
+        self.assertIn("status=1", result.stderr)
         self.assertIn("OUTER_STATUS=1", result.stdout)
 
     def test_linux_source_guard_runs_before_staging_notices(self):
@@ -304,8 +316,9 @@ class DesktopPackagingTests(unittest.TestCase):
         project, env = self.fixture_project("Linux")
         result = self.run_project(project, env)
         self.assert_ok(result)
-        self.assertEqual(self.calls("cargo")[0][1], ["build", "--workspace", "--bin", "cinlum", "--profile", "ci", "--locked"])
-        self.assertEqual(len(self.calls("python3")), 2)
+        self.assertEqual(self.calls("cargo")[0][1], ["build", "--workspace", "--bin", "cinlum", "--profile", "ci",
+                                                     "--locked", "--message-format=json-render-diagnostics"])
+        self.assertEqual(len(self.calls("python3")), 3)
         self.assertFalse((project / "target/ci/Cinlum.app").exists())
         notices = project / "target/ci/licenses/velorra"
         self.assertEqual((notices.parent / "LICENSE").read_bytes(), (project / "LICENSE").read_bytes())
@@ -373,14 +386,14 @@ class DesktopPackagingTests(unittest.TestCase):
         for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "licenses/nested/component.txt"):
             self.assertEqual((notices / name).read_bytes(), (dependency / name).read_bytes())
         self.assertEqual(self.calls("cargo")[1][1], ["metadata", "--locked", "--format-version", "1"])
-        self.assertEqual(len(self.calls("python3")), 3)
+        self.assertEqual(len(self.calls("python3")), 4)
         self.assertEqual(len(self.calls("sips")), 10)
         self.assertEqual(len(self.calls("iconutil")), 1)
         self.assertEqual([call[1][:-1] for call in self.calls("codesign")], [["--force", "--deep", "--sign", "-"], ["--verify", "--deep", "--strict"]])
         second = self.run_project(project, env)
         self.assert_ok(second)
         self.assertIn("BENCH_ICON_CACHE hit", second.stdout)
-        self.assertEqual(len(self.calls("python3")), 6)
+        self.assertEqual(len(self.calls("python3")), 8)
         self.assertEqual(len(self.calls("sips")), 10)
 
     def test_missing_velorra_notice_stops_packaging_before_signing(self):
@@ -411,16 +424,47 @@ class DesktopPackagingTests(unittest.TestCase):
         project, env = self.fixture_project()
         result = self.run_project(project, dict(env, FIXTURE_CORRUPT_COPY="1"))
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.calls("python3")), 2)
+        self.assertEqual(len(self.calls("python3")), 3)
         self.assertEqual(self.calls("codesign"), [])
-        self.assertIn("BENCH_PHASE_END desktop_bundle_guard", result.stdout)
+        self.assertIn("BENCH_PHASE_END desktop_bundle_guard", result.stderr)
 
     def test_cargo_failure_stops_packaging(self):
         project, env = self.fixture_project()
         result = self.run_project(project, dict(env, FIXTURE_CARGO_FAILURE="9"))
         self.assertEqual(result.returncode, 9)
-        self.assertEqual(self.calls("python3"), [])
+        self.assertEqual(len(self.calls("python3")), 1)
         self.assertFalse((project / "target/ci/Cinlum.app").exists())
+
+    def test_native_target_packages_only_the_reported_cargo_artifact(self):
+        project, env = self.fixture_project()
+        Path(env["FIXTURE_ARTIFACT"]).write_bytes(MARKERS[0])
+        target = "aarch64-apple-darwin"
+        binary = project / "custom output" / target / "debug/cinlum"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"current executable")
+        env.update(CARGO_BUILD_TARGET=target, CINLUM_CARGO_PROFILE="dev", FIXTURE_ARTIFACT=str(binary))
+        self.assert_ok(self.run_project(project, env))
+        self.assertEqual((binary.parent / "Cinlum.app/Contents/MacOS/Cinlum").read_bytes(), binary.read_bytes())
+        self.assertFalse((project / "target/ci/Cinlum.app").exists())
+
+    def test_missing_or_ambiguous_artifacts_never_fall_back_to_existing_binary(self):
+        project, env = self.fixture_project("Linux")
+        for count in ("0", "2"):
+            result = self.run_project(project, dict(env, FIXTURE_ARTIFACT_COUNT=count))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("exactly one Cargo executable", result.stderr)
+            self.assertFalse((project / "target/ci/licenses").exists())
+
+    def test_windows_artifact_path_round_trips_as_ascii_json(self):
+        script = ROOT / "scripts/lib/desktop-artifact.py"
+        for layout in ("release", "x86_64-pc-windows-msvc/release"):
+            binary = self.root / "targét dir" / layout / "cinlum.exe"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"fixture")
+            result = subprocess.run([sys.executable, str(script), "release", "--windows"],
+                                    env=dict(self.env, FIXTURE_ARTIFACT=str(binary)), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout.decode("ascii")), str(binary))
 
     def test_icon_cache_invalidates_source_recipe_os_and_tools(self):
         self.assert_ok(self.make_icon())

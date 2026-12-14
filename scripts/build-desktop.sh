@@ -28,16 +28,12 @@ PY
 fi
 
 CARGO_PROFILE="${CINLUM_CARGO_PROFILE:-release}"
-PROFILE_DIR="$CARGO_PROFILE"
-[[ "$PROFILE_DIR" != dev ]] || PROFILE_DIR=debug
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
-BUILD_DIR="$TARGET_DIR/$PROFILE_DIR"
 
 echo "==> Building Cinlum Desktop (Rust + native GPUI, $CARGO_PROFILE)..."
-# Keep workspace feature unification aligned with CI tests (notably uniffi/cli),
-# and select only the shipped binary as the top-level build target.
-cinlum_phase desktop_cargo cargo build --workspace --bin cinlum --profile "$CARGO_PROFILE" --locked
-cinlum_phase desktop_source_guard verify_no_debug_bridge "$BUILD_DIR/cinlum"
+BINARY_PATH="$(cinlum_phase desktop_cargo python3 "$ROOT_DIR/scripts/lib/desktop-artifact.py" "$CARGO_PROFILE")"
+BUILD_DIR="$(dirname "$BINARY_PATH")"
+cinlum_phase desktop_source_guard verify_no_debug_bridge "$BINARY_PATH"
 
 OS="$(uname -s)"
 if [[ "$OS" == "Darwin" ]]; then
@@ -46,7 +42,7 @@ if [[ "$OS" == "Darwin" ]]; then
     rm -rf "$APP_BUNDLE"
     mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/Frameworks"
 
-    cinlum_phase desktop_binary_copy cp "$BUILD_DIR/cinlum" "$APP_BUNDLE/Contents/MacOS/Cinlum"
+    cinlum_phase desktop_binary_copy cp "$BINARY_PATH" "$APP_BUNDLE/Contents/MacOS/Cinlum"
     chmod +x "$APP_BUNDLE/Contents/MacOS/Cinlum"
 
     # Bundle Info.plist with cinlum:// URL scheme & Retina Metal rendering
@@ -111,6 +107,6 @@ PLIST
     echo "==> macOS GPUI bundle ready: ${APP_BUNDLE}"
 else
     cinlum_phase desktop_notices python3 "$ROOT_DIR/scripts/credits.py" --bundle "$BUILD_DIR/licenses" --desktop portable
-    echo "==> Desktop binary ready: $BUILD_DIR/cinlum"
+    echo "==> Desktop binary ready: $BINARY_PATH"
     echo "    Include $BUILD_DIR/licenses with the distributed executable."
 fi

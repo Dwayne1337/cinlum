@@ -80,13 +80,16 @@ class BuildPathTests(unittest.TestCase):
         shutil.copyfile(SCRIPTS / script.name, script)
         # Stop just after ReadAllBytes. No compilation or packaging is needed.
         probe = """
-            function cargo {
-                if ($args[0] -ne 'build') { throw 'unexpected cargo command' }
-                $global:LASTEXITCODE = 0
-            }
             function python {
+                if ($args[0] -like '*desktop-artifact.py' -and $args[1] -eq 'release' -and $args[2] -eq '--windows') {
+                    $global:LASTEXITCODE = 0
+                    return ($env:FIXTURE_ARTIFACT | ConvertTo-Json -Compress)
+                }
                 if ($args[1] -ne '--bundle' -or $args[3] -ne '--desktop' -or $args[4] -ne 'portable') {
                     throw 'unexpected notice arguments'
+                }
+                if ($args[2] -ne (Join-Path (Split-Path -Parent $env:FIXTURE_ARTIFACT) 'licenses')) {
+                    throw 'notices must accompany the selected binary'
                 }
                 throw 'reached notice bundling'
             }
@@ -97,12 +100,13 @@ class BuildPathTests(unittest.TestCase):
             }
             exit 1
         """
-        for target in ("out", str(self.root / "absolute target")):
+        for target, triple in (("out", ""), (str(self.root / "absolute target"), "x86_64-pc-windows-msvc")):
             with self.subTest(target=target):
-                binary = self.project / target / "release/cinlum.exe"
+                binary = self.project / target / triple / "release/cinlum.exe"
                 binary.parent.mkdir(parents=True)
                 binary.write_bytes(b"fixture")
                 result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", probe],
                                         cwd=self.root, capture_output=True, text=True,
-                                        env=dict(os.environ, CARGO_TARGET_DIR=target, FIXTURE_SCRIPT=str(script)))
+                                        env=dict(os.environ, CARGO_TARGET_DIR=target, CARGO_BUILD_TARGET=triple,
+                                                 FIXTURE_SCRIPT=str(script), FIXTURE_ARTIFACT=str(binary)))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

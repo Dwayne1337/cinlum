@@ -17,8 +17,9 @@ cinlum_phase() (
     phase_name="$1"
     phase_start=$SECONDS
     shift
-    printf 'BENCH_PHASE_BEGIN %s\n' "$phase_name" || true
-    trap 'phase_status=$?; printf "BENCH_PHASE_END %s seconds=%s status=%s\n" "$phase_name" "$((SECONDS - phase_start))" "$phase_status" || true; exit "$phase_status"' EXIT
+    # Leave stdout available for commands returning a value to the caller.
+    printf 'BENCH_PHASE_BEGIN %s\n' "$phase_name" >&2 || true
+    trap 'phase_status=$?; printf "BENCH_PHASE_END %s seconds=%s status=%s\n" "$phase_name" "$((SECONDS - phase_start))" "$phase_status" >&2 || true; exit "$phase_status"' EXIT
     "$@"
 )
 
