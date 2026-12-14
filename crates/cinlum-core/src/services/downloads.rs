@@ -158,10 +158,33 @@ fn response_plan(
     })
 }
 
+// Keep the prefix open through the range request so replacing the path
+// cannot reuse its file ID. Compare against the actual writer below.
+async fn open_download_prefix(path: PathBuf, offset: u64) -> Result<same_file::Handle> {
+    tokio::task::spawn_blocking(move || {
+        let prefix = same_file::Handle::from_path(path)?;
+        let metadata = prefix.as_file().metadata()?;
+        if !metadata.is_file() || metadata.len() != offset {
+            return Err(changed_prefix());
+        }
+        Ok(prefix)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+fn changed_prefix() -> CinlumError {
+    CinlumError::Protocol {
+        message: "The saved download changed. Choose Restart to download from the beginning."
+            .into(),
+    }
+}
+
 async fn open_download_destination(
     path: &Path,
     offset: u64,
     resume: bool,
+    prefix: Option<same_file::Handle>,
     control: watch::Receiver<DownloadControl>,
     claim: Option<Arc<DownloadClaim>>,
 ) -> Result<Option<tokio::fs::File>> {
@@ -187,12 +210,10 @@ async fn open_download_destination(
                 .append(true)
                 .create(offset == 0)
                 .open(path)?;
-            if file.metadata()?.len() != offset {
-                return Err(CinlumError::Protocol {
-                    message:
-                        "The saved download changed. Choose Restart to download from the beginning."
-                            .into(),
-                });
+            if file.metadata()?.len() != offset
+                || (offset > 0 && Some(same_file::Handle::from_file(file.try_clone()?)?) != prefix)
+            {
+                return Err(changed_prefix());
             }
             file
         };
@@ -765,8 +786,20 @@ impl DownloadManager {
             dl.status = DownloadStatus::Downloading;
             save_worker_status(&storage, &dl, &rx).await;
             let mut last_persisted = tokio::time::Instant::now();
+            let mut prefix = None;
             loop {
                 let requested_offset = previous.as_ref().map_or(0, |_| existing_len);
+                if requested_offset > 0 && prefix.is_none() {
+                    match open_download_prefix(path.clone(), requested_offset).await {
+                        Ok(handle) => prefix = Some(handle),
+                        Err(error) => {
+                            dl.status = DownloadStatus::Failed;
+                            dl.error_message = Some(error.to_string());
+                            save_worker_status(&storage, &dl, &rx).await;
+                            return;
+                        }
+                    }
+                }
 
                 let mut req = http
                     .get(&stream_url)
@@ -818,6 +851,7 @@ impl DownloadManager {
                         // A redirect selected another resource. Never append its bytes
                         // to the old prefix, even when both resources share an ETag.
                         previous = None;
+                        prefix = None;
                         if let Err(error) =
                             storage.set_download_resume_state(&dl.id, &dl.profile_id, None)
                         {
@@ -868,6 +902,7 @@ impl DownloadManager {
                     &path,
                     plan.offset,
                     resume,
+                    prefix.take(),
                     rx.clone(),
                     Some(worker.claim.clone()),
                 )
@@ -930,12 +965,7 @@ impl DownloadManager {
                         biased;
                         _ = rx.changed() => {
                             dl.status = DownloadStatus::Paused;
-                            if let Err(error) = file.flush().await {
-                                dl.status = DownloadStatus::Failed;
-                                dl.error_message = Some(error.to_string());
-                            }
-                            save_worker_status(&storage, &dl, &rx).await;
-                            return;
+                            break;
                         }
                         chunk = stream.next() => chunk,
                     };
@@ -955,14 +985,12 @@ impl DownloadManager {
                                     storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
                                 dl.status = DownloadStatus::Failed;
                                 dl.error_message = Some("The media response exceeded its declared length. Retry the download.".into());
-                                save_worker_status(&storage, &dl, &rx).await;
-                                return;
+                                break;
                             }
                             if let Err(e) = file.write_all(&chunk).await {
                                 dl.status = DownloadStatus::Failed;
                                 dl.error_message = Some(e.to_string());
-                                save_worker_status(&storage, &dl, &rx).await;
-                                return;
+                                break;
                             }
                             dl.downloaded_bytes =
                                 next_length.expect("the downloaded length was checked");
@@ -978,14 +1006,23 @@ impl DownloadManager {
                         Err(e) => {
                             dl.status = DownloadStatus::Failed;
                             dl.error_message = Some(e.without_url().to_string());
-                            save_worker_status(&storage, &dl, &rx).await;
-                            return;
+                            break;
                         }
                     }
                 }
 
+                // Tokio can finish write_all while a blocking write is still
+                // pending. Drain it on every exit before releasing the claim.
+                if let Err(error) = file.flush().await {
+                    dl.status = DownloadStatus::Failed;
+                    dl.error_message = Some(error.to_string());
+                }
+                if dl.status != DownloadStatus::Downloading {
+                    save_worker_status(&storage, &dl, &rx).await;
+                    return;
+                }
+
                 let final_length = async {
-                    file.flush().await?;
                     let writer = file.into_std().await;
                     let destination = path.clone();
                     tokio::task::spawn_blocking(move || close_download(writer, &destination))
@@ -1014,7 +1051,7 @@ impl DownloadManager {
                         }
                         return;
                     }
-                    Ok((file_length, _))
+                    Ok((file_length, stamp))
                         if response_body_matches(
                             &plan,
                             dl.downloaded_bytes as u64,
@@ -1025,6 +1062,7 @@ impl DownloadManager {
                         // A server may cap each 206. Advance only after flushing a
                         // complete, validated range, and keep the same If-Range.
                         existing_len = file_length;
+                        prefix = stamp.map(|stamp| stamp.file);
                         previous = resume_state;
                         continue;
                     }
@@ -2065,7 +2103,7 @@ mod lifecycle_tests {
         assert!(!Path::new(finished.local_path.as_ref().unwrap()).exists());
         let path = Path::new(dl.local_path.as_ref().unwrap());
         assert!(
-            open_download_destination(path, 0, false, control.clone(), None)
+            open_download_destination(path, 0, false, None, control.clone(), None)
                 .await
                 .is_err()
         );
@@ -2693,6 +2731,95 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn range_response_cannot_append_to_a_same_length_replacement() {
+        let (dir, storage, manager) = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/media", listener.local_addr().unwrap());
+        let dl = item(dir.path(), &storage, "replaced");
+        let path = PathBuf::from(dl.local_path.as_ref().unwrap());
+        std::fs::write(&path, b"part").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        storage
+            .set_download_resume_state(
+                &dl.id,
+                &dl.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&dl, &url, &[]),
+                    final_url_digest: final_url_digest(&url),
+                    etag: "\"edition\"".into(),
+                    total_bytes: 7,
+                }),
+            )
+            .unwrap();
+        manager
+            .register_download(dl.clone(), url, vec![], Some(RetryMode::Resume))
+            .unwrap();
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let headers = crate::clients::plex::read_fixture_headers(&mut socket)
+            .await
+            .to_ascii_lowercase();
+        assert!(headers.contains("range: bytes=4-"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"else").unwrap();
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 4-6/7\r\nETag: \"edition\"\r\n\r\nial").await.unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"else");
+        let stored = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+        assert_eq!(stored.status, DownloadStatus::Failed);
+        assert!(
+            stored
+                .error_message
+                .unwrap()
+                .contains("saved download changed")
+        );
+        assert!(
+            storage
+                .download_resume_state(&dl.id, &dl.profile_id)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_bodies_leave_only_flushed_prefix_bytes_when_worker_exits() {
+        for (tail, oversized) in [("3\r\ncde\r\n0\r\n\r\n", true), ("", false)] {
+            let (dir, storage, manager) = setup();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/media", listener.local_addr().unwrap());
+            let dl = item(dir.path(), &storage, "failed-body");
+            manager.spawn_download(dl.clone(), url, vec![]).unwrap();
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            crate::clients::plex::read_fixture_headers(&mut socket).await;
+            socket.write_all(format!(
+                "HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\nContent-Range: bytes 0-3/4\r\nETag: \"edition\"\r\n\r\n2\r\nab\r\n{tail}"
+            ).as_bytes()).await.unwrap();
+            drop(socket);
+            wait_idle(&manager).await;
+            let stored = storage.list_downloads(&dl.profile_id).unwrap().remove(0);
+            assert_eq!(stored.status, DownloadStatus::Failed);
+            assert_eq!(
+                stored.error_message.unwrap().contains("exceeded"),
+                oversized
+            );
+            assert_eq!(stored.downloaded_bytes, 2);
+            assert_eq!(std::fs::read(dl.local_path.unwrap()).unwrap(), b"ab");
+            assert_eq!(
+                storage
+                    .download_resume_state(&dl.id, &dl.profile_id)
+                    .unwrap()
+                    .is_none(),
+                oversized
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn short_ranges_continue_until_complete_and_reject_truncated_or_changed_bodies() {
         for (end, body, status) in [
             (9, "789", DownloadStatus::Completed),
@@ -2834,7 +2961,7 @@ mod lifecycle_tests {
         let (control, rx) = watch::channel(DownloadControl::Running);
         control.send(DownloadControl::Paused).unwrap();
         assert!(
-            open_download_destination(&path, 0, false, rx.clone(), None)
+            open_download_destination(&path, 0, false, None, rx.clone(), None)
                 .await
                 .unwrap()
                 .is_none()
@@ -2843,7 +2970,7 @@ mod lifecycle_tests {
         std::fs::write(&path, b"part").unwrap();
         for (offset, resume) in [(0, false), (4, true)] {
             assert!(
-                open_download_destination(&path, offset, resume, rx.clone(), None)
+                open_download_destination(&path, offset, resume, None, rx.clone(), None)
                     .await
                     .unwrap()
                     .is_none()
@@ -2851,7 +2978,7 @@ mod lifecycle_tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"part");
         }
         control.send(DownloadControl::Running).unwrap();
-        let file = open_download_destination(&path, 0, false, rx, None)
+        let file = open_download_destination(&path, 0, false, None, rx, None)
             .await
             .unwrap()
             .unwrap();
@@ -2867,6 +2994,7 @@ mod lifecycle_tests {
                 &path,
                 4,
                 true,
+                None,
                 watch::channel(DownloadControl::Running).1,
                 None
             )
@@ -2881,6 +3009,7 @@ mod lifecycle_tests {
                     &path,
                     4,
                     true,
+                    Some(same_file::Handle::from_path(&path).unwrap()),
                     watch::channel(DownloadControl::Running).1,
                     None
                 )
@@ -2894,6 +3023,7 @@ mod lifecycle_tests {
             &path,
             4,
             true,
+            Some(open_download_prefix(path.clone(), 4).await.unwrap()),
             watch::channel(DownloadControl::Running).1,
             None,
         )
