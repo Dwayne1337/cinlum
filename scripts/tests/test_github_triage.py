@@ -144,6 +144,42 @@ class TriageTests(unittest.TestCase):
         result = triage.plan(item(["bug", "takeover:ready"]), history)
         self.assertEqual(result, {"add": [], "remove": ["takeover:ready"], "assign": False})
 
+    def test_bot_umbrella_does_not_override_cancellation_or_later_human_requeue(self):
+        for bot_id in (2, 4):
+            with self.subTest(bot_id=bot_id):
+                status = "takeover:needs-dwayne"
+                history = [event(1, "labeled", status),
+                           dict(event(bot_id, "labeled", "takeover"), actor={"login": "github-actions[bot]"}),
+                           event(3, "unlabeled", "takeover")]
+                value = item(["bug", "takeover", status])
+                api = MemoryAPI(value, reversed(history))
+                triage.reconcile(api, 7)
+                self.assertEqual(api.item["labels"], [{"name": "bug"}])
+                self.assertFalse(api.item["assignees"])
+                history.append(event(5, "labeled", "takeover"))
+                self.assertEqual(triage.plan(value, reversed(history)),
+                                 {"add": [], "remove": [status], "assign": False})
+                history.append(event(6, "labeled", status))
+                self.assertEqual(triage.plan(value, history),
+                                 {"add": [], "remove": [], "assign": True})
+
+    def test_umbrella_cleanup_racing_a_maintainer_requeue_restores_only_the_queue(self):
+        bot = {"login": "github-actions[bot]"}
+
+        class DuringDeleteAPI(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "DELETE" and path.endswith("/takeover"):
+                    self.events.extend([event(4, "labeled", "takeover"),
+                                        dict(event(5, "unlabeled", "takeover"), actor=bot)])
+                return super().request(method, path, payload)
+
+        api = DuringDeleteAPI(item(["takeover", "takeover:ready"]),
+                              [event(1, "labeled", "takeover:ready"),
+                               dict(event(2, "labeled", "takeover"), actor=bot),
+                               event(3, "unlabeled", "takeover")])
+        triage.reconcile(api, 7)
+        self.assertEqual(api.item["labels"], [{"name": "takeover"}])
+
     def test_requeued_takeover_forgets_previous_status_until_a_new_status_arrives(self):
         value = item(["takeover", "takeover:ready"])
         history = [event(1, "labeled", "takeover:ready"), event(2, "unlabeled", "takeover"),

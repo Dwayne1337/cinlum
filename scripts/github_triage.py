@@ -98,12 +98,12 @@ def sync_catalog(api, entries):
     return changed
 
 
-def latest_state(labels, events):
+def takeover_labels(labels, events):
     active = STATES.intersection(labels)
     ranks = {}
     cleared = {}
     workflow_deletes = {}
-    removed = -1
+    added = bot_added = -1
     for event in events:
         action = event.get("event")
         name = event.get("label", {}).get("name")
@@ -115,32 +115,44 @@ def latest_state(labels, events):
         # must not supersede a human edit made while the POST was in flight.
         if action == "labeled" and name in STATES and actor != "github-actions[bot]":
             ranks[name] = max(event_id, ranks.get(name, -1))
-        if action == "unlabeled" and name in STATES:
+        if action == "unlabeled" and (name in STATES or name == "takeover"):
             # A DELETE has no compare-and-swap. An Actions cleanup that races
             # a reapplication must not count as a maintainer clearing the state.
             removals = workflow_deletes if actor == "github-actions[bot]" else cleared
             removals[name] = max(event_id, removals.get(name, -1))
-        if action == "unlabeled" and name == "takeover":
-            removed = max(removed, event_id)
+        if action == "labeled" and name == "takeover":
+            if actor == "github-actions[bot]":
+                bot_added = max(bot_added, event_id)
+            else:
+                added = max(added, event_id)
+    removed = cleared.get("takeover", -1)
+    queue = {"takeover"}.intersection(labels)
+    # A bot POST may have landed on either side of a cancellation. Only
+    # another human queue or status decision can restart the takeover.
+    if bot_added > added and removed > max(added, max(ranks.values(), default=-1)):
+        queue.clear()
+    elif workflow_deletes.get("takeover", -1) > added > removed:
+        # A cleanup DELETE raced a deliberate requeue.
+        queue.add("takeover")
     if len(active) > 1 and not active.issubset(ranks):
         raise ValueError("Cannot order takeover states without their label history")
     if ranks:
         latest = max(ranks, key=ranks.get)
         if cleared.get(latest, -1) > ranks[latest]:
-            return None
+            return queue
         # Recover only the newest decision, even on a later pass if GitHub
         # delivered the workflow's removal event after our post-delete read.
         if workflow_deletes.get(latest, -1) > ranks[latest]:
             active = active | {latest}
     if not active:
-        return None
+        return queue
     winner = max(active, key=lambda name: ranks.get(name, -1))
     # Removing the umbrella label explicitly cancels a takeover, unless a newer
     # state was subsequently added. Use live history, not delivery order.
     # Re-adding just the umbrella queues fresh work without reviving an old state.
     if removed > ranks.get(winner, -1):
-        return None
-    return winner
+        return queue
+    return {"takeover", winner}
 
 
 def plan(item, events):
@@ -148,12 +160,10 @@ def plan(item, events):
     if item.get("state") != "open":
         return {"add": [], "remove": [], "assign": False}
     is_pr = "pull_request" in item
-    state = latest_state(labels, events) if is_pr else None
-    additions = {"takeover", state} - labels if state else set()
-    removals = STATES.intersection(labels) - ({state} if state else set())
     # Takeovers apply to PRs. Issues can still route directly to Dwayne.
-    if not is_pr:
-        removals |= {"takeover"}.intersection(labels)
+    desired = takeover_labels(labels, events) if is_pr else set()
+    additions = desired - labels
+    removals = (STATES | {"takeover"}).intersection(labels) - desired
     effective = (labels | additions) - removals
     assignees = {user["login"].casefold() for user in item.get("assignees", [])}
     return {
