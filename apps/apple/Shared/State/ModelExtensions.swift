@@ -119,18 +119,36 @@ extension LiveTvChannel {
     var scopedID: [String] { [serverId, lineupId ?? "", dvrKey.map(String.init) ?? "", id] }
 }
 
+/// Keep only coverage (including successful empty scopes) while older
+/// refreshes are outstanding. A missing result failed for every server.
+struct LiveTVCoverage {
+    let lineup: LiveTvLineup?
+    let failedSchedules: Set<String>?
+
+    init(_ lineup: LiveTvLineup?, _ schedule: DvrSchedule?) {
+        var coverage = lineup
+        coverage?.channels = []
+        self.lineup = coverage
+        failedSchedules = schedule.map { Set($0.failedServerIds) }
+    }
+}
+
 extension LiveTvLineup {
-    func retainingFailedChannels(from cached: [LiveTvChannel]) -> [LiveTvChannel] {
-        let failed = Set(failedServerIds)
-        return channels + cached.filter { row in
-            guard let keys = failedDvrKeys[row.serverId] else { return failed.contains(row.serverId) }
-            if let lineup = row.lineupId {
-                return failedTuners.contains {
-                    $0.serverId == row.serverId && $0.lineupId == lineup && $0.dvrKey == row.dvrKey
-                }
+    private func failed(_ row: LiveTvChannel) -> Bool {
+        guard let keys = failedDvrKeys[row.serverId] else { return failedServerIds.contains(row.serverId) }
+        if let lineup = row.lineupId {
+            return failedTuners.contains {
+                $0.serverId == row.serverId && $0.lineupId == lineup && $0.dvrKey == row.dvrKey
             }
-            return row.dvrKey.map(keys.contains) ?? false
         }
+        return row.dvrKey.map(keys.contains) ?? false
+    }
+
+    func retainingFailedChannels(from cached: [LiveTvChannel], newer: [LiveTVCoverage] = []) -> [LiveTvChannel] {
+        func superseded(_ row: LiveTvChannel) -> Bool {
+            newer.contains { $0.lineup?.failed(row) == false }
+        }
+        return channels.filter { !superseded($0) } + cached.filter { failed($0) || superseded($0) }
     }
 }
 
@@ -252,15 +270,23 @@ struct RecordingSchedule {
     private(set) var failed = false
     private(set) var loaded = false
 
-    mutating func apply(_ result: DvrSchedule?) {
+    private var unavailable = false
+
+    mutating func apply(_ result: DvrSchedule?, newer: [LiveTVCoverage] = []) {
         loaded = true
-        guard let result else {
-            failed = true
-            staleServers = Set(recordings.map(\.serverId))
-            return
+        if newer.isEmpty {
+            unavailable = result == nil
+            staleServers = Set(result?.failedServerIds ?? [])
+            failed = unavailable || !staleServers.isEmpty
         }
-        staleServers = Set(result.failedServerIds)
-        failed = !staleServers.isEmpty
-        recordings = result.recordings + recordings.filter { staleServers.contains($0.serverId) }
+        if let result {
+            func superseded(_ row: DvrRecording) -> Bool {
+                newer.contains { $0.failedSchedules?.contains(row.serverId) == false }
+            }
+            recordings = result.recordings.filter { !superseded($0) } + recordings.filter {
+                result.failedServerIds.contains($0.serverId) || superseded($0)
+            }
+        }
+        if unavailable { staleServers = Set(recordings.map(\.serverId)) }
     }
 }

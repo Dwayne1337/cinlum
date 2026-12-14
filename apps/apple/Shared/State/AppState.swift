@@ -83,6 +83,7 @@ final class AppState: ObservableObject {
     @Published private(set) var incompleteLineup = false
     private var lineupRequest = 0
     private var publishedLineup = 0
+    private var lineupCoverage = [Int: LiveTVCoverage]()
     private var pendingLineups = Set<Int>()
     @Published private(set) var dvr = RecordingSchedule()
     @Published private(set) var refreshingLiveTV = false
@@ -359,6 +360,7 @@ final class AppState: ObservableObject {
             liveChannels = []
             dvr = RecordingSchedule()
             pendingLineups.removeAll()
+            lineupCoverage.removeAll()
             refreshingLiveTV = false
             incompleteLineup = false
             restoreCachedHome()
@@ -579,21 +581,25 @@ final class AppState: ObservableObject {
         refreshingLiveTV = true
         defer {
             pendingLineups.remove(request)
+            let oldest = pendingLineups.min() ?? .max
+            lineupCoverage = lineupCoverage.filter { $0.key > oldest }
             refreshingLiveTV = pendingLineups.contains { $0 > publishedLineup }
         }
         async let chTask = try? engine.getLiveTvLineup()
         async let dvrTask = try? engine.getDvrSchedule()
         let (lineup, schedule) = await (chTask, dvrTask)
         guard revision == homeRevision, !Task.isCancelled else { return [] }
-        // Only a completed refresh supersedes older responses. A second
-        // window can disappear while the first is still awaiting its lineup.
+        // Warnings belong to the latest completed request. Rows belong to
+        // the latest successful request for their server or tuner.
+        let newer = lineupCoverage.compactMap { $0.key > request ? $0.value : nil }
+        lineupCoverage[request] = LiveTVCoverage(lineup, schedule)
+        dvr.apply(schedule, newer: newer)
+        if let lineup {
+            liveChannels = lineup.retainingFailedChannels(from: liveChannels, newer: newer)
+        }
         if request > publishedLineup {
             publishedLineup = request
-            dvr.apply(schedule)
             incompleteLineup = lineup?.failedServerIds.isEmpty != true
-            if let lineup {
-                liveChannels = lineup.retainingFailedChannels(from: liveChannels)
-            }
         }
         return lineup?.channels ?? []
     }

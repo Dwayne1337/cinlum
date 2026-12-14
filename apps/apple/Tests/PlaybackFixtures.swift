@@ -737,6 +737,8 @@ enum PlaybackFixtures {
 private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     actor Responses {
         var waitingLineup: CheckedContinuation<LiveTvLineup, Never>?
+        var secondLineup: LiveTvLineup?
+        func setSecondLineup(_ result: LiveTvLineup?) { secondLineup = result }
         var waitingSecond: CheckedContinuation<Void, Never>?
         var holdSecond = false
         func delaySecond() { holdSecond = true }
@@ -785,7 +787,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         func lineup() async -> LiveTvLineup {
             if waitingLineup != nil {
                 if holdSecond { await withCheckedContinuation { waitingSecond = $0 } }
-                return LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:], failedTuners: [])
+                return secondLineup ?? LiveTvLineup(channels: [], failedServerIds: [], failedDvrKeys: [:], failedLineupIds: [:], failedTuners: [])
             }
             return await withCheckedContinuation { waitingLineup = $0 }
         }
@@ -1358,6 +1360,28 @@ extension PlaybackFixtures {
         precondition(visible.liveChannels == [channel] && visible.dvr.loaded)
         precondition(!visible.waitingForLineup && !visible.refreshingLiveTV)
 
+        for byTuner in [true, false] {
+            var old = channel
+            old.dvrKey = 17
+            old.lineupId = "shared"
+            var fresh = old
+            fresh.dvrKey = 18
+            if !byTuner { fresh.serverId = "B" }
+            let partial = LiveTvLineup(channels: [fresh], failedServerIds: ["A"],
+                failedDvrKeys: byTuner ? ["A": [17]] : [:], failedLineupIds: byTuner ? ["A": ["shared"]] : [:],
+                failedTuners: byTuner ? [LiveTvTuner(serverId: "A", lineupId: "shared", dvrKey: 17)] : [])
+            let feeds = AppState(engine: engine, settings: AppState.defaultSettings())
+            await engine.responses.setSecondLineup(partial)
+            let earlier = Task { await feeds.refreshLiveTV() }
+            try await wait { await engine.responses.waitingLineup != nil }
+            await feeds.refreshLiveTV()
+            precondition(feeds.liveChannels == [fresh] && feeds.incompleteLineup)
+            await engine.responses.finishLink(old)
+            _ = await earlier.value
+            precondition(feeds.liveChannels == [old, fresh] && feeds.incompleteLineup)
+            await engine.responses.setSecondLineup(nil)
+        }
+
         precondition(state.waitingForLineup)
         state.handleDeepLink(URL(string: "cinlum://live?channel=1&server=A")!)
         try await wait { await engine.responses.waitingLineup != nil }
@@ -1459,6 +1483,13 @@ extension PlaybackFixtures {
         precondition(schedule.failed && schedule.recordings == [rows[1]])
         schedule.apply(DvrSchedule(recordings: [], failedServerIds: []))
         precondition(schedule.loaded && !schedule.failed && schedule.recordings.isEmpty)
+        let failedB = DvrSchedule(recordings: [], failedServerIds: ["B"])
+        schedule.apply(failedB)
+        schedule.apply(DvrSchedule(recordings: rows, failedServerIds: []), newer: [LiveTVCoverage(nil, failedB)])
+        precondition(schedule.failed && schedule.recordings == [rows[1]] && schedule.staleServers == ["B"])
+        schedule.apply(nil)
+        schedule.apply(DvrSchedule(recordings: rows, failedServerIds: []), newer: [LiveTVCoverage(nil, nil)])
+        precondition(schedule.failed && schedule.recordings == rows && schedule.staleServers == ["A", "B"])
 
         state.activeVideoSession = offline
         await state.launchPlayback(serverId: "A", itemId: track.id)
