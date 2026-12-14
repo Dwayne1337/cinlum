@@ -1262,12 +1262,21 @@ extension PlaybackFixtures {
         precondition(restoredChoice() == .native("av-option:other"))
         choice = .pendingPlex(subtitle.id)
         precondition(choice.confirmReload() && !choice.confirmReload())
-        pref.subtitleStreamId = choice.persistedID(selected: nil)
+        pref.audioStreamId = "av-option:commentary"
+        var replacement = pref
+        replacement.audioStreamId = "fallback"
+        replacement.subtitleStreamId = choice.persistedID(selected: nil)
+        pref = replacement.preservingAudio(from: pref)
+        precondition(pref.audioStreamId == "av-option:commentary")
         choice = restoredChoice()
         precondition(choice == .plex(subtitle.id))
         precondition(choice.retryWithoutPlex(saved: pref))
-        pref.subtitleStreamId = choice.persistedID(selected: nil)
-        precondition(restoredChoice() == .off)
+        replacement.audioStreamId = nil
+        replacement.subtitleStreamId = choice.persistedID(selected: nil)
+        pref = replacement.preservingAudio(from: pref)
+        precondition(restoredChoice() == .off && pref.audioStreamId == "av-option:commentary")
+        replacement.itemKey = "A::movie::first"
+        precondition(replacement.preservingAudio(from: pref).audioStreamId == nil)
         choice = .pendingPlex(subtitle.id)
         choice = .off
         precondition(!choice.confirmReload() && choice.persistedID(selected: "other") == nil)

@@ -82,6 +82,14 @@ struct AVPlaybackRoute {
 extension ScopedTrackPref {
     fileprivate static let plexSubtitlePrefix = "plex-burn:"
 
+    // A replacement HLS item can expose only a fallback audio track, or
+    // none at all. Only an explicit audio selection should replace the ID.
+    func preservingAudio(from previous: ScopedTrackPref?) -> Self {
+        var result = self
+        result.audioStreamId = previous?.itemKey == itemKey ? previous?.audioStreamId : nil
+        return result
+    }
+
     var plexSubtitleID: String? {
         guard let subtitleStreamId, subtitleStreamId.hasPrefix(Self.plexSubtitlePrefix) else { return nil }
         return String(subtitleStreamId.dropFirst(Self.plexSubtitlePrefix.count))

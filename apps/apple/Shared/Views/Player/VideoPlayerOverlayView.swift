@@ -508,21 +508,22 @@ struct VideoPlayerOverlayView: View {
 
     private var trackKey: String { "\(item.serverId)::\(item.id)::\(session.versionId)" }
 
-    private func rememberTracks() {
+    private func rememberTracks(audioChanged: Bool = false) {
         guard appState.settings.rememberTracksPerTitle, appState.videoID == videoID,
               reporter.owner.profileID == (try? appState.engine.activeProfile().id) else { return }
-        let preference = ScopedTrackPref(itemKey: trackKey,
+        var preference = ScopedTrackPref(itemKey: trackKey,
             audioStreamId: player.selectedAudioId, subtitleStreamId: player.subtitleIDForPersistence,
             audioDelayMs: player.audioDelayMs, subtitleDelayMs: player.subtitleDelayMs)
+        if !audioChanged { preference = preference.preservingAudio(from: player.preferredTracks) }
         player.preferredTracks = preference
         do { try appState.engine.saveScopedTrackPref(pref: preference) }
         catch { player.showToast(error.userFacingMessage) }
     }
 
-    private func trackChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func trackChoice(_ title: String, selected: Bool, audio: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             action()
-            rememberTracks()
+            rememberTracks(audioChanged: audio)
         } label: {
             HStack {
                 Text(title).multilineTextAlignment(.leading)
@@ -537,7 +538,7 @@ struct VideoPlayerOverlayView: View {
             Text("Audio").font(.headline)
             if player.usesMpvBackend && !session.audioStreams.isEmpty {
                 ForEach(Array(session.audioStreams.filter { !$0.isExternal }.enumerated()), id: \.element.id) { index, stream in
-                    trackChoice(stream.displayTitle, selected: player.selectedAudioId == stream.id) {
+                    trackChoice(stream.displayTitle, selected: player.selectedAudioId == stream.id, audio: true) {
                         player.selectAudioStream(stream, ordinal: index)
                     }
                 }
@@ -592,7 +593,7 @@ struct VideoPlayerOverlayView: View {
         }
         ForEach(group.options, id: \.self) { option in
             Button {
-                if player.selectAVTrack(option, in: group) { rememberTracks() }
+                if player.selectAVTrack(option, in: group) { rememberTracks(audioChanged: audio) }
             } label: {
                 let name = audio && group.options.count == 1 && option.locale == nil ? "Default audio" : option.displayName
                 HStack { Text(name); Spacer(); if selected == option { Image(systemName: "checkmark") } }
