@@ -116,9 +116,11 @@ final class PlaybackReporter {
 
     static func watchedChanged(provider: ProgressOwner, item: String) {
         let key = PlaybackOwner(profileID: provider.profileId, serverID: provider.serverId, itemID: item, provider: provider)
-        // Older callbacks have drained. A queued position now belongs to a later callback.
-        guard queued[key] == nil else { return }
-        for read in reads.allObjects { read.positions[key] = [ResumePosition(id: UUID(), position: 0)] }
+        // Only later callbacks remain queued. If their local writes fail,
+        // overlapping preparations must fall back to the acknowledged reset.
+        let reset = ResumePosition(id: UUID(), position: 0)
+        let positions = [reset] + (queued[key] ?? [])
+        for read in reads.allObjects { read.positions[key] = positions }
     }
 
     // A speculative write shadows the previous checkpoint only until SQLite

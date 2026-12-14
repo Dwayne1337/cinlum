@@ -823,6 +823,16 @@ enum PlaybackFixtures {
         await staged.finish()
         precondition(position(beforeFailure) == 50 && position(PlaybackReporter.beginResumeRead()) == 30)
 
+        // The newer speculative report is visible when the manual ACK arrives.
+        // Its failed stage must reveal zero, not the previous 50 or provider 30.
+        staged.report(40, 100, "playing")
+        let overlapping = PlaybackReporter.beginResumeRead()
+        PlaybackReporter.watchedChanged(provider: provider, item: "track")
+        precondition(position(beforeFailure) == 40 && position(overlapping) == 40)
+        await staged.finish()
+        precondition(position(beforeFailure) == 0 && position(overlapping) == 0)
+        precondition(position(overlapping, account: "other") == 30)
+
         func chapter(_ title: String, _ start: Int64, _ end: Int64) -> Chapter {
             Chapter(id: title, title: title, startMs: start, endMs: end, thumbUrl: nil)
         }
