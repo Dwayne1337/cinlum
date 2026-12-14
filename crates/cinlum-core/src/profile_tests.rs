@@ -491,11 +491,10 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
         is_online: true,
         profile_id: "owner".into(),
     };
-    let completed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let served = completed.clone();
-    let mut task = tokio::spawn(async move {
-        let mut paths = Vec::new();
-        for step in 0..=fail_step.unwrap_or(2) {
+    let mut count = 0;
+    let expected = fail_step.unwrap_or(2) + 1;
+    let serve = async {
+        loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
             let mut buffer = [0; 8192];
@@ -526,6 +525,11 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
             );
             let path = request.split_whitespace().nth(1).unwrap().to_string();
             let body = request.split_once("\r\n\r\n").unwrap().1;
+            let step = count;
+            assert!(
+                step < expected,
+                "Unexpected managed user request after step {step}: {path}"
+            );
             match step {
                 0 => assert!(path.starts_with("/api/v2/home/users?title=New")),
                 1 => {
@@ -539,8 +543,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
                     assert_eq!(json["invitedId"], 3);
                 }
             }
-            paths.push(path);
-            served.store(paths.len(), std::sync::atomic::Ordering::Relaxed);
+            count += 1;
             let response = if step == 0 { r#"{"id":3}"# } else { "{}" };
             let status = if Some(step) == fail_step {
                 "400 Bad Request"
@@ -549,19 +552,18 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
             };
             socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).as_bytes()).await.unwrap();
         }
-        paths
-    });
+    };
     let client = PlexClient::with_account_base(base);
-    let (result, requests) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(
-            client.create_managed_user(&server, "New", &[1, 2], Some("5678")),
-            &mut task
-        )
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // Keep listening even after a rejection until the client actually returns.
+        tokio::select! {
+            biased;
+            () = serve => unreachable!(),
+            result = client.create_managed_user(&server, "New", &[1, 2], Some("5678")) => result,
+        }
     })
     .await
     .unwrap_or_else(|_| {
-        task.abort();
-        let count = completed.load(std::sync::atomic::Ordering::Relaxed);
         if count > fail_step.unwrap_or(2) {
             panic!("Managed user client did not finish after {count} requests");
         }
@@ -577,7 +579,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
     } else {
         assert_eq!(result.unwrap(), "3");
     }
-    assert_eq!(requests.unwrap().len(), fail_step.unwrap_or(2) + 1);
+    assert_eq!(count, expected);
 }
 
 #[tokio::test]

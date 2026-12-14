@@ -639,7 +639,7 @@ async fn explicit_seerr_profile_survives_switch_before_submission() {
         .create_profile("Other".into(), None, None, None)
         .unwrap();
     engine.switch_profile(other.id, None).unwrap();
-    let response = tokio::spawn(async move {
+    let response = async {
         let (mut socket, _) = listener.accept().await.unwrap();
         let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
         assert!(request.starts_with("POST /api/v1/request "));
@@ -647,23 +647,25 @@ async fn explicit_seerr_profile_survives_switch_before_submission() {
             .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
-    });
-    engine
-        .request_on_seerr_for_profile(
-            initial.id,
-            SeerrRequestPayload {
-                tmdb_id: 1,
-                media_type: MediaType::Movie,
-                is_4k: false,
-                seasons: vec![],
-                server_id: None,
-                profile_id: None,
-                root_folder: None,
-            },
-        )
-        .await
-        .unwrap();
-    response.await.unwrap();
+    };
+    let request = engine.request_on_seerr_for_profile(
+        initial.id,
+        SeerrRequestPayload {
+            tmdb_id: 1,
+            media_type: MediaType::Movie,
+            is_4k: false,
+            seasons: vec![],
+            server_id: None,
+            profile_id: None,
+            root_folder: None,
+        },
+    );
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(request, response)
+    })
+    .await
+    .expect("Expected Seerr POST /api/v1/request and its response within five seconds");
+    result.unwrap();
 }
 
 #[tokio::test]
