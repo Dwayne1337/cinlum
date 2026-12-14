@@ -1652,6 +1652,49 @@ fn pending_resume_survives_failed_observer_registration() {
 }
 
 #[test]
+fn failed_observer_update_does_not_undo_staging_or_acknowledgement() {
+    let (data, reader) = engine();
+    let writer = Storage::open(crate::storage::database_path(data.path())).unwrap();
+    let user = server("default", "A", ServerType::Jellyfin);
+    let owner = ProgressOwner::from(&user);
+    writer
+        .stage_watch_timeline(&owner, "movie", 1200, false, Some(8000))
+        .unwrap();
+    let mut observation = reader.begin_resume_read(&user, "movie");
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_update BEFORE UPDATE ON resume_reads
+        BEGIN SELECT RAISE(ABORT, 'fixture observer failure'); END;",
+    )
+    .unwrap();
+    let row = writer
+        .stage_watch_timeline(&owner, "movie", 5100, false, Some(8000))
+        .unwrap();
+    assert_eq!(
+        writer.item_watch_update_id(&user, "movie").unwrap(),
+        Some(row)
+    );
+    assert_eq!(observation.finish(), Some(5100));
+    let mut pending = reader.begin_resume_read(&user, "movie");
+    writer
+        .acknowledge_watched_change(&owner, "movie", Some(row))
+        .unwrap();
+    assert_eq!(writer.item_watch_update_id(&user, "movie").unwrap(), None);
+    assert_eq!(pending.finish(), Some(0));
+
+    let mut invalidated = reader.begin_resume_read(&user, "movie");
+    db.execute_batch(
+        "CREATE TRIGGER reject_replacement BEFORE INSERT ON resume_reads
+        BEGIN SELECT RAISE(ABORT, 'fixture replacement failure'); END;",
+    )
+    .unwrap();
+    writer
+        .stage_watch_timeline(&owner, "movie", 4200, false, Some(8000))
+        .unwrap();
+    assert_eq!(invalidated.finish(), Some(4200));
+}
+
+#[test]
 fn acknowledged_position_survives_failed_observer_cleanup() {
     let (data, reader) = engine();
     let writer = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();

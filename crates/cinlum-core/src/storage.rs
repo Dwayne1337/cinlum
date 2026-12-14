@@ -1935,7 +1935,9 @@ impl Storage {
                 )
                 .optional()
             })?;
-        Ok(result.flatten())
+        result.ok_or_else(|| CinlumError::NotFound {
+            message: "The resume observation expired.".into(),
+        })
     }
 
     fn update_resume_reads(
@@ -1944,17 +1946,38 @@ impl Storage {
         item: &str,
         position: i64,
     ) -> Result<()> {
-        conn.execute(
-            "UPDATE resume_reads SET position_ms=?5
-            WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
-            params![
-                owner.profile_id,
-                owner.server_id,
-                owner.account,
-                item,
-                position
-            ],
-        )?;
+        let key = params![
+            owner.profile_id,
+            owner.server_id,
+            owner.account,
+            item,
+            position
+        ];
+        if conn
+            .execute(
+                "UPDATE resume_reads SET position_ms=?5
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                key,
+            )
+            .is_err()
+        {
+            // A recoverable observer failure must not discard the durable
+            // checkpoint. Replace matching slots in the same transaction so
+            // even readers on other connections see the new offset after ACK.
+            if conn.execute(
+                "INSERT OR REPLACE INTO resume_reads
+                    (id,profile_id,server_id,account,item_id,position_ms,started_at)
+                 SELECT id,profile_id,server_id,account,item_id,?5,started_at
+                 FROM resume_reads WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                key,
+            ).is_err() {
+                // Invalidate stale slots if the observer cannot be rewritten.
+                conn.execute(
+                    "DELETE FROM resume_reads WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                    params![owner.profile_id, owner.server_id, owner.account, item],
+                )?;
+            }
+        }
         Ok(())
     }
 
