@@ -98,7 +98,11 @@ final class VideoPlayerEngine: ObservableObject {
     private var markerEnteredAt: Date?
     private var audioStreams: [MediaStream] = []
     @Published private(set) var subtitleStreams: [MediaStream] = []
-    @Published private(set) var plexSubtitleID: String?
+    @Published private var subtitleChoice = AVSubtitleChoice.automatic
+    var plexSubtitleID: String? { subtitleChoice.plexID }
+    var subtitleIDForPersistence: String? {
+        subtitleChoice.persistedID(selected: selectedSubtitleId)
+    }
     private var lastReportedMs: Int64 = -1
     private var hasStarted = false
 
@@ -211,8 +215,10 @@ final class VideoPlayerEngine: ObservableObject {
         let hls = session.isOffline ? nil : session.hlsStreamUrl.flatMap { $0.isEmpty ? nil : URL(string: $0) }
         avRoute = AVPlaybackRoute(preferred: needsConversion ? hls ?? direct : direct, hls: hls)
         isPlaying = start?.playing ?? true
+        subtitleChoice = .restore(preferredTracks, session: session, route: avRoute)
+        // An explicit Plex burn-in needs AV playback even for direct-play media.
         #if os(macOS)
-        if LibMpvLoader.shared.isAvailable {
+        if plexSubtitleID == nil, LibMpvLoader.shared.isAvailable {
             let initialAudioIdx = session.audioStreams.filter { !$0.isExternal }.firstIndex(where: { $0.id == self.selectedAudioId })
             let embeddedSubs = session.subtitleStreams.filter { !$0.isExternal }
             let selectedSub = session.subtitleStreams.first(where: { $0.id == self.selectedSubtitleId })
@@ -248,7 +254,7 @@ final class VideoPlayerEngine: ObservableObject {
             (version?.streams.contains { $0.kind == .audio } == true || ["ac3", "dts"].contains(container)))
         expectsVideo = !video.isEmpty || version?.streams.contains { $0.kind == .video } == true
         protectedStream = video == "encv" || audio == "enca" || version?.audioCodec?.lowercased() == "enca"
-        if session.isDirectPlay && !["m3u8", "hls"].contains(container) {
+        if plexSubtitleID == nil, session.isDirectPlay && !["m3u8", "hls"].contains(container) {
             let sound = AVAudioSession.sharedInstance()
             try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
             try? sound.setActive(true)
@@ -271,7 +277,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     func retryPlayback() {
         isPlaying = true
-        plexSubtitleID = nil
+        if plexSubtitleID != nil { subtitleChoice = .off }
         beginPlayback(restarting: true)
     }
 
@@ -280,20 +286,26 @@ final class VideoPlayerEngine: ObservableObject {
         avSession?.subtitleStreams = streams
     }
 
-    func reloadPlexSubtitles(_ stream: MediaStream?) {
-        guard !usesMpvBackend, let session = avSession else { return }
+    @discardableResult
+    func reloadPlexSubtitles(_ stream: MediaStream?) -> Bool {
+        guard !usesMpvBackend, let session = avSession else { return false }
+        if let stream, !subtitleStreams.contains(where: { $0.id == stream.id && $0.isExternal && $0.kind == .subtitle }) {
+            return false
+        }
         guard let url = avRoute.reloadURL(burning: stream?.id) else {
             showToast("Plex could not provide this subtitle.")
-            return
+            return false
         }
-        plexSubtitleID = stream?.id
+        subtitleChoice = stream.map { .plex($0.id) } ?? .off
+        selectedSubtitleId = nil
         // startAVItem captures currentTimeMs and seeks before resuming,
         // retaining the current play/pause state and progress reporter.
         startAVItem(url, session: session, restarting: stream == nil)
+        return true
     }
 
     private func beginPlayback(restarting: Bool) {
-        guard let session = avSession, let url = avRoute.preferred else {
+        guard let session = avSession, let url = avRoute.reloadURL(burning: plexSubtitleID) else {
             isBuffering = false
             playbackError = "The server did not provide a playable address."
             return
@@ -473,8 +485,8 @@ final class VideoPlayerEngine: ObservableObject {
         }
         selectedAudioId = restore(audio, ids: avAudioIDs, sessionID: sessionAudioID,
                                   savedID: preferredTracks?.audioStreamId, off: false)
-        selectedSubtitleId = restore(subtitles, ids: avSubtitleIDs, savedID: preferredTracks?.subtitleStreamId,
-                                     off: preferredTracks != nil && preferredTracks?.subtitleStreamId == nil)
+        selectedSubtitleId = restore(subtitles, ids: avSubtitleIDs, savedID: subtitleChoice.nativeID,
+                                     off: subtitleChoice == .off || plexSubtitleID != nil)
     }
 
     func selectAVTrack(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) -> Bool {
@@ -488,6 +500,7 @@ final class VideoPlayerEngine: ObservableObject {
             selectedAudioId = id
         } else {
             selectedSubtitleId = id
+            subtitleChoice = id.map(AVSubtitleChoice.native) ?? (option == nil ? .off : .automatic)
         }
         if option != nil && id == nil {
             showToast("This track can only be selected for this playback.")
@@ -854,6 +867,7 @@ final class VideoPlayerEngine: ObservableObject {
 
     func selectSubtitleStream(_ stream: MediaStream?, ordinal: Int?) {
         selectedSubtitleId = stream?.id
+        subtitleChoice = stream.map { .native($0.id) } ?? .off
         #if os(macOS) || os(iOS)
         if usesMpvBackend {
             if let stream {
@@ -959,7 +973,7 @@ final class VideoPlayerEngine: ObservableObject {
         pendingSeekMs = nil
         avSession = nil
         sessionAudioID = nil
-        plexSubtitleID = nil
+        subtitleChoice = .automatic
         roomStart = nil
         avRoute = AVPlaybackRoute()
         if hasStarted && endState == .active {

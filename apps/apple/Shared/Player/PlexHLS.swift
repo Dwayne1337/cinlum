@@ -78,3 +78,50 @@ struct AVPlaybackRoute {
         return PlexHLS(hls, restarting: true)?.burningSubtitle(subtitleID)
     }
 }
+
+extension ScopedTrackPref {
+    fileprivate static let plexSubtitlePrefix = "plex-burn:"
+
+    var plexSubtitleID: String? {
+        guard let subtitleStreamId, subtitleStreamId.hasPrefix(Self.plexSubtitlePrefix) else { return nil }
+        return String(subtitleStreamId.dropFirst(Self.plexSubtitlePrefix.count))
+    }
+}
+
+/// A burned sidecar has no native AV selection. Keep the route choice through
+/// item replacement, including the interval before AV reports its track groups.
+enum AVSubtitleChoice: Equatable {
+    case automatic
+    case off
+    case native(String)
+    case plex(String)
+
+    static func restore(_ pref: ScopedTrackPref?, session: PlaybackSessionInfo, route: AVPlaybackRoute) -> Self {
+        guard let pref, pref.itemKey.hasSuffix("::" + session.versionId) else { return .automatic }
+        guard let saved = pref.subtitleStreamId else { return .off }
+        guard let id = pref.plexSubtitleID else { return .native(saved) }
+        guard !session.isOffline,
+              session.subtitleStreams.contains(where: { $0.isExternal && $0.kind == .subtitle && $0.id == id }),
+              route.reloadURL(burning: id) != nil else { return .automatic }
+        return .plex(id)
+    }
+
+    var plexID: String? {
+        if case .plex(let id) = self { return id }
+        return nil
+    }
+
+    var nativeID: String? {
+        if case .native(let id) = self { return id }
+        return nil
+    }
+
+    func persistedID(selected: String?) -> String? {
+        switch self {
+        case .plex(let id): return ScopedTrackPref.plexSubtitlePrefix + id
+        case .off: return nil
+        case .native(let id): return id
+        case .automatic: return selected
+        }
+    }
+}

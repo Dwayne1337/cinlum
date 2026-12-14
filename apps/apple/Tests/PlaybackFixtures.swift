@@ -1225,11 +1225,38 @@ extension PlaybackFixtures {
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
         var route = AVPlaybackRoute(preferred: direct, hls: url)
-        precondition(route.reloadURL(burning: subtitle.id) != nil)
+        var edition = session
+        edition.versionId = "second"
+        edition.isOffline = false
+        edition.subtitleStreams = [subtitle]
+        var pref = ScopedTrackPref(itemKey: "A::movie::second", audioStreamId: nil,
+            subtitleStreamId: AVSubtitleChoice.plex(subtitle.id).persistedID(selected: "av-option:other"),
+            audioDelayMs: 0, subtitleDelayMs: 0)
+        precondition(pref.plexSubtitleID == subtitle.id && pref.subtitleStreamId != subtitle.id)
+        func restoredChoice() -> AVSubtitleChoice {
+            AVSubtitleChoice.restore(pref, session: edition, route: route)
+        }
+        precondition(restoredChoice() == .plex(subtitle.id))
+        precondition(AVSubtitleChoice.restore(pref, session: edition, route: AVPlaybackRoute(preferred: direct)) == .automatic)
+        edition.versionId = "first"
+        precondition(restoredChoice() == .automatic)
+        edition.versionId = "second"
+        edition.subtitleStreams = [late]
+        precondition(restoredChoice() == .automatic)
+        edition.subtitleStreams = [subtitle]
+        edition.subtitleStreams[0].isExternal = false
+        precondition(restoredChoice() == .automatic)
+        edition.subtitleStreams = [subtitle]
         precondition(route.reloadURL(burning: nil) == direct && route.hasFallback)
         precondition(route.takeFallback() == url && !route.hasFallback)
-        let reload = route.reloadURL(burning: subtitle.id)!
-        precondition(route.reloadURL(burning: nil) == url && route.takeFallback() == nil)
+        let reload = route.reloadURL(burning: restoredChoice().plexID)!
+        pref.subtitleStreamId = AVSubtitleChoice.off.persistedID(selected: "av-option:other")
+        precondition(pref.subtitleStreamId == nil && restoredChoice() == .off)
+        precondition(route.reloadURL(burning: restoredChoice().plexID) == url && route.takeFallback() == nil)
+        for id in ["av-option:other", subtitle.id] {
+            pref.subtitleStreamId = AVSubtitleChoice.native(id).persistedID(selected: nil)
+            precondition(pref.plexSubtitleID == nil && restoredChoice().nativeID == id)
+        }
         let restored = PlexHLS(route.reloadURL(burning: nil)!, restarting: true)!.playlist
         let restoredFields = URLComponents(url: restored, resolvingAgainstBaseURL: false)!.queryItems!
         precondition(restoredFields.contains(URLQueryItem(name: "mediaIndex", value: "2")))
