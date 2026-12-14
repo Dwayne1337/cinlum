@@ -158,6 +158,7 @@ struct HomeLoadingCheck {
         ViewFixtures.checkTheme()
         ViewFixtures.checkDiscovery()
         ViewFixtures.checkAdministration()
+        try await ViewFixtures.checkAvatars()
         try await PlaybackFixtures.run()
         // A Plex decision must refer to the exact playlist session, including
         // the selected version and percent-encoded metadata path.

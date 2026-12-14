@@ -2,6 +2,60 @@ import SwiftUI
 
 @MainActor
 enum ViewFixtures {
+    private actor AvatarProbe {
+        var started = 0
+        var cancelled = 0
+        private var released = 0
+
+        func release() { released = started }
+
+        func fetch() async -> Data? {
+            started += 1
+            let attempt = started
+            for _ in 0..<500 {
+                if Task.isCancelled { cancelled += 1; return nil }
+                if attempt <= released { return Data([UInt8(attempt)]) }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            fatalError("Avatar fetch was neither released nor cancelled")
+        }
+    }
+
+    static func checkAvatars() async throws {
+        func waitFor(_ condition: () async -> Bool) async throws {
+            for _ in 0..<200 {
+                if await condition() { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            fatalError("Timed out waiting for avatar consumers")
+        }
+        let probe = AvatarProbe()
+        let cache = ProfileAvatarCache { _ in await probe.fetch() }
+        let url = URL(string: "https://example.invalid/avatar")!
+        let first = Task { await cache.refreshed("A", url: url) }
+        let second = Task { await cache.refreshed("A", url: url) }
+        try await waitFor { await cache.consumerCount("A", url: url) == 2 }
+        first.cancel()
+        try await waitFor { await cache.consumerCount("A", url: url) == 1 }
+        try await waitFor { await probe.started == 1 }
+        await probe.release()
+        let firstResult = await first.value
+        let secondResult = await second.value
+        precondition(firstResult == nil && secondResult?.0 == Data([1]))
+
+        let last = Task { await cache.refreshed("A", url: url) }
+        try await waitFor { await probe.started == 2 }
+        last.cancel()
+        try await waitFor { await probe.cancelled == 1 }
+        let lastResult = await last.value
+        precondition(lastResult == nil)
+        let replacement = Task { await cache.refreshed("A", url: url) }
+        try await waitFor { await probe.started == 3 }
+        await probe.release()
+        let fresh = await replacement.value
+        precondition(fresh?.0 == Data([3]) && fresh?.1 != secondResult?.1)
+    }
+
     static func checkAdministration() {
         var dashboard = AdminDashboardSnapshot(serverId: "A", serverName: "A", activeSessions: [],
             activities: [], activitiesLoaded: false, recentHistory: [], libraries: [], shareableSections: [],

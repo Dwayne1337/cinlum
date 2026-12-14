@@ -1,11 +1,34 @@
 import SwiftUI
 import CryptoKit
 
-private actor ProfileAvatarCache {
-    static let shared = ProfileAvatarCache()
+actor ProfileAvatarCache {
+    private struct Key: Hashable {
+        let identity: String
+        let url: URL
+    }
+
+    private struct Request {
+        let id: UUID
+        let task: Task<Void, Never>
+        var consumers: [UUID: CheckedContinuation<(Data, UUID)?, Never>]
+    }
+
+    static let shared = ProfileAvatarCache { url in
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              !data.isEmpty else { return nil }
+        return data
+    }
+
+    private let fetch: @Sendable (URL) async -> Data?
     private var memory: [String: Data] = [:]
-    private var requests: [String: (URL, UUID, Task<Data?, Never>)] = [:]
+    private var requests: [Key: Request] = [:]
     private var latest: [String: UUID] = [:]
+
+    init(fetch: @escaping @Sendable (URL) async -> Data?) {
+        self.fetch = fetch
+    }
 
     private func path(_ identity: String) -> URL {
         let root = CinlumStorage.directory.appendingPathComponent("profile-avatars", isDirectory: true)
@@ -23,24 +46,43 @@ private actor ProfileAvatarCache {
         return nil
     }
 
+    func consumerCount(_ identity: String, url: URL) -> Int {
+        requests[Key(identity: identity, url: url)]?.consumers.count ?? 0
+    }
+
     func refreshed(_ identity: String, url: URL) async -> (Data, UUID)? {
-        if let (pending, id, request) = requests[identity], pending == url {
-            return await request.value.map { ($0, id) }
+        let key = Key(identity: identity, url: url)
+        let consumer = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: nil); return }
+                if let id = requests[key]?.id {
+                    latest[identity] = id
+                    requests[key]?.consumers[consumer] = continuation
+                    return
+                }
+                let id = UUID()
+                latest[identity] = id
+                let task = Task {
+                    let data = await fetch(url)
+                    // A cancelled request can finish after a replacement starts.
+                    guard requests[key]?.id == id, let request = requests.removeValue(forKey: key) else { return }
+                    let result = latest[identity] == id ? data.map { ($0, id) } : nil
+                    for waiter in request.consumers.values { waiter.resume(returning: result) }
+                }
+                requests[key] = Request(id: id, task: task, consumers: [consumer: continuation])
+            }
+        } onCancel: {
+            Task { await self.leave(key, consumer: consumer) }
         }
-        let id = UUID()
-        latest[identity] = id
-        let request = Task<Data?, Never> {
-            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-                  !data.isEmpty else { return nil }
-            return data
+    }
+
+    private func leave(_ key: Key, consumer: UUID) {
+        guard let waiter = requests[key]?.consumers.removeValue(forKey: consumer) else { return }
+        waiter.resume(returning: nil)
+        if requests[key]?.consumers.isEmpty == true {
+            requests.removeValue(forKey: key)?.task.cancel()
         }
-        requests[identity] = (url, id, request)
-        let data = await request.value
-        guard latest[identity] == id else { return nil }
-        requests[identity] = nil
-        return data.map { ($0, id) }
     }
 
     // Call only after decoding succeeds, so a failed refresh cannot replace a valid avatar.
@@ -71,6 +113,7 @@ struct ProfileAvatar: View {
             image = cached.flatMap { PlatformImage(data: $0) }
             guard let url, let url = URL(string: url),
                   let (data, request) = await ProfileAvatarCache.shared.refreshed(identity, url: url),
+                  !Task.isCancelled,
                   let refreshed = PlatformImage(data: data) else { return }
             guard await ProfileAvatarCache.shared.save(data, identity: identity, request: request) else { return }
             if !Task.isCancelled { image = refreshed }
