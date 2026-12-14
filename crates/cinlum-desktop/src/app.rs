@@ -1173,6 +1173,16 @@ impl CinlumApp {
                     }
                     v.selected_subtitle_id = Some(id);
                 } else {
+                    if let Some(active) = player.active_external_subtitle() {
+                        v.selected_subtitle_id = v
+                            .session
+                            .subtitle_streams
+                            .iter()
+                            .find(|stream| {
+                                stream.is_external && stream.external_url.as_ref() == Some(&active)
+                            })
+                            .map(|stream| stream.id.clone());
+                    }
                     Self::set_video_toast(v, "Could not load subtitles.");
                 }
                 cx.notify();

@@ -382,28 +382,41 @@ static DEBUG_PLAYERS: Mutex<Vec<std::sync::Weak<MpvPlayer>>> = Mutex::new(Vec::n
 struct SubtitleCommands {
     serial: u64,
     queued: Option<String>,
-    waiting: Option<u64>,
+    waiting: Option<(u64, String)>,
+    active: Option<String>,
     result: Option<bool>,
 }
 
 impl SubtitleCommands {
     fn replace(&mut self, url: Option<&str>) {
         self.queued = url.filter(|url| !url.is_empty()).map(str::to_owned);
-        self.waiting = None;
+        // Preserve completed and in-flight selections while another sub-add
+        // is pending. A new file or a confirmed sid change resets both.
+        if self.queued.is_none() {
+            self.waiting = None;
+            self.active = None;
+        }
         self.result = None;
     }
 
     fn begin(&mut self) -> Option<(u64, String)> {
+        if self.waiting.is_some() {
+            return None;
+        }
         let url = self.queued.take()?;
         self.serial = self.serial.wrapping_add(1).max(2);
-        self.waiting = Some(self.serial);
+        self.waiting = Some((self.serial, url.clone()));
         Some((self.serial, url))
     }
 
     fn finish(&mut self, serial: u64, success: bool) {
-        if self.waiting == Some(serial) {
-            self.waiting = None;
-            self.result = Some(success);
+        if let Some((_, url)) = self.waiting.take_if(|(id, _)| *id == serial) {
+            if success {
+                self.active = Some(url);
+            }
+            if self.queued.is_none() {
+                self.result = Some(success);
+            }
         }
     }
 }
@@ -414,16 +427,27 @@ fn subtitle_replies_are_single_use_and_scoped_to_the_latest_selection() {
     commands.replace(Some("first.srt"));
     let first = commands.begin().unwrap().0;
     commands.replace(Some("second.srt"));
-    let second = commands.begin().unwrap().0;
+    assert!(commands.begin().is_none());
     commands.finish(first, true);
+    let second = commands.begin().unwrap().0;
     assert_eq!(commands.result, None);
     commands.finish(second, false);
     commands.finish(second, true);
+    assert_eq!(commands.result.take(), Some(false));
+    assert_eq!(commands.active.as_deref(), Some("first.srt"));
+    commands.replace(Some("third.srt"));
+    let third = commands.begin().unwrap().0;
+    commands.finish(third, true);
+    commands.replace(Some("fourth.srt")); // completed but not polled
+    let fourth = commands.begin().unwrap().0;
+    commands.finish(fourth, false);
+    assert_eq!(commands.active.as_deref(), Some("third.srt"));
     assert_eq!(commands.result.take(), Some(false));
     commands.replace(Some("queued.srt"));
     commands.replace(None);
     assert!(commands.begin().is_none());
     commands.finish(first, true);
+    assert!(commands.active.is_none());
     assert_eq!(commands.result, None);
 }
 
@@ -747,14 +771,18 @@ impl MpvPlayer {
         self.subtitles.lock().unwrap().result.take()
     }
 
+    pub fn active_external_subtitle(&self) -> Option<String> {
+        self.subtitles.lock().unwrap().active.clone()
+    }
+
     pub fn select_subtitle_track(
         &self,
         ordinal: Option<usize>,
         external_url: Option<&str>,
     ) -> anyhow::Result<()> {
         let _events = self.event_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.subtitles.lock().unwrap().replace(external_url);
         if external_url.is_some() {
+            self.subtitles.lock().unwrap().replace(external_url);
             if !self.is_loading() {
                 self.submit_queued_subtitle();
             }
@@ -765,7 +793,9 @@ impl MpvPlayer {
                 &ordinal
                     .map(|n| (n + 1).to_string())
                     .unwrap_or_else(|| "no".into()),
-            )
+            )?;
+            self.subtitles.lock().unwrap().replace(None);
+            Ok(())
         }
     }
 
@@ -821,7 +851,11 @@ impl MpvPlayer {
         apply_playback_options(|key, value| self.set_string(key, value), session, settings);
         self.awaiting_start.store(true, Ordering::Release);
         self.media_loading.store(true, Ordering::Release);
-        self.subtitles.lock().unwrap().replace(external_subtitle);
+        {
+            let mut subtitles = self.subtitles.lock().unwrap();
+            subtitles.replace(None);
+            subtitles.replace(external_subtitle);
+        }
         self.has_video_frame.store(false, Ordering::Release);
         // The UI applies the latest controls at activation, after FILE_LOADED.
         if start_paused {
@@ -1316,6 +1350,9 @@ impl MpvPlayer {
                     .lock()
                     .unwrap()
                     .finish(event.reply, event.error >= 0);
+                if !self.is_loading() {
+                    self.submit_queued_subtitle();
+                }
             }
             if event.id == 2 && !event.data.is_null() {
                 let message = unsafe { &*event.data.cast::<MpvLogMessage>() };
