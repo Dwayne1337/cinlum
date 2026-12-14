@@ -14,7 +14,7 @@ final class MobileMpv {
     private(set) var chapters = [Chapter]()
     private(set) var ready = false
     private var expectsAudio = false
-    private var externalSubtitle: String?
+    private var subtitle = MpvStartupSubtitle()
 
     func start(session: PlaybackSessionInfo, settings: AppSettings, muted: Bool, paused: Bool,
                audioOnly: Bool = false) -> Bool {
@@ -26,7 +26,7 @@ final class MobileMpv {
         started = .now
         ready = false
         expectsAudio = audioOnly || !session.audioStreams.isEmpty
-        externalSubtitle = session.subtitleStreams.first { $0.isSelected && $0.isExternal }?.externalUrl
+        subtitle = MpvStartupSubtitle(external: session.subtitleStreams.first { $0.isSelected && $0.isExternal }?.externalUrl)
         func option(_ name: String, _ value: String) {
             mpv_set_option_string(mpv, name, value)
         }
@@ -109,7 +109,7 @@ final class MobileMpv {
             case MPV_EVENT_PROPERTY_CHANGE:
                 if let data = event.pointee.data { receive(data.load(as: mpv_event_property.self)) }
             case MPV_EVENT_FILE_LOADED:
-                if let externalSubtitle { command(["sub-add", externalSubtitle, "select"]) }
+                if let selection = subtitle.fileLoaded() { command(selection) }
             case MPV_EVENT_END_FILE:
                 if let data = event.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self),
                    data.pointee.reason == MPV_END_FILE_REASON_ERROR { return true }
@@ -125,6 +125,10 @@ final class MobileMpv {
             return false
         }
         return started.duration(to: .now) > .seconds(15)
+    }
+
+    func selectSubtitle(_ selection: [String]) {
+        if let immediate = subtitle.select(selection) { command(immediate) }
     }
 
     func command(_ args: [String]) {
@@ -209,6 +213,7 @@ final class MobileMpv {
         guard let mpv = handle else { return }
         setFlag("pause", true)
         handle = nil
+        subtitle = MpvStartupSubtitle()
         ready = false
         flags.removeAll()
         numbers.removeAll()

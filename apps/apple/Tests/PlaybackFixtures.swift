@@ -318,6 +318,27 @@ enum PlaybackFixtures {
         let tracks = [mainAudio, commentary]
         precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: true) == ["vid": "no", "aid": "2"])
         precondition(PlaybackOutput.trackOptions(audio: tracks, audioOnly: false) == ["aid": "2"])
+        let streamURL = "https://plex.invalid/part?X-Plex-Token=fixture"
+        let token = KeyValue(key: "X-PLEX-Token", value: "fixture")
+        let otherHeader = KeyValue(key: "Accept", value: "*/*")
+        precondition(PlaybackOutput.mpvHeaders([token, otherHeader], stream: streamURL) == [otherHeader])
+        precondition(PlaybackOutput.mpvHeaders([token], stream: "https://plex.invalid/part") == [token])
+        let originalSub = "https://subtitle.invalid/original"
+        let replacementSub = ["sub-add", "https://subtitle.invalid/new", "select"]
+        let embedded = ["set", "sid", "2"]
+        let off = ["set", "sid", "no"]
+        var subtitles = MpvStartupSubtitle(external: originalSub)
+        precondition(subtitles.fileLoaded() == ["sub-add", originalSub, "select"])
+        precondition(subtitles.fileLoaded() == nil && subtitles.select(off) == off)
+        for choice in [off, embedded, replacementSub] {
+            subtitles = MpvStartupSubtitle(external: originalSub)
+            precondition(subtitles.select(replacementSub) == nil && subtitles.select(choice) == nil)
+            precondition(subtitles.fileLoaded() == choice && subtitles.fileLoaded() == nil)
+        }
+        subtitles = MpvStartupSubtitle()
+        precondition(subtitles.select(replacementSub) == nil)
+        subtitles = MpvStartupSubtitle()
+        precondition(subtitles.fileLoaded() == nil)
         var startup = MpvStartupSeek()
         let seek = ["seek", "9", "absolute"]
         precondition(!startup.deferIfLoading(["loadfile", "fixture"], ready: false))

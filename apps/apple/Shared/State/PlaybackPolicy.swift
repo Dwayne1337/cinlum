@@ -605,7 +605,38 @@ struct MpvStartupSeek {
     }
 }
 
+/// One instance per mpv handle. FILE_LOADED can precede renderer readiness.
+struct MpvStartupSubtitle {
+    private var loaded = false
+    private var pending: [String]?
+
+    init(external: String? = nil) {
+        if let external, !external.isEmpty { pending = ["sub-add", external, "select"] }
+    }
+
+    mutating func select(_ command: [String]) -> [String]? {
+        if loaded { return command }
+        pending = command
+        return nil
+    }
+
+    mutating func fileLoaded() -> [String]? {
+        loaded = true
+        defer { pending = nil }
+        return pending
+    }
+}
+
 enum PlaybackOutput {
+    // mpv also applies global headers to external subtitle requests. Plex
+    // already authenticates the stream itself in its query string.
+    static func mpvHeaders(_ headers: [KeyValue], stream: String) -> [KeyValue] {
+        guard URLComponents(string: stream)?.queryItems?.contains(where: {
+            $0.name.lowercased() == "x-plex-token" && $0.value?.isEmpty == false
+        }) == true else { return headers }
+        return headers.filter { $0.key.lowercased() != "x-plex-token" }
+    }
+
     static func trackOptions(audio: [MediaStream], audioOnly: Bool) -> [String: String] {
         var options = audioOnly ? ["vid": "no"] : [:]
         let embedded = audio.filter { !$0.isExternal }

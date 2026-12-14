@@ -849,17 +849,17 @@ final class VideoPlayerEngine: ObservableObject {
         if usesMpvBackend {
             if let stream {
                 if stream.isExternal, let url = stream.externalUrl {
-                    mpvBackend.command(["sub-add", url, "select"])
+                    mpvBackend.selectSubtitle(["sub-add", url, "select"])
                 } else {
                     let embeddedSubs = subtitleStreams.filter { !$0.isExternal }
                     if let embIdx = embeddedSubs.firstIndex(where: { $0.id == stream.id }) {
-                        mpvBackend.setString("sid", String(embIdx + 1))
+                        mpvBackend.selectSubtitle(["set", "sid", String(embIdx + 1)])
                     } else if let ordinal {
-                        mpvBackend.setString("sid", String(ordinal + 1))
+                        mpvBackend.selectSubtitle(["set", "sid", String(ordinal + 1)])
                     }
                 }
             } else {
-                mpvBackend.setString("sid", "no")
+                mpvBackend.selectSubtitle(["set", "sid", "no"])
             }
         }
         #endif

@@ -329,7 +329,7 @@ final class MpvBackend {
 
     private var startupSeek = MpvStartupSeek()
     private var pendingURL: String?
-    private var pendingSubtitle: String?
+    private var subtitle = MpvStartupSubtitle()
     private var started = ContinuousClock.now
     private(set) var ready = false
 
@@ -388,6 +388,7 @@ final class MpvBackend {
             setOption(handle, "sid", "no")
         }
 
+        let headers = PlaybackOutput.mpvHeaders(headers, stream: url)
         if !headers.isEmpty {
             let headerFields = headers.map { "\($0.key): \($0.value)" }.joined(separator: ",")
             setOption(handle, "http-header-fields", headerFields)
@@ -416,7 +417,7 @@ final class MpvBackend {
 
         self.mpv = handle
         pendingURL = url
-        pendingSubtitle = externalSubtitleUrl
+        subtitle = MpvStartupSubtitle(external: externalSubtitleUrl)
         started = .now
         glLayer.attach(mpv: handle)
         return true
@@ -441,12 +442,15 @@ final class MpvBackend {
             case 8: // file loaded
                 ready = true
                 if let seek = startupSeek.take() { command(seek) }
-                if let sub = pendingSubtitle, !sub.isEmpty { command(["sub-add", sub, "select"]) }
-                pendingSubtitle = nil
+                if let selection = subtitle.fileLoaded() { command(selection) }
             default: break
             }
         }
         return false
+    }
+
+    func selectSubtitle(_ selection: [String]) {
+        if let immediate = subtitle.select(selection) { command(immediate) }
     }
 
     private func setOption(_ handle: OpaquePointer, _ name: String, _ value: String) {
@@ -521,7 +525,7 @@ final class MpvBackend {
 
     func stop() {
         pendingURL = nil
-        pendingSubtitle = nil
+        subtitle = MpvStartupSubtitle()
         startupSeek = MpvStartupSeek()
         ready = false
         glLayer.teardown()
