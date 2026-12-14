@@ -2,8 +2,10 @@
 
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -52,6 +54,25 @@ class WorkflowQueues(unittest.TestCase):
         self.assertEqual(job.count("secrets.ANDROID_"), 4)
         self.assertEqual(release.count("secrets.ANDROID_"), 4)
 
+    def test_android_inventory_queue_rechecks_main_before_submission(self):
+        workflow = (ROOT / ".github/workflows/android-dependencies.yml").read_text(encoding="utf-8")
+        self.assertIn("\nconcurrency:\n  group: android-dependency-graph\n"
+                      "  cancel-in-progress: false\n  queue: max\n\n", workflow)
+        prepare, submit = workflow.split("      - name: Submit exact main snapshot")
+        for stage in (prepare, submit):
+            self.assertIn('git/ref/heads/main" --jq \'.object.sha\'', stage)
+            self.assertIn('if [[ "$SOURCE_SHA" != "$current_main" ]]; then', stage)
+        self.assertLess(submit.index('exit 0'), submit.index('gh api --method POST'))
+
+    def test_tvos_icon_regression_runs_on_macos(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.split(r"\n  \S", ci.split("\n  apple-device:\n", 1)[1])[0]
+        self.assertIn("    runs-on: macos-", job)
+        self.assertIn("        if: matrix.platform == 'tvOS'\n        run: |\n"
+                      "          swift --version\n"
+                      "          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v", job)
+        self.assertTrue((ROOT / "scripts/tests/test_generate_icons.py").is_file())
+
     def test_publication_and_triage_locks_queue_without_cancelling(self):
         # Corresponds to the narrowly scoped actionlint 1.7.12 exception.
         workflows = ROOT / ".github/workflows"
@@ -76,6 +97,39 @@ class WorkflowQueues(unittest.TestCase):
                 self.assertEqual(len(re.findall(r"(?m)^ *[\"']?queue[\"']? *:", text)), len(groups))
                 job_body = text.split(f"\n  {job}:\n", 1)[1]
                 self.assertIn("    concurrency:\n" + expected[-1][1], re.split(r"\n  \S", job_body)[0])
+
+
+class XcodeGen(unittest.TestCase):
+    def test_relative_path_and_build_directory_survive_changing_directory(self):
+        helper = ROOT / "scripts/ci/github-xcodegen.sh"
+        revision = re.search(r"(?m)^revision=([0-9a-f]{40})$", helper.read_text(encoding="utf-8"))[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary) / "relative tools"
+            tools.mkdir()
+            relative = os.path.relpath(tools, ROOT)
+            env = {"PATH": f"{relative}:/usr/bin:/bin", "RUNNER_TEMP": relative}
+
+            def executable(path, command):
+                path.write_text("#!/bin/sh\n" + command + "\n", encoding="utf-8")
+                path.chmod(0o755)
+
+            # Exercise the fallback without fetching or building XcodeGen.
+            executable(tools / "git", f'case "$3" in rev-parse) echo {revision} ;; fetch) exit 1 ;; esac')
+            executable(tools / "swift", "exit 0")
+            package = tools / f"cinlum-xcodegen-{revision}"
+            fallback = package / ".build/release/xcodegen"
+            fallback.parent.mkdir(parents=True)
+            (package / "Package.swift").touch()
+            for binary in (fallback, tools / "xcodegen"):
+                with self.subTest(binary=binary):
+                    executable(binary, "echo 'Version: 2.49.0'")
+                    result = subprocess.run(["bash", str(helper)], cwd=ROOT, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    path = Path(result.stdout.strip())
+                    self.assertTrue(path.is_absolute())
+                    self.assertTrue(path.samefile(binary))
+                    subprocess.run([path, "generate"], cwd=ROOT / "apps/apple", check=True, capture_output=True)
 
 
 class AndroidAudit(unittest.TestCase):

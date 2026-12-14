@@ -2,9 +2,16 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+print_executable() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$PWD" "$1" ;;
+  esac
+}
+
 xcodegen_bin="$(command -v xcodegen || true)"
 if [[ -n "$xcodegen_bin" ]] && [[ "$("$xcodegen_bin" --version)" == 'Version: 2.49.0' ]]; then
-  printf '%s\n' "$xcodegen_bin"
+  print_executable "$xcodegen_bin"
   exit 0
 fi
 
@@ -26,4 +33,4 @@ git -C "$tool" checkout --quiet --force --detach "$revision"
 swift build --package-path "$tool" --configuration release --product xcodegen >&2
 xcodegen_bin="$tool/.build/release/xcodegen"
 [[ "$("$xcodegen_bin" --version)" == 'Version: 2.49.0' ]]
-printf '%s\n' "$xcodegen_bin"
+print_executable "$xcodegen_bin"

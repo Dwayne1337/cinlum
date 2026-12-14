@@ -13,6 +13,7 @@ permissions:
 concurrency:
   group: android-dependency-graph
   cancel-in-progress: false
+  queue: max
 
 jobs:
   submit:

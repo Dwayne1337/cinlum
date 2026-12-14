@@ -243,6 +243,11 @@ jobs:
         with:
           key: apple-device-${{ matrix.platform }}
           cache-on-failure: true
+      - name: Test tvOS icon generation with AppKit
+        if: matrix.platform == 'tvOS'
+        run: |
+          swift --version
+          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
       - name: Compile device application without distribution credentials
         env:
           CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
