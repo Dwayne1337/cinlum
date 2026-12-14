@@ -59,7 +59,7 @@ fn guid_namespace(guid: &str) -> Option<(&str, &str)> {
 }
 
 // These legacy agents append the metadata language to the same item ID.
-// Ignore that qualifier for conflict detection only. Other parameters and
+// Ignore that qualifier for matching and conflict detection. Other parameters and
 // unknown namespaces may be part of the identity.
 fn guid_identity(guid: &str) -> &str {
     if let Some((id, query)) = guid.split_once('?')
@@ -79,6 +79,15 @@ fn guid_identity(guid: &str) -> &str {
     guid
 }
 
+fn legacy_movie_imdb(kind: MediaType, guid: Option<&str>) -> Option<&str> {
+    if kind != MediaType::Movie {
+        return None;
+    }
+    let id = guid?.strip_prefix("com.plexapp.agents.imdb://")?;
+    let digits = id.strip_prefix("tt")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
 /// External identities take precedence; title/year is a fallback for older libraries.
 pub fn matches_title(
     kind: MediaType,
@@ -91,28 +100,27 @@ pub fn matches_title(
         return false;
     }
     let other = &candidate.external_ids;
-    let pairs = [
-        (&ids.imdb, &other.imdb),
-        (&ids.tmdb, &other.tmdb),
-        (&ids.tvdb, &other.tvdb),
-    ];
-    let present = |v: &Option<String>| v.as_ref().is_some_and(|s| !s.is_empty());
-    let plex = ids
-        .plex_guid
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .zip(other.plex_guid.as_deref().filter(|s| !s.is_empty()));
+    fn present(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|s| !s.is_empty())
+    }
+    let guid = present(&ids.plex_guid).map(guid_identity);
+    let other_guid = present(&other.plex_guid).map(guid_identity);
+    let plex = guid.zip(other_guid);
     if let Some((a, b)) = plex
-        && guid_identity(a) != guid_identity(b)
+        && a != b
         && guid_namespace(a).is_some_and(|ns| Some(ns) == guid_namespace(b))
     {
         return false;
     }
-    let matched =
-        pairs.iter().any(|(a, b)| present(a) && a == b) || plex.is_some_and(|(a, b)| a == b);
-    let conflicting = pairs
-        .iter()
-        .any(|(a, b)| present(a) && present(b) && a != b);
+    let pairs = [
+        present(&ids.imdb).zip(present(&other.imdb)),
+        present(&ids.tmdb).zip(present(&other.tmdb)),
+        present(&ids.tvdb).zip(present(&other.tvdb)),
+        legacy_movie_imdb(kind, guid).zip(present(&other.imdb)),
+        present(&ids.imdb).zip(legacy_movie_imdb(kind, other_guid)),
+    ];
+    let matched = pairs.iter().any(Option::is_some) || plex.is_some_and(|(a, b)| a == b);
+    let conflicting = pairs.into_iter().flatten().any(|(a, b)| a != b);
     !conflicting
         && (matched
             || (title.to_lowercase() == candidate.title.to_lowercase()
@@ -139,6 +147,47 @@ mod tests {
         assert_eq!(preferred_version(&versions).unwrap().id, "uhd");
         assert_eq!(resolution_rank(Some("2160p")), resolution_rank(Some("4K")));
         assert!(preferred_version(&[]).is_none());
+    }
+
+    #[test]
+    fn legacy_movie_guids_match_translations_and_veto_conflicting_imdb_ids() {
+        let mut candidate: MediaItem = serde_json::from_value(serde_json::json!({
+            "id":"local", "server_id":"plex", "server_name":"Plex", "server_type":"Plex",
+            "media_type":"Movie", "title":"Titel", "year":2011,
+            "duration_ms":0, "view_offset_ms":0, "is_watched":false, "is_favorite":false, "genres":[],
+            "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+            "external_ids":{"plex_guid":"com.plexapp.agents.imdb://tt42?lang=de"}, "alternate_copies":[],
+        })).unwrap();
+        let mut ids = candidate.external_ids.clone();
+        let matches = |ids: &ExternalIds, title: &str, candidate: &MediaItem| {
+            matches_title(MediaType::Movie, ids, title, Some(2011), candidate)
+        };
+        ids.plex_guid = Some("com.plexapp.agents.imdb://tt42?lang=en".into());
+        assert!(matches(&ids, "Title", &candidate));
+        ids.plex_guid = Some("com.plexapp.agents.imdb://tt42?lang=en&edition=2".into());
+        assert!(!matches(&ids, "Titel", &candidate));
+        ids.plex_guid = None;
+        assert!(matches(&ids, "Titel", &candidate));
+        for reverse in [false, true] {
+            for id in ["tt42", "tt99"] {
+                ids.imdb = Some(id.into());
+                if reverse {
+                    std::mem::swap(&mut ids, &mut candidate.external_ids);
+                }
+                assert_eq!(matches(&ids, "Title", &candidate), id == "tt42");
+                assert_eq!(matches(&ids, "Titel", &candidate), id == "tt42");
+                if reverse {
+                    std::mem::swap(&mut ids, &mut candidate.external_ids);
+                }
+            }
+        }
+        candidate.external_ids.tmdb = Some("11".into());
+        ids.tmdb = Some("11".into());
+        assert!(!matches(&ids, "Titel", &candidate));
+        candidate.external_ids.plex_guid = Some("com.plexapp.agents.imdb://tt42?edition=2".into());
+        ids.tmdb = None;
+        ids.imdb = Some("tt42".into());
+        assert!(!matches(&ids, "Title", &candidate));
     }
 
     #[test]

@@ -13,6 +13,19 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
     }
 
     let host = url.host_str().unwrap_or("");
+    // Count even blank options before filtering or overwriting values.
+    for option in ["mode", "start"] {
+        if url
+            .query_pairs()
+            .filter(|(key, _)| key == option)
+            .nth(1)
+            .is_some()
+        {
+            return Err(CinlumError::InvalidInput {
+                message: format!("Specify {option} only once."),
+            });
+        }
+    }
     let params: std::collections::HashMap<String, String> = url
         .query_pairs()
         .filter(|(_, value)| !value.trim().is_empty())
@@ -126,6 +139,33 @@ fn hostless_links_only_launch_without_an_action_path() {
         "cinlum:///open",
     ] {
         assert!(parse_deep_link(link).is_err());
+    }
+}
+
+#[test]
+fn playback_options_reject_repetitions_including_blanks_and_encoded_keys() {
+    for link in [
+        "cinlum://play?tmdb=42&mode=next&mode=shuffle",
+        "cinlum://play?server=local&id=42&mode=&m%6Fde=next",
+        "cinlum://live?channel=one&start=live&start=live",
+        "cinlum://live?channel=one&start=beginning&start=%20",
+    ] {
+        assert!(matches!(
+            parse_deep_link(link),
+            Err(CinlumError::InvalidInput { .. })
+        ));
+    }
+    for (suffix, expected) in [("", "next"), ("&mode=shuffle", "shuffle")] {
+        assert!(
+            matches!(parse_deep_link(&format!("cinlum://play?tmdb=42{suffix}")),
+            Ok(DeepLinkAction::PlayByExternalId { mode, .. }) if mode == expected)
+        );
+    }
+    for (suffix, expected) in [("", "live"), ("&start=beginning", "beginning")] {
+        assert!(
+            matches!(parse_deep_link(&format!("cinlum://live?channel=one{suffix}")),
+            Ok(DeepLinkAction::TuneLiveChannel { start, .. }) if start == expected)
+        );
     }
 }
 

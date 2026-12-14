@@ -17,13 +17,23 @@ fn is_series_guid(item: &MediaItem) -> bool {
             .is_some_and(|id| !id.is_empty() && !id.starts_with("plex://episode/"))
 }
 
+fn album_id(item: &MediaItem) -> Option<&str> {
+    item.external_ids
+        .plex_guid
+        .as_deref()?
+        .strip_prefix("plex://album/")
+        .filter(|id| !id.trim().is_empty())
+}
+
 // Keep series evidence separate from episode evidence, including when a
 // third copy bridges a group with both kinds of GUID.
 fn identities(item: &MediaItem) -> [Option<&str>; 5] {
     let ids = &item.external_ids;
     let [imdb, tmdb, tvdb, plex] = [&ids.imdb, &ids.tmdb, &ids.tvdb, &ids.plex_guid]
         .map(|id| id.as_deref().filter(|s| !s.is_empty()));
-    if is_series_guid(item) {
+    if item.media_type == MediaType::Album {
+        [imdb, tmdb, tvdb, album_id(item), None]
+    } else if is_series_guid(item) {
         let series =
             plex.filter(|_| item.parent_index_number.is_some() && item.index_number.is_some());
         [imdb, tmdb, tvdb, None, series]
@@ -34,12 +44,7 @@ fn identities(item: &MediaItem) -> [Option<&str>; 5] {
 
 fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
     if item.media_type == MediaType::Album {
-        let keys = item
-            .external_ids
-            .plex_guid
-            .as_deref()
-            .and_then(|id| id.strip_prefix("plex://album/"))
-            .filter(|id| !id.trim().is_empty())
+        let keys = album_id(item)
             .map(|id| format!("Album:plex:{id}"))
             .into_iter()
             .collect();
@@ -115,14 +120,10 @@ fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
         }
         _ => String::new(),
     };
-    (
-        keys,
-        Some(format!(
-            "{scope}:title:{series}:{}:{:?}",
-            normalized(&item.title),
-            item.year
-        )),
-    )
+    let title = normalized(&item.title);
+    let fallback =
+        (!title.is_empty()).then(|| format!("{scope}:title:{series}:{title}:{:?}", item.year));
+    (keys, fallback)
 }
 
 pub(crate) fn merge_missing_ids(first: &mut MediaItem, later: &MediaItem) -> bool {
@@ -144,6 +145,9 @@ fn fill_missing_ids(first: &mut MediaItem, later: &MediaItem) {
     // ExternalIds has one Plex slot. Prefer an episode ID to its series ID.
     let series = is_series_guid(later);
     let prefer_episode = is_series_guid(first) && !series;
+    let prefer_album = first.media_type == MediaType::Album
+        && album_id(first).is_none()
+        && album_id(later).is_some();
     // A series GUID identifies an episode only with its original coordinates.
     let can_copy_guid = !series
         || (later.parent_index_number.is_some()
@@ -153,7 +157,10 @@ fn fill_missing_ids(first: &mut MediaItem, later: &MediaItem) {
     let ids = &mut first.external_ids;
     let other = &later.external_ids;
     let present = |id: &Option<String>| id.as_ref().is_some_and(|id| !id.is_empty());
-    if can_copy_guid && (prefer_episode || !present(&ids.plex_guid)) && present(&other.plex_guid) {
+    if can_copy_guid
+        && (prefer_episode || prefer_album || !present(&ids.plex_guid))
+        && present(&other.plex_guid)
+    {
         ids.plex_guid.clone_from(&other.plex_guid);
     }
     let pairs = [
@@ -404,6 +411,42 @@ mod tests {
             server_id: None,
             items,
         }
+    }
+
+    #[test]
+    fn empty_normalized_titles_preserve_only_physical_and_exact_matches() {
+        let mut a = item("a", "1", "!!!", "movie");
+        let mut b = item("b", "2", "...", "movie");
+        let rows = deduplicate_continue_watching(vec![a.clone(), a.clone(), b.clone()]);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.alternate_copies.is_empty()));
+        for row in [&mut a, &mut b] {
+            row.external_ids.imdb = Some("tt123".into());
+        }
+        let rows = deduplicate_continue_watching(vec![a, b]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].alternate_copies.len(), 1);
+    }
+
+    #[test]
+    fn album_fallback_ignores_artist_guids_but_keeps_album_conflicts() {
+        let album = |id: &str, guid: &str| {
+            let mut row = item(id, id, "Hits", "album");
+            row.parent_title = Some("Artist".into());
+            row.external_ids.plex_guid = Some(guid.into());
+            row
+        };
+        let a = album("a", "plex://artist/1");
+        let b = album("b", "plex://artist/2");
+        let c = album("c", "plex://album/1");
+        let d = album("d", "plex://album/2");
+        let rows = deduplicate_continue_watching(vec![a.clone(), b, c.clone(), d.clone()]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].alternate_copies.len(), 2);
+        assert_eq!(rows[0].external_ids.plex_guid, c.external_ids.plex_guid);
+        let mut first = a;
+        assert!(merge_missing_ids(&mut first, &c));
+        assert!(!merge_missing_ids(&mut first, &d));
     }
 
     #[test]
