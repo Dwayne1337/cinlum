@@ -960,9 +960,11 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         return detail
     }
     override func updateDiscordPresence(title: String, subtitle: String?, isPlaying: Bool, remainingSecs: Int64?) {}
+    var preparedTrack: PlaybackSessionInfo?
     override func startPlaybackSession(serverId: String, itemId: String, versionId: String?,
                                        quality: TranscodeQuality) async throws -> PlaybackSessionInfo {
         if itemId == "delayed-track" { await responses.prepareTrack() }
+        if let preparedTrack { return preparedTrack } // getSettings stops the fixture before decoding.
         throw CinlumError.Network(message: "Stop fixture before audio decoding")
     }
     var room: WatchTogetherRoomState?
@@ -1678,6 +1680,28 @@ extension PlaybackFixtures {
         precondition(state.downloads[0].status == .completed && !state.downloads[0].canPause)
         var delayedTrack = track
         delayedTrack.id = "delayed-track"
+        engine.preparedTrack = offline
+        engine.preparedTrack?.resumePositionMs = 15_000
+        for position: Int64 in [1_000, 0, 27_000] {
+            let preparing = Task { await state.playMedia(delayedTrack, scene: second) }
+            try await wait { await engine.responses.waitingTrack != nil }
+            state.musicPlayer.seek(toMs: 8_000)
+            state.musicPlayer.seek(toMs: position)
+            await engine.responses.finishTrack()
+            await preparing.value
+            precondition(state.musicPlayer.currentTimeMs == position)
+        }
+        for stop in [true, false] {
+            let preparing = Task { await state.playMedia(delayedTrack, scene: second) }
+            try await wait { await engine.responses.waitingTrack != nil }
+            state.musicPlayer.seek(toMs: 20_000)
+            if stop { state.musicPlayer.stop() }
+            await state.playMedia(track, scene: second)
+            await engine.responses.finishTrack()
+            await preparing.value
+            precondition(state.musicPlayer.currentTrack == track && state.musicPlayer.currentTimeMs == 15_000)
+        }
+        engine.preparedTrack = nil
         let start = Task { await state.playMedia(delayedTrack, scene: second) }
         try await wait { await engine.responses.waitingTrack != nil }
         state.disconnectScene(second)

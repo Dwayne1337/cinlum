@@ -17,7 +17,7 @@ final class MobileMpv {
     private var subtitle = MpvStartupSubtitle()
 
     func start(session: PlaybackSessionInfo, settings: AppSettings, muted: Bool, paused: Bool,
-               audioOnly: Bool = false) -> Bool {
+               startMs: Int64, audioOnly: Bool = false) -> Bool {
         stop()
         guard let url = URL(string: session.streamUrl),
               ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
@@ -49,8 +49,8 @@ final class MobileMpv {
             boost: settings.centerChannelBoost, normalize: settings.loudnessNormalization) {
             option("af", filter)
         }
-        if session.resumePositionMs > 3000 {
-            option("start", String(Double(session.resumePositionMs) / 1000))
+        if startMs > 0 {
+            option("start", String(Double(startMs) / 1000))
         }
         option("speed", String(max(0.25, min(3, settings.playbackDefaults.speed))))
         for (name, value) in PlaybackOutput.trackOptions(audio: session.audioStreams, audioOnly: audioOnly) {

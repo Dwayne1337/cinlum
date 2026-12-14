@@ -41,6 +41,7 @@ final class MusicPlayerEngine: ObservableObject {
     var profileID: String?
     private var loadID = UUID()
     private var preparingTrack = false
+    private var pendingSeekMs: Int64?
     private var preparingScene: UUID?
     var acceptsScene: (UUID) -> Bool = { _ in true }
 
@@ -110,6 +111,7 @@ final class MusicPlayerEngine: ObservableObject {
         offlineSession = offline
         queue = tracks
         currentIndex = max(0, min(startIndex, tracks.count - 1))
+        retireTrack()
         await loadCurrentTrack(offlineResume: resume, scene: scene)
     }
 
@@ -215,8 +217,6 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     private func loadCurrentTrack(offlineResume: PlaybackReporter.ResumeRead? = nil, scene: UUID? = nil) async {
-        retireTrack()
-        guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
         let requestID = loadID
         preparingTrack = true
         preparingScene = scene
@@ -224,8 +224,11 @@ final class MusicPlayerEngine: ObservableObject {
             if requestID == loadID {
                 preparingTrack = false
                 preparingScene = nil
+                pendingSeekMs = nil
             }
         }
+        guard let engine, let track = currentTrack, let owner = profileID, (try? engine.activeProfile().id) == owner else { return }
+        durationMs = track.durationMs
         lyrics = []
         playbackError = nil
         do {
@@ -245,6 +248,9 @@ final class MusicPlayerEngine: ObservableObject {
                 resume.apply(to: &session, profile: owner, server: track.serverId, item: track.id)
             }
             guard requestID == loadID, !Task.isCancelled, (try? engine.activeProfile().id) == owner else { return }
+            // The resume threshold applies only to saved progress, never to an explicit scrub.
+            let start = pendingSeekMs ?? (session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
+            currentTimeMs = start
             let reporter = PlaybackReporter(owner: PlaybackOwner(profileID: owner, serverID: track.serverId,
                 itemID: track.id, provider: session.progressOwner), engine: engine)
             let preferences = try engine.getSettings()
@@ -255,7 +261,7 @@ final class MusicPlayerEngine: ObservableObject {
             settings.playbackDefaults.speed = 1
             settings.playbackDefaults.volume = volume
             audio.load(session: session, settings: settings, audioOnly: true, durationMs: track.durationMs,
-                onProgress: reporter.report, onEnded: { [weak self] in
+                initialPositionMs: start, onProgress: reporter.report, onEnded: { [weak self] in
                     guard let self, self.loadID == requestID, !self.videoOwnsTransport else { return }
                     self.nextTrack()
                 })
@@ -284,14 +290,10 @@ final class MusicPlayerEngine: ObservableObject {
             installed = (item, reporter)
             player.replaceCurrentItem(with: item)
             player.volume = Float(volume)
-            if session.resumePositionMs > 3000 {
-                await player.seek(to: CMTime(value: session.resumePositionMs, timescale: 1000))
+            if start > 0 {
+                await player.seek(to: CMTime(value: start, timescale: 1000))
                 guard requestID == loadID, player.currentItem === item, !Task.isCancelled else { return }
-                currentTimeMs = session.resumePositionMs
-            } else {
-                currentTimeMs = 0
             }
-            durationMs = track.durationMs
             playbackObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
                 Task { @MainActor in
                     guard let self, self.loadID == requestID, self.player.currentItem === item,
@@ -389,12 +391,22 @@ final class MusicPlayerEngine: ObservableObject {
     }
 
     func seek(toMs ms: Int64) {
+        let target = max(0, durationMs > 0 ? min(ms, durationMs) : ms)
         #if os(iOS)
-        audio.seek(toMs: ms)
+        let awaitingSession = preparingTrack
         #else
-        let cm = CMTime(value: max(0, ms), timescale: 1000)
-        player.seek(to: cm)
-        currentTimeMs = ms
+        let awaitingSession = preparingTrack && installed == nil
+        #endif
+        if awaitingSession {
+            pendingSeekMs = target
+            currentTimeMs = target
+            return
+        }
+        #if os(iOS)
+        audio.seek(toMs: target)
+        #else
+        player.seek(to: CMTime(value: target, timescale: 1000))
+        currentTimeMs = target
         #endif
         updateNowPlayingInfo()
     }
@@ -410,6 +422,7 @@ final class MusicPlayerEngine: ObservableObject {
 
     private func retireTrack() {
         loadID = UUID()
+        pendingSeekMs = nil
         preparingTrack = false
         preparingScene = nil
         resumeRequiresLoad = false

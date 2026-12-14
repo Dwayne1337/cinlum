@@ -150,6 +150,7 @@ final class VideoPlayerEngine: ObservableObject {
         isEpisode: Bool = false,
         audioOnly: Bool = false,
         durationMs: Int64 = 0,
+        initialPositionMs: Int64? = nil,
         roomStart: (() -> RoomPlaybackStart?)? = nil,
         preferredTracks: ScopedTrackPref? = nil,
         permitsAutoSkip: (() -> Bool)? = nil,
@@ -198,7 +199,7 @@ final class VideoPlayerEngine: ObservableObject {
         avPlayer.isMuted = isMuted
         audioDelayMs = defaults.audioDelayMs
         subtitleDelayMs = defaults.subtitleDelayMs
-        currentTimeMs = start?.position ?? (session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
+        currentTimeMs = start?.position ?? initialPositionMs ?? (session.resumePositionMs > 3000 ? session.resumePositionMs : 0)
         self.durationMs = durationMs
         let container = (session.container ?? "").lowercased()
         let video = version?.videoCodec?.lowercased() ?? ""
@@ -251,7 +252,8 @@ final class VideoPlayerEngine: ObservableObject {
             let sound = AVAudioSession.sharedInstance()
             try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
             try? sound.setActive(true)
-            if mpvBackend.start(session: session, settings: settings, muted: isMuted, paused: !isPlaying, audioOnly: self.audioOnly) {
+            if mpvBackend.start(session: session, settings: settings, muted: isMuted, paused: !isPlaying,
+                                startMs: currentTimeMs, audioOnly: self.audioOnly) {
                 usesMpvBackend = true
                 usingHLS = false
                 backendName = "libmpv"
