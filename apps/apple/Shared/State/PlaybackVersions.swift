@@ -56,14 +56,26 @@ struct DetailSources {
         return sequence
     }
 
+    private mutating func reconcileWatch(for item: MediaItem, request: Int) {
+        let key = WatchKey(item)
+        if let change = acknowledged[key], request > change.sequence {
+            acknowledged.removeValue(forKey: key)
+        }
+    }
+
     mutating func publish(_ detail: MediaDetail, request: Int) {
         let key = detail.item.scopedID
         guard request >= latestListing || listed.contains(key) else { return }
         guard published[key, default: 0] <= request else { return }
         published[key] = request
-        let watchKey = WatchKey(detail.item)
-        if let change = acknowledged[watchKey], request > change.sequence {
-            acknowledged.removeValue(forKey: watchKey)
+        if !acknowledged.isEmpty {
+            reconcileWatch(for: detail.item, request: request)
+            for items in [detail.children, detail.extras, detail.related] {
+                for item in items {
+                    if acknowledged.isEmpty { break }
+                    reconcileWatch(for: item, request: request)
+                }
+            }
         }
         if let index = values.firstIndex(where: { $0.item.scopedID == key }) {
             values[index] = detail

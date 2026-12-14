@@ -635,6 +635,7 @@ enum PlaybackFixtures {
             }
         }
         checkWatchedResults(movie)
+        checkIncludedWatchChanges(movie)
         try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
         try await checkDeferredRoomOffset(room: room, movie: movie, session: offline!.1)
         try await checkRoomFallback(room: room, movie: movie, session: offline!.1)
@@ -1272,6 +1273,44 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
 }
 
 extension PlaybackFixtures {
+    private static func checkIncludedWatchChanges(_ movie: MediaItem) {
+        var child = movie
+        child.id = "episode"
+        child.mediaType = .episode
+        var extra = movie
+        extra.id = "extra"
+        var related = movie
+        related.id = "related"
+        var other = child
+        other.serverId = "other"
+        let page = MediaDetail(item: movie, versions: [], chapters: [], markers: [], cast: [],
+            directors: [], extras: [extra], related: [related], children: [child], trackerScores: [])
+        let included = [child, extra, related]
+        var details = DetailSources()
+        let stale = details.begin()
+        for item in included + [other] { details.acknowledgeWatched(true, for: item) }
+        details.publish(page, request: stale)
+        precondition(details.displayedItems(included).allSatisfy(\.isWatched))
+        let failed = details.begin()
+        details.replaceCopies(CopyLookup(failed: [movie.scopedID]), primary: movie.scopedID, request: failed)
+        precondition(details.displayedItems(included).allSatisfy(\.isWatched))
+        let fresh = details.begin()
+        details.publish(page, request: fresh)
+        precondition(details.displayedItems(included) == included && details.displayedItem(other).isWatched)
+
+        // Only rows present in this read and acknowledged before it began expire.
+        details.acknowledgeWatched(true, for: extra)
+        details.acknowledgeWatched(true, for: related)
+        let partial = details.begin()
+        details.acknowledgeWatched(true, for: child)
+        var subset = page
+        subset.related = []
+        details.publish(subset, request: partial)
+        precondition(details.displayedItems(included).map(\.isWatched) == [true, false, true])
+        details.publish(page, request: fresh)
+        precondition(details.displayedItems(included).map(\.isWatched) == [true, false, true])
+    }
+
     private static func checkWatchedResults(_ movie: MediaItem) {
         var other = movie
         other.serverId = "B"
