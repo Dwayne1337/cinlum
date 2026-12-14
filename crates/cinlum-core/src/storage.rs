@@ -583,35 +583,50 @@ impl Storage {
     pub fn delete_profile(&self, profile_id: &str) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
         let mut db = self.conn.lock().unwrap();
-        let journal = db.transaction()?;
-        let paths = {
-            let mut query = journal.prepare(
-                "SELECT DISTINCT local_path FROM downloads AS d
-                 WHERE profile_id=?1 AND local_path IS NOT NULL AND NOT EXISTS (
-                     SELECT 1 FROM downloads AS other
-                     WHERE other.local_path=d.local_path AND other.profile_id<>?1
-                 ) ORDER BY local_path",
-            )?;
-            query
-                .query_map([profile_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for path in &paths {
-            // A queued or paused download may not have opened its file yet.
-            let existed = std::fs::symlink_metadata(path).is_ok();
-            journal.execute(
-                "INSERT OR REPLACE INTO pending_profile_cleanup(download_id, local_path)
-                SELECT id, local_path FROM downloads
-                WHERE profile_id=?1 AND local_path=?2 AND (?3 OR status='completed')",
-                params![profile_id, path, existed],
-            )?;
-        }
-        journal.commit()?;
+        let paths = Self::journal_download_cleanup(&mut db, profile_id, None)?;
         let result = Self::remove_profile_data(&mut db, profile_id, paths);
         if result.is_err() {
             Self::reconcile_profile_cleanup(&mut db)?;
         }
         result
+    }
+
+    // A single download and a whole profile use the same durable intent.
+    // Only journal paths whose last reference is in the deletion set.
+    fn journal_download_cleanup(
+        db: &mut Connection,
+        profile_id: &str,
+        download_id: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let journal = db.transaction()?;
+        let paths = {
+            let mut query = journal.prepare(
+                "SELECT DISTINCT local_path FROM downloads AS d
+                 WHERE profile_id=?1 AND (?2 IS NULL OR id=?2)
+                 AND local_path IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM downloads AS other WHERE other.local_path=d.local_path
+                     AND (other.profile_id<>?1 OR (?2 IS NOT NULL AND other.id<>?2))
+                 ) ORDER BY local_path",
+            )?;
+            query
+                .query_map(params![profile_id, download_id], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for path in &paths {
+            // A queued or paused download may not have opened its file yet.
+            let missing = std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+            journal.execute(
+                "INSERT OR REPLACE INTO pending_profile_cleanup(download_id, local_path)
+                SELECT id, local_path FROM downloads
+                WHERE profile_id=?1 AND local_path=?2 AND (NOT ?3 OR status='completed')",
+                params![profile_id, path, missing],
+            )?;
+        }
+        journal.commit()?;
+        Ok(paths)
     }
 
     fn remove_profile_data(
@@ -1452,25 +1467,24 @@ impl Storage {
     }
 
     pub fn remove_download(&self, download_id: &str, profile_id: &str) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let local_path: Option<String> = tx
-            .query_row(
-                "SELECT local_path FROM downloads WHERE id = ?1 AND profile_id = ?2",
+        let mut db = self.conn.lock().unwrap();
+        let paths = Self::journal_download_cleanup(&mut db, profile_id, Some(download_id))?;
+        let result = (|| {
+            let tx = db.transaction()?;
+            tx.execute(
+                "DELETE FROM downloads WHERE id = ?1 AND profile_id = ?2",
                 params![download_id, profile_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        tx.execute(
-            "DELETE FROM downloads WHERE id = ?1 AND profile_id = ?2",
-            params![download_id, profile_id],
-        )?;
-        if let Some(path) = local_path {
-            Self::remove_unreferenced_file(&tx, &path)?;
+            )?;
+            for path in paths {
+                Self::remove_unreferenced_file(&tx, &path)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            Self::reconcile_profile_cleanup(&mut db)?;
         }
-        tx.commit()?;
-        Ok(())
+        result
     }
 
     fn remove_unreferenced_file(tx: &rusqlite::Transaction<'_>, path: &str) -> Result<()> {

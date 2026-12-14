@@ -2133,6 +2133,58 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn single_download_cleanup_survives_failed_commit_and_reconciliation() {
+        let (dir, storage, manager) = setup();
+        let mut dl = item(dir.path(), &storage, "one");
+        dl.status = DownloadStatus::Completed;
+        let path = dl.local_path.as_ref().unwrap();
+        std::fs::write(path, b"media").unwrap();
+        storage.upsert_download(&dl).unwrap();
+        let database = dir.path().join("downloads.sqlite3");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        // Fail at COMMIT, after the unlink. Also block immediate reconciliation
+        // to exercise the journal that must survive until the next open.
+        db.execute_batch(
+            "CREATE TABLE deferred_failure(id TEXT REFERENCES downloads(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER reject_commit AFTER DELETE ON downloads BEGIN
+                 INSERT INTO deferred_failure VALUES(OLD.id);
+             END;",
+        ).unwrap();
+        assert!(manager.cancel_and_delete(&dl.id, &dl.profile_id).is_err());
+        assert!(!Path::new(path).exists());
+        assert!(storage.owns_download(&dl.id, &dl.profile_id).unwrap());
+        let markers = || {
+            db.query_row("SELECT count(*) FROM pending_profile_cleanup", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(markers(), 1);
+        drop(manager);
+        drop(storage);
+        db.execute_batch("DROP TRIGGER reject_commit").unwrap();
+        let reopened = Storage::open(database).unwrap();
+        assert!(reopened.list_downloads(&dl.profile_id).unwrap().is_empty());
+        assert_eq!(markers(), 0);
+    }
+
+    #[test]
+    fn single_download_unlink_failure_preserves_retryable_row() {
+        let (dir, storage, manager) = setup();
+        let dl = item(dir.path(), &storage, "one");
+        let path = dl.local_path.as_ref().unwrap();
+        std::fs::create_dir(path).unwrap();
+        storage.upsert_download(&dl).unwrap();
+        assert!(manager.cancel_and_delete(&dl.id, &dl.profile_id).is_err());
+        assert!(storage.owns_download(&dl.id, &dl.profile_id).unwrap());
+        std::fs::remove_dir(path).unwrap();
+        std::fs::write(path, b"retry").unwrap();
+        manager.cancel_and_delete(&dl.id, &dl.profile_id).unwrap();
+        assert!(!storage.owns_download(&dl.id, &dl.profile_id).unwrap());
+        assert!(!Path::new(path).exists());
+    }
+
+    #[test]
     fn removal_failure_keeps_retryable_profile_and_download() {
         let (dir, storage, manager) = setup();
         let mut dl = item(dir.path(), &storage, "retry");
