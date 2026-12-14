@@ -247,6 +247,60 @@ async fn complete_library_fetches_every_capped_page_and_preserves_filters() {
 }
 
 #[tokio::test]
+async fn plex_folder_navigation_uses_the_parent_token_and_serving_artwork_route() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let route = format!("http://{}", listener.local_addr().unwrap());
+    let mut connection = server("http://127.0.0.1:1".into(), ServerType::Plex);
+    connection.alternate_urls = vec![route.clone()];
+    let task = tokio::spawn(async move {
+        let mut paths = Vec::new();
+        for body in [
+            r#"{"MediaContainer":{"machineIdentifier":"test"}}"#,
+            r#"{"MediaContainer":{"Directory":[{"key":"/library/sections/1/folder?parent=A%2BB","ratingKey":"99","title":"Subfolder"}]}}"#,
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","type":"movie","thumb":"/poster"}]}}"#,
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            paths.push(request_target(&mut socket).await);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        paths
+    });
+    let client = PlexClient::new("fixture".into());
+    let mut q = query();
+    q.folder_mode = true;
+    let root = client.get_library_page(&connection, &q).await.unwrap();
+    let folder = &root.items[0];
+    assert_eq!(folder.media_type, cinlum_core::MediaType::Folder);
+    assert_eq!(folder.id, "/library/sections/1/folder?parent=A%2BB");
+    q.folder_id = Some(folder.id.clone());
+    let page = client.get_library_page(&connection, &q).await.unwrap();
+    assert_eq!(page.items[0].id, "7");
+    assert!(
+        page.items[0]
+            .thumb_url
+            .as_ref()
+            .unwrap()
+            .starts_with(&format!("{route}/photo/"))
+    );
+    let paths = task.await.unwrap();
+    assert_eq!(paths[0], "/identity");
+    assert!(!paths[1].contains("parent="));
+    assert!(paths[2].starts_with("/library/sections/1/folder?"));
+    assert!(paths[2].contains("parent=A%2BB"));
+    assert!(paths[2].contains("sort=addedAt:desc"));
+    assert!(paths[2].contains("unwatched=1"));
+}
+
+#[tokio::test]
 async fn folders_keep_sort_and_unwatched_and_collections_exclude_movies() {
     let (base, task) = fixture(true).await;
     let connection = server(base, ServerType::Plex);

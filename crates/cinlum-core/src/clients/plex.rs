@@ -760,24 +760,22 @@ impl PlexClient {
             .get_json(server, "/hubs?excludeFields=summary&count=24")
             .await?;
         let mut hubs = Vec::new();
-        if let Some(arr) = json["MediaContainer"]["Hub"].as_array() {
-            for h in arr {
-                let hub_key = h["hubKey"].as_str().unwrap_or("").to_string();
-                let id = h["hubIdentifier"].as_str().unwrap_or(&hub_key).to_string();
-                let title = h["title"].as_str().unwrap_or("Hub").to_string();
-                let items: Vec<MediaItem> = h["Metadata"]
-                    .as_array()
-                    .map(|m| m.iter().map(|v| parse_plex_item(server, v)).collect())
-                    .unwrap_or_default();
-                if !items.is_empty() {
-                    hubs.push(Hub {
-                        id: format!("{}:{}", server.id, id),
-                        title,
-                        hub_key,
-                        server_id: Some(server.id.clone()),
-                        items,
-                    });
-                }
+        for h in plex_container_rows(json, "Hub")? {
+            let hub_key = h["hubKey"].as_str().unwrap_or("").to_string();
+            let id = h["hubIdentifier"].as_str().unwrap_or(&hub_key).to_string();
+            let title = h["title"].as_str().unwrap_or("Hub").to_string();
+            let items: Vec<MediaItem> = h["Metadata"]
+                .as_array()
+                .map(|m| m.iter().map(|v| parse_plex_item(server, v)).collect())
+                .unwrap_or_default();
+            if !items.is_empty() {
+                hubs.push(Hub {
+                    id: format!("{}:{}", server.id, id),
+                    title,
+                    hub_key,
+                    server_id: Some(server.id.clone()),
+                    items,
+                });
             }
         }
         Ok(hubs)
@@ -847,8 +845,8 @@ impl PlexClient {
             params.push("unwatched=1".into());
         }
         let endpoint = if query.folder_mode {
-            if let Some(parent) = &query.folder_id {
-                params.push(format!("parent={}", urlencoding(parent)));
+            if let Some(key) = &query.folder_id {
+                params.push(format!("parent={}", urlencoding(&plex_folder_parent(key)?)));
             }
             "folder".to_string()
         } else {
@@ -869,8 +867,12 @@ impl PlexClient {
             urlencoding(&query.library_id),
             params.join("&")
         );
-        let json = self.get_json(server, &path).await?;
-        plex_library_page(server, &json, query.offset)
+        let (json, base_url) = self.get_json_with_route(server, &path).await?;
+        let resolved = ServerConnection {
+            base_url,
+            ..server.clone()
+        };
+        plex_library_page(&resolved, &json, query.offset)
     }
 
     pub async fn get_collections(
@@ -1684,7 +1686,7 @@ impl PlexClient {
         server: &ServerConnection,
         retain_failed_tuners: bool,
     ) -> Result<LiveTvLineup> {
-        let dvrs = plex_tv_rows(self.get_json(server, "/livetv/dvrs").await?, "Dvr")?;
+        let dvrs = plex_container_rows(self.get_json(server, "/livetv/dvrs").await?, "Dvr")?;
         let mut channels = Vec::new();
         let mut failure = None;
         let mut refreshed = false;
@@ -1711,7 +1713,7 @@ impl PlexClient {
                     match self
                         .get_json(server, &path)
                         .await
-                        .and_then(|json| plex_tv_rows(json, "Channel"))
+                        .and_then(|json| plex_container_rows(json, "Channel"))
                     {
                         Ok(rows) => Some(rows),
                         Err(error) => {
@@ -2548,7 +2550,12 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
         "playlist" => MediaType::Playlist,
         "photo" => MediaType::Photo,
         "clip" => MediaType::Clip,
-        _ if v["key"].as_str().unwrap_or("").contains("/folder") => MediaType::Folder,
+        _ if v["key"].as_str().is_some_and(|key| {
+            key.contains("/folder") || key.starts_with("folder?") || key.starts_with("folder/")
+        }) =>
+        {
+            MediaType::Folder
+        }
         _ => MediaType::Unknown,
     };
 
@@ -2637,12 +2644,16 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
 
     MediaItem {
         library_title: v["librarySectionTitle"].as_str().map(str::to_string),
-        id: v["ratingKey"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-            .or_else(|| v["key"].as_str())
-            .unwrap_or("")
-            .to_string(),
+        id: if media_type == MediaType::Folder {
+            v["key"].as_str()
+        } else {
+            v["ratingKey"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| v["key"].as_str())
+        }
+        .unwrap_or("")
+        .to_string(),
         server_id: server.id.clone(),
         server_name: server.name.clone(),
         server_type: ServerType::Plex,
@@ -2729,7 +2740,7 @@ fn plex_channel_id(row: &Value) -> Option<&str> {
         .find_map(|field| row[field].as_str().filter(|id| !id.trim().is_empty()))
 }
 
-fn plex_tv_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
+fn plex_container_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
     let invalid = || CinlumError::Protocol {
         message: format!("Invalid Plex {field} container."),
     };
@@ -2759,6 +2770,29 @@ fn plex_tv_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
         None if size == Some(0) => Ok(Vec::new()),
         _ => Err(invalid()),
     }
+}
+
+// Folder rows carry a navigation key, whereas older callers may already
+// supply the parent token. Rebuild the query so paging and filters stay local.
+fn plex_folder_parent(key: &str) -> Result<String> {
+    let invalid = || CinlumError::InvalidInput {
+        message: "Invalid Plex folder key.".into(),
+    };
+    let (path, query) = key.split_once('?').unwrap_or((key, ""));
+    if path.ends_with("/folder") || path == "folder" && !query.is_empty() {
+        return url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, value)| name == "parent" && !value.trim().is_empty())
+            .map(|(_, value)| value.into_owned())
+            .ok_or_else(invalid);
+    }
+    let token = path
+        .strip_prefix("folder/")
+        .or_else(|| path.rsplit_once("/folder/").map(|(_, token)| token))
+        .unwrap_or(key);
+    if token.trim().is_empty() || token.starts_with('/') {
+        return Err(invalid());
+    }
+    Ok(token.to_owned())
 }
 
 fn plex_library_page(
@@ -3574,6 +3608,38 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn home_hubs_require_a_list_or_an_explicit_zero_size() {
+        let path = "GET /hubs?";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", "{}"),
+            (path, "200 OK", r#"{"MediaContainer":[]}"#),
+            (path, "200 OK", r#"{"MediaContainer":{}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":1}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0,"Hub":{}}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            (
+                path,
+                "200 OK",
+                r#"{"MediaContainer":{"Hub":[{"Metadata":[{"ratingKey":"7"}]}]}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        for _ in 0..5 {
+            assert!(matches!(
+                client.get_hubs(&server).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        for _ in 0..2 {
+            assert!(client.get_hubs(&server).await.unwrap().is_empty());
+        }
+        assert_eq!(client.get_hubs(&server).await.unwrap()[0].items[0].id, "7");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn incomplete_media_hubs_keep_valid_matches_without_confirming_absence() {
         let path = "GET /hubs/search?";
         let (server, task) = plex_responses(vec![
@@ -3711,6 +3777,17 @@ mod detail_loading_tests {
             assert_eq!(page.items[0].id, "1");
             assert_eq!(page.total_count, None);
         }
+    }
+
+    #[test]
+    fn folder_parent_accepts_bare_tokens_and_server_folder_keys() {
+        assert_eq!(plex_folder_parent("A+B").unwrap(), "A+B");
+        assert_eq!(plex_folder_parent("/folder/1").unwrap(), "1");
+        assert_eq!(
+            plex_folder_parent("/library/sections/1/folder?parent=A%2BB&sort=title").unwrap(),
+            "A+B"
+        );
+        assert!(plex_folder_parent("/library/sections/1/folder?sort=title").is_err());
     }
 
     #[test]
