@@ -19,7 +19,7 @@ import zipfile
 
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
 from check_python import require_python
-from release_notes import notes_digest
+from release_notes import indexed_notes, manifest_bytes, notes_digest
 from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
 from version import base_version, stamp
 
@@ -287,7 +287,8 @@ def classify(filename: str, version: str) -> str | None:
     return None
 
 
-def finalize(directory: Path, data: dict, android_identity: dict | None = None, *, notes: str) -> dict:
+def finalize(directory: Path, data: dict, android_identity: dict | None = None, *, notes: str | Path) -> dict:
+    """Bind the final notes. A workflow notes file also receives the verified history fields."""
     required = expected_kinds(data)
     source_nightly_platforms(data)
     files = sorted(path for path in directory.iterdir() if path.is_file())
@@ -305,16 +306,20 @@ def finalize(directory: Path, data: dict, android_identity: dict | None = None, 
         artifacts.append({"file": path.name, "kind": kind, "bytes": path.stat().st_size, "sha256": digest(path)})
     if kinds != required:
         raise ValueError("Missing release assets: " + ", ".join(sorted(required - kinds)))
-    manifest = {**data, "artifacts": artifacts, "release_notes_sha256": notes_digest(notes)}
+    manifest = dict(data)
     if "android" in required:
         apk = next(directory / entry["file"] for entry in artifacts if entry["kind"] == "android")
         manifest[CERTIFICATE_FIELD] = validate_android_signing_identity(android_identity, apk)
     elif android_identity is not None or CERTIFICATE_FIELD in data:
         raise ValueError("A release without Android cannot include its signing identity")
+    body = indexed_notes(notes.read_bytes().decode("utf-8"), manifest) if isinstance(notes, Path) else notes
+    manifest.update(artifacts=artifacts, release_notes_sha256=notes_digest(body))
     manifest_path = directory / "release-manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_path.write_bytes(manifest_bytes(manifest))
     checksum_files = sorted([*files, manifest_path])
     (directory / "SHA256SUMS").write_text("".join(f"{digest(path)}  {path.name}\n" for path in checksum_files), encoding="utf-8")
+    if isinstance(notes, Path):
+        notes.write_bytes(body.encode("utf-8"))
     return manifest
 
 
@@ -326,7 +331,7 @@ def main() -> None:
     pack.add_argument("platform", choices=(*PLATFORMS, "android"))
     sub.add_parser("source")
     finish = sub.add_parser("finalize")
-    finish.add_argument("--notes", required=True, type=Path, help="Exact Markdown body to publish")
+    finish.add_argument("--notes", required=True, type=Path, help="Markdown body to index and publish")
     finish.add_argument("--android-signing-identity", type=Path)
     args = parser.parse_args()
     args.root = args.root.resolve()
@@ -338,7 +343,7 @@ def main() -> None:
         data = metadata(args.root)
         identity = (json.loads(args.android_signing_identity.read_text(encoding="utf-8"))
                     if args.android_signing_identity else None)
-        finalize(args.root / "dist", data, identity, notes=args.notes.read_bytes().decode("utf-8"))
+        finalize(args.root / "dist", data, identity, notes=args.notes)
         print("Verified selected release set, manifest and checksums")
 
 

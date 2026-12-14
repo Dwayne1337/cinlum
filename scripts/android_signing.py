@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 
+from release_notes import history_manifest
 from release_platforms import expected_kinds
 
 CERTIFICATE_FIELD = "android_signing_certificate_sha256"
@@ -81,7 +82,7 @@ def validate_manifest_signer(repository, manifest: dict) -> None:
             if has_apk:
                 raise ValueError("A published APK lacks its signer manifest; verify its historical identity first")
             continue
-        prior = repository.manifest(previous)
+        prior = history_manifest(repository, previous)
         if not isinstance(prior, dict):
             raise ValueError("Invalid published release manifest while checking Android signer")
         if "android" not in expected_kinds(prior):

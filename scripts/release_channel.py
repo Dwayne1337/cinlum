@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 
+from release_notes import history_manifest
 from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
@@ -29,6 +30,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 MANIFEST = "release-manifest.json"
 CHECKSUMS = "SHA256SUMS"
 MAX_CHECKSUM_BYTES = 64 * 1024
+MAX_MANIFEST_DOWNLOADS = 64
 KINDS = ALL_KINDS
 SIX_HOURS = dt.timedelta(hours=6)
 
@@ -128,6 +130,7 @@ class GitHubRepository:
         self.root = root
         self._tags: dict[str, str] = {}
         self._verified_manifests: dict[int, tuple[int, str, bytes]] = {}
+        self._manifest_downloads = 0
 
     def api(self, path: str, *, missing_ok: bool = False, paginate: bool = False):
         args = ["gh", "api", "-H", "Accept: application/vnd.github+json", path]
@@ -194,12 +197,20 @@ class GitHubRepository:
         if not isinstance(identifier, int) or isinstance(identifier, bool) or identifier <= 0:
             raise ValueError("Invalid nightly manifest asset ID")
         size, digest = assets[0]["size"], assets[0].get("digest")
+        if release.get("published_at") and (assets[0].get("state") != "uploaded"
+                                           or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or "")):
+            raise ValueError("Published manifest requires an uploaded asset with a verified digest")
         # Always use the current listing. Reparse verified bytes so callers
         # cannot mutate the history seen by later publication/signer checks.
         cached = self._verified_manifests.get(identifier)
         if cached and cached[:2] == (size, digest):
             return json.loads(cached[2])
         self._verified_manifests.pop(identifier, None)
+        # A single budget covers ordering, baseline, source and signer checks.
+        # Never ignore an older, unverified manifest to stay under the limit.
+        if self._manifest_downloads >= MAX_MANIFEST_DOWNLOADS:
+            raise ValueError("Release history exceeds the manifest download budget. Verify unindexed releases.")
+        self._manifest_downloads += 1
         # Hash the original bytes before any newline or JSON normalization.
         raw = subprocess.check_output(
             ["gh", "api", "-H", "Accept: application/octet-stream",
@@ -302,7 +313,7 @@ def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
     """Require declared coverage; a missing manifest proves no platform coverage."""
     if not any(asset.get("name") == "release-manifest.json" for asset in release.get("assets", [])):
         return False
-    manifest = repository.manifest(release)
+    manifest = history_manifest(repository, release)
     if not isinstance(manifest, dict):
         raise ValueError("Invalid published release manifest")
     if not set(platforms) <= set(release_platforms(manifest)):
@@ -327,13 +338,13 @@ def previous_tag(releases: list[dict], channel: str, commit: str, repository,
         tag = release["tag_name"]
         if parsed_tag(tag, channel) >= new_version:
             continue
-        if (repository.is_ancestor(repository.tag_sha(tag), commit)
-                and covers_platforms(release, repository, platforms)):
+        if (covers_platforms(release, repository, platforms)
+                and repository.is_ancestor(repository.tag_sha(tag), commit)):
             return tag
     if channel == "nightly":
         for release in published(releases, "stable"):
-            if (repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit)
-                    and covers_platforms(release, repository, platforms)):
+            if (covers_platforms(release, repository, platforms)
+                    and repository.is_ancestor(repository.tag_sha(release["tag_name"]), commit)):
                 return release["tag_name"]
     return ""
 
@@ -341,13 +352,18 @@ def previous_tag(releases: list[dict], channel: str, commit: str, repository,
 def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.datetime) -> str:
     for previous in sorted(nightlies, key=publication_time, reverse=True):
         tag = previous["tag_name"]
-        if repository.tag_sha(tag) != sha:
-            continue
         assets = previous.get("assets")
         if not isinstance(assets, list) or not all(isinstance(a, dict) and isinstance(a.get("name"), str)
                                                    for a in assets):
             raise ValueError("Invalid nightly asset listing")
-        if not covers_platforms(previous, repository, list(ALL_OS)):
+        if not any(asset["name"] == MANIFEST for asset in assets):
+            continue
+        # Only a matching source can suppress this build. Resolve its live
+        # tag and verify the actual uploaded bytes before skipping.
+        manifest = history_manifest(repository, previous)
+        if not isinstance(manifest, dict) or not SHA.fullmatch(manifest.get("commit", "")):
+            raise ValueError("Invalid published nightly source")
+        if manifest["commit"] != sha or release_platforms(manifest) != list(ALL_OS):
             continue
         # A missing upload cannot prove coverage. Only skip a definite subset
         # here. Unexpected records, failed reads and bad checksums remain fatal.
@@ -355,6 +371,8 @@ def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.da
         names = {asset["name"] for asset in assets}
         if len(names) == len(assets) and names < (required | {MANIFEST, CHECKSUMS}):
             continue
+        if repository.tag_sha(tag) != sha:
+            raise ValueError("Published nightly tag differs from its manifest source")
         verified = verify_nightly(previous, repository, sha)
         if release_platforms(verified) == list(ALL_OS):
             return "No new main commits since a complete published nightly"
@@ -526,7 +544,7 @@ def validate_publication(repository, candidate: dict, *, existing_draft: dict | 
             if (len(manifests) != 1 or manifests[0].get("state") != "uploaded"
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifests[0].get("digest") or "")):
                 raise ValueError("Invalid published manifest asset for build history")
-            manifest = repository.manifest(previous)
+            manifest = history_manifest(repository, previous)
             if (not isinstance(manifest, dict) or manifest.get("name") != "Cinlum"
                     or manifest.get("tag") != prior_tag
                     or manifest.get("channel") != ("nightly" if nightly else "stable")):

@@ -9,6 +9,7 @@ This command generates text only; it never creates tags or publishes a release.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -17,7 +18,8 @@ import re
 import subprocess
 import sys
 
-from release_platforms import ALL_OS, DOWNLOAD_NAMES, OS_NAMES, release_platforms, source_nightly_platforms
+from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_suffix, expected_kinds,
+                               release_platforms, source_nightly_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -96,6 +98,61 @@ def notes_digest(body: str) -> str:
 def verify_notes(manifest: dict, body: str) -> None:
     if manifest.get("release_notes_sha256") != notes_digest(body):
         raise ValueError("Release notes differ from the attested manifest")
+
+
+def manifest_bytes(manifest: dict) -> bytes:
+    return (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+
+
+def indexed_notes(body: str, metadata: dict) -> str:
+    """Include just the fields absent from GitHub's paginated asset listing."""
+    notes_digest(body)  # Reject empty notes before adding the machine-readable footer.
+    encoded = base64.b64encode(json.dumps(metadata, separators=(",", ":")).encode()).decode("ascii")
+    return f"{body}\n\n<!-- cinlum-history-v1 {encoded} -->"
+
+
+def listed_manifest(release: dict) -> dict | None:
+    """Use a listing only if it reproduces the exact uploaded manifest digest.
+
+    Notes are editable. Never trust a field from the footer by itself. Older
+    releases, edited bodies and incomplete listings need a verified download.
+    """
+    body = release.get("body")
+    if not isinstance(body, str):
+        return None
+    match = re.search(r"\n\n<!-- cinlum-history-v1 ([A-Za-z0-9+/=]+) -->\Z", body)
+    if not match:
+        return None
+    assets = release["assets"]
+    uploaded = {asset["name"]: asset for asset in assets if asset.get("state") == "uploaded"}
+    if len(uploaded) != len(assets):
+        return None
+    try:
+        metadata = json.loads(base64.b64decode(match[1], validate=True))
+        if not isinstance(metadata, dict):
+            return None
+        artifacts = []
+        for kind in expected_kinds(metadata):
+            filename = f"Cinlum-{metadata['version']}-{kind}{artifact_suffix(kind)}"
+            asset = uploaded[filename]
+            artifacts.append({"file": filename, "kind": kind, "bytes": asset["size"],
+                              "sha256": asset["digest"].removeprefix("sha256:")})
+        artifacts.sort(key=lambda entry: entry["file"])
+        manifest = {**metadata, "artifacts": artifacts, "release_notes_sha256": notes_digest(body)}
+        raw = manifest_bytes(manifest)
+        record = uploaded["release-manifest.json"]
+        if (type(record["id"]) is int and record["id"] > 0 and type(record["size"]) is int
+                and len(raw) == record["size"] <= 2 * 1024**2
+                and "sha256:" + hashlib.sha256(raw).hexdigest() == record["digest"]):
+            return manifest
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def history_manifest(repository, release: dict) -> dict:
+    listed = listed_manifest(release)
+    return listed if listed is not None else repository.manifest(release)
 
 
 def plain(text: str) -> str:

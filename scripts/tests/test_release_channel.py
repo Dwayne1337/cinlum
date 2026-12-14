@@ -16,6 +16,9 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import android_signing
+import release_notes
+
 SPEC = importlib.util.spec_from_file_location("release_channel", ROOT / "scripts/release_channel.py")
 CHANNEL = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHANNEL)
@@ -659,6 +662,75 @@ class RepositoryAccessTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["commit"], B)
             self.assertIn("should_release=true\n", github_output.read_text(encoding="utf-8"))
             self.assertIn(B, summary.read_text(encoding="utf-8"))
+
+
+class HistoryRequestTests(unittest.TestCase):
+    def indexed_nightly(self, build, certificate="a" * 64):
+        release = nightly(build=build)
+        manifest = release["_manifest"]
+        artifacts = manifest.pop("artifacts")
+        manifest[android_signing.CERTIFICATE_FIELD] = certificate
+        release["body"] = release_notes.indexed_notes("Credits for Zoë", manifest)
+        manifest.update(artifacts=sorted(artifacts, key=lambda entry: entry["file"]),
+                        release_notes_sha256=release_notes.notes_digest(release["body"]))
+        raw = release_notes.manifest_bytes(manifest)
+        release["assets"][-2].update(id=build * 100, size=len(raw),
+                                     digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        return release
+
+    def setUp(self):
+        self.candidate = CHANNEL.resolve(Repository(), channel="nightly", event="workflow_dispatch",
+                                         ref="refs/heads/main", sha=D, build=999, now=NOW)
+        self.candidate[android_signing.CERTIFICATE_FIELD] = "a" * 64
+
+    def test_paginated_history_and_independent_signer_scan_need_no_per_nightly_requests(self):
+        for count in (1, 250):
+            releases = [self.indexed_nightly(build) for build in range(1, count + 1)]
+            pages = [releases[start:start + 100] for start in range(0, count, 100)]
+            repo = CHANNEL.GitHubRepository("owner/repo")
+            with self.subTest(count=count), mock.patch.object(repo, "api", return_value=pages) as listing, \
+                    mock.patch.object(repo, "tag_exists", return_value=False), \
+                    mock.patch.object(repo, "is_ancestor", return_value=True), \
+                    mock.patch.object(CHANNEL.subprocess, "check_output") as fetch:
+                CHANNEL.validate_publication(repo, self.candidate, event="schedule", now=NOW)
+                android_signing.validate_manifest_signer(repo, self.candidate)
+                self.assertEqual(listing.call_args_list, [mock.call("repos/owner/repo/releases?per_page=100",
+                                                                    paginate=True)] * 2)
+                fetch.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "newer release build"):
+                    CHANNEL.validate_publication(repo, dict(self.candidate, build=1,
+                                                            tag="v3.0.0-nightly.20261212.1",
+                                                            version="3.0.0-nightly.20261212.1"))
+                pages[0][0] = self.indexed_nightly(1, certificate="b" * 64)
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    android_signing.validate_manifest_signer(repo, self.candidate)
+
+    def test_mismatched_download_cannot_rescue_an_edited_history_index(self):
+        repo = CHANNEL.GitHubRepository("owner/repo")
+        previous = self.indexed_nightly(1)
+        previous["body"] = self.indexed_nightly(2)["body"]
+        with mock.patch.object(repo, "releases", return_value=[previous]), \
+                mock.patch.object(CHANNEL.subprocess, "check_output", return_value=b"{}") as fetch, \
+                self.assertRaisesRegex(ValueError, "differs from GitHub asset metadata"):
+            android_signing.validate_manifest_signer(repo, self.candidate)
+        fetch.assert_called_once()
+
+    def test_edited_index_requires_a_verified_download_and_legacy_budget_is_shared(self):
+        repo = CHANNEL.GitHubRepository("owner/repo")
+        edited, legacy = self.indexed_nightly(1), self.indexed_nightly(2)
+        edited["body"] = self.indexed_nightly(3)["body"]
+        del legacy["body"]
+        raw = release_notes.manifest_bytes(edited["_manifest"])
+        with mock.patch.object(CHANNEL, "MAX_MANIFEST_DOWNLOADS", 1), \
+                mock.patch.object(repo, "releases", return_value=[edited]) as releases, \
+                mock.patch.object(repo, "tag_exists", return_value=False), \
+                mock.patch.object(repo, "is_ancestor", return_value=True), \
+                mock.patch.object(CHANNEL.subprocess, "check_output", return_value=raw) as fetch:
+            CHANNEL.validate_publication(repo, self.candidate)
+            releases.return_value = [edited, legacy]
+            with self.assertRaisesRegex(ValueError, "download budget"):
+                android_signing.validate_manifest_signer(repo, self.candidate)
+            fetch.assert_called_once()
 
 
 class PublicationTests(unittest.TestCase):

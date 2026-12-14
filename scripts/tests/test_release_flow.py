@@ -176,10 +176,24 @@ class ReleaseFlowTests(unittest.TestCase):
         identity = ({"schema_version": 1, "certificate_sha256": "a" * 64,
                      "apk_sha256": release.digest(apk)} if "android" in expected else None)
         body = notes.render(metadata, "example/cinlum", "Updates by Zoë", metadata["source_nightly"])
-        release.finalize(directory, metadata, identity, notes=body)
+        notes_path = root / "release-notes.md"
+        notes_path.write_bytes(body.encode("utf-8"))
+        args = ["release.py", "--root", str(root), "finalize", "--notes", str(notes_path)]
+        if identity:
+            identity_path = root / "fixture-identity.json"
+            identity_path.write_text(json.dumps(identity), encoding="utf-8")
+            args.extend(["--android-signing-identity", str(identity_path)])
+        with mock.patch.object(sys, "argv", args), mock.patch.object(release, "metadata", return_value=metadata), \
+                mock.patch("builtins.print"):
+            release.main()
+        indexed = notes_path.read_bytes().decode("utf-8")
+        self.assertTrue(indexed.startswith(body + "\n\n<!-- cinlum-history-v1 "))
         manifest = json.loads((directory / "release-manifest.json").read_text(encoding="utf-8"))
-        notes.verify_notes(manifest, body)
-        self.assertEqual(manifest["release_notes_sha256"], hashlib.sha256(body.encode("utf-8")).hexdigest())
+        notes.verify_notes(manifest, indexed)
+        self.assertEqual(manifest["release_notes_sha256"], hashlib.sha256(indexed.encode("utf-8")).hexdigest())
+        listing = PublishedRepository().publish(metadata, directory)
+        listing["body"] = indexed
+        self.assertEqual(notes.listed_manifest(listing), manifest)
         self.assertEqual(set(manifest["platforms"]), {target.split("-")[0] for target in expected})
         self.assertEqual({entry["kind"] for entry in manifest["artifacts"]}, expected | {"source"})
         assets = {entry["file"] for entry in manifest["artifacts"]}

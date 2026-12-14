@@ -26,6 +26,18 @@ The build number is the workflow run number multiplied by 100 plus the attempt t
 
 Each channel and the shared publication lock use [GitHub’s maximum queue](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency). Up to 100 pending runs or jobs can wait per group before further arrivals are canceled. Publication is serialized across both channels and refuses a build number at or below one already published. It rechecks current release state immediately before publication, including stable version/source ordering and the selected nightly's tag, manifest, and complete uploaded asset set. If an old run finishes after a newer release, start a fresh run. Use **Publish inspected release draft** for a draft retained for testing; GitHub's manual **Publish release** button does not run these checks.
 
+Build ordering and Android signer checks use the paginated release listing.
+New releases include a hidden `cinlum-history-v1` comment in the attested notes.
+It supplies the public metadata needed to reconstruct the manifest from the
+listed packages. The checks accept that reconstruction only when its byte count
+and SHA-256 match the uploaded manifest. Keep the comment intact.
+
+Older releases and incomplete listings require verified manifest downloads.
+Each invocation allows up to 64 uncached manifest downloads across history,
+signer and source checks combined. If the limit is reached, publication stops
+for review of the unindexed history. Exact nightly promotion still verifies
+the uploaded manifest and checksum files directly.
+
 ## Nightly releases
 
 The workflow must first be merged into main. Scheduled checks run at minutes 17 and 47 each hour and request every release platform. A scheduled nightly publishes only when the current main commit has not already shipped in an all-platform nightly and at least six hours have elapsed since the latest nightly publication of any scope. A macOS-only manual nightly therefore does not prevent a later full nightly at the same commit once the interval has passed. The first nightly can publish without a previous one. Scheduled runs recheck both conditions under the publication lock and skip tagging when another publication has fulfilled the schedule. Failed checks stop publication.
