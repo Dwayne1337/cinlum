@@ -68,7 +68,8 @@ extension Error {
         guard let error = self as? CinlumError else { return localizedDescription }
         switch error {
         case .ManagedUserCreated(let id, let message): return "Plex created profile \(id). \(message)"
-        case .Network(let message), .Auth(let message), .NotFound(let message),
+        case .ManagedUserCreationUncertain(let message), .WatchedChangeAccepted(let message),
+             .Network(let message), .Auth(let message), .NotFound(let message),
              .Storage(let message), .InvalidInput(let message), .Protocol(let message), .Internal(let message):
             return message
         }

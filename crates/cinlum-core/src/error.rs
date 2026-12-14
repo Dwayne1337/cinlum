@@ -18,6 +18,10 @@ pub enum CinlumError {
     ManagedUserCreated { user_id: String, recovery: String },
     #[error("Internal error: {message}")]
     Internal { message: String },
+    #[error("{message}")]
+    ManagedUserCreationUncertain { message: String },
+    #[error("{message}")]
+    WatchedChangeAccepted { message: String },
 }
 
 impl From<reqwest::Error> for CinlumError {
