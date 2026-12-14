@@ -4350,7 +4350,7 @@ mod home_tests {
                     let body = if req.starts_with("GET /Persons?") {
                         page
                     } else if req.starts_with("GET /api/v1/person/42 ") {
-                        r#"{"biography":"Biography"}"#
+                        r#"{"id":42,"biography":"Biography"}"#
                     } else {
                         assert!(req.starts_with("GET /api/v1/person/42/combined_credits "));
                         "{}"
