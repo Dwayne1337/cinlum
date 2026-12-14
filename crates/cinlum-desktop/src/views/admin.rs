@@ -1169,8 +1169,10 @@ fn render_libraries(
 }
 
 fn history_heading(snap: &AdminDashboardSnapshot) -> Option<String> {
-    snap.history_loaded
-        .then(|| format!("Recent Plays ({} total)", snap.total_history_count))
+    snap.history_loaded.then(|| match snap.total_history_count {
+        ..0 => "Recent Plays".into(),
+        total => format!("Recent Plays ({total} total)"),
+    })
 }
 
 #[test]
@@ -1185,6 +1187,13 @@ fn recent_plays_requires_a_successful_history_load_for_zero_total() {
     assert_eq!(
         history_heading(&snap).as_deref(),
         Some("Recent Plays (0 total)")
+    );
+    snap.total_history_count = -1;
+    assert_eq!(history_heading(&snap).as_deref(), Some("Recent Plays"));
+    snap.total_history_count = 45;
+    assert_eq!(
+        history_heading(&snap).as_deref(),
+        Some("Recent Plays (45 total)")
     );
 }
 

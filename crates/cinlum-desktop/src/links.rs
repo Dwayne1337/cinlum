@@ -104,21 +104,27 @@ fn resolve_channel(
     channel: &str,
     server: Option<&str>,
 ) -> anyhow::Result<LiveTvChannel> {
-    let mut matches = lineup
+    let mut matches: Vec<_> = lineup
         .channels
         .into_iter()
-        .filter(|row| matches_channel(row, channel, server));
-    if let Some(row) = matches.next() {
-        // Plex can expose the same channel through multiple tuners. Keep
-        // the first server and channel, preferring a tunable duplicate.
-        if row.dvr_key.is_none()
-            && let Some(keyed) = matches.find(|other| {
-                other.server_id == row.server_id && other.id == row.id && other.dvr_key.is_some()
-            })
-        {
-            return Ok(keyed);
+        .filter(|row| matches_channel(row, channel, server))
+        .collect();
+    if matches.iter().any(|row| row.id == channel) {
+        matches.retain(|row| row.id == channel);
+    }
+    let mut matches = matches.into_iter();
+    if let Some(mut selected) = matches.next() {
+        for other in matches {
+            anyhow::ensure!(
+                other.server_id == selected.server_id && other.id == selected.id,
+                "This channel is ambiguous. Specify a server and an exact channel ID."
+            );
+            // Tuner preference only breaks ties for one channel identity.
+            if selected.dvr_key.is_none() && other.dvr_key.is_some() {
+                selected = other;
+            }
         }
-        return Ok(row);
+        return Ok(selected);
     }
     if lineup
         .failed_server_ids
@@ -375,7 +381,6 @@ mod tests {
 
     #[tokio::test]
     async fn external_id_miss_depends_on_library_discovery_not_home_feeds() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let empty = r#"{"Items":[],"TotalRecordCount":0}"#;
         let movies = r#"{"Items":[{"Id":"movies","CollectionType":"movies"}]}"#;
         let first = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Other"}]}"#;
@@ -408,63 +413,14 @@ mod tests {
             (200, movies, 200, vec![first, r#"{"Items":[]}"#], "No title"),
             (200, movies, 200, vec![found], "Match"),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            engine
-                .add_manual_server(cinlum_core::ServerConnection {
-                    id: "fixture".into(),
-                    name: "Fixture".into(),
-                    server_type: cinlum_core::ServerType::Jellyfin,
-                    base_url: format!("http://{}", listener.local_addr().unwrap()),
-                    alternate_urls: vec![],
-                    access_token: "fixture".into(),
-                    user_id: Some("user".into()),
-                    machine_id: "fixture".into(),
-                    is_owned: true,
-                    is_online: true,
-                    profile_id: engine.active_profile().unwrap().id,
-                })
-                .unwrap();
-            let provider = async {
-                let mut saw_search = false;
-                let mut saw_views = false;
-                let calls = 2 + pages.len();
-                let mut pages = pages.into_iter();
-                for _ in 0..calls {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut buf = Vec::new();
-                    while !buf.ends_with(b"\r\n\r\n") {
-                        buf.push(socket.read_u8().await.unwrap());
-                    }
-                    let request = std::str::from_utf8(&buf).unwrap();
-                    let search = request.starts_with("GET /Users/user/Items?SearchTerm=42");
-                    let views = request.starts_with("GET /Users/user/Views ");
-                    saw_search |= search;
-                    saw_views |= views;
-                    let (code, body) = if search {
-                        (search_code, empty)
-                    } else if views {
-                        (views_code, views_body)
-                    } else if request.contains("ParentId=movies&StartIndex=") {
-                        (200, pages.next().unwrap())
-                    } else {
-                        panic!("Unexpected request during library discovery")
-                    };
-                    let response = format!(
-                        "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    socket.write_all(response.as_bytes()).await.unwrap();
-                }
-                assert!(saw_search && saw_views && pages.next().is_none());
-            };
-            let action = parse_deep_link("cinlum://play?tmdb=042").unwrap();
-            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(resolve(&engine, action), provider)
-            })
-            .await
-            .unwrap();
+            let result = resolve_jellyfin_fixture(
+                "cinlum://play?tmdb=042",
+                views_code,
+                views_body,
+                search_code,
+                pages,
+            )
+            .await;
             match result {
                 Ok(Target::Media(item)) => assert_eq!(item.title, expected),
                 Ok(_) => panic!("expected a movie"),
@@ -473,9 +429,104 @@ mod tests {
         }
     }
 
+    async fn resolve_jellyfin_fixture(
+        link: &str,
+        views_code: u16,
+        views_body: &str,
+        search_code: u16,
+        pages: Vec<&str>,
+    ) -> anyhow::Result<Target> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let empty = r#"{"Items":[],"TotalRecordCount":0}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        engine
+            .add_manual_server(cinlum_core::ServerConnection {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                server_type: cinlum_core::ServerType::Jellyfin,
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                alternate_urls: vec![],
+                access_token: "fixture".into(),
+                user_id: Some("user".into()),
+                machine_id: "fixture".into(),
+                is_owned: true,
+                is_online: true,
+                profile_id: engine.active_profile().unwrap().id,
+            })
+            .unwrap();
+        let provider = async {
+            let mut saw_search = false;
+            let mut saw_views = false;
+            let calls = 2 + pages.len();
+            let mut pages = pages.into_iter();
+            for _ in 0..calls {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") {
+                    buf.push(socket.read_u8().await.unwrap());
+                }
+                let request = std::str::from_utf8(&buf).unwrap();
+                let search = request.starts_with("GET /Users/user/Items?SearchTerm=42");
+                let views = request.starts_with("GET /Users/user/Views ");
+                saw_search |= search;
+                saw_views |= views;
+                let (code, body) = if search {
+                    (search_code, empty)
+                } else if views {
+                    (views_code, views_body)
+                } else if request.contains("ParentId=shows&StartIndex=") {
+                    let recursive = request
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .split(['?', '&'])
+                        .any(|param| param == "Recursive=true");
+                    let nested = pages.next().unwrap();
+                    (200, if recursive { nested } else { empty })
+                } else if request.contains("ParentId=movies&StartIndex=") {
+                    (200, pages.next().unwrap())
+                } else {
+                    panic!("Unexpected request during library discovery")
+                };
+                let response = format!(
+                    "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            assert!(saw_search && saw_views && pages.next().is_none());
+        };
+        let action = parse_deep_link(link).unwrap();
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(resolve(&engine, action), provider)
+        })
+        .await
+        .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn metadata_fallback_requests_recursive_jellyfin_series() {
+        let views = r#"{"Items":[{"Id":"shows","CollectionType":"tvshows"}]}"#;
+        let series = r#"{"Items":[{"Id":"nested","ParentId":"folder","Name":"Nested","Type":"Series","ProviderIds":{"Tvdb":"42"}}],"TotalRecordCount":1}"#;
+        let target = resolve_jellyfin_fixture(
+            "cinlum://play?type=show&tvdb=42",
+            200,
+            views,
+            200,
+            vec![series],
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(target, Target::Media(item) if item.id == "nested" && item.media_type == MediaType::Show)
+        );
+    }
+
     #[test]
-    fn metadata_fallback_includes_direct_and_nested_series() {
-        let query = metadata_query("s".into(), "shows".into());
+    fn metadata_fallback_remembers_incomplete_pages_while_looking_for_series() {
         let series = |id: &str| {
             serde_json::from_value::<MediaItem>(serde_json::json!({
             "id":id,"server_id":"s","server_name":"s","server_type":"Jellyfin","media_type":"Show",
@@ -484,7 +535,6 @@ mod tests {
             "external_ids":{"tvdb":id},"alternate_copies":[]
         })).unwrap()
         };
-        let tree = [("shows", series("1")), ("folder", series("2"))];
         let mut lookup = LibraryLookup::default();
         let verified = |item: &MediaItem| item.id == "2";
         assert!(lookup.check(Err("offline"), verified).is_none());
@@ -504,19 +554,6 @@ mod tests {
                 .to_string()
                 .contains("No title")
         );
-        for id in ["1", "2"] {
-            let ids = ExternalIds {
-                tvdb: Some(id.into()),
-                imdb: None,
-                tmdb: None,
-                plex_guid: None,
-            };
-            let found = tree
-                .iter()
-                .filter(|(parent, _)| !query.folder_mode || *parent == query.library_id)
-                .find(|(_, item)| matches_ids(item, MediaType::Show, &ids));
-            assert_eq!(found.unwrap().1.id, id);
-        }
     }
 
     #[test]
@@ -542,16 +579,34 @@ mod tests {
             server_id: "other".into(),
             ..keyed.clone()
         });
+        for name in ["12", "abc", "ch"] {
+            assert!(
+                resolve_channel(duplicates.clone(), name, None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ambiguous")
+            );
+        }
+        duplicates.channels.push(keyed.clone());
         assert_eq!(
-            resolve_channel(duplicates.clone(), "12", None)
+            resolve_channel(duplicates.clone(), "abc", Some("s"))
                 .unwrap()
                 .dvr_key,
-            None
-        );
-        duplicates.channels.push(keyed);
-        assert_eq!(
-            resolve_channel(duplicates, "abc", None).unwrap().dvr_key,
             Some(42)
+        );
+        duplicates.channels.push(LiveTvChannel {
+            id: "12".into(),
+            number: "13".into(),
+            ..channel.clone()
+        });
+        let exact = resolve_channel(duplicates.clone(), "12", Some("s")).unwrap();
+        assert_eq!(exact.id, "12");
+        assert_eq!(exact.dvr_key, None);
+        assert!(
+            resolve_channel(duplicates, "abc", Some("s"))
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous")
         );
         for (server, message) in [
             (Some("s"), "incomplete"),
