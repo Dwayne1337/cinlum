@@ -1620,6 +1620,26 @@ async fn same_item_replay_closes_the_first_session_without_consuming_the_next_ch
 }
 
 #[test]
+fn pending_resume_survives_failed_observer_registration() {
+    let (data, engine) = engine();
+    let user = server("default", "A", ServerType::Jellyfin);
+    engine
+        .storage
+        .stage_watch_timeline(&(&user).into(), "movie", 2500, false, Some(8000))
+        .unwrap();
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_read_slot BEFORE INSERT ON resume_reads
+        BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END;",
+    )
+    .unwrap();
+    let mut observation = engine.begin_resume_read(&user, "movie");
+    assert!(observation.slot.is_none());
+    assert_eq!(observation.finish(), Some(2500));
+    assert_eq!(engine.begin_resume_read(&user, "unrelated").finish(), None);
+}
+
+#[test]
 fn shared_resume_observations_only_follow_the_exact_owner_and_item() {
     let (data, reader) = engine();
     let writer = CinlumEngine::new(data.path().to_string_lossy().into_owned()).unwrap();

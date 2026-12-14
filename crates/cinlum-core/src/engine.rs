@@ -70,15 +70,24 @@ struct ResumeRead {
 
 impl ResumeRead {
     fn finish(&mut self) -> Option<i64> {
-        self.slot
-            .take()
-            .and_then(|id| self.storage.end_resume_read(id).ok().flatten())
+        if let Some(id) = self.slot.take()
+            && let Ok(position) = self.storage.end_resume_read(id)
+        {
+            return position;
+        }
+        // A read-only or full database may still have a usable pending row.
+        self.storage
+            .pending_resume_position(&self.owner, &self.item)
+            .ok()
+            .flatten()
     }
 }
 
 impl Drop for ResumeRead {
     fn drop(&mut self) {
-        self.finish();
+        if let Some(id) = self.slot.take() {
+            let _ = self.storage.end_resume_read(id);
+        }
     }
 }
 
