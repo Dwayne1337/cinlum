@@ -164,17 +164,21 @@ async fn open_download_destination(
     resume: bool,
     control: watch::Receiver<DownloadControl>,
     claim: Option<Arc<DownloadClaim>>,
-) -> Result<tokio::fs::File> {
+) -> Result<Option<tokio::fs::File>> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
         let _claim = claim;
         // Synchronize the actual filesystem open with cancellation. Dropping
         // a Tokio fs future alone cannot cancel a queued blocking operation.
         let state = control.borrow();
-        if *state == DownloadControl::Deleted {
-            return Err(CinlumError::NotFound {
-                message: "Download deleted.".into(),
-            });
+        match *state {
+            DownloadControl::Running => {}
+            DownloadControl::Paused => return Ok(None),
+            DownloadControl::Deleted => {
+                return Err(CinlumError::NotFound {
+                    message: "Download deleted.".into(),
+                });
+            }
         }
         let file = if offset == 0 && !resume {
             std::fs::File::create(path)?
@@ -192,7 +196,7 @@ async fn open_download_destination(
             }
             file
         };
-        Ok(tokio::fs::File::from_std(file))
+        Ok(Some(tokio::fs::File::from_std(file)))
     })
     .await
     .map_err(|error| CinlumError::Internal {
@@ -689,7 +693,6 @@ impl DownloadManager {
                 });
             }
             self.storage.queue_download(&dl)?;
-            self.pending_completions.lock().unwrap().remove(&dl.id);
             active.insert(dl.id.clone(), tx);
         }
         let queued = dl.clone();
@@ -870,7 +873,12 @@ impl DownloadManager {
                 )
                 .await
                 {
-                    Ok(f) => f,
+                    Ok(Some(f)) => f,
+                    Ok(None) => {
+                        dl.status = DownloadStatus::Paused;
+                        save_worker_status(&storage, &dl, &rx).await;
+                        return;
+                    }
                     Err(e) => {
                         if requested_offset > 0 {
                             let _ = storage.set_download_resume_state(&dl.id, &dl.profile_id, None);
@@ -882,6 +890,9 @@ impl DownloadManager {
                     }
                 };
 
+                // A restart only replaces the verified file at open. Until
+                // then a pause or failed request must leave it recoverable.
+                pending_completions.lock().unwrap().remove(&dl.id);
                 dl.total_bytes = plan.total_bytes.unwrap_or(0) as i64;
                 dl.downloaded_bytes = plan.offset as i64;
                 dl.progress = if dl.total_bytes > 0 {
@@ -1477,6 +1488,57 @@ mod lifecycle_tests {
             if declared {
                 assert_eq!(std::fs::read(path).unwrap(), b"old");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_verified_completion_until_destination_replacement() {
+        for (response, replaces) in [
+            (
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n".as_slice(),
+                false,
+            ),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nnew", true),
+        ] {
+            let (dir, storage, manager) = setup();
+            let mut row = item(dir.path(), &storage, "verified");
+            row.status = DownloadStatus::Failed;
+            storage.upsert_download(&row).unwrap();
+            let path = Path::new(row.local_path.as_ref().unwrap());
+            std::fs::write(path, b"old").unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let (_, stamp) = close_download(file, path).unwrap();
+            let mut completed = row.clone();
+            completed.status = DownloadStatus::Completed;
+            completed.downloaded_bytes = 3;
+            completed.total_bytes = 3;
+            completed.progress = 1.0;
+            manager.pending_completions.lock().unwrap().insert(
+                row.id.clone(),
+                VerifiedCompletion {
+                    item: completed,
+                    stamp: stamp.unwrap(),
+                },
+            );
+            let server = Server::new(response).await;
+            manager
+                .register_download(
+                    row.clone(),
+                    server.url.clone(),
+                    vec![],
+                    Some(RetryMode::Restart),
+                )
+                .unwrap();
+            wait_idle(&manager).await;
+            if replaces {
+                assert_eq!(std::fs::read(path).unwrap(), b"new");
+            } else {
+                assert_eq!(std::fs::read(path).unwrap(), b"old");
+                let retry = manager.recover_completion(&row).unwrap().unwrap();
+                assert_eq!(retry.status, DownloadStatus::Completed);
+                assert_eq!(retry.downloaded_bytes, 3);
+            }
+            assert!(manager.pending_completions.lock().unwrap().is_empty());
         }
     }
 
@@ -2708,6 +2770,37 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn pause_before_destination_open_preserves_the_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("paused.mkv");
+        let (control, rx) = watch::channel(DownloadControl::Running);
+        control.send(DownloadControl::Paused).unwrap();
+        assert!(
+            open_download_destination(&path, 0, false, rx.clone(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!path.exists());
+        std::fs::write(&path, b"part").unwrap();
+        for (offset, resume) in [(0, false), (4, true)] {
+            assert!(
+                open_download_destination(&path, offset, resume, rx.clone(), None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"part");
+        }
+        control.send(DownloadControl::Running).unwrap();
+        let file = open_download_destination(&path, 0, false, rx, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.metadata().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
     async fn resumed_destination_requires_an_existing_prefix_of_the_expected_length() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("resume.mkv");
@@ -2747,6 +2840,7 @@ mod lifecycle_tests {
             None,
         )
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(file.metadata().await.unwrap().len(), 4);
         drop(file);
