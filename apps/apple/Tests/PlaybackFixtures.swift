@@ -861,6 +861,7 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func getDvrSchedule() async throws -> DvrSchedule { DvrSchedule(recordings: [], failedServerIds: []) }
     override func tunePlexChannel(channel: LiveTvChannel) async throws -> PreparedPlayback {
         await responses.tune(channel)
+        if let result = await responses.playback { return result }
         throw CinlumError.NotFound(message: "Fixture stops at tuner dispatch")
     }
     override func getServerHome(serverId: String) async throws -> ServerHomeSnapshot {
@@ -897,6 +898,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     override func preparePlayback(serverId: String, itemId: String, versionId: String?,
                                   quality: TranscodeQuality) async throws -> PreparedPlayback {
         await responses.record(serverId)
+        if itemId == "delayed-error" {
+            await responses.prepareTrack()
+            throw CinlumError.Network(message: "Delayed launch failure")
+        }
         if await responses.failSubstitute { throw CinlumError.Network(message: "Offline copy") }
         if serverId == "B" { throw CinlumError.Network(message: "Offline room source") }
         guard let result = await responses.playback else { throw CinlumError.NotFound(message: "Missing fixture") }
@@ -1155,6 +1160,20 @@ extension PlaybackFixtures {
         await engine.responses.setPlayback(PreparedPlayback(detail: episode, session: session))
         await state.playMedia(episode.item)
         precondition(state.videoID != previous && state.activeVideoItem?.grandparentTitle == "Example Series")
+        state.servers = [ServerConnection(id: "A", name: "A", serverType: .plex, baseUrl: "",
+            alternateUrls: [], accessToken: "", userId: nil, machineId: "fixture", isOwned: true, isOnline: true, profileId: "A")]
+        let channel = LiveTvChannel(id: "local-channel", serverId: "A", serverName: "A", number: "1", callSign: "ABC",
+            name: "News", thumbUrl: nil, isFavorite: false, currentProgram: nil, dvrKey: 17, lineupId: "live")
+        var live = detail
+        live.item.id = channel.id
+        live.item.title = channel.name
+        live.item.mediaType = .channel
+        live.item.serverType = .plex
+        await engine.responses.setPlayback(PreparedPlayback(detail: live, session: session))
+        await state.tune(channel)
+        state.updateRoomPlayer(.ready, duration: 100_000, position: 0, video: state.videoID)
+        precondition(state.activeVideoItem == live.item && engine.publications.count == 2)
+        precondition(engine.room?.currentTitle == room.currentTitle)
     }
 
     @MainActor
@@ -1306,6 +1325,22 @@ extension PlaybackFixtures {
                 let message = ["discovery", "page"].contains(scenario) ? "incomplete" : "No matching title"
                 precondition(player.errorBanner?.contains(message) == true)
             }
+        }
+
+        for scenario in ["closed", "changed", "cancelled", "current"] {
+            let scene = UUID()
+            state.connectScene(scene)
+            let launch = Task { await state.launchPlayback(serverId: "A", itemId: "delayed-error", scene: scene) }
+            try await wait { await engine.responses.waitingTrack != nil }
+            if scenario == "closed" { state.disconnectScene(scene) }
+            if scenario == "changed" { state.activeProfile?.id = "B" }
+            if scenario == "cancelled" { launch.cancel() }
+            await engine.responses.finishTrack()
+            await launch.value
+            precondition((state.errorBanner != nil) == (scenario == "current"))
+            state.errorBanner = nil
+            state.activeProfile = try engine.activeProfile()
+            state.disconnectScene(scene)
         }
 
         let visible = AppState(engine: engine, settings: AppState.defaultSettings())

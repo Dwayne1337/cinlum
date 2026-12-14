@@ -819,9 +819,8 @@ final class AppState: ObservableObject {
         advancing: VideoAuthority? = nil,
         scene: UUID? = nil
     ) async {
-        guard playbackScenes.accepts(scene) else { return }
-        let request = UUID()
-        launchID = request
+        guard let intent = reservePlayback(in: scene) else { return }
+        let request = intent.id
         if roomEpoch != nil || advancing != nil { roomLaunchID = request }
         defer { if roomLaunchID == request { roomLaunchID = nil } }
         guard let profile = activeProfile?.id, (try? engine.activeProfile().id) == profile else { return }
@@ -861,7 +860,7 @@ final class AppState: ObservableObject {
                 prepared = try await engine.preparePlayback(serverId: serverId, itemId: itemId,
                     versionId: versionId, quality: quality ?? settings.transcodeQuality)
             }
-            guard request == launchID, playbackScenes.accepts(scene), !Task.isCancelled, (try? engine.activeProfile().id) == profile else { return }
+            guard isCurrent(intent), activeProfile?.id == profile, (try? engine.activeProfile().id) == profile else { return }
             var session = prepared.session
             if session.isOffline, offlineItem == nil {
                 let row = try engine.listDownloads().first {
@@ -918,7 +917,9 @@ final class AppState: ObservableObject {
             pendingPublication = nil
             roomPlayerPhase = .opening
             pendingPosition = session.resumePositionMs
-            if let wt = room, wt.isConnected {
+            // Plex tuner sessions cannot be opened through a guest's ordinary item lookup.
+            let localTune = resolvedItem.mediaType == .channel && resolvedItem.serverType == .plex
+            if let wt = room, wt.isConnected, !localTune {
                 if wt.isHost && roomEpoch == nil {
                     pendingPublication = RoomPublication(epoch: RoomEpoch(wt), video: videoID)
                     reconcileRoomPlayer()
@@ -937,7 +938,8 @@ final class AppState: ObservableObject {
                 remainingSecs: max(0, (resolvedItem.durationMs - session.resumePositionMs) / 1000)
             )
         } catch {
-            guard request == launchID, !Task.isCancelled, roomEpoch?.isCurrent(engine.wtState()) != false else { return }
+            guard !(error is CancellationError), isCurrent(intent), activeProfile?.id == profile,
+                  (try? engine.activeProfile().id) == profile, roomEpoch?.isCurrent(engine.wtState()) != false else { return }
             if let roomEpoch, item == nil, let room = engine.wtState(), roomEpoch.isCurrent(room) {
                 await searchRoomCopy(room, request: request, scene: scene)
                 return
