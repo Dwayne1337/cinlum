@@ -2463,33 +2463,16 @@ impl CinlumEngine {
         let server = self.mutation_server(&owner)?;
         self.recover_watched_change(&server, &owner, &item_id)
             .await?;
-        self.mutation_server(&owner)?;
+        let server = self.mutation_server(&owner)?;
         self.storage
             .journal_watched_change(&owner, &item_id, watched, pending)?;
         if let Err(error) = self.send_watched(&server, &item_id, watched).await {
-            self.storage
-                .finish_manual_request(&owner, &item_id, false)?;
+            self.storage.reject_manual_request(&owner, &item_id)?;
             return Err(error);
         }
-        self.finish_watched_change(&owner, &item_id, pending).map_err(|error|
+        self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
             CinlumError::WatchedChangeAccepted {
                 message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
-            })
-    }
-
-    fn finish_watched_change(
-        &self,
-        owner: &ProgressOwner,
-        item: &str,
-        pending: Option<i64>,
-    ) -> Result<()> {
-        self.storage
-            .acknowledge_watched_change(owner, item, pending)
-            .inspect_err(|_| {
-                // If cleanup alone failed, avoid repeating a confirmed request.
-                // If this write also fails, recovery can repeat the idempotent
-                // set/unset operation from the original durable record.
-                let _ = self.storage.finish_manual_request(owner, item, true);
             })
     }
 
@@ -2503,7 +2486,8 @@ impl CinlumEngine {
             if !accepted {
                 self.send_watched(server, item, watched).await?;
             }
-            self.finish_watched_change(owner, item, pending)?;
+            self.storage
+                .acknowledge_watched_change(owner, item, pending)?;
         }
         Ok(())
     }

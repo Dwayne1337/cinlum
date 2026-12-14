@@ -1247,6 +1247,7 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
             BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END;",
         )
         .unwrap();
+        let mut preparing = engine.begin_resume_read(&user, "1");
         let (result, ()) = tokio::join!(
             engine.set_watched_for_owner(owner.clone(), "1".into(), true),
             respond_to_manual_change(&listener, "POST", "204 No Content")
@@ -1259,6 +1260,8 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
             engine.storage.manual_watch_change(&owner, "1").unwrap(),
             Some((true, Some(old), true))
         );
+        assert_eq!(preparing.finish(), Some(0));
+        assert_eq!(engine.begin_resume_read(&user, "1").finish(), Some(0));
         drop(engine);
         let reopened = CinlumEngine::new(data.path().to_string_lossy().into()).unwrap();
         assert_eq!(reopened.sync_offline_watch_states().await.unwrap(), 0);

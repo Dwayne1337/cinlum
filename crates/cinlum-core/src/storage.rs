@@ -2043,21 +2043,10 @@ impl Storage {
             .optional()?)
     }
 
-    pub(crate) fn finish_manual_request(
-        &self,
-        owner: &ProgressOwner,
-        item: &str,
-        accepted: bool,
-    ) -> Result<()> {
-        let sql = if accepted {
-            "UPDATE manual_watch_changes SET accepted=1
-             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
-        } else {
-            "DELETE FROM manual_watch_changes
-             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
-        };
+    pub(crate) fn reject_manual_request(&self, owner: &ProgressOwner, item: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            sql,
+            "DELETE FROM manual_watch_changes
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
             params![owner.profile_id, owner.server_id, owner.account, item],
         )?;
         Ok(())
@@ -2070,27 +2059,46 @@ impl Storage {
         pending: Option<i64>,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM offline_watch_queue
-            WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
-                params![owner.profile_id, owner.server_id, owner.account, item],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if current.is_none() || current == pending {
-            if let Some(id) = current {
-                tx.execute("DELETE FROM offline_watch_queue WHERE id=?1", [id])?;
+        let mut finish = |defer: bool| -> Result<()> {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let key = params![owner.profile_id, owner.server_id, owner.account, item];
+            let current = tx
+                .query_row(
+                    "SELECT id FROM offline_watch_queue
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                    key,
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?;
+            if current.is_none() || current == pending {
+                if let Some(id) = current {
+                    // A failed DELETE must not make a new preparation use a stale
+                    // offset. Leave a zero position until cleanup can run again.
+                    let sql = if defer {
+                        "UPDATE offline_watch_queue SET position_ms=0 WHERE id=?1"
+                    } else {
+                        "DELETE FROM offline_watch_queue WHERE id=?1"
+                    };
+                    tx.execute(sql, [id])?;
+                }
+                Self::update_resume_reads(&tx, owner, item, 0)?;
             }
-            Self::update_resume_reads(&tx, owner, item, 0)?;
-        }
-        tx.execute(
-            "DELETE FROM manual_watch_changes WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
-            params![owner.profile_id,owner.server_id,owner.account,item],
-        )?;
-        tx.commit()?;
-        Ok(())
+            let sql = if defer {
+                "UPDATE manual_watch_changes SET accepted=1
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
+            } else {
+                "DELETE FROM manual_watch_changes
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4"
+            };
+            tx.execute(sql, key)?;
+            tx.commit()?;
+            Ok(())
+        };
+        // If even the receipt fails, the original durable record remains
+        // available for idempotent retry after restart.
+        finish(false).inspect_err(|_| {
+            let _ = finish(true);
+        })
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {
