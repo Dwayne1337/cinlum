@@ -15,6 +15,10 @@ struct MediaCardView: View {
     @FocusState private var isFocused: Bool
     #endif
 
+    private var playAction: (() -> Void)? {
+        item.mediaType == .collection ? nil : onPlay
+    }
+
     private var isHighlighted: Bool {
         #if os(tvOS)
         return isFocused
@@ -96,8 +100,8 @@ struct MediaCardView: View {
                 if isHighlighted {
                     ZStack {
                         Color.black.opacity(0.35)
-                        if let onPlay {
-                            Button(action: onPlay) {
+                        if let playAction {
+                            Button(action: playAction) {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 19, weight: .bold))
                                     .foregroundStyle(.black)
@@ -176,14 +180,14 @@ struct MediaCardView: View {
         #if os(tvOS)
         .focusable()
         .focused($isFocused)
-        .onPlayPauseCommand { (onPlay ?? onTap)() }
+        .onPlayPauseCommand { (playAction ?? onTap)() }
         #else
         .onHover { hovering in isHovered = hovering }
         #endif
         .onTapGesture(perform: onTap)
         .contextMenu {
-            if let onPlay {
-                Button("Play", systemImage: "play.fill", action: onPlay)
+            if let playAction {
+                Button("Play", systemImage: "play.fill", action: playAction)
             }
             Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
                 guard let action = appState.mediaAction(for: item) else { return }

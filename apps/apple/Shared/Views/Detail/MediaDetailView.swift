@@ -319,42 +319,44 @@ struct MediaDetailView: View {
 
             // Action Buttons
             HStack(spacing: CinlumLayout.tv(10, 48)) {
-                Button {
-                    if item.mediaType == .album || item.mediaType == .artist {
-                        let children = loadError == nil ? detail?.children : nil
-                        Task { await appState.playMedia(item, scene: scene, collectionChildren: children) }
-                    } else if item.mediaType == .show {
-                        selectedChild = detail?.children.first
-                    } else if item.mediaType == .season {
-                        if let episode = detail?.children.first(where: { !$0.isWatched }) ?? detail?.children.first {
-                            Task { await appState.playMedia(episode, scene: scene) }
+                if item.mediaType != .collection {
+                    Button {
+                        if item.mediaType == .album || item.mediaType == .artist {
+                            let children = loadError == nil ? detail?.children : nil
+                            Task { await appState.playMedia(item, scene: scene, collectionChildren: children) }
+                        } else if item.mediaType == .show {
+                            selectedChild = detail?.children.first
+                        } else if item.mediaType == .season {
+                            if let episode = detail?.children.first(where: { !$0.isWatched }) ?? detail?.children.first {
+                                Task { await appState.playMedia(episode, scene: scene) }
+                            }
+                        } else {
+                            Task {
+                                await appState.launchPlayback(
+                                    serverId: item.serverId,
+                                    itemId: item.id,
+                                    item: item,
+                                    versionId: choice?.version.id,
+                                    scene: scene
+                                )
+                            }
                         }
-                    } else {
-                        Task {
-                            await appState.launchPlayback(
-                                serverId: item.serverId,
-                                itemId: item.id,
-                                item: item,
-                                versionId: choice?.version.id,
-                                scene: scene
-                            )
-                        }
+                    } label: {
+                        Label(item.mediaType == .show ? "Seasons" : (item.viewOffsetMs > 0 ? "Resume" : "Play"), systemImage: item.mediaType == .show ? "list.bullet" : "play.fill")
+                            .labelStyle(.titleAndIcon)
+                            .font(.system(size: CinlumLayout.tv(14, 30), weight: .bold))
+                            #if !os(tvOS)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(.white, in: Capsule())
+                            #endif
                     }
-                } label: {
-                    Label(item.mediaType == .show ? "Seasons" : (item.viewOffsetMs > 0 ? "Resume" : "Play"), systemImage: item.mediaType == .show ? "list.bullet" : "play.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.system(size: CinlumLayout.tv(14, 30), weight: .bold))
-                        #if !os(tvOS)
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(.white, in: Capsule())
-                        #endif
+                    .disabled((item.mediaType == .show || item.mediaType == .season) && detail?.children.isEmpty != false)
+                    #if !os(tvOS)
+                    .buttonStyle(.plain)
+                    #endif
                 }
-                .disabled((item.mediaType == .show || item.mediaType == .season) && detail?.children.isEmpty != false)
-                #if !os(tvOS)
-                .buttonStyle(.plain)
-                #endif
 
                 if item.mediaType == .album || item.mediaType == .artist {
                     Button {

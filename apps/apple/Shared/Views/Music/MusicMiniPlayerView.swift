@@ -205,21 +205,25 @@ struct MusicNowPlayingSheet: View {
                 } else {
                     List {
                         ForEach(Array(music.queue.enumerated()), id: \.offset) { idx, track in
-                            HStack {
-                                if idx == music.currentIndex {
-                                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(.tint)
-                                }
-                                VStack(alignment: .leading) {
-                                    Text(track.title).fontWeight(idx == music.currentIndex ? .bold : .regular)
-                                    Text(track.grandparentTitle ?? "").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(formatDurationMs(track.durationMs)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            Button {
                                 music.selectQueueEntry(idx)
+                            } label: {
+                                HStack {
+                                    if idx == music.currentIndex {
+                                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(.tint)
+                                    }
+                                    VStack(alignment: .leading) {
+                                        Text(track.title).fontWeight(idx == music.currentIndex ? .bold : .regular)
+                                        Text(track.grandparentTitle ?? "").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(formatDurationMs(track.durationMs)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
                             }
+                            #if !os(tvOS)
+                            .buttonStyle(.plain)
+                            #endif
                         }
                         .onDelete(perform: music.removeFromQueue)
                         .onMove(perform: music.moveInQueue)
