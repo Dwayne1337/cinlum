@@ -102,10 +102,10 @@ struct SidebarCustomizationView: View {
                                     .labelsHidden().sidebarToggleStyle()
                                 Button { move(library, by: -1) } label: { Image(systemName: "chevron.up") }
                                     .disabled(libraries.first?.scopedID == library.scopedID)
-                                    .help("Move Up")
+                                    .help("Move Up").accessibilityLabel("Move \(appState.libraryTitle(library)) Up")
                                 Button { move(library, by: 1) } label: { Image(systemName: "chevron.down") }
                                     .disabled(libraries.last?.scopedID == library.scopedID)
-                                    .help("Move Down")
+                                    .help("Move Down").accessibilityLabel("Move \(appState.libraryTitle(library)) Down")
                             }
                             if library.scopedID != libraries.last?.scopedID { Divider().opacity(0.2) }
                         }

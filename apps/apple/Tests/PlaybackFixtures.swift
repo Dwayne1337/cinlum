@@ -1335,6 +1335,10 @@ extension PlaybackFixtures {
         watched.isWatched = true
         var library = [movie, other]
         var search = SearchResults(failedServers: [], movies: library, shows: [], episodes: [], music: [], people: [])
+        search.people = ["René", "Ari", "Rene\u{301}", "Ari", "Renée"].enumerated().map { index, name in
+            PersonCredit(id: String(index), name: name, role: nil, kind: "actor", thumbUrl: nil)
+        }
+        precondition(search.personNames == ["René", "Ari", "Renée"])
         library.updateWatched(watched)
         search.updateWatched(watched)
         precondition(library == [watched, other] && search.movies == library)

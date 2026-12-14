@@ -619,6 +619,7 @@ struct VideoPlayerOverlayView: View {
                     #endif
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close Player")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
@@ -652,6 +653,7 @@ struct VideoPlayerOverlayView: View {
                     #endif
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("File & Stream Info")
             .help("File & Stream Info")
 
             #if os(macOS)
@@ -722,6 +724,7 @@ struct VideoPlayerOverlayView: View {
                 Image(systemName: player.isMuted || player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(player.isMuted ? "Unmute" : "Mute")
             CinlumSlider(value: Binding(get: { player.volume }, set: { player.setVolume($0) }), range: 0...1)
                 .frame(width: CinlumLayout.tv(84, 260))
                 .tint(.white)
@@ -786,6 +789,7 @@ struct VideoPlayerOverlayView: View {
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Chapters")
                 .cinlumPopoverOrSheet(isPresented: $showChaptersPopover) { chaptersPopover }
             }
 
@@ -794,6 +798,7 @@ struct VideoPlayerOverlayView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Audio and subtitles")
             .cinlumPopoverOrSheet(isPresented: $showTracksPopover) {
                 ScrollView { nativeTracks }.cinlumSheetSize(width: CinlumLayout.tv(340, 900), height: CinlumLayout.tv(440, 740))
             }

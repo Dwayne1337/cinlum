@@ -452,12 +452,10 @@ struct SettingsView: View {
 
             settingsCard(title: "Interface & Layout") {
                 VStack(spacing: 0) {
-                    #if !os(iOS)
                     settingsRow(title: "TV / Couch Mode Layout", subtitle: "Enlarge cards in scrolling media rows for viewing from a distance.") {
-                        Toggle("", isOn: $appState.settings.forceTvMode).labelsHidden()
+                        Toggle("TV / Couch Mode Layout", isOn: $appState.settings.forceTvMode).labelsHidden()
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    #endif
                     settingsRow(title: "Corner Spotlight Backdrop", subtitle: "Show ambient artwork behind Discover rows") {
                         Toggle("", isOn: $appState.settings.cornerSpotlightBackdrop).labelsHidden()
                     }

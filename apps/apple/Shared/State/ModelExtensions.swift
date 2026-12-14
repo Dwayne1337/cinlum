@@ -24,6 +24,13 @@ extension Array where Element == MediaItem {
 }
 
 extension SearchResults {
+    // People rows show only a name. Use Swift's canonical String equality
+    // for both deduplication and the SwiftUI row identity.
+    var personNames: [String] {
+        var seen = Set<String>()
+        return people.compactMap { seen.insert($0.name).inserted ? $0.name : nil }
+    }
+
     mutating func updateWatched(_ updated: MediaItem) {
         movies.updateWatched(updated)
         shows.updateWatched(updated)

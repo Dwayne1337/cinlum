@@ -58,12 +58,12 @@ struct SearchView: View {
                                 Text("People").cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(spacing: CinlumLayout.tv(16, 36)) {
-                                        ForEach(res.people, id: \.name) { p in
+                                        ForEach(res.personNames, id: \.self) { name in
                                             VStack {
                                                 Circle().fill(.quaternary)
                                                     .frame(width: CinlumLayout.tv(64, 132), height: CinlumLayout.tv(64, 132))
                                                     .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
-                                                Text(p.name).font(.caption.bold()).lineLimit(1)
+                                                Text(name).font(.caption.bold()).lineLimit(1)
                                             }
                                             .frame(width: CinlumLayout.tv(82, 190))
                                         }
