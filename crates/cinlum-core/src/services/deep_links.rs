@@ -21,7 +21,8 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
     let profile = params.get("profile").cloned();
 
     match host {
-        "open" | "" => Ok(DeepLinkAction::Open { profile }),
+        "open" => Ok(DeepLinkAction::Open { profile }),
+        "" if matches!(url.path(), "" | "/") => Ok(DeepLinkAction::Open { profile }),
         "play" => {
             if let (Some(server_id), Some(item_id)) = (params.get("server"), params.get("id")) {
                 Ok(DeepLinkAction::PlayItem {
@@ -98,6 +99,24 @@ pub fn build_profile_link(profile_name: &str) -> String {
         "cinlum://open?profile={}",
         crate::clients::plex::urlencoding(profile_name)
     )
+}
+
+#[test]
+fn hostless_links_only_launch_without_an_action_path() {
+    for link in ["cinlum://", "cinlum:///", "cinlum://open"] {
+        assert!(matches!(
+            parse_deep_link(link),
+            Ok(DeepLinkAction::Open { .. })
+        ));
+    }
+    for link in [
+        "cinlum:///play",
+        "cinlum:/play?imdb=tt1",
+        "cinlum:live",
+        "cinlum:///open",
+    ] {
+        assert!(parse_deep_link(link).is_err());
+    }
 }
 
 #[test]
