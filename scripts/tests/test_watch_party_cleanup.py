@@ -138,7 +138,8 @@ class WatchPartyTests(unittest.TestCase):
         host, guest = self.client("host"), self.client("guest")
         host.command.side_effect = [self.playback(p) for p in (1000, 1000, 1200, 1000, 3000, 3050)]
         guest.command.side_effect = [self.playback(p) for p in (1100, 1100, 1100, 1300, 1500, 2900)]
-        with mock.patch.object(party.time, "sleep") as sleep:
+        with mock.patch.object(party.time, "monotonic", return_value=10.0), \
+                mock.patch.object(party.time, "sleep") as sleep:
             party.wait_for_resume(host, guest)
         self.assertEqual((host.command.call_count, guest.command.call_count), (6, 6))
         self.assertEqual(sleep.call_count, 4)
@@ -191,7 +192,8 @@ class WatchPartyTests(unittest.TestCase):
             actions.append((host.command.call_count, action, args))
 
         guest.command.side_effect = command
-        with mock.patch.object(party.time, "sleep"):
+        with mock.patch.object(party.time, "monotonic", return_value=10.0), \
+                mock.patch.object(party.time, "sleep"):
             party.verify_guest_controls(host, guest)
         self.assertEqual(actions, [(2, "player_action", {"name": "play_pause"}),
                                    (4, "player_action", {"name": "play_pause"})])

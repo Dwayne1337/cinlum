@@ -127,10 +127,15 @@ class VersionGateTests(unittest.TestCase):
 
         def fake_run(args, cwd=release.ROOT, **kwargs):
             if args[:2] == ["git", "archive"]:
+                self.assertEqual(args, ["git", "archive", "--format=tar", data["commit"]])
+                self.assertEqual(cwd, self.root)
                 kwargs["stdout"].write(tracked.getvalue())
-            elif args[1:3] == ["scripts/version.py", "check"]:
+            elif args == [sys.executable, "scripts/version.py", "check"]:
                 with contextlib.redirect_stdout(io.StringIO()):
                     version.check(cwd)
+            elif args not in ([sys.executable, "scripts/credits.py", "--check"],
+                              [sys.executable, "scripts/android-source.py", "--bundle", str(cwd / "android-source")]):
+                self.fail(f"Unexpected source packaging command: {args}")
 
         def vendor(args, cwd, **kwargs):
             self.assertEqual(args[:3], ["cargo", "vendor", "--locked"])
