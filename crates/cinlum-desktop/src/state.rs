@@ -778,6 +778,7 @@ pub fn replacement_cancellations(
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
+    pub reopening: bool,
     pub pending_publication: Option<RoomPublication>,
     pub quality: cinlum_core::TranscodeQuality,
     pub room_media: Option<RoomMedia>,
@@ -858,6 +859,7 @@ pub struct PlaybackFeedback {
 
 #[allow(dead_code)]
 pub struct ActiveAudioState {
+    pub offline_session: Option<PlaybackSessionInfo>,
     pub progress_owner: Option<cinlum_core::ProgressOwner>,
     pub queue: Vec<MediaItem>,
     pub current_index: usize,
@@ -1067,7 +1069,18 @@ impl ActiveAudioState {
                 .is_some_and(|item| item.server_id == track.server_id && item.id == track.id)
     }
 
+    pub fn retry_failed_track(&mut self) -> bool {
+        if self.player.is_some() || self.error.is_none() || self.current_track().is_none() {
+            return false;
+        }
+        let offline = self.offline_session.take();
+        self.select_track(self.current_index);
+        self.offline_session = offline;
+        true
+    }
+
     pub fn select_track(&mut self, index: usize) {
+        self.offline_session = None;
         self.progress_owner = None;
         self.current_index = index;
         self.current_time_ms = 0;

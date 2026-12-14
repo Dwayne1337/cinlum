@@ -154,6 +154,46 @@ struct OpeningVideo {
     restore: Option<crate::player_actions::PlaybackRestore>,
 }
 
+fn stage_video_open(video_active: bool, audio_active: bool, room_launch: bool) -> bool {
+    video_active || audio_active || room_launch
+}
+
+#[test]
+fn replacing_audio_waits_for_the_same_open_confirmation_as_room_and_video_replacements() {
+    assert!(stage_video_open(false, true, false));
+    assert!(stage_video_open(true, false, false));
+    assert!(stage_video_open(false, false, true));
+    assert!(!stage_video_open(false, false, false));
+}
+
+// A queued rollback still owns the previous error until FILE_LOADED.
+fn settle_reopen(
+    reopening: &mut bool,
+    displayed: &mut Option<String>,
+    loading: bool,
+    failed: bool,
+) -> bool {
+    if !*reopening || loading {
+        return false;
+    }
+    *reopening = false;
+    !failed && displayed.take().is_some()
+}
+
+#[test]
+fn rollback_only_retires_the_displayed_error_after_successful_open() {
+    let mut reopening = true;
+    let mut error = Some("previous".to_string());
+    assert!(!settle_reopen(&mut reopening, &mut error, true, false));
+    assert!(reopening && error.is_some());
+    assert!(!settle_reopen(&mut reopening, &mut error, false, true));
+    assert!(!reopening && error.is_some());
+    assert!(!settle_reopen(&mut reopening, &mut error, false, false));
+    reopening = true;
+    assert!(settle_reopen(&mut reopening, &mut error, false, false));
+    assert!(error.is_none());
+}
+
 struct Progress {
     owner: cinlum_core::ProgressOwner,
     item: String,
@@ -1479,7 +1519,11 @@ impl CinlumApp {
                 }
                 cx.notify();
             }
-            if player.is_loading() {
+            let loading = player.is_loading();
+            if settle_reopen(&mut v.reopening, &mut v.error, loading, st.error.is_some()) {
+                cx.notify();
+            }
+            if loading {
                 return;
             }
             if let Some(error) = &st.error {
@@ -1489,7 +1533,8 @@ impl CinlumApp {
                         media.report(&self.engine, "idle", Some("unmatched"));
                     }
                 }
-                v.error = Some(format!("Playback failed: {error}"));
+                v.error
+                    .get_or_insert_with(|| format!("Playback failed: {error}"));
                 v.is_playing = false;
                 v.is_buffering = false;
                 cx.notify();
@@ -3326,7 +3371,6 @@ impl CinlumApp {
             return;
         }
         self.cancel_opening_video();
-        self.stop_audio(cx);
         // A saved library can wait; don't compete with starting a video for server bandwidth.
         if self.library_view.is_refreshing {
             self.library_generation = self.library_generation.wrapping_add(1);
@@ -3469,6 +3513,12 @@ impl CinlumApp {
                                 room.position_ms.saturating_add(room.local_offset_ms).max(0);
                         }
                         if resolved_item.media_type == MediaType::Track {
+                            if !RoomMedia::permits_launch(None, current.as_ref()) {
+                                app.resume_after_failed_transition();
+                                app.error_banner = Some("The host controls room playback.".into());
+                                cx.notify();
+                                return;
+                            }
                             app.play_audio_tracks(vec![resolved_item], 0, window, cx);
                             return;
                         }
@@ -3524,7 +3574,12 @@ impl CinlumApp {
                             };
                         let previous_player =
                             app.active_video.as_ref().and_then(|v| v.player.clone());
-                        let staged = app.active_video.is_some() || room_media.is_some();
+                        // Keep the current track running until the paused video confirms FILE_LOADED.
+                        let staged = stage_video_open(
+                            app.active_video.is_some(),
+                            app.active_audio.is_some(),
+                            room_media.is_some(),
+                        );
                         let loaded =
                             if let Some(player) = previous_player.filter(|p| !p.is_loading()) {
                                 player
@@ -3551,6 +3606,7 @@ impl CinlumApp {
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let video = ActiveVideoState {
+                            reopening: false,
                             pending_publication: None,
                             room_media,
                             quality,
@@ -3738,11 +3794,14 @@ impl CinlumApp {
                         None
                     };
                     v.player = Some(player);
+                    v.reopening = true;
                 }
                 Err(error) => {
                     v.player = None;
+                    v.reopening = false;
                     self.engine.clear_discord_presence();
-                    v.error = Some(format!("Could not resume previous video: {error}"));
+                    v.error
+                        .get_or_insert_with(|| format!("Could not resume previous video: {error}"));
                     v.transitioning = false;
                     v.is_buffering = false;
                     return;
@@ -3758,6 +3817,7 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_audio(cx);
         let OpeningVideo {
             mut video,
             mut restore,
@@ -4155,13 +4215,20 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_video_player(window, cx);
-        self.stop_audio(cx);
         if tracks.is_empty() {
             return;
         }
+        // Closing video advances the generation used by a pending room lookup.
+        if !RoomMedia::permits_launch(None, self.engine.wt_state().as_ref()) {
+            self.error_banner = Some("The host controls room playback.".into());
+            cx.notify();
+            return;
+        }
+        self.close_video_player(window, cx);
+        self.stop_audio(cx);
         let idx = start_index.min(tracks.len() - 1);
         self.active_audio = Some(ActiveAudioState {
+            offline_session: offline,
             progress_owner: None,
             queue: tracks,
             current_index: idx,
@@ -4175,14 +4242,14 @@ impl CinlumApp {
             last_reported_ms: -1,
             error: None,
         });
-        self.load_current_audio_track(offline, cx);
+        self.load_current_audio_track(cx);
     }
 
-    fn load_current_audio_track(
-        &mut self,
-        offline: Option<cinlum_core::PlaybackSessionInfo>,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_current_audio_track(&mut self, cx: &mut Context<Self>) {
+        let offline = self
+            .active_audio
+            .as_ref()
+            .and_then(|a| a.offline_session.clone());
         let Some(track) = self
             .active_audio
             .as_ref()
@@ -4223,54 +4290,58 @@ impl CinlumApp {
                     return;
                 }
                 if let Some(a) = &mut app.active_audio {
-                    match res {
-                        Ok(Ok(session)) => match MpvPlayer::start_audio(&session, &settings) {
-                            Ok(p) => {
-                                a.progress_owner = session.progress_owner;
-                                a.duration_ms = track.duration_ms;
-                                a.current_time_ms = session.resume_position_ms;
-                                a.last_reported_ms = -1;
-                                a.player = Some(p);
-                                a.is_playing = true;
-                                a.error = None;
-                                if fetch_lyrics {
-                                    let engine = app.engine.clone();
-                                    let tk = app.tokio.clone();
-                                    cx.spawn(async move |weak, cx| {
-                                        let sid = track.server_id.clone();
-                                        let iid = track.id.clone();
-                                        let Ok(Ok(lyrics)) = tk
-                                            .spawn(async move {
-                                                engine.get_track_lyrics(sid, iid).await
-                                            })
-                                            .await
-                                        else {
-                                            return;
-                                        };
-                                        let _ = weak.update(cx, |app, cx| {
-                                            if let Some(audio) = &mut app.active_audio
-                                                && audio.player.is_some()
-                                                && audio.matches_track(
-                                                    app.audio_generation,
-                                                    generation,
-                                                    &track,
-                                                )
-                                            {
-                                                audio.lyrics = lyrics;
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .detach();
-                                }
+                    let started = res
+                        .map_err(|e| e.to_string())
+                        .and_then(|result| result.map_err(|e| e.to_string()))
+                        .and_then(|session| {
+                            MpvPlayer::start_audio(&session, &settings)
+                                .map(|player| (session, player))
+                                .map_err(|e| e.to_string())
+                        });
+                    match started {
+                        Ok((session, p)) => {
+                            a.progress_owner = session.progress_owner;
+                            a.duration_ms = track.duration_ms;
+                            a.current_time_ms = session.resume_position_ms;
+                            a.last_reported_ms = -1;
+                            a.player = Some(p);
+                            a.is_playing = true;
+                            a.error = None;
+                            if fetch_lyrics {
+                                let engine = app.engine.clone();
+                                let tk = app.tokio.clone();
+                                cx.spawn(async move |weak, cx| {
+                                    let sid = track.server_id.clone();
+                                    let iid = track.id.clone();
+                                    let Ok(Ok(lyrics)) = tk
+                                        .spawn(
+                                            async move { engine.get_track_lyrics(sid, iid).await },
+                                        )
+                                        .await
+                                    else {
+                                        return;
+                                    };
+                                    let _ = weak.update(cx, |app, cx| {
+                                        if let Some(audio) = &mut app.active_audio
+                                            && audio.player.is_some()
+                                            && audio.matches_track(
+                                                app.audio_generation,
+                                                generation,
+                                                &track,
+                                            )
+                                        {
+                                            audio.lyrics = lyrics;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .detach();
                             }
-                            Err(e) => {
-                                a.error = Some(e.to_string());
-                                app.error_banner = Some(e.to_string());
-                            }
-                        },
-                        Ok(Err(e)) => app.error_banner = Some(e.to_string()),
-                        Err(e) => app.error_banner = Some(e.to_string()),
+                        }
+                        Err(error) => {
+                            a.error = Some(error.clone());
+                            app.error_banner = Some(error);
+                        }
                     }
                 }
                 cx.notify();
@@ -4281,6 +4352,18 @@ impl CinlumApp {
 
     pub fn audio_toggle_play_pause(&mut self, cx: &mut Context<Self>) {
         if let Some(a) = &mut self.active_audio
+            && a.player.is_none()
+            && a.error.is_some()
+        {
+            if a.error == self.error_banner {
+                self.error_banner = None;
+            }
+            if !a.retry_failed_track() {
+                return;
+            }
+            self.load_current_audio_track(cx);
+            cx.notify();
+        } else if let Some(a) = &mut self.active_audio
             && let Some(p) = &a.player
         {
             let next_pause = a.is_playing;
@@ -4320,7 +4403,7 @@ impl CinlumApp {
         };
         audio.select_track(next);
         self.active_audio = Some(audio);
-        self.load_current_audio_track(None, cx);
+        self.load_current_audio_track(cx);
         true
     }
 

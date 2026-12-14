@@ -440,7 +440,7 @@ impl CinlumApp {
             p.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
             p.set_double("sub-pos", v.subtitle_position as f64);
             // Room playback is released only after the authoritative seek.
-            if restore.is_some() && v.room_media.is_none() {
+            if v.room_media.is_none() && (restore.is_some() || !p.is_loading()) {
                 p.set_flag("pause", !v.is_playing);
             }
             v.audio_device = p

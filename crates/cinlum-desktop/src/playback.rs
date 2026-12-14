@@ -736,6 +736,7 @@ mod tests {
             assert_eq!(single[0].1.as_deref(), Some("edition"));
         }
         let mut audio = crate::state::ActiveAudioState {
+            offline_session: Some(session.clone()),
             progress_owner: session.progress_owner,
             queue: album_tracks(&[song, album, other]),
             current_index: 0,
@@ -753,7 +754,21 @@ mod tests {
         let song = audio.current_track().unwrap().clone();
         assert!(audio.matches_track(3, 3, &song));
         assert!(!audio.matches_track(4, 3, &song));
+        assert!(!audio.retry_failed_track());
+        audio.error = Some("start failed".into());
+        assert!(audio.retry_failed_track());
+        assert!(!audio.retry_failed_track(), "retry already in flight");
+        assert_eq!(
+            audio.offline_session.as_ref().unwrap().stream_url,
+            session.stream_url
+        );
+        assert!(audio.confirmed_ms.is_none());
+        assert_eq!(audio.current_index, 0);
         audio.select_track(1);
+        assert!(audio.offline_session.is_none());
+        audio.error = Some("provider failed".into());
+        assert!(audio.retry_failed_track());
+        assert!(audio.offline_session.is_none());
         assert!(!audio.matches_track(3, 3, &song));
         assert!(audio.progress_owner.is_none());
         assert!(audio.confirmed_ms.is_none());

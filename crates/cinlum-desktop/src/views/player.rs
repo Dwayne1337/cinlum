@@ -1291,7 +1291,9 @@ pub fn render_music_mini_bar(
                                     .justify_center()
                                     .cursor_pointer()
                                     .child(icon_svg(
-                                        if audio.is_playing {
+                                        if audio.error.is_some() {
+                                            "icons/refresh-cw.svg"
+                                        } else if audio.is_playing {
                                             "icons/pause.svg"
                                         } else {
                                             "icons/play.svg"
