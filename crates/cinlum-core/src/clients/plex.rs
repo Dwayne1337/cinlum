@@ -1620,13 +1620,21 @@ impl PlexClient {
         &self,
         server: &ServerConnection,
     ) -> Result<Vec<LiveTvChannel>> {
-        self.live_tv_lineup(server)
+        self.load_live_tv_lineup(server, false)
             .await
             .map(|lineup| lineup.channels)
     }
 
     pub(crate) async fn live_tv_lineup(&self, server: &ServerConnection) -> Result<LiveTvLineup> {
-        let dvr_json = self.get_json(server, "/livetv/dvrs").await?;
+        self.load_live_tv_lineup(server, true).await
+    }
+
+    async fn load_live_tv_lineup(
+        &self,
+        server: &ServerConnection,
+        retain_failed_tuners: bool,
+    ) -> Result<LiveTvLineup> {
+        let dvrs = plex_tv_rows(self.get_json(server, "/livetv/dvrs").await?, "Dvr")?;
         let mut channels = Vec::new();
         let mut failure = None;
         let mut refreshed = false;
@@ -1635,12 +1643,8 @@ impl PlexClient {
         let mut failed_ids = Vec::new();
         let mut lineups = std::collections::HashMap::new();
         let mut tuners = std::collections::HashSet::new();
-        for dvr in dvr_json["MediaContainer"]["Dvr"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let lineup = dvr["lineup"].as_str().unwrap_or("");
+        for dvr in &dvrs {
+            let lineup = dvr["lineup"].as_str().unwrap_or("").trim();
             let dvr_key = dvr["key"]
                 .as_u64()
                 .or_else(|| dvr["key"].as_str()?.parse().ok());
@@ -1657,7 +1661,7 @@ impl PlexClient {
                     match self
                         .get_json(server, &path)
                         .await
-                        .and_then(plex_guide_channels)
+                        .and_then(|json| plex_tv_rows(json, "Channel"))
                     {
                         Ok(rows) => Some(rows),
                         Err(error) => {
@@ -1680,12 +1684,7 @@ impl PlexClient {
             refreshed = true;
             for ch in rows {
                 channels.push(LiveTvChannel {
-                    id: ch["key"]
-                        .as_str()
-                        .filter(|key| !key.is_empty())
-                        .or_else(|| ch["identifier"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
+                    id: plex_channel_id(ch).expect("validated guide row").to_owned(),
                     server_id: server.id.clone(),
                     server_name: server.name.clone(),
                     number: ch["vcn"].as_str().unwrap_or("").to_string(),
@@ -1699,11 +1698,18 @@ impl PlexClient {
                 });
             }
         }
+        if !dvrs.is_empty() && tuners.is_empty() {
+            return Err(CinlumError::Protocol {
+                message: "No usable Plex DVR lineup.".into(),
+            });
+        }
         let mut failed_server_ids = Vec::new();
         let mut failed_dvr_keys = std::collections::HashMap::new();
         let mut failed_lineup_ids = std::collections::HashMap::new();
         if let Some(error) = failure {
-            if !refreshed {
+            // The DVR list is authoritative even when every guide failed.
+            // Channel-only callers cannot use the per-tuner failure details.
+            if !refreshed && !retain_failed_tuners {
                 return Err(error);
             }
             failed_server_ids.push(server.id.clone());
@@ -2633,9 +2639,15 @@ fn plex_connection_key(server: &ServerConnection) -> String {
     .expect("Plex connection key contains only strings")
 }
 
-fn plex_guide_channels(mut json: Value) -> Result<Vec<Value>> {
+fn plex_channel_id(row: &Value) -> Option<&str> {
+    ["key", "identifier", "vcn"]
+        .into_iter()
+        .find_map(|field| row[field].as_str().filter(|id| !id.trim().is_empty()))
+}
+
+fn plex_tv_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
     let invalid = || CinlumError::Protocol {
-        message: "Invalid Plex guide container.".into(),
+        message: format!("Invalid Plex {field} container."),
     };
     let container = json
         .get_mut("MediaContainer")
@@ -2645,9 +2657,12 @@ fn plex_guide_channels(mut json: Value) -> Result<Vec<Value>> {
         .get("size")
         .map(|v| v.as_u64().ok_or_else(invalid))
         .transpose()?;
-    match container.remove("Channel") {
+    match container.remove(field) {
         Some(Value::Array(rows))
-            if size.is_none_or(|n| n == rows.len() as u64) && rows.iter().all(Value::is_object) =>
+            if size.is_none_or(|n| n == rows.len() as u64)
+                && rows.iter().all(Value::is_object)
+                && (field != "Channel"
+                    || rows.iter().all(|row| plex_channel_id(row).is_some())) =>
         {
             Ok(rows)
         }
@@ -3319,9 +3334,54 @@ mod detail_loading_tests {
         assert_eq!(next.channels.len(), 1);
         assert_eq!(next.channels[0].dvr_key, Some(1));
         assert!(matches!(
-            client.live_tv_lineup(&server).await,
+            client.get_live_tv_channels(&server).await,
             Err(CinlumError::Protocol { .. })
         ));
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sole_failed_guide_retains_only_listed_tuners_but_invalid_inventory_retains_all() {
+        let list = "GET /livetv/dvrs ";
+        let guide = "GET /livetv/epg/channels?lineup=A ";
+        let one = r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"}]}}"#;
+        let (mut server, fixture) = plex_responses(vec![
+            (
+                list,
+                "200 OK",
+                r#"{"MediaContainer":{"Dvr":[{"key":1,"lineup":"A"},{"key":2,"lineup":"A"}]}}"#,
+            ),
+            (
+                guide,
+                "200 OK",
+                r#"{"MediaContainer":{"Channel":[{"vcn":"2.1"}]}}"#,
+            ),
+            (list, "200 OK", one),
+            (guide, "503 Unavailable", ""),
+            (list, "200 OK", one),
+            (guide, "200 OK", r#"{"MediaContainer":{"Channel":[{}]}}"#),
+            (list, "200 OK", "{}"),
+            (list, "200 OK", r#"{"MediaContainer":{"Dvr":[{}]}}"#),
+            (list, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            (list, "200 OK", r#"{"MediaContainer":{"Dvr":[]}}"#),
+        ])
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = crate::engine::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        server.profile_id = engine.active_profile().unwrap().id;
+        engine.add_manual_server(server.clone()).unwrap();
+        let cached = engine.get_live_tv_lineup().await.unwrap().channels;
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].id, "2.1");
+        for expected in [1, 1, 2, 2, 0, 0] {
+            let mut next = engine.get_live_tv_lineup().await.unwrap();
+            assert_eq!(next.failed_server_ids.contains(&server.id), expected > 0);
+            next.retain_failed_channels(cached.clone());
+            assert_eq!(next.channels.len(), expected);
+            if expected == 1 {
+                assert_eq!(next.channels[0].dvr_key, Some(1));
+            }
+        }
         fixture.await.unwrap();
     }
 

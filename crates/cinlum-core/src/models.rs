@@ -470,8 +470,8 @@ pub struct LiveTvTuner {
 pub struct LiveTvLineup {
     pub channels: Vec<LiveTvChannel>,
     pub failed_server_ids: Vec<String>,
-    /// Present only for partially refreshed servers. A missing entry for a
-    /// failed server means none of its lineups could be refreshed.
+    /// Present when the tuner list succeeded but one or more guides failed.
+    /// Without a list, a failed server retains its entire cache.
     pub failed_dvr_keys: std::collections::HashMap<String, Vec<u64>>,
     /// Plex lineup identifiers remain available even for DVRs without numeric keys.
     pub failed_lineup_ids: std::collections::HashMap<String, Vec<String>>,
