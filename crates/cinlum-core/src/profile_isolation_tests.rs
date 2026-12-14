@@ -886,40 +886,29 @@ async fn serve_movie_detail(
     on_metadata: impl FnOnce(),
 ) {
     use tokio::io::AsyncWriteExt;
-    let mut on_metadata = Some(on_metadata);
-    for (path, body) in [
-        (
-            "GET /Users/original/Items/movie ",
-            if explicit {
-                r#"{"Id":"movie","Type":"Movie","MediaSources":[{"Id":"other"}]}"#
-            } else {
-                r#"{"Id":"movie","Type":"Movie"}"#
-            },
-        ),
-        ("GET /Users/original/Items/movie/SpecialFeatures ", "[]"),
-        ("GET /Items/movie/Similar?", r#"{"Items":[]}"#),
-    ] {
-        let (mut socket, _) =
-            tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
-        assert!(request.starts_with(path));
-        if let Some(action) = on_metadata.take() {
-            action();
-        }
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
+    let body = if explicit {
+        r#"{"Id":"movie","Type":"Movie","MediaSources":[{"Id":"other"}]}"#
+    } else {
+        r#"{"Id":"movie","Type":"Movie"}"#
+    };
+    let (mut socket, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
             .await
+            .unwrap()
             .unwrap();
-    }
+    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+    assert!(request.starts_with("GET /Users/original/Items/movie "));
+    on_metadata();
+    socket
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1682,22 +1671,15 @@ async fn check_reconnect_during_preparation(episode: bool, action: OverlappingWr
         .unwrap();
     let serve = async {
         let mut delivered = false;
-        // Each detail includes extras and similar items. An episode also
-        // loads its parent to find the next episode.
-        for _ in 0..if episode { 12 } else { 6 } {
+        // Each playback reads the item and, for episodes, its parent.
+        for _ in 0..if episode { 4 } else { 2 } {
             let (socket, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(socket);
             let mut line = String::new();
             reader.read_line(&mut line).await.unwrap();
             let detail = line.starts_with("GET /Users/A/Items/1 ");
             let parent = line.starts_with("GET /Users/A/Items/season ");
-            assert!(
-                detail
-                    || parent
-                    || line.contains("/SpecialFeatures ")
-                    || line.contains("/Similar?"),
-                "{line}"
-            );
+            assert!(detail || parent, "{line}");
             loop {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);

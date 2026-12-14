@@ -2909,7 +2909,7 @@ impl CinlumEngine {
                 .find(|s| s.index_number != Some(0) && !s.is_watched)
                 .or_else(|| detail.children.iter().find(|s| s.index_number != Some(0)))
                 .or_else(|| detail.children.first())
-                && let Ok(season_detail) = self.overview_for_server(&server, &season.id).await
+                && let Ok(season_detail) = self.playback_season(&server, &season.id).await
                 && let Some(ep) = season_detail
                     .children
                     .iter()
@@ -2946,7 +2946,7 @@ impl CinlumEngine {
         if detail.item.media_type == MediaType::Episode
             && let (Some(parent_id), Some(cur_idx)) =
                 (&detail.item.parent_id, detail.item.index_number)
-            && let Ok(season) = self.overview_for_server(&server, parent_id).await
+            && let Ok(season) = self.playback_season(&server, parent_id).await
         {
             session.next_item = season
                 .children
@@ -2984,9 +2984,20 @@ impl CinlumEngine {
         match server.server_type {
             ServerType::Plex => self.plex.resolved_playback_detail(server, item_id).await,
             _ => Ok((
-                self.jellyfin.get_detail(server, item_id).await?,
+                self.jellyfin.get_playback_detail(server, item_id).await?,
                 server.clone(),
             )),
+        }
+    }
+
+    async fn playback_season(
+        &self,
+        server: &ServerConnection,
+        season_id: &str,
+    ) -> Result<MediaDetail> {
+        match server.server_type {
+            ServerType::Plex => self.plex.get_overview(server, season_id).await,
+            _ => self.jellyfin.get_playback_detail(server, season_id).await,
         }
     }
 

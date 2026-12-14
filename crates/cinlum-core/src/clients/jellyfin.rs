@@ -622,11 +622,59 @@ impl JellyfinClient {
         self.load_detail(server, item_id, false).await
     }
 
+    pub(crate) async fn get_playback_detail(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
+        self.load_item(server, item_id, true).await
+    }
+
     async fn load_detail(
         &self,
         server: &ServerConnection,
         item_id: &str,
         full: bool,
+    ) -> Result<MediaDetail> {
+        let mut detail = self.load_item(server, item_id, full).await?;
+        let uid = self.user_id(server)?;
+        detail.extras = self
+            .get_json(
+                server,
+                &format!("/Users/{}/Items/{}/SpecialFeatures", uid, item_id),
+            )
+            .await
+            .ok()
+            .and_then(|j| {
+                j.as_array()
+                    .map(|a| a.iter().map(|v| parse_jf_item(server, v)).collect())
+            })
+            .unwrap_or_default();
+
+        detail.related = self
+            .get_json(
+                server,
+                &format!("/Items/{}/Similar?UserId={}&Limit=12", item_id, uid),
+            )
+            .await
+            .ok()
+            .and_then(|j| {
+                j["Items"]
+                    .as_array()
+                    .map(|a| a.iter().map(|v| parse_jf_item(server, v)).collect())
+            })
+            .unwrap_or_default();
+
+        Ok(detail)
+    }
+
+    // Playback needs sources, chapters and complete episode lists, but
+    // should never wait for optional detail-page requests.
+    async fn load_item(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        require_children: bool,
     ) -> Result<MediaDetail> {
         let uid = self.user_id(server)?;
         let json = self
@@ -688,7 +736,7 @@ impl JellyfinClient {
                     uid, item_id
                 );
                 let children = self.required_items(server, &path, item.media_type).await;
-                if full || item.media_type == MediaType::Season {
+                if require_children || item.media_type == MediaType::Season {
                     children?
                 } else {
                     children.unwrap_or_default()
@@ -697,33 +745,6 @@ impl JellyfinClient {
             _ => Vec::new(),
         };
 
-        let extras = self
-            .get_json(
-                server,
-                &format!("/Users/{}/Items/{}/SpecialFeatures", uid, item_id),
-            )
-            .await
-            .ok()
-            .and_then(|j| {
-                j.as_array()
-                    .map(|a| a.iter().map(|v| parse_jf_item(server, v)).collect())
-            })
-            .unwrap_or_default();
-
-        let related = self
-            .get_json(
-                server,
-                &format!("/Items/{}/Similar?UserId={}&Limit=12", item_id, uid),
-            )
-            .await
-            .ok()
-            .and_then(|j| {
-                j["Items"]
-                    .as_array()
-                    .map(|a| a.iter().map(|v| parse_jf_item(server, v)).collect())
-            })
-            .unwrap_or_default();
-
         Ok(MediaDetail {
             item,
             versions,
@@ -731,8 +752,8 @@ impl JellyfinClient {
             markers: Vec::new(),
             cast,
             directors,
-            extras,
-            related,
+            extras: Vec::new(),
+            related: Vec::new(),
             children,
             tracker_scores: Vec::new(),
         })
@@ -1921,6 +1942,56 @@ mod authentication_tests {
         assert!(items.is_empty() && !complete);
         ids.tmdb = None;
         assert!(client.catalog_candidates(&server, "Title", &ids).await.1);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_keeps_episode_sources_and_chapters_without_detail_requests() {
+        let episode = (
+            "GET /Users/user/Items/ep ",
+            200,
+            r#"{"Id":"ep","Type":"Episode","SeasonId":"season","IndexNumber":2,
+                "MediaSources":[{"Id":"source","MediaStreams":[{"Type":"Audio","Index":1}]}],
+                "Chapters":[{"Name":"Start","StartPositionTicks":15000000}]}"#,
+        );
+        let (server, task) = responses(vec![
+            (
+                "GET /Users/user/Items/season ",
+                200,
+                r#"{"Id":"season","Type":"Season"}"#,
+            ),
+            (
+                "GET /Users/user/Items?ParentId=season&",
+                200,
+                r#"{"Items":[{"Id":"ep","Type":"Episode"}]}"#,
+            ),
+            episode,
+            episode,
+            (
+                "GET /Users/user/Items/ep/SpecialFeatures ",
+                200,
+                r#"[{"Id":"extra","Type":"Video"}]"#,
+            ),
+            (
+                "GET /Items/ep/Similar?",
+                200,
+                r#"{"Items":[{"Id":"similar","Type":"Movie"}]}"#,
+            ),
+        ])
+        .await;
+        let client = JellyfinClient::new("test".into());
+        let season = client.get_playback_detail(&server, "season").await.unwrap();
+        assert_eq!(season.children[0].id, "ep");
+        let playback = client.get_playback_detail(&server, "ep").await.unwrap();
+        assert_eq!(playback.item.parent_id.as_deref(), Some("season"));
+        assert_eq!(playback.item.index_number, Some(2));
+        assert_eq!(playback.versions[0].id, "source");
+        assert_eq!(playback.versions[0].streams[0].index, 1);
+        assert_eq!(playback.chapters[0].start_ms, 1500);
+        assert!(playback.extras.is_empty() && playback.related.is_empty());
+        let full = client.get_detail(&server, "ep").await.unwrap();
+        assert_eq!(full.extras[0].id, "extra");
+        assert_eq!(full.related[0].id, "similar");
         task.await.unwrap();
     }
 
