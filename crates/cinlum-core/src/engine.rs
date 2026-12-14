@@ -1745,6 +1745,11 @@ impl CinlumEngine {
         )
     }
 
+    pub fn pause_download_checked(&self, download_id: String) -> Result<()> {
+        let profile = self.storage.active_profile()?;
+        self.downloads.pause_checked(&download_id, &profile.id)
+    }
+
     pub fn pause_download(&self, download_id: String) {
         if let Ok(profile) = self.storage.active_profile() {
             self.downloads.pause(&download_id, &profile.id);
