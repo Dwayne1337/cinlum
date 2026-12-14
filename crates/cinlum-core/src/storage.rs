@@ -210,7 +210,26 @@ impl Storage {
         } else {
             None
         };
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        // Two first openers can both hold read locks while promoting the
+        // journal. SQLite can return BUSY without running its busy handler
+        // in that case. Finalize the statement and retry outside its locks.
+        use std::time::{Duration, Instant};
+        let timeout = Duration::from_secs(5);
+        let started = Instant::now();
+        db.busy_timeout(Duration::from_millis(100))?;
+        loop {
+            match db.execute_batch("PRAGMA journal_mode = WAL;") {
+                Err(error)
+                    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && started.elapsed() < timeout =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => break result?,
+            }
+        }
+        db.busy_timeout(timeout)?;
+        db.execute_batch("PRAGMA foreign_keys = ON;")?;
         // Acquire the writer lock before inspecting the schema. Another opener
         // must see the committed migration before deciding which steps to run.
         let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2155,31 +2174,46 @@ mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
 
-    #[test]
-    fn concurrent_openers_migrate_legacy_rows_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.db");
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE recent_watch_rooms (
-                 profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
-                 last_joined_epoch INTEGER NOT NULL, PRIMARY KEY (profile_id, code));
-             INSERT INTO recent_watch_rooms VALUES ('default','ABC','Film',1);",
-        )
-        .unwrap();
+    fn open_concurrently(path: &Path) {
         let ready = std::sync::Barrier::new(4);
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
                     ready.wait();
-                    let store = Storage::open(&path).unwrap();
+                    let store = Storage::open(path).unwrap();
                     assert_eq!(store.active_profile().unwrap().id, "default");
                     assert_eq!(store.list_profiles().unwrap().len(), 1);
                     assert!(store.list_downloads("default").unwrap().is_empty());
                 });
             }
         });
+    }
+
+    #[test]
+    fn concurrent_first_launch_enables_wal_and_creates_one_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.db");
+        open_concurrently(&path);
+        let db = Connection::open(&path).unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn concurrent_openers_migrate_legacy_rows_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE recent_watch_rooms (
+                 profile_id TEXT NOT NULL, code TEXT NOT NULL, last_title TEXT,
+                 last_joined_epoch INTEGER NOT NULL, PRIMARY KEY (profile_id, code));
+             INSERT INTO recent_watch_rooms VALUES ('default','ABC','Film',1);",
+        )
+        .unwrap();
+        open_concurrently(&path);
         let rooms: i64 = db
             .query_row(
                 "SELECT count(*) FROM recent_watch_rooms WHERE code='ABC' AND relay_url=''",
