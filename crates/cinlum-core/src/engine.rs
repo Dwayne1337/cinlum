@@ -91,6 +91,16 @@ impl Drop for ResumeRead {
     }
 }
 
+fn next_episode(children: Vec<MediaItem>, current: i32) -> Option<MediaItem> {
+    children
+        .into_iter()
+        .filter(|ep| {
+            ep.media_type == MediaType::Episode
+                && ep.index_number.is_some_and(|index| index > current)
+        })
+        .min_by_key(|ep| ep.index_number)
+}
+
 // A partial response can add or refresh sections, but cannot confirm removal.
 fn omitted_sections(
     current: &[LibrarySection],
@@ -2942,33 +2952,32 @@ impl CinlumEngine {
         let mut resume = self.begin_resume_read(&server, &item_id);
         let (mut detail, mut resolved) = self.playback_detail_for_server(&server, &item_id).await?;
 
-        // If the user hit Play on a Show or Season container, resolve its next unwatched (or first) Episode!
-        if detail.item.media_type == MediaType::Show {
-            if let Some(season) = detail
-                .children
-                .iter()
-                .find(|s| s.index_number != Some(0) && !s.is_watched)
-                .or_else(|| detail.children.iter().find(|s| s.index_number != Some(0)))
-                .or_else(|| detail.children.first())
-                && let Ok(season_detail) = self.playback_season(&server, &season.id).await
-                && let Some(ep) = season_detail
+        // A container is never a stream. Only the optional up-next lookup
+        // below may fail without preventing playback of the selected episode.
+        if matches!(detail.item.media_type, MediaType::Show | MediaType::Season) {
+            let no_episode = || CinlumError::NotFound {
+                message: "No playable episode is available.".into(),
+            };
+            if detail.item.media_type == MediaType::Show {
+                let season = detail
                     .children
                     .iter()
-                    .find(|e| !e.is_watched)
-                    .or_else(|| season_detail.children.first())
-            {
-                resume = self.begin_resume_read(&server, &ep.id);
-                (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
+                    .filter(|item| item.media_type == MediaType::Season && !item.id.is_empty())
+                    .min_by_key(|item| (item.index_number == Some(0), item.is_watched))
+                    .ok_or_else(no_episode)?;
+                detail = self.playback_season(&server, &season.id).await?;
             }
-        } else if detail.item.media_type == MediaType::Season
-            && let Some(ep) = detail
+            let ep = detail
                 .children
                 .iter()
-                .find(|e| !e.is_watched)
-                .or_else(|| detail.children.first())
-        {
+                .filter(|item| item.media_type == MediaType::Episode && !item.id.is_empty())
+                .min_by_key(|item| item.is_watched)
+                .ok_or_else(no_episode)?;
             resume = self.begin_resume_read(&server, &ep.id);
             (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
+            if detail.item.media_type != MediaType::Episode || detail.item.id != resume.item {
+                return Err(no_episode());
+            }
         }
 
         let version = match version_id.as_deref() {
@@ -2989,10 +2998,7 @@ impl CinlumEngine {
                 (&detail.item.parent_id, detail.item.index_number)
             && let Ok(season) = self.playback_season(&server, parent_id).await
         {
-            session.next_item = season
-                .children
-                .into_iter()
-                .find(|ep| ep.index_number == Some(cur_idx + 1));
+            session.next_item = next_episode(season.children, cur_idx);
         }
 
         // Keep the observation alive through parent/next-episode requests.
@@ -4577,6 +4583,65 @@ mod home_tests {
     }
 
     #[tokio::test]
+    async fn container_playback_requires_an_episode_and_propagates_season_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        source.server_type = ServerType::Jellyfin;
+        source.user_id = Some("fixture".into());
+        engine.add_manual_server(source).unwrap();
+        for (item, kind, fail) in [
+            ("show", "Series", true),
+            ("show", "Series", false),
+            ("season", "Season", false),
+        ] {
+            let serve = async {
+                for step in 0..if fail { 3 } else { 2 } {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let (status, body) = match step {
+                        0 => ("200 OK", serde_json::json!({"Id":item,"Type":kind})),
+                        1 if fail => (
+                            "200 OK",
+                            serde_json::json!({"Items":[{"Id":"season","Type":"Season"}]}),
+                        ),
+                        1 => ("200 OK", serde_json::json!({"Items":[]})),
+                        _ => {
+                            assert!(req.starts_with("GET /Users/fixture/Items/season "));
+                            ("503 Service Unavailable", serde_json::json!({}))
+                        }
+                    };
+                    let body = body.to_string();
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    engine.prepare_video_playback(
+                        "jellyfin".into(),
+                        item.into(),
+                        None,
+                        TranscodeQuality::Original
+                    ),
+                    serve
+                )
+            })
+            .await
+            .unwrap();
+            let error = result.unwrap_err();
+            if fail {
+                assert!(matches!(error, CinlumError::Network { .. }), "{error}");
+            } else {
+                assert!(matches!(error, CinlumError::NotFound { .. }), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn prepared_show_playback_returns_the_resolved_episode_and_skip_markers() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -4634,6 +4699,17 @@ mod home_tests {
         assert_eq!(session.markers[0].kind, MarkerKind::Intro);
         assert_eq!(session.markers[0].end_ms, 90000);
         assert_eq!(session.next_item.unwrap().id, "next");
+        let choices = || {
+            [9, 5, 7]
+                .map(|index| MediaItem {
+                    index_number: Some(index),
+                    ..detail.item.clone()
+                })
+                .to_vec()
+        };
+        assert_eq!(next_episode(choices(), 5).unwrap().index_number, Some(7));
+        assert!(next_episode(choices(), 9).is_none());
+        assert!(next_episode(choices(), i32::MAX).is_none());
         let mut show = detail.item;
         show.id = "show".into();
         show.media_type = MediaType::Show;
