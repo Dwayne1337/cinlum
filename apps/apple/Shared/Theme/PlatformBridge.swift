@@ -133,19 +133,24 @@ struct CinlumStepper<V: Strideable & BinaryInteger>: View {
     let range: ClosedRange<V>
     let step: V.Stride
 
+    static func adjusted(_ value: V, by step: V.Stride, in range: ClosedRange<V>) -> V {
+        let current = min(range.upperBound, max(range.lowerBound, value))
+        let bound = step < 0 ? range.lowerBound : range.upperBound
+        let remaining = current.distance(to: bound)
+        return step.magnitude >= remaining.magnitude ? bound : current.advanced(by: step)
+    }
+
     var body: some View {
         #if os(tvOS)
         HStack {
             if !label.isEmpty { Text(label) }
             Spacer()
             Button("-") {
-                let next = value.advanced(by: -step)
-                if next >= range.lowerBound { value = next }
+                value = Self.adjusted(value, by: -step, in: range)
             }
             .buttonStyle(.bordered)
             Button("+") {
-                let next = value.advanced(by: step)
-                if next <= range.upperBound { value = next }
+                value = Self.adjusted(value, by: step, in: range)
             }
             .buttonStyle(.bordered)
         }

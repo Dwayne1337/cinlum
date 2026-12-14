@@ -89,17 +89,10 @@ enum CinlumTheme {
 extension Color {
     init?(hex: String) {
         let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var int: UInt64 = 0
-        guard Scanner(string: cleaned).scanHexInt64(&int) else { return nil }
-        let r, g, b: Double
-        if cleaned.count == 6 {
-            r = Double((int >> 16) & 0xFF) / 255.0
-            g = Double((int >> 8) & 0xFF) / 255.0
-            b = Double(int & 0xFF) / 255.0
-            self.init(red: r, green: g, blue: b)
-        } else {
-            return nil
-        }
+        guard cleaned.count == 6, let rgb = UInt32(cleaned, radix: 16) else { return nil }
+        self.init(red: Double(rgb >> 16) / 255.0,
+                  green: Double((rgb >> 8) & 0xFF) / 255.0,
+                  blue: Double(rgb & 0xFF) / 255.0)
     }
 }
 
