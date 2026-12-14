@@ -17,6 +17,8 @@ Clone the repository and use the exact Rust toolchain from rust-toolchain.toml. 
 
 Repository tools require Python 3.11 or later with `tarfile` extraction filters. Stock CPython 3.11 gained this support in 3.11.4. The preflight also accepts builds with the filter backport. Run it before using the tools or running the helper tests.
 
+On Linux, install the build dependencies in scripts/ci/github-linux-deps.sh (review the package list before running a script that invokes sudo). On macOS, install the Xcode command line tools. Windows requires the Visual Studio C++ build tools and Windows SDK.
+
 ~~~bash
 git clone https://github.com/Dwayne1337/cinlum.git
 cd cinlum
@@ -27,8 +29,6 @@ cargo test --workspace --locked
 ~~~
 
 ## Desktop
-
-On Linux, install the build dependencies in scripts/ci/github-linux-deps.sh (review the package list before running a script that invokes sudo). On macOS, install the Xcode command line tools. Windows requires the Visual Studio C++ build tools and Windows SDK.
 
 ~~~bash
 # macOS or Linux
@@ -44,7 +44,7 @@ cargo test --workspace --locked
 python3 scripts/check_python.py && python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 ~~~
 
-The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS additionally produces target/release/Cinlum.app. Include the packaged notices when distributing any binary. Native playback uses a separately installed libmpv; [installation instructions](INSTALLING.md) cover each platform.
+The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS additionally produces target/release/Cinlum.app. Include the packaged notices when distributing any binary. If you distribute a Linux or Windows binary built directly with Cargo, include the [Inter copyright and SIL Open Font License](../assets/typography/licenses/Inter-OFL.txt) alongside it. Native playback uses a separately installed libmpv; [installation instructions](INSTALLING.md) cover each platform.
 
 The debug bridge is opt-in:
 

@@ -15,7 +15,9 @@ output, load with `TTFont(..., recalcTimestamp=False)` and set
 `head.modified` before saving to 3879911252, 3879911260, 3879911265 and
 3879911266 respectively (seconds since 1904-01-01 UTC).
 The [SIL Open Font License](licenses/Inter-OFL.txt)
-ships with every build that embeds these files.
+ships with packaged distributions that embed Inter. If you distribute a
+Linux or Windows binary built directly with Cargo, follow the
+[notice requirements](../../docs/BUILDING.md#desktop).
 
 | Role | Desktop and mobile | TV | Weight |
 | --- | ---: | ---: | --- |
