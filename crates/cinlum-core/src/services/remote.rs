@@ -12,7 +12,8 @@ use tokio_tungstenite::{
 };
 
 const MAX_CONTROLLERS: usize = 8;
-const MAX_PAIRINGS: usize = 8;
+const RESERVED_PAIRINGS: usize = 8;
+const MAX_PAIRINGS: usize = RESERVED_PAIRINGS + 2;
 const MAX_PAIRINGS_PER_ADDRESS: usize = 2;
 const MAX_PENDING_COMMANDS: usize = 128;
 
@@ -165,19 +166,26 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, co
     serve_with_accept(|| listener.accept(), commands, code).await;
 }
 
-// Leave space for other addresses. A retry can retire an older attempt
-// from its own address, but never interrupt another address's pairing.
+// The first eight retain their places. Keep a small rotating tail for new
+// addresses even when every reserved place is occupied. Removing a completed
+// attempt automatically promotes the oldest waiting entry into its place.
 fn queue_pairing<T>(waiting: &mut VecDeque<(IpAddr, T)>, address: IpAddr, attempt: T) {
     let mut matching = waiting
         .iter()
         .enumerate()
         .filter_map(|(index, (ip, _))| (*ip == address).then_some(index));
     if let Some(oldest) = matching.next()
-        && (waiting.len() == MAX_PAIRINGS || matching.count() + 1 >= MAX_PAIRINGS_PER_ADDRESS)
+        && (waiting.len() >= RESERVED_PAIRINGS || matching.count() + 1 >= MAX_PAIRINGS_PER_ADDRESS)
     {
         waiting.remove(oldest);
+        // A retry can replace its own reserved place without dropping
+        // into the rotating tail or displacing another address.
+        if oldest < RESERVED_PAIRINGS {
+            waiting.insert(waiting.len().min(RESERVED_PAIRINGS - 1), (address, attempt));
+            return;
+        }
     } else if waiting.len() == MAX_PAIRINGS {
-        return;
+        waiting.remove(RESERVED_PAIRINGS);
     }
     waiting.push_back((address, attempt));
 }
@@ -513,16 +521,33 @@ mod tests {
     }
 
     #[test]
-    fn pending_pairings_keep_their_slot_when_another_address_arrives() {
+    fn full_pairing_pool_admits_new_addresses_without_displacing_reserved_attempts() {
         let mut waiting = VecDeque::new();
-        for id in 0..MAX_PAIRINGS {
+        for id in 0..MAX_PAIRINGS + 4 {
+            queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, id as u8]), id);
+            assert_eq!(waiting.back().unwrap().1, id);
+            assert!(waiting.len() <= MAX_PAIRINGS);
+        }
+        let reserved = |queue: &VecDeque<(IpAddr, usize)>| {
+            queue
+                .iter()
+                .take(RESERVED_PAIRINGS)
+                .map(|(_, id)| *id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reserved(&waiting),
+            (0..RESERVED_PAIRINGS).collect::<Vec<_>>()
+        );
+        let promoted = waiting[RESERVED_PAIRINGS];
+        waiting.pop_front();
+        for id in 40..50 {
             queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, id as u8]), id);
         }
-        queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, 99]), 99);
-        assert!(waiting.iter().map(|(_, id)| *id).eq(0..MAX_PAIRINGS));
-        waiting.pop_front();
-        queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, 99]), 99);
-        assert_eq!(waiting.back().unwrap().1, 99);
+        assert!(reserved(&waiting).contains(&promoted.1));
+        queue_pairing(&mut waiting, promoted.0, 99);
+        assert!(reserved(&waiting).contains(&99));
+        assert_eq!(waiting.len(), MAX_PAIRINGS);
     }
 
     #[test]
