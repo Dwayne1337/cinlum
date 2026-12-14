@@ -575,6 +575,9 @@ impl WatchTogetherService {
         handshake_msg: &Value,
         generation: u64,
     ) -> Result<HandshakeReply> {
+        // join_room_for_generation already normalizes the outgoing code.
+        // A create request has no code until the relay assigns one.
+        let expected_code = handshake_msg["code"].as_str().map(str::to_owned);
         let (mut write, mut read) = ws_stream.split();
         let (tx, mut rx) = mpsc::channel::<String>(MAX_OUTBOUND_MESSAGES);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<String>();
@@ -674,9 +677,12 @@ impl WatchTogetherService {
                                                 }
                                             }
                                             "joined" => {
-                                                if joined_tx_opt.is_none() {continue;}
-                                                let Some(_) = apply_joined_snapshot(&internals_ref, &relay_clone, &v, generation) else { continue };
-                                                if let Some(done) = joined_tx_opt.take() && done.send(Ok(HandshakeReply::Joined)).is_err() {break;}
+                                                let Some(done) = joined_tx_opt.take() else { continue };
+                                                let reply = apply_joined_snapshot(
+                                                    &internals_ref, &relay_clone, &v, generation, expected_code.as_deref(),
+                                                ).map(|_| HandshakeReply::Joined);
+                                                let failed = reply.is_err();
+                                                if done.send(reply).is_err() || failed { break; }
                                             }
                                             "room" => {
                                                 apply_room_snapshot(&internals_ref, &events_ref, &v, generation);
@@ -1167,16 +1173,33 @@ fn apply_joined_snapshot(
     relay: &RelayEntry,
     v: &Value,
     generation: u64,
-) -> Option<WatchTogetherRoomState> {
+    expected_code: Option<&str>,
+) -> Result<WatchTogetherRoomState> {
     let mut lock = internals_ref.lock().unwrap();
     if lock.generation != generation {
-        return None;
+        return Err(CinlumError::Auth {
+            message: "The room request was cancelled.".into(),
+        });
     }
-    let code = v["code"].as_str().unwrap_or("").to_string();
-    let peer_id = v["you"]["peerId"].as_str().unwrap_or("").to_string();
+    let invalid = || CinlumError::Protocol {
+        message: "The relay returned an invalid joined snapshot.".into(),
+    };
+    let code = v["code"]
+        .as_str()
+        .and_then(normalize_owp_code)
+        .ok_or_else(invalid)?;
+    if expected_code.is_some_and(|expected| expected != code) {
+        return Err(CinlumError::Protocol {
+            message: "The relay joined a different room than requested.".into(),
+        });
+    }
+    let peer_id = v["you"]["peerId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(invalid)?;
     let room = &v["room"];
-    if !valid_timeline(room) {
-        return None;
+    if !room.is_object() || !valid_timeline(room) {
+        return Err(invalid());
     }
     let media = v
         .get("media")
@@ -1187,7 +1210,7 @@ fn apply_joined_snapshot(
         room,
         if media.is_object() { Some(media) } else { None },
         &code,
-        &peer_id,
+        peer_id,
         &relay.name,
         &relay.url,
         lock.local_offset_ms,
@@ -1200,7 +1223,7 @@ fn apply_joined_snapshot(
     lock.at_ms = room["atMs"].as_i64().unwrap_or(0);
     lock.base_position_ms = room["positionMs"].as_i64().unwrap_or(0).max(0);
     lock.state = Some(st);
-    projected_state(&mut lock)
+    projected_state(&mut lock).ok_or_else(invalid)
 }
 
 fn apply_room_snapshot(
@@ -1484,6 +1507,65 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn joined_requires_valid_room_identity_before_publishing() {
+        let service = WatchTogetherService::new();
+        let relay = default_public_relays().remove(0);
+        for snapshot in [
+            json!({"you":{"peerId":"self"},"room":{}}),
+            json!({"code":"BAD","you":{"peerId":"self"},"room":{}}),
+            json!({"code":"ABCDEF","room":{}}),
+            json!({"code":"ABCDEF","you":{"peerId":"  "},"room":{}}),
+            json!({"code":"ABCDEF","you":{"peerId":"self"}}),
+            json!({"code":"ABCDEF","you":{"peerId":"self"},"room":[]}),
+            json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"positionMs":-1}}),
+        ] {
+            assert!(matches!(
+                apply_joined_snapshot(&service.internals, &relay, &snapshot, 0, None),
+                Err(CinlumError::Protocol { .. })
+            ));
+            assert!(service.current_state().is_none());
+        }
+        let valid = json!({"code":"abc-def","you":{"peerId":"self"},"room":{}});
+        let state =
+            apply_joined_snapshot(&service.internals, &relay, &valid, 0, Some("ABCDEF")).unwrap();
+        assert_eq!(state.room_code, "ABCDEF");
+    }
+
+    #[tokio::test]
+    async fn mismatched_join_reply_fails_the_pending_request() {
+        let service = WatchTogetherService::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = format!("ws://{}", listener.local_addr().unwrap());
+        let fixture = async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for expected in ["ping", "join"] {
+                let frame = socket.next().await.unwrap().unwrap();
+                let msg: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(msg["type"], expected);
+                if expected == "join" {
+                    assert_eq!(msg["code"], "K7MQ2X");
+                }
+            }
+            let reply = json!({"type":"joined","code":"ABCDEF","you":{"peerId":"self"},"room":{}});
+            socket
+                .send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap();
+            let _ = socket.next().await;
+        };
+        let request = service.join_room(relay, "k7m-q2x".into(), "Guest".into(), false);
+        let (_, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(fixture, request)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(CinlumError::Protocol { .. })));
+        assert!(service.current_state().is_none());
+        assert!(service.session.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn cancelled_join_cannot_publish_or_clear_successor() {
         let service = WatchTogetherService::new();
         let relay = default_public_relays().remove(0);
@@ -1494,12 +1576,13 @@ mod lifecycle_tests {
         };
         let snapshot =
             json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"phase":"playing","atMs":1000}});
-        let initial = apply_joined_snapshot(&service.internals, &relay, &snapshot, 0).unwrap();
+        let initial =
+            apply_joined_snapshot(&service.internals, &relay, &snapshot, 0, None).unwrap();
         assert!(!initial.is_playing);
         drop(pending);
         assert!(service.current_state().is_none());
-        assert!(apply_joined_snapshot(&service.internals, &relay, &snapshot, 0).is_none());
-        apply_joined_snapshot(&service.internals, &relay, &snapshot, 1).unwrap();
+        assert!(apply_joined_snapshot(&service.internals, &relay, &snapshot, 0, None).is_err());
+        apply_joined_snapshot(&service.internals, &relay, &snapshot, 1, None).unwrap();
         let retired = PendingJoin {
             service: &service,
             generation: 0,
@@ -1519,8 +1602,14 @@ mod lifecycle_tests {
                 completed: false,
             };
             let joined = json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"rev":1,"phase":"paused","positionMs":150}});
-            apply_joined_snapshot(&service.internals, &default_public_relays()[0], &joined, 0)
-                .unwrap();
+            apply_joined_snapshot(
+                &service.internals,
+                &default_public_relays()[0],
+                &joined,
+                0,
+                None,
+            )
+            .unwrap();
             let update = json!({"rev":2,"phase":"paused","positionMs":400});
             apply_room_snapshot(&service.internals, &service.events, &update, 0);
             service
@@ -1548,7 +1637,7 @@ mod lifecycle_tests {
         assert_eq!(service.drain_events()[0].kind, "error");
         let relay = default_public_relays().remove(0);
         let joined = json!({"code":"ABCDEF","you":{"peerId":"self"},"room":{"rev":1,"phase":"paused","positionMs":150}});
-        apply_joined_snapshot(&service.internals, &relay, &joined, 0).unwrap();
+        apply_joined_snapshot(&service.internals, &relay, &joined, 0, None).unwrap();
         let invalid =
             json!({"rev":2,"phase":"playing","atMs":i64::MIN,"positionMs":i64::MAX,"rate":3.0});
         apply_room_snapshot(&service.internals, &service.events, &invalid, 0);
@@ -1766,7 +1855,7 @@ mod lifecycle_tests {
         });
         let service = WatchTogetherService::new();
         service
-            .connect_and_handshake(vec![relay], json!({"type":"join"}), 0)
+            .connect_and_handshake(vec![relay], json!({"type":"join","code":"K7MQ2X"}), 0)
             .await
             .unwrap();
         (service, server)
@@ -1941,6 +2030,7 @@ mod lifecycle_tests {
                     "room": room
                 }),
                 0,
+                None,
             )
             .unwrap();
             assert_eq!(state.self_peer_id, peer_id);
@@ -1973,6 +2063,7 @@ mod lifecycle_tests {
                     "positionMs": 10000, "atMs": 100000, "rate": 1.5}
             }),
             0,
+            None,
         )
         .unwrap();
         {
@@ -2085,8 +2176,14 @@ mod lifecycle_tests {
         service.leave_room();
         let relay = default_public_relays().remove(0);
         assert!(
-            apply_joined_snapshot(&service.internals, &relay, &json!({"code":"OLD123"}), 0)
-                .is_none()
+            apply_joined_snapshot(
+                &service.internals,
+                &relay,
+                &json!({"code":"OLD123"}),
+                0,
+                None
+            )
+            .is_err()
         );
         apply_room_snapshot(
             &service.internals,
