@@ -101,6 +101,16 @@ internal class PlaybackSources(
     }
 }
 
+// Screen wakefulness applies to live channels and local items too, even
+// when there is no provider progress owner.
+internal class PlaybackScreenAwake(private val update: (Boolean) -> Unit) : Player.Listener {
+    override fun onIsPlayingChanged(isPlaying: Boolean) = update(isPlaying)
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) update(false)
+    }
+}
+
 internal class PlaybackProgress(
     private val owner: ProgressOwner?,
     private val itemId: String,
@@ -191,6 +201,7 @@ private fun PlayerScreen(
                     .setHandleAudioBecomingNoisy(true)
                     .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
             }
+            var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
             val progress = remember(player) {
                 PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
                     position = { player.currentPosition },
@@ -238,6 +249,8 @@ private fun PlayerScreen(
                         recover()
                     }
                 }
+                val screen = PlaybackScreenAwake { screenAwake = it }
+                player.addListener(screen)
                 player.addListener(listener)
                 player.addListener(progress)
                 player.setPlaybackSpeed(speed.toFloat().coerceIn(0.25f, 3f))
@@ -247,6 +260,7 @@ private fun PlayerScreen(
                     progress.stop()
                     player.removeListener(progress)
                     player.removeListener(listener)
+                    player.removeListener(screen)
                     player.release()
                 }
             }
@@ -266,7 +280,6 @@ private fun PlayerScreen(
                         onZoom = { value -> zoom = value }
                         video.apply {
                             this.player = player
-                            keepScreenOn = true
                             setShowSubtitleButton(false)
                             findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.visibility = View.GONE
                             setShowNextButton(false)
@@ -276,7 +289,10 @@ private fun PlayerScreen(
                             })
                         }
                     }
-                }, update = { it.render(fit, zoom) }, modifier = Modifier.fillMaxSize())
+                }, update = {
+                    it.video.keepScreenOn = screenAwake
+                    it.render(fit, zoom)
+                }, modifier = Modifier.fillMaxSize())
                 if (showBack || panel) {
                     Row(Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

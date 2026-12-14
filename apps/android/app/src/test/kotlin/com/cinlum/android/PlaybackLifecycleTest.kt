@@ -19,6 +19,25 @@ import uniffi.cinlum_core.PlaybackSessionInfo
 import uniffi.cinlum_core.ProgressOwner
 
 class PlaybackLifecycleTest {
+    @Test fun screenSleepsOnPauseAndEndAndWakesOnReplay() {
+        var awake = false
+        val screen = PlaybackScreenAwake { awake = it }
+        screen.onPlaybackStateChanged(Player.STATE_READY)
+        assertFalse(awake)
+        screen.onIsPlayingChanged(true)
+        assertTrue(awake)
+        screen.onIsPlayingChanged(false)
+        assertFalse(awake)
+        screen.onIsPlayingChanged(true)
+        assertTrue(awake)
+        screen.onPlaybackStateChanged(Player.STATE_ENDED)
+        assertFalse(awake)
+        screen.onIsPlayingChanged(true)
+        assertTrue(awake)
+        screen.onPlaybackStateChanged(Player.STATE_IDLE)
+        assertFalse(awake)
+    }
+
     private class Fixture : LifecycleOwner {
         override val lifecycle = LifecycleRegistry.createUnsafe(this)
         val prepared = mutableListOf<Pair<String, Long>>()
