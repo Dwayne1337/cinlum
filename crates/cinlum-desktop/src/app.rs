@@ -547,23 +547,6 @@ impl ShuffleIntent {
     }
 }
 
-fn shuffle_result<T>(items: Option<Vec<T>>) -> Result<T, &'static str> {
-    items
-        .ok_or("Could not shuffle this library. Please try again.")?
-        .into_iter()
-        .next()
-        .ok_or("No playable items were found in this library.")
-}
-
-#[test]
-fn shuffle_reports_failures_and_empty_results_separately() {
-    assert_ne!(
-        shuffle_result::<u8>(None).unwrap_err(),
-        shuffle_result(Some(Vec::<u8>::new())).unwrap_err()
-    );
-    assert_eq!(shuffle_result(Some(vec![4, 3])), Ok(4));
-}
-
 #[test]
 fn shuffle_requires_the_same_library_visit_and_playback_intent() {
     let scene = Destination::Library {
@@ -2273,7 +2256,7 @@ impl CinlumApp {
                 if !intent.applies(app.shuffle_intent(), &scene, &app.selection) {
                     return;
                 }
-                match shuffle_result(res.ok().and_then(Result::ok)) {
+                match crate::state::shuffle_result(res.ok().and_then(Result::ok)) {
                     Ok(first) => app.play_item(first, None, window, cx),
                     Err(message) => {
                         app.error_banner = Some(message.into());
@@ -3496,16 +3479,14 @@ impl CinlumApp {
         crate::playback::order_chapters(&mut video.session.chapters);
         // Sleep may have been changed or cancelled while the stream was loading.
         if let Some(previous) = &self.active_video {
-            if activated_quality.is_some()
-                && video.item.id == previous.item.id
-                && video.item.server_id == previous.item.server_id
-            {
-                video.next_up_cancelled = previous.next_up_cancelled;
-                // Marker keys include the kind and exact source interval, so
-                // only matching intervals affect the replacement edition.
-                video
-                    .cancelled_auto_skip
-                    .clone_from(&previous.cancelled_auto_skip);
+            if activated_quality.is_some() {
+                (video.next_up_cancelled, video.cancelled_auto_skip) =
+                    crate::state::replacement_cancellations(
+                        &previous.item,
+                        &video.item,
+                        previous.next_up_cancelled,
+                        &previous.cancelled_auto_skip,
+                    );
             }
             video.sleep_deadline = previous.sleep_deadline;
             video.sleep_at_end = previous.sleep_at_end;

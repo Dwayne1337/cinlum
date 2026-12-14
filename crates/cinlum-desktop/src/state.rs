@@ -727,6 +727,21 @@ fn countdown_clears_the_transport_bar_and_hides_on_failure() {
     assert_eq!(prompt.mini_inset(), 7.0);
 }
 
+// Skip keys include kind and source interval. A different edition only
+// recognizes cancellations for markers that still match.
+pub fn replacement_cancellations(
+    previous: &MediaItem,
+    next: &MediaItem,
+    next_up: bool,
+    auto_skip: &HashSet<String>,
+) -> (bool, HashSet<String>) {
+    if previous.server_id == next.server_id && previous.id == next.id {
+        (next_up, auto_skip.clone())
+    } else {
+        Default::default()
+    }
+}
+
 #[allow(dead_code)]
 pub struct ActiveVideoState {
     pub pending_publication: Option<RoomPublication>,
@@ -1019,6 +1034,20 @@ pub struct ServerStatus {
     pub server_id: String,
     pub server_name: String,
     pub error: Option<String>,
+}
+
+pub fn shuffle_result(items: Option<Vec<MediaItem>>) -> Result<MediaItem, &'static str> {
+    use cinlum_core::MediaType::*;
+    items
+        .ok_or("Could not shuffle this library. Please try again.")?
+        .into_iter()
+        .find(|item| {
+            matches!(
+                item.media_type,
+                Movie | Show | Season | Episode | Clip | Track | Album
+            )
+        })
+        .ok_or("No playable items were found in this library.")
 }
 
 #[derive(Clone, Debug)]
@@ -2833,6 +2862,23 @@ mod tests {
     }
 
     #[test]
+    fn shuffle_reports_failures_and_empty_results_separately() {
+        use cinlum_core::MediaType;
+        let mut artist = search_item("artist");
+        artist.media_type = MediaType::Artist;
+        let empty = shuffle_result(Some(vec![])).unwrap_err();
+        assert_ne!(shuffle_result(None).unwrap_err(), empty);
+        assert_eq!(
+            shuffle_result(Some(vec![artist.clone()])).unwrap_err(),
+            empty
+        );
+        let mut song = search_item("song");
+        song.media_type = MediaType::Track;
+        let first = shuffle_result(Some(vec![artist, song, search_item("next")])).unwrap();
+        assert_eq!(first.id, "song");
+    }
+
+    #[test]
     fn download_visibility_uses_only_the_selected_album_copy() {
         use cinlum_core::MediaType;
         let mut view = DetailViewState::default();
@@ -3365,6 +3411,18 @@ mod tests {
                 assert!(is_sidebar_item_visible("nav::unrelated", &settings));
             }
         }
+    }
+
+    #[test]
+    fn replacement_keeps_cancelled_countdowns_only_for_the_same_title() {
+        let original = search_item("episode");
+        let cancelled = HashSet::from(["Intro:0:10000".into()]);
+        let carry = |next: &MediaItem| replacement_cancellations(&original, next, true, &cancelled);
+        assert_eq!(carry(&original), (true, cancelled.clone()));
+        assert_eq!(carry(&search_item("another")), Default::default());
+        let mut other = original.clone();
+        other.server_id = "another".into();
+        assert_eq!(carry(&other), Default::default());
     }
 
     #[test]
