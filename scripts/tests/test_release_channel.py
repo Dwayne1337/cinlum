@@ -24,6 +24,10 @@ A, B, C, D, UNRELATED = (character * 40 for character in "abcd9")
 NOW = dt.datetime(2026, 12, 12, 20, tzinfo=dt.timezone.utc)
 
 
+def manifest_sha256(item):
+    return hashlib.sha256(json.dumps(item["_manifest"]).encode()).hexdigest()
+
+
 def set_checksums(asset, raw):
     asset.update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest(), _raw=raw)
 
@@ -111,7 +115,7 @@ class CandidateTests(unittest.TestCase):
                 self.assertEqual(candidate["source_nightly"], nightly()["tag_name"])
                 CHANNEL.validate_publication(repo, candidate)
                 with self.assertRaises(ValueError):
-                    self.select(repo, nightly_tag=item["tag_name"])
+                    self.select(repo, nightly_tag=item["tag_name"], nightly_manifest_sha256=manifest_sha256(item))
         self.assertEqual(CHANNEL.parsed_tag("v65535.0.0-nightly.20240229.2100000000", "nightly"),
                          (65535, 0, 0, 20240229, 2_100_000_000))
 
@@ -128,7 +132,7 @@ class CandidateTests(unittest.TestCase):
     def test_promotes_the_tested_commit_without_later_main_changes(self):
         candidate = nightly(sha=B)
         repo = Repository([candidate, stable()])
-        actual = self.select(repo, nightly_tag=candidate["tag_name"])
+        actual = self.select(repo, nightly_tag=candidate["tag_name"], nightly_manifest_sha256=manifest_sha256(candidate))
         self.assertEqual(actual["commit"], B)
         self.assertNotEqual(actual["commit"], D)
         self.assertEqual(actual["workflow_commit"], D)
@@ -141,7 +145,7 @@ class CandidateTests(unittest.TestCase):
     def test_partial_nightly_promotes_its_exact_source_but_stable_rebuilds_every_platform(self):
         item = nightly(sha=B, platforms=["android"])
         repo = Repository([item])
-        selected = self.select(repo, nightly_tag=item["tag_name"])
+        selected = self.select(repo, nightly_tag=item["tag_name"], nightly_manifest_sha256=manifest_sha256(item))
         self.assertEqual(selected["commit"], B)
         self.assertEqual(selected["workflow_commit"], D)
         self.assertEqual(selected["platforms"], list(CHANNEL.ALL_OS))
@@ -202,10 +206,28 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(platforms=value), self.assertRaises(ValueError):
                 self.select(Repository([item]))
 
+    def test_exact_promotion_requires_the_manifest_seen_during_testing(self):
+        tested = nightly(sha=B)
+        replacement = nightly(sha=C)
+        tag = tested["tag_name"]
+        repo = Repository([replacement])
+        for digest in ("", "a" * 63, "A" * 64, manifest_sha256(tested)):
+            with self.subTest(digest=digest), self.assertRaisesRegex(ValueError, "tested manifest"):
+                self.select(repo, nightly_tag=tag, nightly_manifest_sha256=digest)
+        digest = manifest_sha256(replacement)
+        for selection in ({"nightly_tag": "highest"}, {"channel": "nightly"}):
+            with self.subTest(selection=selection), self.assertRaisesRegex(ValueError, "digest"):
+                self.select(repo, nightly_manifest_sha256=digest, **selection)
+        selected = self.select(repo, nightly_tag=tag, nightly_manifest_sha256=digest)
+        self.assertEqual(selected["commit"], C)
+        self.assertEqual(selected["source_nightly_identity"]["assets"][CHANNEL.MANIFEST]["digest"],
+                         "sha256:" + digest)
+
     def test_explicit_tag_can_choose_an_older_tested_nightly(self):
         earlier, later = nightly(sha=B), nightly(sha=C, build=201)
         repo = Repository([later, earlier])
-        self.assertEqual(self.select(repo, nightly_tag=earlier["tag_name"])["commit"], B)
+        selected = self.select(repo, nightly_tag=earlier["tag_name"], nightly_manifest_sha256=manifest_sha256(earlier))
+        self.assertEqual(selected["commit"], B)
         self.assertEqual(self.select(repo)["commit"], C)
 
     def test_stable_requires_a_deliberate_choice_before_reading_history(self):
@@ -241,7 +263,7 @@ class CandidateTests(unittest.TestCase):
             item = nightly()
             item.update(change)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "existing published nightly"):
-                self.select(Repository([item]), nightly_tag=item["tag_name"])
+                self.select(Repository([item]), nightly_tag=item["tag_name"], nightly_manifest_sha256=manifest_sha256(item))
         with self.assertRaisesRegex(ValueError, "existing published nightly"):
             self.select(Repository())
 
@@ -419,6 +441,21 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(platforms=platforms):
                 actual = self.select(repo, channel="nightly", platforms=platforms)
                 self.assertEqual(actual["previous_tag"], expected["tag_name"])
+
+    def test_baseline_requires_each_requested_package_in_manifest_and_uploads(self):
+        previous = nightly(sha=A, platforms=["macos"])
+        for missing in ("macos-x64", "macos-arm64", "source"):
+            for location in ("manifest", "uploads"):
+                newer = nightly(sha=B, build=201, platforms=["macos"])
+                entries = newer["_manifest"]["artifacts"]
+                entry = next(entry for entry in entries if entry["kind"] == missing)
+                if location == "manifest":
+                    entries.remove(entry)
+                else:
+                    newer["assets"] = [asset for asset in newer["assets"] if asset["name"] != entry["file"]]
+                with self.subTest(missing=missing, location=location):
+                    selected = self.select(Repository([newer, previous]), channel="nightly", platforms=["macos"])
+                    self.assertEqual(selected["previous_tag"], previous["tag_name"])
 
     def test_nightly_without_covering_nightly_falls_back_to_covering_stable(self):
         partial = nightly(sha=B, platforms=["macos"])
@@ -629,6 +666,7 @@ class PublicationTests(unittest.TestCase):
         self.repository = Repository([nightly(sha=B)])
         self.candidate = CHANNEL.resolve(self.repository, channel="stable", event="workflow_dispatch",
                                          nightly_tag=self.repository.data[0]["tag_name"],
+                                         nightly_manifest_sha256=manifest_sha256(self.repository.data[0]),
                                          ref="refs/heads/main", sha=D, build=999, now=NOW)
 
     def test_unchanged_tested_candidate_passes_publication(self):

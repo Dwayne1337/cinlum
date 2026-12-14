@@ -42,7 +42,7 @@ To start one manually:
 
 1. Open **Actions → Release → Run workflow**.
 2. Select branch **main** and channel **nightly**.
-3. Leave **nightly_tag** empty.
+3. Leave **nightly_tag** and **nightly_manifest_sha256** empty.
 4. Check only the operating systems you want: **macos** (Apple silicon and Intel), **windows** (x64), **linux** (x64 and ARM64), and/or **android** (signed APK). All four are checked by default. At least one must remain selected.
 5. Leave **Publish** off to inspect a draft, or enable it to publish after the selected checks succeed.
 
@@ -54,10 +54,10 @@ Scheduled nightlies publish automatically with all platforms. Manual dispatch de
 
 ## Promote a tested nightly to stable
 
-1. Download and test a **published** nightly. Check its source commit, selected platform builds, and relevant platform limitations.
+1. Download and test a **published** nightly. Verify the packages against its checksums and retain the SHA-256 of the exact `release-manifest.json` you tested. Run `shasum -a 256 release-manifest.json` to print the digest. Check its source commit, selected platform builds, and relevant platform limitations.
 2. Open **Actions → Release → Run workflow**, using branch **main**.
 3. Choose channel **stable**.
-4. Enter the exact **nightly_tag** you tested, for example **v3.0.0-nightly.20261212.101**. To select the highest-version published nightly, explicitly enter `highest`. Preparation resolves that choice once and pins the exact tag, commit and asset identities. Blank input stops stable promotion. Check the selected tag before approving publication.
+4. Enter the exact **nightly_tag** you tested, for example **v3.0.0-nightly.20261212.101**, and its 64 lowercase hex digits in **nightly_manifest_sha256**. A missing or mismatched digest stops selection. To select the highest-version published nightly independently of prior testing, explicitly enter `highest` and leave the digest blank. Preparation resolves that choice once and pins the exact tag, commit and asset identities. Check the selected tag before approving publication.
 5. Leave **Publish** off for a draft, or enable it to publish after the full release gate succeeds.
 
 The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, platform scope, and previous release. Promotion requires a published nightly from main history with a matching manifest and the exact declared asset set (selected OS packages plus source, manifest and checksums). Older manifests without a platform selection still require all nine assets. Selection and scheduled coverage checks verify the manifest and SHA256SUMS bytes against GitHub’s digests. The checksum list must match the manifest digest and every declared package digest, with exactly one entry per file. The stable stamp and signed manifest retain the nightly release ID and each uploaded file’s ID, size and digest in `source_nightly_identity`. Publication and inspected-draft finalization reject replaced assets, including a replaced manifest or checksum file. A stable draft missing this identity requires a fresh build. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
@@ -72,7 +72,8 @@ gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=night
 gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F macos=true -F windows=false -F linux=false -F android=false -F publish=false
 # Android-only nightly draft:
 gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F macos=false -F windows=false -F linux=false -F android=true -F publish=false
-gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v3.0.0-nightly.20261212.101 -F publish=false
+TESTED_MANIFEST_SHA256=$(shasum -a 256 release-manifest.json | cut -d " " -f 1)
+gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v3.0.0-nightly.20261212.101 -f nightly_manifest_sha256="$TESTED_MANIFEST_SHA256" -F publish=false
 ~~~
 
 Change publish to true only when you intend the workflow to make the completed release public. Dispatching from a branch other than main is rejected, and an existing release tag is never overwritten.

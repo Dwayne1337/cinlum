@@ -305,7 +305,18 @@ def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
     manifest = repository.manifest(release)
     if not isinstance(manifest, dict):
         raise ValueError("Invalid published release manifest")
-    return set(platforms) <= set(release_platforms(manifest))
+    if not set(platforms) <= set(release_platforms(manifest)):
+        return False
+    entries = manifest.get("artifacts")
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError("Invalid published release artifacts")
+    uploaded = {asset["name"] for asset in release["assets"] if asset.get("state") == "uploaded"}
+    for kind in expected_kinds({"platforms": platforms}):
+        filename = f"Cinlum-{release['tag_name'][1:]}-{kind}{artifact_suffix(kind)}"
+        if filename not in uploaded or not any(entry.get("kind") == kind and entry.get("file") == filename
+                                               for entry in entries):
+            return False
+    return {MANIFEST, CHECKSUMS} <= uploaded
 
 
 def previous_tag(releases: list[dict], channel: str, commit: str, repository,
@@ -357,7 +368,7 @@ class ScheduledNightlySkipped(ValueError):
 
 
 def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: int,
-            nightly_tag: str = "", pause_nightly: bool = False,
+            nightly_tag: str = "", nightly_manifest_sha256: str = "", pause_nightly: bool = False,
             now: dt.datetime | None = None, platforms: list[str] | None = None) -> dict:
     if ref != "refs/heads/main" or event not in {"workflow_dispatch", "schedule"}:
         raise ValueError("Releases must be manually dispatched or scheduled from main")
@@ -365,10 +376,14 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         raise ValueError("Scheduled releases must use nightly; stable promotion is manual")
     if not SHA.fullmatch(sha) or type(build) is not int or not 1 <= build <= 2_100_000_000:
         raise ValueError("A full source SHA and positive Android-compatible build number are required")
-    if channel == "nightly" and nightly_tag:
-        raise ValueError("A source nightly tag is only valid for stable promotion")
+    if channel == "nightly" and (nightly_tag or nightly_manifest_sha256):
+        raise ValueError("A source nightly tag or digest is only valid for stable promotion")
     if channel == "stable" and nightly_tag != "highest" and parsed_tag(nightly_tag, "nightly") is None:
         raise ValueError("Stable requires the exact tested nightly tag or an explicit 'highest' selection")
+    if nightly_tag == "highest" and nightly_manifest_sha256:
+        raise ValueError("The highest selection cannot take a tested manifest digest")
+    if channel == "stable" and nightly_tag != "highest" and not SHA256.fullmatch(nightly_manifest_sha256):
+        raise ValueError("Exact nightly selection requires the tested manifest SHA-256 (64 lowercase hex digits)")
     selected_platforms = validate_platforms(list(ALL_OS) if platforms is None else platforms)
     if (channel == "stable" or event == "schedule") and selected_platforms != list(ALL_OS):
         raise ValueError("Stable releases and scheduled nightlies must include all platforms")
@@ -398,6 +413,10 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         chosen = next((release for release in nightlies if release["tag_name"] == nightly_tag), None)
         if chosen is None:
             raise ValueError("Stable requires an existing published nightly; draft or missing candidates cannot be promoted")
+        # verify_nightly hashes the original bytes against this same asset
+        # digest and checks the package inventory before freezing the identity.
+        if nightly_manifest_sha256 and asset_map(chosen)[MANIFEST]["digest"] != "sha256:" + nightly_manifest_sha256:
+            raise ValueError("Published nightly differs from the tested manifest SHA-256")
         selected = verify_nightly(chosen, repository, sha)
         source, base = selected["commit"], selected["base_version"]
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
@@ -558,6 +577,7 @@ def main() -> None:
     command.add_argument("--sha", required=True)
     command.add_argument("--build", required=True, type=int)
     command.add_argument("--nightly-tag", default="")
+    command.add_argument("--nightly-manifest-sha256", default="")
     command.add_argument("--platforms", default=json.dumps(list(ALL_OS)))
     command.add_argument("--output", type=Path, required=True)
     command.add_argument("--github-output", action="store_true")
@@ -580,6 +600,7 @@ def main() -> None:
         return
     candidate = resolve(repository, channel=args.channel, event=args.event, ref=args.ref,
                         sha=args.sha, build=args.build, nightly_tag=args.nightly_tag,
+                        nightly_manifest_sha256=args.nightly_manifest_sha256,
                         pause_nightly=os.environ.get("PAUSE_NIGHTLY", "").lower() == "true",
                         platforms=validate_platforms(json.loads(args.platforms)))
     write_result(candidate, args.output, args.github_output)

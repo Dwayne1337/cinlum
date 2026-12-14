@@ -239,7 +239,7 @@ class ReleaseFlowTests(unittest.TestCase):
                     promoted = channel.resolve(
                         repo, channel="stable", event="workflow_dispatch", ref="refs/heads/main",
                         sha=NEWER_MAIN_SHA, build=201, now=NOW + dt.timedelta(hours=1),
-                        nightly_tag=nightly["tag"],
+                        nightly_tag=nightly["tag"], nightly_manifest_sha256=release.digest(directory / channel.MANIFEST),
                     )
                     stable_fields = self.outputs(promoted, root / "stable-output")
                     self.assertEqual(stable_fields["source_nightly_platforms"], fields["platforms"])
