@@ -157,7 +157,8 @@ class VersionGateTests(unittest.TestCase):
                 self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
                 self.assertEqual((member.uname, member.gname), ("", ""))
             prefix = "Cinlum-3.0.1-source/"
-            self.assertEqual(archive.extractfile(prefix + "VERSION").read(), b"3.0.1\n")
+            with io.TextIOWrapper(archive.extractfile(prefix + "VERSION"), encoding="utf-8") as member:
+                self.assertEqual(member.read(), "3.0.1\n")
             bundled = json.load(archive.extractfile(prefix + "release-version.json"))
             self.assertEqual(bundled["base_version"], "3.0.1")
             self.assertEqual(bundled["source_nightly"], data["source_nightly"])
@@ -328,12 +329,14 @@ class VersionGateTests(unittest.TestCase):
         (self.root / "release-version.json").write_text("existing stamp")
         for text in (original.replace("versionName", "missing"), original + '        versionName = "3.0.0"'):
             gradle.write_text(text, encoding="utf-8")
+            before = self.mirror_state()
             for command in (["set", "3.0.1"], ["stamp", "--channel", "stable", "--sha", "a" * 40,
                                              "--build", "101", "--base-version", "3.0.1"]):
                 with self.subTest(command=command), mock.patch.object(Path, "write_text") as write:
                     with self.assertRaisesRegex(ValueError, "version markers"):
                         self.run_cli(*command)
                     write.assert_not_called()
+                    self.assertEqual(self.mirror_state(), before)
                     self.assertEqual((self.root / "release-version.json").read_text(), "existing stamp")
 
     def test_numeric_version_constraints(self):
@@ -361,6 +364,44 @@ class VersionGateTests(unittest.TestCase):
             version.sync("3.1.0", root=self.root)
             self.check()
         self.assertIn(marker, cargo.read_text(encoding="utf-8"))
+
+
+class DesktopTargetTests(unittest.TestCase):
+    def test_package_verifies_and_copies_from_same_target_outside_checkout(self):
+        data = {"channel": "stable", "version": "3.0.0", "base_version": "3.0.0",
+                "build": 1, "commit": "a" * 40, "tag": "v3.0.0"}
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+            root = Path.cwd() / "checkout"
+            (root / "assets/shaders").mkdir(parents=True)
+            for target in (None, "relative target", str(Path.cwd() / "absolute target")):
+                build = root / (target or "target") / "release"
+                app = build / "Cinlum.app"
+                (app / "Contents/MacOS").mkdir(parents=True)
+                info = {"CFBundleIdentifier": "com.cinlum.desktop", "CFBundleShortVersionString": "3.0.0",
+                        "CFBundleVersion": "1"}
+                (app / "Contents/Info.plist").write_bytes(release.plistlib.dumps(info))
+                for platform, relative in (("windows-x64", "cinlum.exe"), ("macos-arm64", "Cinlum.app/Contents/MacOS/Cinlum")):
+                    binary = build / relative
+                    binary.write_bytes(str(binary).encode())
+                    env = {} if target is None else {"CARGO_TARGET_DIR": target}
+
+                    def check_stage(args, cwd):
+                        if args[0] == "ditto":
+                            self.assertEqual((Path(args[-2]) / relative).read_bytes(), binary.read_bytes())
+
+                    with self.subTest(target=target, platform=platform), mock.patch.dict(os.environ, env, clear=True), \
+                            mock.patch.object(release, "metadata", return_value=data), \
+                            mock.patch.object(release, "verify_binary") as verify, \
+                            mock.patch.object(release.subprocess, "check_output", return_value="minos 14.0"), \
+                            mock.patch.object(release, "run", side_effect=check_stage) as run:
+                        output = release.package(platform, root)
+                        verify.assert_called_once_with(binary, data, platform, root)
+                        self.assertIn(str(binary), [arg for call in run.call_args_list for arg in call.args[0]])
+                        if platform.startswith("macos"):
+                            self.assertEqual(run.call_args.args[0][0], "ditto")
+                        else:
+                            with zipfile.ZipFile(output) as archive:
+                                self.assertEqual(archive.read("Cinlum/cinlum.exe"), binary.read_bytes())
 
 
 class WindowsArchiveTests(unittest.TestCase):

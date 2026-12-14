@@ -145,7 +145,8 @@ def package(platform: str, root: Path = ROOT) -> Path:
     dist.mkdir(exist_ok=True)
     name = f"Cinlum-{data['version']}-{platform}"
     output = dist / (name + artifact_suffix(platform))
-    build = Path(os.environ.get("CARGO_TARGET_DIR", str(root / "target"))) / "release"
+    # Cargo runs from root, even when the packaging caller has a different cwd.
+    build = (root / os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "release"
     if platform == "android":
         source = root / "apps/android/app/build/outputs/apk/release/app-release.apk"
         if not source.is_file():
