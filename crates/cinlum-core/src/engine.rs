@@ -694,13 +694,14 @@ impl CinlumEngine {
         } else {
             libraries.is_ok() || hubs.is_ok()
         };
-        home.error = libraries
+        // Section discovery can recover independently. Only its dedicated
+        // warning is cleared there, so a failed feed must take priority.
+        home.error = hubs
             .as_ref()
             .err()
-            .or_else(|| hubs.as_ref().err())
             .or(feed_error.as_ref())
             .map(ToString::to_string);
-        let partial_libraries = matches!(libraries, Ok((_, false)));
+        let partial_libraries = !matches!(libraries, Ok((_, true)));
         if let Ok((sections, complete)) = libraries {
             if !complete {
                 retained_sections = omitted_sections(&sections, home.libraries);
@@ -1587,21 +1588,25 @@ impl CinlumEngine {
 
     pub async fn find_media_copies(&self, mut item: MediaItem) -> Result<Vec<MediaItem>> {
         item.external_ids.normalize_tmdb();
-        let results = self.search_all_servers(item.title.clone()).await?;
-        Ok(results
-            .movies
-            .into_iter()
-            .chain(results.shows)
-            .filter(|candidate| {
-                crate::services::versions::matches_title(
-                    item.media_type,
-                    &item.external_ids,
-                    &item.title,
-                    item.year,
-                    candidate,
-                )
-            })
-            .collect())
+        // Preserve each provider's own IDs until the selected title has
+        // excluded conflicts. Grouping first can hide a valid fallback copy.
+        let results = self.search_ungrouped(item.title.clone()).await?;
+        Ok(dedup::deduplicate_continue_watching(
+            results
+                .movies
+                .into_iter()
+                .chain(results.shows)
+                .filter(|candidate| {
+                    crate::services::versions::matches_title(
+                        item.media_type,
+                        &item.external_ids,
+                        &item.title,
+                        item.year,
+                        candidate,
+                    )
+                })
+                .collect(),
+        ))
     }
 
     pub async fn get_person_detail(
@@ -3090,11 +3095,7 @@ impl CinlumEngine {
 }
 
 impl CinlumEngine {
-    async fn search_excluding(
-        &self,
-        query: String,
-        excluded: Option<(String, String)>,
-    ) -> Result<SearchResults> {
+    async fn search_ungrouped(&self, query: String) -> Result<SearchResults> {
         let servers = self.list_servers()?;
         let mut merged = SearchResults {
             failed_servers: vec![],
@@ -3132,6 +3133,15 @@ impl CinlumEngine {
         if !succeeded && let Some(error) = error {
             return Err(error);
         }
+        Ok(merged)
+    }
+
+    async fn search_excluding(
+        &self,
+        query: String,
+        excluded: Option<(String, String)>,
+    ) -> Result<SearchResults> {
+        let mut merged = self.search_ungrouped(query).await?;
         if let Some((server, item)) = excluded {
             let other =
                 |candidate: &MediaItem| candidate.server_id != server || candidate.id != item;
@@ -4023,6 +4033,56 @@ mod home_tests {
     }
 
     #[tokio::test]
+    async fn section_retry_clears_failed_request_but_keeps_feed_failure() {
+        for fail_feed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut source = server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "jellyfin",
+            );
+            source.server_type = ServerType::Jellyfin;
+            source.user_id = Some("fixture".into());
+            engine.add_manual_server(source.clone()).unwrap();
+            let serve = async {
+                for call in 0..4 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let views = req.contains("/Views ");
+                    let status = if call == 3 {
+                        assert!(views);
+                        "200 OK"
+                    } else if views || (fail_feed && req.contains("/Resume?")) {
+                        "503 Unavailable"
+                    } else {
+                        "200 OK"
+                    };
+                    let body = r#"{"Items":[],"TotalRecordCount":0}"#;
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let refresh = async {
+                let initial = engine
+                    .get_server_home(source.id)
+                    .await
+                    .unwrap()
+                    .error
+                    .unwrap();
+                assert_eq!(initial == PARTIAL_LIBRARIES, !fail_feed);
+                assert!(engine.get_library_discovery().await.unwrap().complete);
+                let cached = engine.get_cached_home().unwrap().remove(0);
+                assert_eq!(cached.error, fail_feed.then_some(initial));
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(serve, refresh)
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn home_preserves_only_the_failed_jellyfin_feed() {
         let dir = tempfile::tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -4180,6 +4240,54 @@ mod home_tests {
             assert_eq!(detail.biography.as_deref(), Some("Biography"));
             assert_eq!(detail.library_incomplete, incomplete);
         }
+    }
+
+    #[tokio::test]
+    async fn detail_filters_conflicting_copies_before_grouping_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        engine
+            .add_manual_server(server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "plex",
+            ))
+            .unwrap();
+        let serve = async {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
+            let mut rows = [
+                serde_json::json!({"ratingKey":"wrong","type":"movie","title":"Film","year":2025,"Guid":[{"id":"imdb://tt999"}]}),
+                serde_json::json!({"ratingKey":"valid","type":"movie","title":"Film","year":2025}),
+            ];
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("GET /hubs/search?query=Film"));
+                let body = serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":rows}]}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                rows.reverse();
+            }
+        };
+        let search = async {
+            let mut selected = engine
+                .search_all_servers("Film".into())
+                .await
+                .unwrap()
+                .movies
+                .remove(0);
+            selected.external_ids.imdb = Some("tt123".into());
+            for _ in 0..2 {
+                let matches = engine.find_media_copies(selected.clone()).await.unwrap();
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].id, "valid");
+                assert!(matches[0].alternate_copies.is_empty());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, search)
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
