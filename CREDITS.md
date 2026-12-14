@@ -931,7 +931,7 @@ Their original repositories provide their source, license, and attribution.
 | `actions/attest` | [1e69f48acb82](https://github.com/actions/attest/tree/1e69f48acb82d1966a394da916b4c1698aa569d6) |
 | `actions/checkout` | [3d3c42e5aac5](https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1) |
 | `actions/dependency-review-action` | [bbc44d14a204](https://github.com/actions/dependency-review-action/tree/bbc44d14a204704ccc493733616cd1e93a0321ec) |
-| `actions/download-artifact` | [37930b1c2aba](https://github.com/actions/download-artifact/tree/37930b1c2abaa49bbe596cd826c3c89aef350131) |
+| `actions/download-artifact` | [9000827ccba6](https://github.com/actions/download-artifact/tree/9000827ccba6bdab643e8b6fd33ac0654aef8333) |
 | `actions/setup-java` | [b6effb05e454](https://github.com/actions/setup-java/tree/b6effb05e454b25005698d916606bdc6ffcbf961) |
 | `actions/setup-python` | [ece7cb06caef](https://github.com/actions/setup-python/tree/ece7cb06caefa5fff74198d8649806c4678c61a1) |
 | `actions/upload-artifact` | [cf430e030ddb](https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9) |
