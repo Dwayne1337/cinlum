@@ -211,10 +211,10 @@ impl ExploreClient {
                 .json()
                 .await?;
             let container = &response["MediaContainer"];
-            let page = match container["Metadata"].as_array() {
-                Some(page) => page.as_slice(),
+            let page = match container.get("Metadata") {
+                Some(Value::Array(page)) => page.as_slice(),
                 None if container["size"].as_u64() == Some(0) => &[],
-                None => return Err(incomplete()),
+                _ => return Err(incomplete()),
             };
             if !watchlist {
                 return Ok(page
@@ -538,22 +538,44 @@ impl ExploreClient {
         rating_key: &str,
         add: bool,
     ) -> Result<()> {
+        self.toggle_plex_watchlist_at(
+            "https://discover.provider.plex.tv",
+            plex_token,
+            rating_key,
+            add,
+        )
+        .await
+    }
+
+    async fn toggle_plex_watchlist_at(
+        &self,
+        base: &str,
+        plex_token: &str,
+        rating_key: &str,
+        add: bool,
+    ) -> Result<()> {
         let action = if add {
             "addToWatchlist"
         } else {
             "removeFromWatchlist"
         };
         let url = format!(
-            "https://discover.provider.plex.tv/actions/{}?ratingKey={}",
+            "{base}/actions/{}?ratingKey={}",
             action,
             urlencoding(rating_key)
         );
-        self.http
+        let response = self
+            .http
             .put(&url)
             .header("X-Plex-Token", plex_token)
             .send()
             .await?
             .error_for_status()?;
+        if !response.status().is_success() {
+            return Err(crate::error::CinlumError::Protocol {
+                message: "Plex did not confirm the watchlist update.".into(),
+            });
+        }
         Ok(())
     }
 }
@@ -678,40 +700,13 @@ impl ExploreClient {
                 .error_for_status()?
                 .json()
                 .await?;
-            if let Some(m) = response["MediaContainer"]["Metadata"]
-                .as_array()
-                .and_then(|a| a.first())
-            {
-                detail.item = parse_plex_catalog(m, token, seed.in_watchlist);
-                detail.genres = m["Genre"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|g| g["tag"].as_str().map(str::to_string))
-                    .collect();
-                detail.cast = m["Role"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|p| PersonCredit {
-                        id: p["id"]
-                            .as_str()
-                            .map(str::to_string)
-                            .or_else(|| p["id"].as_i64().map(|id| id.to_string()))
-                            .unwrap_or_default(),
-                        name: p["tag"].as_str().unwrap_or("").to_string(),
-                        role: p["role"].as_str().map(str::to_string),
-                        kind: "actor".into(),
-                        thumb_url: plex_catalog_image(p["thumb"].as_str(), token),
-                    })
-                    .collect();
-                detail.recommendations = m["Related"]["Hub"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|h| h["Metadata"].as_array().into_iter().flatten())
-                    .map(|m| parse_plex_catalog(m, token, false))
-                    .collect();
+            merge_plex_detail(
+                &mut detail,
+                &response["MediaContainer"]["Metadata"][0],
+                token,
+            );
+            if detail.metadata_error.is_some() {
+                return Ok(detail);
             }
         }
         if let Some(id) = &detail.item.external_ids.tmdb {
@@ -845,6 +840,77 @@ impl ExploreClient {
             library_incomplete: false,
         })
     }
+}
+
+fn merge_plex_detail(detail: &mut CatalogDetail, m: &Value, token: &str) {
+    let seed = &mut detail.item;
+    if seed.id.trim().is_empty() || m["ratingKey"].as_str() != Some(seed.id.as_str()) {
+        detail.metadata_error =
+            Some("Plex did not return the requested title. Please retry.".into());
+        return;
+    }
+    // A localized title may differ. Keep seed values when the matching
+    // response omits fields, including links to other metadata providers.
+    let item = parse_plex_catalog(m, token, seed.in_watchlist);
+    if m["title"]
+        .as_str()
+        .is_some_and(|title| !title.trim().is_empty())
+    {
+        seed.title = item.title;
+    }
+    if matches!(m["type"].as_str(), Some("movie" | "show")) {
+        seed.media_type = item.media_type;
+    }
+    seed.year = item.year.or(seed.year);
+    seed.rating = item.rating.or(seed.rating);
+    for (field, update) in [
+        (&mut seed.summary, item.summary),
+        (&mut seed.poster_url, item.poster_url),
+        (&mut seed.backdrop_url, item.backdrop_url),
+        (&mut seed.external_ids.tmdb, item.external_ids.tmdb),
+        (&mut seed.external_ids.tvdb, item.external_ids.tvdb),
+        (&mut seed.external_ids.imdb, item.external_ids.imdb),
+        (
+            &mut seed.external_ids.plex_guid,
+            item.external_ids.plex_guid,
+        ),
+    ] {
+        if update
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            *field = update;
+        }
+    }
+    detail.genres = m["Genre"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["tag"].as_str().map(str::to_string))
+        .collect();
+    detail.cast = m["Role"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| PersonCredit {
+            id: p["id"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| p["id"].as_i64().map(|id| id.to_string()))
+                .unwrap_or_default(),
+            name: p["tag"].as_str().unwrap_or("").to_string(),
+            role: p["role"].as_str().map(str::to_string),
+            kind: "actor".into(),
+            thumb_url: plex_catalog_image(p["thumb"].as_str(), token),
+        })
+        .collect();
+    detail.recommendations = m["Related"]["Hub"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|h| h["Metadata"].as_array().into_iter().flatten())
+        .map(|m| parse_plex_catalog(m, token, false))
+        .collect();
 }
 
 fn merge_seerr_detail(detail: &mut CatalogDetail, seed: &CatalogItem, kind: &str, value: &Value) {
@@ -1081,9 +1147,49 @@ mod browse_tests {
     }
 
     #[tokio::test]
+    async fn watchlist_changes_require_success_for_both_actions() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for action in ["addToWatchlist", "removeFromWatchlist"] {
+                for status in ["304 Not Modified", "204 No Content"] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    assert!(req.starts_with(&format!("PUT /actions/{action}?ratingKey=42 ")));
+                    socket
+                        .write_all(
+                            format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let client = ExploreClient::new();
+        for add in [true, false] {
+            let toggle = || client.toggle_plex_watchlist_at(&base, "fixture", "42", add);
+            assert!(matches!(
+                toggle().await,
+                Err(crate::error::CinlumError::Protocol { .. })
+            ));
+            toggle().await.unwrap();
+        }
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn watchlist_publishes_only_complete_pages_including_empty_success() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
-        for scenario in ["capped", "missing-total", "failed", "empty"] {
+        for scenario in [
+            "capped",
+            "missing-total",
+            "failed",
+            "empty",
+            "absent",
+            "null",
+            "object",
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/watchlist", listener.local_addr().unwrap());
             let fixture = tokio::spawn(async move {
@@ -1094,13 +1200,25 @@ mod browse_tests {
                     assert!(req.starts_with(&format!(
                         "GET /watchlist?X-Plex-Container-Start={start}&X-Plex-Container-Size=100 "
                     )));
-                    let total = if scenario == "empty" { 0 } else { 101 };
+                    let total = if matches!(scenario, "empty" | "absent" | "null" | "object") {
+                        0
+                    } else {
+                        101
+                    };
                     let end = (start + 64).min(total);
                     let failed = scenario == "failed" && start > 0;
                     let data = (start..end)
                         .map(|id| json!({"ratingKey":id.to_string()}))
                         .collect::<Vec<_>>();
                     let mut page = json!({"offset":start,"Metadata":data,"size":end-start});
+                    match scenario {
+                        "absent" => {
+                            page.as_object_mut().unwrap().remove("Metadata");
+                        }
+                        "null" => page["Metadata"] = Value::Null,
+                        "object" => page["Metadata"] = json!({}),
+                        _ => {}
+                    }
                     if scenario != "missing-total" {
                         page["totalSize"] = json!(total);
                     }
@@ -1121,8 +1239,8 @@ mod browse_tests {
                 .plex_catalog_feed("fixture", &url, true)
                 .await;
             match scenario {
-                "empty" => assert!(result.unwrap().is_empty()),
-                "failed" => assert!(result.is_err()),
+                "empty" | "absent" => assert!(result.unwrap().is_empty()),
+                "failed" | "null" | "object" => assert!(result.is_err()),
                 _ => {
                     let rows = result.unwrap();
                     assert_eq!(rows.len(), 101);
@@ -1164,6 +1282,63 @@ mod browse_tests {
         );
         assert_eq!(feeds.failed_row_ids, ["plex-watchlist"]);
         assert_eq!(feeds.rows[0].items[0].title, "Movie");
+    }
+
+    #[test]
+    fn plex_detail_requires_the_seed_key_and_merges_localized_metadata() {
+        let seed = parse_plex_catalog(
+            &json!({
+                "ratingKey":"42", "title":"Seed", "type":"show", "thumb":"/poster",
+                "Guid":[{"id":"imdb://tt42"}]
+            }),
+            "fixture",
+            true,
+        );
+        let initial = CatalogDetail {
+            item: seed.clone(),
+            metadata_error: None,
+            genres: vec![],
+            cast: vec![],
+            seasons: vec![],
+            recommendations: vec![],
+            local_items: vec![],
+        };
+        let mut metadata = json!({
+            "ratingKey":"43", "title":"Localized", "year":2024,
+            "Guid":[{"id":"tmdb://7"}], "Genre":[{"tag":"Drama"}],
+            "Role":[{"tag":"Actor"}],
+            "Related":{"Hub":[{"Metadata":[{"ratingKey":"99"}]}]}
+        });
+        for invalid in [
+            metadata.clone(),
+            json!({"title":"Missing key"}),
+            Value::Null,
+        ] {
+            let mut detail = initial.clone();
+            merge_plex_detail(&mut detail, &invalid, "fixture");
+            assert!(detail.metadata_error.is_some());
+            assert_eq!(json!(detail.item), json!(seed));
+            assert!(
+                detail.genres.is_empty()
+                    && detail.cast.is_empty()
+                    && detail.recommendations.is_empty()
+            );
+        }
+        let mut detail = initial;
+        metadata["ratingKey"] = json!("42");
+        merge_plex_detail(&mut detail, &metadata, "fixture");
+        assert!(detail.metadata_error.is_none());
+        assert_eq!(detail.item.id, "42");
+        assert_eq!(detail.item.title, "Localized");
+        assert_eq!(detail.item.year, Some(2024));
+        assert_eq!(detail.item.media_type, MediaType::Show);
+        assert!(detail.item.in_watchlist);
+        assert_eq!(detail.item.poster_url, seed.poster_url);
+        assert_eq!(detail.item.external_ids.imdb.as_deref(), Some("tt42"));
+        assert_eq!(detail.item.external_ids.tmdb.as_deref(), Some("7"));
+        assert_eq!(detail.genres, ["Drama"]);
+        assert_eq!(detail.cast[0].name, "Actor");
+        assert_eq!(detail.recommendations[0].id, "99");
     }
 
     #[test]
