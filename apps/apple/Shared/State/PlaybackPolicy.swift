@@ -595,9 +595,22 @@ struct RoomUpdate {
     }
 }
 
+/// A local speed choice must not cancel the room's position and transport
+/// refresh. The relay may still be acknowledging the new rate at readiness.
+struct PendingRoomStart {
+    let refresh: () -> RoomPlaybackStart?
+    var selectedRate: Double?
+
+    func resolve() -> RoomPlaybackStart? {
+        guard var latest = refresh() else { return nil }
+        if let selectedRate { latest.rate = selectedRate }
+        return latest
+    }
+}
+
 struct RoomPlaybackStart: Equatable {
     let position: Int64
-    let rate: Double
+    var rate: Double
     let playing: Bool
 
     init(_ room: WatchTogetherRoomState, duration: Int64) {

@@ -726,6 +726,22 @@ enum PlaybackFixtures {
         room.playbackRate = 1.5
         let start = RoomPlaybackStart(room, duration: 100_000)
         precondition(start.position == 750 && !start.playing && start.rate == 1.5)
+        var liveRoom = room
+        liveRoom.isPlaying = true
+        var pendingRoom = PendingRoomStart { RoomPlaybackStart(liveRoom, duration: 100_000) }
+        precondition(pendingRoom.resolve()?.playing == true)
+        pendingRoom.selectedRate = 1.75
+        liveRoom.positionMs = 42_000
+        liveRoom.isPlaying = false
+        let pausedStart = pendingRoom.resolve()!
+        precondition(pausedStart.position == 42_250 && !pausedStart.playing && pausedStart.rate == 1.75)
+        precondition(AVTransportIntent(opened: true, ready: true, seeking: false,
+            playing: pausedStart.playing, speed: pausedStart.rate) == .pause)
+        liveRoom.isPlaying = true
+        liveRoom.positionMs = 0
+        liveRoom.localOffsetMs = 0
+        let resumedStart = pendingRoom.resolve()!
+        precondition(resumedStart.position == 0 && resumedStart.playing && resumedStart.rate == 1.75)
         precondition(epoch.isCurrent(room))
         room.cinlumVersionId = "sd"
         precondition(!epoch.isCurrent(room))

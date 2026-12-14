@@ -77,7 +77,7 @@ final class VideoPlayerEngine: ObservableObject {
         AVTransportIntent(opened: opened, ready: avPlayer.currentItem?.status == .readyToPlay,
                           seeking: initialSeekPending, playing: isPlaying, speed: playbackSpeed)
     }
-    private var roomStart: (() -> RoomPlaybackStart?)?
+    private var roomStart: PendingRoomStart?
     @Published private(set) var avAudio: AVMediaSelectionGroup?
     @Published private(set) var avSubtitles: AVMediaSelectionGroup?
     @Published private(set) var usingHLS = false
@@ -186,10 +186,10 @@ final class VideoPlayerEngine: ObservableObject {
         var session = session
         var settings = settings
         let start = roomStart?()
-        if let start {
+        if let start, let roomStart {
             settings.playbackDefaults.speed = start.rate
             session.resumePositionMs = start.position
-            self.roomStart = roomStart
+            self.roomStart = PendingRoomStart(refresh: roomStart)
         }
         self.preferredTracks = preferredTracks
         self.serverMarkers = session.markers
@@ -383,7 +383,7 @@ final class VideoPlayerEngine: ObservableObject {
                 guard let self, self.avPlayer.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
-                    if let start = self.roomStart?() {
+                    if let start = self.roomStart?.resolve() {
                         self.currentTimeMs = start.position
                         self.pendingSeekMs = start.position > 0 ? start.position : nil
                         self.playbackSpeed = start.rate
@@ -581,7 +581,7 @@ final class VideoPlayerEngine: ObservableObject {
                 }
                 guard self.mpvBackend.ready else { return }
                 if !self.opened { self.opened = true }
-                if let start = self.roomStart?() {
+                if let start = self.roomStart?.resolve() {
                     self.seek(toMs: start.position)
                     self.playbackSpeed = start.rate
                     self.mpvBackend.setDouble("speed", start.rate)
@@ -838,7 +838,7 @@ final class VideoPlayerEngine: ObservableObject {
             return
         }
         #endif
-        roomStart = nil
+        roomStart?.selectedRate = playbackSpeed
         if case .play(let rate) = avTransport { avPlayer.rate = rate }
         showToast(String(format: "Speed %gx", playbackSpeed))
     }
