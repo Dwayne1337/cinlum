@@ -990,8 +990,7 @@ impl Storage {
         let written=tx.execute("INSERT INTO library_cache(profile_id,server_id,cache_key,json,bytes,saved_at,accessed_at)
             SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE EXISTS(SELECT 1 FROM profiles WHERE id=?1)
             ON CONFLICT(profile_id,server_id,cache_key)
-            DO UPDATE SET json=excluded.json,bytes=excluded.bytes,saved_at=excluded.saved_at,accessed_at=excluded.accessed_at
-            WHERE library_cache.saved_at <= excluded.saved_at",
+            DO UPDATE SET json=excluded.json,bytes=excluded.bytes,saved_at=excluded.saved_at,accessed_at=excluded.accessed_at",
             params![scope.profile_id,scope.server_id,scope.key,json,bytes as i64,saved_at])?;
         if written == 0 {
             return Ok(None);
@@ -1025,11 +1024,18 @@ impl Storage {
 
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
         let mut revisions = self.library_revisions.lock().unwrap();
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM library_refreshes WHERE server_id=?1 AND profile_id=?2",
+            params![server_id, profile_id],
+        )?;
+        tx.execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
+        tx.commit()?;
         let current = revisions
             .entry((profile_id.into(), server_id.into()))
             .or_default();
@@ -1127,7 +1133,7 @@ impl Storage {
             .query_map(params![local, owner.id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         affected.extend(servers.iter().map(|server| server.id.clone()));
-        for table in ["home_cache", "library_cache"] {
+        for table in ["home_cache", "library_cache", "library_refreshes"] {
             tx.execute(
                 &format!(
                     "DELETE FROM {table} WHERE profile_id=?1 AND server_id IN
@@ -1299,6 +1305,10 @@ impl Storage {
             conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
                 row.get(0)
             })?;
+        conn.execute(
+            "DELETE FROM library_refreshes WHERE server_id=?1 AND profile_id=?2",
+            params![server_id, profile_id],
+        )?;
         conn.execute(
             "DELETE FROM library_cache WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
@@ -2255,6 +2265,15 @@ mod tests {
             );
         }
         assert!(save(&a, &other, separate, 1000).is_some());
+        // A clock correction must not make all subsequent saves look stale
+        // and cause the desktop to retry indefinitely. Tickets establish order.
+        a.save_library(&other, &page, 99).unwrap();
+        assert_eq!(b.cached_library(&other).unwrap().unwrap().saved_at, 99);
+        let before_expiry = reserve(&a, &other);
+        b.expire_library_cache(&other.server_id, &other.profile_id)
+            .unwrap();
+        assert!(save(&a, &other, before_expiry, 1000).is_none());
+        assert_eq!(a.cached_library(&other).unwrap().unwrap().saved_at, 0);
     }
 
     #[test]
