@@ -942,7 +942,7 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<(MediaDetail, ServerConnection)> {
-        self.get_detail_with_options(server, item_id, 2).await
+        self.get_detail_with_options(server, item_id, 2, true).await
     }
 
     /// First paint must not wait for Plex to build related hubs and extras.
@@ -951,7 +951,7 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<MediaDetail> {
-        self.get_detail_with_options(server, item_id, 0)
+        self.get_detail_with_options(server, item_id, 0, false)
             .await
             .map(|(detail, _)| detail)
     }
@@ -973,9 +973,9 @@ impl PlexClient {
     ) -> Result<(MediaDetail, ServerConnection)> {
         // Some servers time out or return invalid JSON while expanding
         // markers. The basic metadata still includes the playable parts.
-        match self.get_detail_with_options(server, item_id, 1).await {
+        match self.get_detail_with_options(server, item_id, 1, true).await {
             Err(CinlumError::Network { .. }) => {
-                self.get_detail_with_options(server, item_id, 0).await
+                self.get_detail_with_options(server, item_id, 0, true).await
             }
             result => result,
         }
@@ -986,6 +986,7 @@ impl PlexClient {
         source: &ServerConnection,
         item_id: &str,
         expanded: u8,
+        require_children: bool,
     ) -> Result<(MediaDetail, ServerConnection)> {
         let flags = if expanded == 2 {
             "includeChapters=1&includeMarkers=1&includeExtras=1&includeRelated=1&includeGuids=1"
@@ -1114,7 +1115,7 @@ impl PlexClient {
         };
         let children = if let Some(path) = child_path {
             let result = self.required_items(source, &path, item.media_type).await;
-            if expanded != 0 || item.media_type == MediaType::Season {
+            if require_children || item.media_type == MediaType::Season {
                 result?
             } else {
                 // A lightweight overview can still paint the parent while full detail retries.
@@ -1659,9 +1660,13 @@ impl PlexClient {
             } else {
                 self.external_http.get(url)
             };
-            let text = request.send().await?.error_for_status()?.text().await?;
+            // Leave room for timestamps and line endings beyond the parser's
+            // 4 MiB limit on expanded lyric text.
+            const MAX_LYRIC_BYTES: usize = 8 * 1024 * 1024;
+            let response = request.send().await?.error_for_status()?;
+            let bytes = read_lyric_body(response, MAX_LYRIC_BYTES).await?;
             return Ok(crate::services::lyrics::parse_for_codec(
-                &text,
+                &String::from_utf8_lossy(&bytes),
                 &stream.codec,
             ));
         }
@@ -2726,6 +2731,21 @@ fn plex_connection_key(server: &ServerConnection) -> String {
     .expect("Plex connection key contains only strings")
 }
 
+async fn read_lyric_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let remaining = limit - bytes.len();
+        if chunk.len() > remaining {
+            bytes.extend_from_slice(&chunk[..remaining]);
+            // Don't publish a partial cue or cut a UTF-8 character in half.
+            bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn plex_channel_id(row: &Value) -> Option<&str> {
     ["key", "identifier", "vcn"]
         .into_iter()
@@ -3303,6 +3323,34 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn lyric_stream_stops_at_the_byte_limit_without_waiting_for_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/lyrics", listener.local_addr().unwrap());
+        let client = Client::new();
+        for (tail, expected) in [("0\r\n\r\n", "One\nTwo"), ("2\r\n!!\r\n", "One\n")] {
+            let request = async {
+                let response = client.get(&url).send().await.unwrap();
+                read_lyric_body(response, 7).await.unwrap()
+            };
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_fixture_headers(&mut socket).await;
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nOne\n\r\n3\r\nTwo\r\n{tail}"
+                ).as_bytes()).await.unwrap();
+                // Keep the connection open even when the response has no final chunk.
+                socket
+            };
+            let (bytes, _socket) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(request, serve)
+            })
+            .await
+            .unwrap();
+            assert_eq!(bytes, expected.as_bytes());
+        }
+    }
+
+    #[tokio::test]
     async fn relative_lyrics_follow_the_route_that_served_track_metadata() {
         let (mut original, task) = plex_responses(vec![(
             "GET /library/metadata/track?", "200 OK",
@@ -3418,6 +3466,70 @@ mod detail_loading_tests {
             .await
             .unwrap();
         fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tune_uses_enabled_device_mapping_even_with_a_display_number() {
+        let mapping = (
+            "GET /livetv/dvrs/3 ",
+            "200 OK",
+            r#"{"MediaContainer":{"ChannelMapping":[
+            {"channelKey":"guide","enabled":false,"deviceIdentifier":"7"},
+            {"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}}"#,
+        );
+        let tune = (
+            "POST /livetv/dvrs/3/channels/2.1/tune ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/test/index.m3u8"}]}]}]}}"#,
+        );
+        let (server, task) = plex_responses(vec![
+            (
+                "GET /livetv/dvrs ",
+                "200 OK",
+                r#"{"MediaContainer":{"Dvr":[{"key":3,"lineup":"A"}]}}"#,
+            ),
+            (
+                "GET /livetv/epg/channels?lineup=A ",
+                "200 OK",
+                r#"{"MediaContainer":{"Channel":[{"key":"guide","vcn":"7"}]}}"#,
+            ),
+            mapping,
+            tune,
+            mapping,
+            tune,
+            (
+                "GET /livetv/dvrs/3 ",
+                "200 OK",
+                r#"{"MediaContainer":{"ChannelMapping":[]}}"#,
+            ),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let mut channel = client
+            .get_live_tv_channels(&server)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(channel.number, "7");
+        for number in ["7", "2.1"] {
+            channel.number = number.into();
+            let playback = client
+                .tune_channel(server.clone(), channel.clone())
+                .await
+                .unwrap();
+            assert!(
+                playback
+                    .session
+                    .stream_url
+                    .contains("/livetv/sessions/test/index.m3u8")
+            );
+            assert_eq!(playback.detail.unwrap().item.id, "guide");
+        }
+        assert!(matches!(
+            client.tune_channel(server, channel).await,
+            Err(CinlumError::NotFound { .. })
+        ));
+        task.await.unwrap();
     }
 
     #[tokio::test]
@@ -4338,6 +4450,50 @@ mod detail_loading_tests {
         assert_eq!(credits.len(), 2);
         assert!(credits.iter().any(|i| i.media_type == MediaType::Movie));
         assert!(credits.iter().any(|i| i.media_type == MediaType::Show));
+    }
+
+    #[tokio::test]
+    async fn playback_retry_still_requires_children_but_accepts_empty_results() {
+        let show = r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show"}]}}"#;
+        let expanded = ("GET /library/metadata/1?includeChapters=1", "200 OK", show);
+        let basic = ("GET /library/metadata/1?includeGuids=1 ", "200 OK", show);
+        let path = "GET /library/metadata/1/children ";
+        let failure = (path, "503 Unavailable", "");
+        let (server, task) = plex_responses(vec![
+            expanded,
+            failure,
+            basic,
+            failure,
+            expanded,
+            failure,
+            basic,
+            (path, "200 OK", r#"{"MediaContainer":{"Metadata":[]}}"#),
+            basic,
+            failure,
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.get_playback_detail(&server, "1").await,
+            Err(CinlumError::Network { .. })
+        ));
+        assert!(
+            client
+                .get_playback_detail(&server, "1")
+                .await
+                .unwrap()
+                .children
+                .is_empty()
+        );
+        assert!(
+            client
+                .get_overview(&server, "1")
+                .await
+                .unwrap()
+                .children
+                .is_empty()
+        );
+        task.await.unwrap();
     }
 
     #[tokio::test]

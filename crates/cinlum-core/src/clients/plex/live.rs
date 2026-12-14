@@ -17,29 +17,26 @@ impl PlexClient {
                 "This channel cannot be played because Plex did not provide a numeric DVR key."
                     .into(),
         })?;
-        let number = if channel.number.trim().is_empty() {
-            let details = self
-                .get_json(&server, &format!("/livetv/dvrs/{id}"))
-                .await?;
-            mapped_channel(&details["MediaContainer"], &channel.id)
-                .ok_or_else(|| CinlumError::NotFound {
-                    message: "This channel has no enabled tuner mapping on the Plex DVR.".into(),
-                })?
-                .to_owned()
-        } else {
-            channel.number.trim().to_owned()
-        };
+        // A guide display number can differ from the tuner's device channel.
+        let (details, route) = self
+            .get_json_with_route(&server, &format!("/livetv/dvrs/{id}"))
+            .await?;
+        let number = mapped_channel(&details["MediaContainer"], &channel.id).ok_or_else(|| {
+            CinlumError::NotFound {
+                message: "This channel has no enabled tuner mapping on the Plex DVR.".into(),
+            }
+        })?;
         if number == "." || number == ".." {
             return Err(CinlumError::InvalidInput {
                 message: "Invalid DVR channel number.".into(),
             });
         }
         // Use the same verified route for the tune request and its playlist.
-        server.base_url = self.verified_base(&server).await?;
+        server.base_url = route;
         let url = format!(
             "{}/livetv/dvrs/{id}/channels/{}/tune",
             server.base_url.trim_end_matches('/'),
-            urlencoding(&number)
+            urlencoding(number)
         );
         let tuned = self
             .http
