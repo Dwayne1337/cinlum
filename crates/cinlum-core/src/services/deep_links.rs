@@ -24,6 +24,20 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
         "open" => Ok(DeepLinkAction::Open { profile }),
         "" if matches!(url.path(), "" | "/") => Ok(DeepLinkAction::Open { profile }),
         "play" => {
+            // Inspect the original pairs so a blank or repeated unsupported
+            // type cannot disappear when the other parameters are collected.
+            let mut media_type = MediaType::Movie;
+            for (_, value) in url.query_pairs().filter(|(key, _)| key == "type") {
+                media_type = match value.as_ref() {
+                    "movie" => MediaType::Movie,
+                    "show" => MediaType::Show,
+                    _ => {
+                        return Err(CinlumError::InvalidInput {
+                            message: "Unsupported media type. Use movie or show.".into(),
+                        });
+                    }
+                };
+            }
             if let (Some(server_id), Some(item_id)) = (params.get("server"), params.get("id")) {
                 Ok(DeepLinkAction::PlayItem {
                     server_id: server_id.clone(),
@@ -39,10 +53,6 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkAction> {
                         message: "Specify a server and item or an external media ID.".into(),
                     });
                 }
-                let media_type = match params.get("type").map(|s| s.as_str()) {
-                    Some("show") => MediaType::Show,
-                    _ => MediaType::Movie,
-                };
                 let mode = params
                     .get("mode")
                     .cloned()
@@ -116,6 +126,26 @@ fn hostless_links_only_launch_without_an_action_path() {
         "cinlum:///open",
     ] {
         assert!(parse_deep_link(link).is_err());
+    }
+}
+
+#[test]
+fn play_type_defaults_only_when_absent() {
+    for (suffix, expected) in [
+        ("", MediaType::Movie),
+        ("&type=movie", MediaType::Movie),
+        ("&type=show", MediaType::Show),
+    ] {
+        assert!(matches!(
+            parse_deep_link(&format!("cinlum://play?tmdb=42{suffix}")),
+            Ok(DeepLinkAction::PlayByExternalId { media_type, .. }) if media_type == expected
+        ));
+    }
+    for value in ["episode", "", "%20", "unknown&type=movie"] {
+        assert!(matches!(
+            parse_deep_link(&format!("cinlum://play?tmdb=42&type={value}")),
+            Err(CinlumError::InvalidInput { .. })
+        ));
     }
 }
 

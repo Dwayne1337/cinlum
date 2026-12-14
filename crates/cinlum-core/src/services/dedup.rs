@@ -33,6 +33,28 @@ fn identities(item: &MediaItem) -> [Option<&str>; 5] {
 }
 
 fn keys(item: &MediaItem) -> (Vec<String>, Option<String>) {
+    if item.media_type == MediaType::Album {
+        let keys = item
+            .external_ids
+            .plex_guid
+            .as_deref()
+            .and_then(|id| id.strip_prefix("plex://album/"))
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| format!("Album:plex:{id}"))
+            .into_iter()
+            .collect();
+        // Plex supplies the album artist as its parent. Jellyfin's parent
+        // title can be the album itself and cannot establish the artist.
+        let fallback = item.year.filter(|year| *year > 0).and_then(|year| {
+            let artist = normalized(item.parent_title.as_deref()?);
+            let title = normalized(&item.title);
+            (item.server_type == crate::models::ServerType::Plex
+                && !artist.is_empty()
+                && !title.is_empty())
+            .then(|| format!("Album:title:{artist}:{title}:{year}"))
+        });
+        return (keys, fallback);
+    }
     if item.media_type == MediaType::Track {
         // Physical repeats were already merged. Film IDs and a shared title
         // (e.g. "Intro") do not identify a recording across albums.
@@ -369,6 +391,34 @@ mod tests {
             server_id: None,
             items,
         }
+    }
+
+    #[test]
+    fn album_fallback_requires_an_artist_title_and_release_year() {
+        let mut first = item("a", "1", "Greatest Hits", "album");
+        let mut other = item("b", "2", "Greatest Hits", "album");
+        let merge = |a: &MediaItem, b: &MediaItem| {
+            deduplicate_continue_watching(vec![a.clone(), a.clone(), b.clone()])
+        };
+        assert_eq!(merge(&first, &other).len(), 2);
+        first.parent_title = Some("Artist A".into());
+        other.parent_title = Some("Artist B".into());
+        assert_eq!(merge(&first, &other).len(), 2);
+        other.parent_title = Some("artist a".into());
+        assert_eq!(merge(&first, &other)[0].alternate_copies.len(), 1);
+        other.year = Some(2025);
+        assert_eq!(merge(&first, &other).len(), 2);
+        first.year = None;
+        other.year = None;
+        assert_eq!(merge(&first, &other).len(), 2);
+        for album in [&mut first, &mut other] {
+            album.external_ids.plex_guid = Some("plex://artist/shared".into());
+        }
+        assert_eq!(merge(&first, &other).len(), 2);
+        for album in [&mut first, &mut other] {
+            album.external_ids.plex_guid = Some("plex://album/release".into());
+        }
+        assert_eq!(merge(&first, &other).len(), 1);
     }
 
     #[test]
