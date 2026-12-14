@@ -1126,7 +1126,8 @@ final class AppState: ObservableObject {
     private func reportRoomPhase(_ phase: RoomPlayerPhase, epoch: RoomEpoch) {
         guard epoch.isCurrent(engine.wtState()) else { return }
         let status = phase.status
-        _ = engine.wtReportStatusForEpoch(roomCode: epoch.code, mediaEpoch: epoch.epoch,
+        _ = engine.wtReportStatusForEpoch(roomCode: epoch.code, relayUrl: epoch.relay, selfPeerId: epoch.peer,
+                                          mediaEpoch: epoch.epoch,
                                           playerState: status.player, matchState: status.match)
     }
 

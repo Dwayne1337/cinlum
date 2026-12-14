@@ -1053,8 +1053,10 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
         polls += 1
         return []
     }
-    override func wtReportStatusForEpoch(roomCode: String, mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool {
-        precondition(roomCode == room?.roomCode && mediaEpoch == room?.mediaEpoch && matchState != nil)
+    override func wtReportStatusForEpoch(roomCode: String, relayUrl: String, selfPeerId: String,
+                                         mediaEpoch: Int64, playerState: String, matchState: String?) -> Bool {
+        precondition(roomCode == room?.roomCode && relayUrl == room?.relayUrl &&
+            selfPeerId == room?.selfPeerId && mediaEpoch == room?.mediaEpoch && matchState != nil)
         lastStatus = (playerState, matchState)
         return true
     }

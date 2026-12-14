@@ -223,11 +223,22 @@ impl ClockTracker {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct PublicationTarget<'a> {
     pub code: &'a str,
     pub relay: &'a str,
     pub peer: &'a str,
     pub epoch: i64,
+}
+
+impl PublicationTarget<'_> {
+    fn matches(self, room: &WatchTogetherRoomState, epoch: i64) -> bool {
+        room.is_connected
+            && room.room_code == self.code
+            && room.relay_url == self.relay
+            && room.self_peer_id == self.peer
+            && epoch == self.epoch
+    }
 }
 
 struct SessionInternals {
@@ -486,16 +497,28 @@ impl WatchTogetherService {
             "client": CLIENT_TAG,
         });
 
-        let state = self
-            .connect_and_handshake(relays, handshake, generation)
+        self.connect_and_handshake(relays, handshake, generation)
             .await?;
+        self.finish_creation(generation, shared_control)
+    }
+
+    fn finish_creation(
+        &self,
+        generation: u64,
+        shared_control: bool,
+    ) -> Result<WatchTogetherRoomState> {
         let session = self.session.lock().unwrap();
-        let internals = self.internals.lock().unwrap();
+        let mut internals = self.internals.lock().unwrap();
         if internals.generation != generation {
             return Err(CinlumError::Auth {
                 message: "The room request was cancelled.".into(),
             });
         }
+        let room = projected_state(&mut internals)
+            .filter(|room| room.is_connected)
+            .ok_or_else(|| CinlumError::Network {
+                message: "Connection closed while creating the room.".into(),
+            })?;
         if shared_control
             && let Some(session) = session.as_ref()
             && session
@@ -505,8 +528,7 @@ impl WatchTogetherService {
         {
             self.notify("error", "Could not enable shared control. Please retry.");
         }
-        drop(internals);
-        Ok(self.current_state().unwrap_or(state))
+        Ok(room)
     }
 
     pub async fn join_room(
@@ -928,11 +950,7 @@ impl WatchTogetherService {
             .filter(|room| room.is_connected)
             .ok_or_else(disconnected)?;
         if let Some(target) = &expected
-            && (!room.is_host
-                || room.room_code != target.code
-                || room.relay_url != target.relay
-                || room.self_peer_id != target.peer
-                || state.epoch != target.epoch)
+            && (!room.is_host || !target.matches(room, state.epoch))
         {
             return Err(CinlumError::InvalidInput {
                 message: "Room or title changed before sharing.".into(),
@@ -974,7 +992,7 @@ impl WatchTogetherService {
 
     pub(crate) fn report_status_if_current(
         &self,
-        expected: Option<(&str, i64)>,
+        expected: Option<PublicationTarget<'_>>,
         player_state: &str,
         match_state: Option<&str>,
     ) -> bool {
@@ -985,13 +1003,12 @@ impl WatchTogetherService {
         let current = session
             .as_ref()
             .filter(|s| s.generation == state.generation);
-        if let Some((code, epoch)) = expected
+        if let Some(target) = expected
             && (current.is_none()
-                || state.epoch != epoch
                 || !state
                     .state
                     .as_ref()
-                    .is_some_and(|room| room.is_connected && room.room_code == code))
+                    .is_some_and(|room| target.matches(room, state.epoch)))
         {
             return false;
         }
@@ -1650,6 +1667,19 @@ mod lifecycle_tests {
             let result = pending.finish(Ok(()));
             if connected {
                 assert_eq!(result.unwrap().position_ms, 400);
+                assert_eq!(service.finish_creation(0, false).unwrap().position_ms, 400);
+                service
+                    .internals
+                    .lock()
+                    .unwrap()
+                    .state
+                    .as_mut()
+                    .unwrap()
+                    .is_connected = false;
+                assert!(matches!(
+                    service.finish_creation(0, true),
+                    Err(CinlumError::Network { .. })
+                ));
             } else {
                 assert!(matches!(result, Err(CinlumError::Network { .. })));
                 assert!(service.current_state().is_none());
@@ -2005,7 +2035,13 @@ mod lifecycle_tests {
         for _ in 0..MAX_OUTBOUND_MESSAGES {
             service.send_play();
         }
-        let target = Some(("K7MQ2X", 1));
+        let room = service.current_state().unwrap();
+        let target = Some(PublicationTarget {
+            code: "K7MQ2X",
+            relay: &room.relay_url,
+            peer: "self",
+            epoch: 1,
+        });
         assert!(!service.report_status_if_current(target, "idle", None));
         service.set_offset(25);
         assert!(!service.report_status_if_current(target, "ready", Some("matched")));
@@ -2064,9 +2100,32 @@ mod lifecycle_tests {
         let (service, server) = connected_fixture().await;
         let (tx, mut rx) = mpsc::channel(8);
         service.session.lock().unwrap().as_mut().unwrap().outbound = tx;
-        assert!(!service.report_status_if_current(Some(("K7MQ2X", 0)), "ready", None));
-        assert!(!service.report_status_if_current(Some(("OTHER", 1)), "ready", None));
-        assert!(service.report_status_if_current(Some(("K7MQ2X", 1)), "idle", Some("unmatched")));
+        let room = service.current_state().unwrap();
+        let target = PublicationTarget {
+            code: "K7MQ2X",
+            relay: &room.relay_url,
+            peer: "self",
+            epoch: 1,
+        };
+        for stale in [
+            PublicationTarget { epoch: 0, ..target },
+            PublicationTarget {
+                code: "OTHER",
+                ..target
+            },
+            PublicationTarget {
+                relay: "ws://previous.invalid",
+                ..target
+            },
+            PublicationTarget {
+                peer: "previous",
+                ..target
+            },
+        ] {
+            assert!(!service.report_status_if_current(Some(stale), "ready", Some("matched")));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(service.report_status_if_current(Some(target), "idle", Some("unmatched")));
         let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(status["player"], "idle");
         assert_eq!(status["match"]["state"], "unavailable");

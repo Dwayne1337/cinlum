@@ -403,6 +403,8 @@ impl RoomMedia {
         if self.is_current(engine.wt_state().as_ref()) {
             engine.wt_report_status_for_epoch(
                 self.code.clone(),
+                self.relay.clone(),
+                self.peer.clone(),
                 self.epoch,
                 player.into(),
                 matched.map(str::to_owned),

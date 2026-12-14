@@ -2059,12 +2059,19 @@ impl CinlumEngine {
     pub fn wt_report_status_for_epoch(
         &self,
         room_code: String,
+        relay_url: String,
+        self_peer_id: String,
         media_epoch: i64,
         player_state: String,
         match_state: Option<String>,
     ) -> bool {
         self.watch_together.report_status_if_current(
-            Some((&room_code, media_epoch)),
+            Some(PublicationTarget {
+                code: &room_code,
+                relay: &relay_url,
+                peer: &self_peer_id,
+                epoch: media_epoch,
+            }),
             &player_state,
             match_state.as_deref(),
         )
