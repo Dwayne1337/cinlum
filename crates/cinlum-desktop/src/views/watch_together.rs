@@ -213,7 +213,12 @@ pub fn render_watch_together(
                         ),
                 )
                 .when_some(
-                    room.current_title.clone().filter(|_| room.is_connected),
+                    crate::state::RoomMedia::available(room).then(|| {
+                        room.current_title
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "Untitled".into())
+                    }),
                     |el, title| {
                         el.child(
                             div()

@@ -114,10 +114,11 @@ impl CinlumApp {
         if self.profile_loading || self.active_profile.is_none() {
             return;
         }
-        self.configure_remote(!self.settings.companion_remote_enabled, cx);
+        // The switch reflects the live listener. Keep the requested value for
+        // Retry Save even if persisting it fails repeatedly.
+        self.settings.companion_remote_enabled = self.remote_pairing.is_none();
         if !self.persist_settings(cx) {
             self.stop_remote();
-            self.settings.companion_remote_enabled = false;
         }
     }
 

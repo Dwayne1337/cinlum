@@ -4972,7 +4972,7 @@ impl CinlumApp {
             .secondary
             .wt_state
             .as_ref()
-            .filter(|r| r.is_connected && r.current_title.is_some());
+            .filter(|r| RoomMedia::available(r));
         let media = room.map(RoomMedia::from_room);
         if media != self.observed_media {
             self.observed_media = media.clone();
@@ -4994,8 +4994,7 @@ impl CinlumApp {
         // elapsed time during a late join. Action messages alone leave a client
         // permanently behind when opening the player takes a few seconds.
         if let (Some(room), Some(video)) = (&self.secondary.wt_state, &mut self.active_video)
-            && room.is_connected
-            && room.current_title.is_some()
+            && RoomMedia::available(room)
             && !video.transitioning
             && video.error.is_none()
             && video
@@ -5329,29 +5328,13 @@ impl CinlumApp {
 
                 match res {
                     Ok(Ok(snap)) => {
-                        if let Some(ActiveModal::CreateManagedUser {
-                            server_id,
-                            sections,
-                            selected_sections,
-                        }) = &mut app.modal
-                            && *server_id == snap.server_id
-                            && !app.dialog_request.loading()
-                        {
-                            if snap.shareable_sections_loaded {
-                                selected_sections.retain(|id| {
-                                    snap.shareable_sections.iter().any(|s| s.section_id == *id)
-                                });
-                                *sections = Some(snap.shareable_sections.clone());
-                            } else {
-                                *sections = None;
-                            }
-                        }
                         app.secondary.admin_snapshot = Some(snap);
                         app.secondary.admin_error = None;
                     }
                     Ok(Err(e)) => app.secondary.dashboard_refresh_failed(silent, e),
                     Err(e) => app.secondary.dashboard_refresh_failed(silent, e),
                 }
+                app.secondary.sync_profile_sections(app.modal.as_mut());
                 cx.notify();
             });
         })
@@ -5497,6 +5480,13 @@ impl CinlumApp {
     ) {
         if self.dialog_request.loading()
             || !matches!(&self.modal, Some(ActiveModal::CreateManagedUser { server_id:id, sections:Some(_), .. }) if id == &server_id)
+            || !self.secondary.admin_snapshot.as_ref().is_some_and(|snap| {
+                snap.server_id == server_id
+                    && snap.shareable_sections_loaded
+                    && section_ids
+                        .iter()
+                        .all(|id| snap.shareable_sections.iter().any(|s| s.section_id == *id))
+            })
         {
             return;
         }
@@ -6313,6 +6303,9 @@ impl CinlumApp {
             .is_some_and(|e| e.starts_with("Could not save settings:"))
         {
             self.error_banner = None;
+        }
+        if self.settings.companion_remote_enabled != self.remote_pairing.is_some() {
+            self.restore_remote(cx);
         }
     }
 

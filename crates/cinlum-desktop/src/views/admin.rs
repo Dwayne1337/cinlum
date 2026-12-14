@@ -625,8 +625,21 @@ fn share_editor_requires_a_known_share_or_confirmed_absence() {
         assert!(request.can_dismiss(Some(&modal), false));
     }
     for silent in [true, false] {
+        data.admin_snapshot.as_mut().unwrap().shareable_sections = sections.to_vec();
         let confirmed = data.admin_snapshot.clone();
+        let mut modal = ActiveModal::CreateManagedUser {
+            server_id: "s".into(),
+            sections: Some(sections.to_vec()),
+            selected_sections: HashSet::from([1, 3]),
+        };
         data.dashboard_refresh_failed(silent, "Refresh failed");
+        data.sync_profile_sections(Some(&mut modal));
+        let stale = data.admin_snapshot.as_ref().unwrap();
+        assert!(!stale.shareable_sections_loaded && stale.shareable_sections.is_empty());
+        assert!(matches!(
+            modal,
+            ActiveModal::CreateManagedUser { sections: None, .. }
+        ));
         assert_eq!(data.admin_error.is_none(), silent);
         assert_eq!(
             data.admin_snapshot.as_ref().unwrap().users[0]
@@ -637,6 +650,11 @@ fn share_editor_requires_a_known_share_or_confirmed_absence() {
         assert!(!data.share_editable("s", "u", "share"));
         assert!(!data.share_unchanged("s", &original));
         data.admin_snapshot = confirmed;
+        data.sync_profile_sections(Some(&mut modal));
+        assert!(
+            matches!(modal, ActiveModal::CreateManagedUser { sections: Some(_), selected_sections, .. }
+            if selected_sections == HashSet::from([1]))
+        );
         assert!(data.share_unchanged("s", &original));
     }
     data.admin_snapshot.as_mut().unwrap().users[0].sections[0].is_shared = false;

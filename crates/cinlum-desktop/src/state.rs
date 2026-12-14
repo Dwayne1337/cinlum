@@ -335,6 +335,8 @@ pub fn room_view_changed(
         || a.shared_control != b.shared_control
         || a.is_locked != b.is_locked
         || a.current_title != b.current_title
+        || a.cinlum_server_id != b.cinlum_server_id
+        || a.cinlum_item_id != b.cinlum_item_id
         || a.media_epoch != b.media_epoch
         || a.participants.len() != b.participants.len()
         || a.participants.iter().zip(&b.participants).any(|(x, y)| {
@@ -346,6 +348,21 @@ pub fn room_view_changed(
 }
 
 impl RoomMedia {
+    pub fn available(room: &WatchTogetherRoomState) -> bool {
+        room.is_connected
+            && (room
+                .current_title
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                || room
+                    .cinlum_server_id
+                    .as_deref()
+                    .zip(room.cinlum_item_id.as_deref())
+                    .is_some_and(|(server, item)| {
+                        !server.trim().is_empty() && !item.trim().is_empty()
+                    }))
+    }
+
     pub fn version_available(
         item: &MediaItem,
         versions: &[cinlum_core::MediaVersion],
@@ -442,7 +459,7 @@ impl RoomMedia {
         };
         room.can_control
             && (active.is_some_and(|media| media.is_current(Some(room)))
-                || (room.is_host && room.current_title.is_none()))
+                || (room.is_host && !Self::available(room)))
     }
 
     pub fn matches_session(&self, item: &MediaItem, session: &PlaybackSessionInfo) -> bool {
@@ -1520,10 +1537,32 @@ impl SecondaryData {
         // Keep the dashboard visible, but require a new share list before editing or saving.
         if let Some(snapshot) = &mut self.admin_snapshot {
             snapshot.shared_servers_loaded = false;
+            snapshot.shareable_sections_loaded = false;
+            snapshot.shareable_sections.clear();
         }
         if !silent {
             self.admin_error = Some(error.to_string());
         }
+    }
+
+    pub fn sync_profile_sections(&self, modal: Option<&mut ActiveModal>) {
+        let Some(ActiveModal::CreateManagedUser {
+            server_id,
+            sections,
+            selected_sections,
+        }) = modal
+        else {
+            return;
+        };
+        *sections = self
+            .admin_snapshot
+            .as_ref()
+            .filter(|snap| snap.server_id == *server_id && snap.shareable_sections_loaded)
+            .map(|snap| {
+                selected_sections
+                    .retain(|id| snap.shareable_sections.iter().any(|s| s.section_id == *id));
+                snap.shareable_sections.clone()
+            });
     }
 
     pub fn share_editable(&self, server_id: &str, user_id: &str, share_id: &str) -> bool {
@@ -3249,6 +3288,17 @@ mod tests {
         room.current_episode = Some(1);
         assert_eq!(RoomMedia::idle_match(true), "matched");
         assert_eq!(RoomMedia::idle_match(false), "unavailable");
+        let mut direct = room.clone();
+        direct.current_title = None;
+        direct.cinlum_server_id = Some("s".into());
+        direct.cinlum_item_id = Some("id".into());
+        assert!(RoomMedia::available(&direct));
+        direct.is_connected = false;
+        assert!(!RoomMedia::available(&direct));
+        direct.is_connected = true;
+        direct.cinlum_item_id = None;
+        assert!(!RoomMedia::available(&direct));
+        assert!(RoomMedia::available(&room));
         let launch = RoomMedia::from_room(&room);
         assert!(RoomMedia::permits_launch(Some(&launch), Some(&room)));
         assert!(!RoomMedia::permits_launch(None, Some(&room)));
