@@ -2,6 +2,51 @@ import SwiftUI
 
 @MainActor
 enum ViewFixtures {
+    static func checkDetails(_ source: MediaDetail) {
+        let primary = source.item
+        var copy = source
+        copy.item.serverId = "other"
+        var details = DetailSources()
+        let request = details.begin()
+        details.publish(source, request: request)
+        details.publish(copy, request: request)
+        let selected = PlaybackVersion.choices(for: [copy]).first!.id
+        func target(_ id: PlaybackVersion.ID?, preview: MediaItem? = nil) -> MediaItem? {
+            details.metadataTarget(selectedID: id, server: primary.serverId, item: primary.id, preview: preview)
+        }
+        precondition(target(selected) == copy.item && target(nil) == primary)
+        copy.versions = []
+        copy.item.title = "Updated copy"
+        let refresh = details.begin()
+        details.publish(copy, request: refresh)
+        precondition(target(selected, preview: primary) == copy.item)
+        let missing = PlaybackVersion.ID(server: selected.server, item: "missing", version: selected.version)
+        precondition(target(missing, preview: copy.item) == nil)
+        details = DetailSources()
+        precondition(target(selected, preview: primary) == nil && target(selected, preview: copy.item) == copy.item)
+        precondition(target(nil, preview: copy.item) == nil && target(nil, preview: primary) == primary)
+
+        var first = primary
+        first.mediaType = .episode
+        first.isWatched = false
+        var second = first
+        second.id = "second"
+        var other = first
+        other.serverId = "other"
+        let episodes = [first, second]
+        var watched = first
+        watched.isWatched = true
+        details.acknowledgeWatched(watched.isWatched, for: watched)
+        precondition(details.displayedItems(episodes) == [watched, second])
+        precondition(details.displayedItems([first, other, first]) == [watched, other, watched])
+        precondition(details.nextEpisode(in: episodes) == second)
+        details.acknowledgeWatched(true, for: second)
+        precondition(details.nextEpisode(in: episodes) == watched)
+        details.acknowledgeWatched(false, for: first)
+        precondition(details.nextEpisode(in: [watched, second]) == first)
+        precondition(details.nextEpisode(in: []) == nil)
+    }
+
     private actor AvatarProbe {
         var started = 0
         var cancelled = 0

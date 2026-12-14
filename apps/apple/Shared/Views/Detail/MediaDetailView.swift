@@ -1,5 +1,21 @@
 import SwiftUI
 
+extension DetailSources {
+    func metadataTarget(selectedID: PlaybackVersion.ID?, server: String, item: String, preview: MediaItem?) -> MediaItem? {
+        if let selectedID,
+           let version = PlaybackVersion.choices(for: values).first(where: { $0.id == selectedID }) {
+            return version.detail.item
+        }
+        // A refresh may replace a file while leaving the selected library item intact.
+        func matches(_ candidate: MediaItem) -> Bool {
+            candidate.serverId == (selectedID?.server ?? server) && candidate.id == (selectedID?.item ?? item)
+        }
+        if let source = values.first(where: { matches($0.item) }) { return source.item }
+        if let preview, matches(preview) { return preview }
+        return nil
+    }
+}
+
 struct MediaDetailView: View {
     let serverId: String
     let itemId: String
@@ -20,8 +36,7 @@ struct MediaDetailView: View {
     @State private var showQRLinkSheet = false
     @State private var editingItem: MediaItem?
     private var metadataTarget: MediaItem? {
-        if let selectedID { return versions.first { $0.id == selectedID }?.detail.item }
-        return sources.first { $0.item.serverId == serverId && $0.item.id == itemId }?.item ?? previewItem
+        details.metadataTarget(selectedID: selectedID, server: serverId, item: itemId, preview: previewItem)
     }
     @State private var showSyncRuleSheet = false
     @State private var syncRuleWarning: String?
@@ -67,7 +82,7 @@ struct MediaDetailView: View {
 
                     // Children (Seasons, Episodes, Albums, Tracks)
                     if let children = detail?.children, !children.isEmpty {
-                        childrenSection(item: item, children: children)
+                        childrenSection(item: item, children: details.displayedItems(children))
                     }
 
                     // Extras
@@ -333,7 +348,7 @@ struct MediaDetailView: View {
                         } else if item.mediaType == .show {
                             selectedChild = detail?.children.first
                         } else if item.mediaType == .season {
-                            if let episode = detail?.children.first(where: { !$0.isWatched }) ?? detail?.children.first {
+                            if let episode = details.nextEpisode(in: detail?.children ?? []) {
                                 Task { await appState.playMedia(episode, scene: scene) }
                             }
                         } else {
@@ -503,12 +518,7 @@ struct MediaDetailView: View {
                     LazyHStack(spacing: 16) {
                         ForEach(entries) { entry in
                             let child = entry.item
-                            MediaCardView(
-                                item: child,
-                                style: child.mediaType == .episode ? .landscape : .poster,
-                                onTap: { selectedChild = child },
-                                onPlay: { Task { await appState.playMedia(child, scene: scene) } }
-                            )
+                            detailCard(child, style: child.mediaType == .episode ? .landscape : .poster)
                         }
                     }
                     .padding(.horizontal, CinlumLayout.inset)
@@ -517,18 +527,26 @@ struct MediaDetailView: View {
         }
     }
 
+    private func detailCard(_ child: MediaItem, style: MediaCardView.CardStyle) -> some View {
+        MediaCardView(
+            item: child,
+            style: style,
+            onTap: { selectedChild = child },
+            onPlay: { Task { await appState.playMedia(child, scene: scene) } },
+            onWatchedChanged: { [page = loadedID] updated in
+                guard loadedID == page else { return }
+                details.acknowledgeWatched(updated.isWatched, for: updated)
+            }
+        )
+    }
+
     private func horizontalRow(title: String, items: [MediaItem], style: MediaCardView.CardStyle) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).cinlumText(.section).padding(.horizontal, CinlumLayout.inset)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 16) {
-                    ForEach(items, id: \.id) { child in
-                        MediaCardView(
-                            item: child,
-                            style: style,
-                            onTap: { selectedChild = child },
-                            onPlay: { Task { await appState.playMedia(child, scene: scene) } }
-                        )
+                    ForEach(details.displayedItems(items), id: \.scopedID) { child in
+                        detailCard(child, style: style)
                     }
                 }
                 .padding(.horizontal, CinlumLayout.inset)

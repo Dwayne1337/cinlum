@@ -14,18 +14,41 @@ struct DetailSources {
     private var published = [String: Int]()
     private var latestListing = 0
     private var listed = Set<String>()
-    private var acknowledged = [String: (sequence: Int, watched: Bool)]()
+    private struct WatchKey: Hashable {
+        let server: String
+        let item: String
+
+        init(_ value: MediaItem) {
+            server = value.serverId
+            item = value.id
+        }
+    }
+
+    private var acknowledged = [WatchKey: (sequence: Int, watched: Bool)]()
 
     // Include preview-only pages and copies whose original read is still in flight.
     mutating func acknowledgeWatchChange(_ item: MediaItem) {
-        acknowledged[item.scopedID] = (sequence, !item.isWatched)
+        acknowledgeWatched(!item.isWatched, for: item)
+    }
+
+    mutating func acknowledgeWatched(_ watched: Bool, for item: MediaItem) {
+        acknowledged[WatchKey(item)] = (sequence, watched)
     }
 
     func displayedItem(_ item: MediaItem) -> MediaItem {
-        guard let change = acknowledged[item.scopedID] else { return item }
+        guard let change = acknowledged[WatchKey(item)] else { return item }
         var updated = item
         updated.isWatched = change.watched
         return updated
+    }
+
+    func displayedItems(_ items: [MediaItem]) -> [MediaItem] {
+        acknowledged.isEmpty ? items : items.map(displayedItem)
+    }
+
+    func nextEpisode(in children: [MediaItem]) -> MediaItem? {
+        let episodes = displayedItems(children)
+        return episodes.first { !$0.isWatched } ?? episodes.first
     }
 
     mutating func begin() -> Int {
@@ -38,8 +61,9 @@ struct DetailSources {
         guard request >= latestListing || listed.contains(key) else { return }
         guard published[key, default: 0] <= request else { return }
         published[key] = request
-        if let change = acknowledged[key], request > change.sequence {
-            acknowledged.removeValue(forKey: key)
+        let watchKey = WatchKey(detail.item)
+        if let change = acknowledged[watchKey], request > change.sequence {
+            acknowledged.removeValue(forKey: watchKey)
         }
         if let index = values.firstIndex(where: { $0.item.scopedID == key }) {
             values[index] = detail

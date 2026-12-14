@@ -201,6 +201,7 @@ struct HomeLoadingCheck {
         precondition(fallback.movies.count == 1 && fallback.movies[0].id == grouped.alternateCopies[0].itemId)
         precondition(fallback.movies[0].serverId == grouped.serverId && fallback.movies[0].alternateCopies.isEmpty)
         let hd = try await engine.getMediaDetail(serverId: "test-server", itemId: "1")
+        ViewFixtures.checkDetails(hd)
         for preview in [search.movies[0], hd.item] {
             let alternates = await PlaybackVersion.otherCopies(of: hd.item, preview: preview, engine: engine)
             precondition(alternates.failed.isEmpty)
