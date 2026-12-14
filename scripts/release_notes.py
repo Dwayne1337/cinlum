@@ -25,7 +25,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 STABLE = re.compile(rf"v{VERSION}")
 NIGHTLY = re.compile(rf"v{VERSION}-nightly\.20\d{{6}}\.[1-9]\d*")
-LOGIN = r"[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?"
+LOGIN = r"(?![A-Za-z0-9-]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?"
 CATEGORIES = (
     ("Features", {"enhancement", "feature"}),
     ("Fixes", {"bug", "fix"}),
@@ -101,7 +101,7 @@ def verify_notes(manifest: dict, body: str) -> None:
 def plain(text: str) -> str:
     """Keep remote titles/names on one Markdown line without introducing markup."""
     value = " ".join(str(text).split())
-    value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("@", "&#64;")
     return re.sub(r"([\\`*_~\[\]])", r"\\\1", value)
 
 
@@ -157,8 +157,12 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
                 raise ValueError("GitHub returned a commit outside the selected source history")
             lines_of_message = commit["commit"]["message"].splitlines()
             title = plain(lines_of_message[0] if lines_of_message else "") or "Untitled commit"
-            login = (commit.get("author") or {}).get("login", "")
-            author = f"@{login}" if re.fullmatch(LOGIN, login) else plain(commit["commit"]["author"]["name"])
+            user = commit.get("author")
+            login = user.get("login") if isinstance(user, dict) else None
+            if isinstance(login, str) and re.fullmatch(LOGIN, login):
+                author = f"@{login}"
+            else:
+                author = plain((commit["commit"].get("author") or {}).get("name") or "") or "unknown author"
             lines.append(f"* {title} by {author} in https://github.com/{repository}/commit/{commit_sha}")
     lines += ["", f"**Full source history:** https://github.com/{repository}/commits/{sha}"]
     return "\n".join(lines).strip()
@@ -189,14 +193,17 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "")
     contributors = set()
     seen = set()
     unavailable = False
-    pattern = re.compile(rf"^[*-] (.+?) (?:by @({LOGIN})|\(author unavailable\)) in https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*$")
+    pattern = re.compile(
+        rf"[*-] .+ (?:by @({LOGIN})|\(author unavailable\)|by .+) in "
+        rf"https://github\.com/{re.escape(repository)}/(pull/\d+|commit/[0-9a-f]{{40}})\s*"
+    )
     for line in body.splitlines():
         match = pattern.fullmatch(line)
-        if match and match[3] not in seen:
-            seen.add(match[3])
+        if match and match[2] not in seen:
+            seen.add(match[2])
             changes.append(line)
-            if match[2]:
-                contributors.add(match[2])
+            if match[1]:
+                contributors.add(match[1])
             else:
                 unavailable = True
     count = len(changes)

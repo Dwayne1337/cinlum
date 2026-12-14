@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -89,6 +90,21 @@ class ReleaseNotesTests(unittest.TestCase):
                 body = notes.first_release_body(REPO, SHA, api=mock.Mock(side_effect=[[], [commit]]), run_git=history)
                 self.assertIn(f"* Untitled commit by @alice in https://github.com/{REPO}/commit/{SHA}", body)
                 self.assertIn("Thank you to @alice.", notes.render(STABLE, REPO, body))
+
+    def test_git_names_count_towards_highlights_without_inventing_logins_or_totals(self):
+        commits = [{"sha": f"{i:040x}", "commit": {"message": f"Fix {i}", "author": {"name": "Git Name @other"}},
+                    "author": {"login": login}} for i, login in enumerate(
+                        [None, "bad--login", "bad-", "a" * 40, "invalid name"] + ["alice"] * 4)]
+        commits[0]["sha"] = SHA
+        ancestry = "\n".join(commit["sha"] for commit in commits)
+        body = notes.first_release_body(REPO, SHA, api=mock.Mock(side_effect=[[], commits]),
+                                        run_git=mock.Mock(side_effect=["false", ancestry]))
+        rendered = notes.render(STABLE, REPO, body)
+        self.assertEqual(rendered.splitlines()[0], "**Cinlum 3.0.0** · 9 changes")
+        self.assertIn("Fix 4 by Git Name &#64;other", rendered.split("<details>")[0])
+        self.assertIn("Thank you to @alice.", rendered)
+        self.assertNotIn("@other", rendered)
+        self.assertNotIn("@bad", rendered)
 
     def test_skip_changelog_does_not_reappear_as_direct_commits(self):
         api = mock.Mock(return_value=[pull(1, labels=["skip-changelog"])])
@@ -255,6 +271,17 @@ class ReleaseNotesTests(unittest.TestCase):
         ):
             with self.subTest(metadata=metadata, previous=previous), self.assertRaises(ValueError):
                 notes.validate(metadata, repository, previous, nightly)
+
+        with tempfile.TemporaryDirectory() as folder:
+            metadata = Path(folder) / "candidate.json"
+            metadata.write_text(json.dumps(dict(STABLE, previous_tag=NIGHTLY["tag"])), encoding="utf-8")
+            output = Path(folder) / "notes.md"
+            argv = ["release_notes.py", "--metadata", str(metadata), "--output", str(output)]
+            with mock.patch.object(sys, "argv", argv), mock.patch.dict(notes.os.environ, GITHUB_REPOSITORY=REPO), \
+                    mock.patch.object(notes, "changelog") as changelog, self.assertRaisesRegex(ValueError, "correct channel"):
+                notes.main()
+            changelog.assert_not_called()
+            self.assertFalse(output.exists())
 
     def test_api_uses_json_stdin_and_flattens_all_pages(self):
         with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=json.dumps([[pull(1)], [pull(2)]]))) as run:
