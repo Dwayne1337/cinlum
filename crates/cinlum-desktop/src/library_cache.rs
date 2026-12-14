@@ -2,6 +2,20 @@
 use cinlum_core::{MediaItem, services::library_cache::LibraryCacheScope};
 use std::{collections::HashMap, sync::Arc};
 
+// A route promotion can commit without refreshing the sidebar's server list.
+pub fn current_server(
+    engine: &cinlum_core::CinlumEngine,
+    profile: Option<&str>,
+    id: &str,
+) -> Option<cinlum_core::ServerConnection> {
+    let profile = profile?;
+    engine
+        .list_servers()
+        .ok()?
+        .into_iter()
+        .find(|server| server.id == id && server.profile_id == profile)
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub items: Arc<Vec<MediaItem>>,
@@ -38,13 +52,11 @@ impl Snapshot {
         }
     }
 
-    pub fn same_order(&self, items: &[MediaItem]) -> bool {
-        self.items.len() == items.len()
-            && self
-                .items
-                .iter()
-                .zip(items)
-                .all(|(a, b)| a.server_id == b.server_id && a.id == b.id)
+    pub fn same_order(&self, visible: &LibraryItems, letter: Option<&str>) -> bool {
+        self.items_for_letter(letter)
+            .iter()
+            .map(|i| (&i.server_id, &i.id))
+            .eq(visible.iter().map(|i| (&i.server_id, &i.id)))
     }
 }
 
@@ -194,10 +206,14 @@ impl LibraryCache {
         &mut self,
         server: &str,
         displayed_server: &str,
+        displayed: Option<&mut Snapshot>,
         pending: &mut Option<Snapshot>,
     ) {
         self.expire_server(server);
         if server == displayed_server {
+            if let Some(snapshot) = displayed {
+                snapshot.saved_at = 0;
+            }
             *pending = None;
         }
     }
@@ -304,6 +320,56 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn stored_route_changes_bypass_old_cache_without_losing_unchanged_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = engine.active_profile().unwrap().id;
+        let mut server = cinlum_core::ServerConnection {
+            id: "s".into(),
+            name: "Server".into(),
+            server_type: cinlum_core::ServerType::Plex,
+            base_url: "https://first.invalid".into(),
+            alternate_urls: vec![],
+            access_token: "fixture".into(),
+            user_id: None,
+            machine_id: "machine".into(),
+            is_owned: true,
+            is_online: true,
+            profile_id: profile.clone(),
+        };
+        let query = cinlum_core::LibraryQuery {
+            server_id: "s".into(),
+            library_id: "l".into(),
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: false,
+            folder_id: None,
+            offset: 0,
+            limit: 2000,
+        };
+        let current = || {
+            LibraryCacheScope::new(
+                &current_server(&engine, Some(&profile), "s").unwrap(),
+                &query,
+                false,
+            )
+        };
+        engine.add_manual_server(server.clone()).unwrap();
+        let mut cache = LibraryCache::default();
+        cache.insert(&current(), snapshot(&["old"]));
+        assert!(cache.get(&current()).is_some());
+        server.base_url = "https://second.invalid".into();
+        engine.add_manual_server(server).unwrap();
+        assert!(cache.get(&current()).is_none());
+        assert!(current_server(&engine, Some("another"), "s").is_none());
+    }
+
     fn scope(key: &str) -> LibraryCacheScope {
         LibraryCacheScope {
             key: key.into(),
@@ -377,12 +443,24 @@ mod tests {
     }
     #[test]
     fn changed_count_or_order_requires_confirmation_but_metadata_only_updates_do_not() {
-        let original = snapshot(&["a", "b"]);
-        assert!(snapshot(&["a", "b"]).same_order(&original.items));
-        assert!(!snapshot(&["b", "a"]).same_order(&original.items));
-        assert!(!snapshot(&["a", "b", "c"]).same_order(&original.items));
-        assert!(!snapshot(&["a"]).same_order(&original.items));
+        let original = snapshot(&["a", "b"]).items_for_letter(None);
+        assert!(snapshot(&["a", "b"]).same_order(&original, None));
+        assert!(!snapshot(&["b", "a"]).same_order(&original, None));
+        assert!(!snapshot(&["a", "b", "c"]).same_order(&original, None));
+        assert!(!snapshot(&["a"]).same_order(&original, None));
     }
+    #[test]
+    fn letter_order_tracks_visible_ids_even_when_only_sort_titles_change() {
+        let mut source = snapshot(&["Alpha", "Beta", "April"]);
+        let visible = source.items_for_letter(Some("A"));
+        Arc::make_mut(&mut source.items)[1].sort_title = Some("Another".into());
+        assert!(!source.same_order(&visible, Some("A")));
+        Arc::make_mut(&mut source.items)[1].sort_title = Some("Changed".into());
+        assert!(source.same_order(&visible, Some("A")));
+        Arc::make_mut(&mut source.items).swap(0, 2);
+        assert!(!source.same_order(&visible, Some("A")));
+    }
+
     #[test]
     fn oversized_display_refreshes_and_confirmed_changes_retire_pending_updates() {
         let mut cache = LibraryCache::default();
@@ -396,10 +474,10 @@ mod tests {
             Some(100)
         );
         let mut pending = Some(snapshot(&["new", "old"]));
-        cache.insert(&scope, pending.clone().unwrap());
-        cache.expire_after_change("other", "s", &mut pending);
+        cache.expire_after_change("other", "s", Some(&mut displayed), &mut pending);
         assert!(pending.is_some());
-        cache.expire_after_change("s", "s", &mut pending);
+        assert_eq!(displayed.saved_at, 100);
+        cache.expire_after_change("s", "s", Some(&mut displayed), &mut pending);
         assert!(pending.is_none());
         assert_eq!(cache.displayed_saved_at(&scope, Some(&displayed)), Some(0));
     }

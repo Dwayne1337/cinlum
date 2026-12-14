@@ -473,6 +473,23 @@ impl ShuffleIntent {
     }
 }
 
+fn shuffle_result<T>(items: Option<Vec<T>>) -> Result<T, &'static str> {
+    items
+        .ok_or("Could not shuffle this library. Please try again.")?
+        .into_iter()
+        .next()
+        .ok_or("No playable items were found in this library.")
+}
+
+#[test]
+fn shuffle_reports_failures_and_empty_results_separately() {
+    assert_ne!(
+        shuffle_result::<u8>(None).unwrap_err(),
+        shuffle_result(Some(Vec::<u8>::new())).unwrap_err()
+    );
+    assert_eq!(shuffle_result(Some(vec![4, 3])), Ok(4));
+}
+
 #[test]
 fn shuffle_requires_the_same_library_visit_and_playback_intent() {
     let scene = Destination::Library {
@@ -1739,10 +1756,10 @@ impl CinlumApp {
     pub(crate) fn receive_library_snapshot(&mut self, snapshot: crate::library_cache::Snapshot) {
         let already_visible = self.library_view.has_snapshot;
         let changes_order = already_visible
-            && self
-                .library_snapshot
-                .as_ref()
-                .is_some_and(|source| !snapshot.same_order(&source.items));
+            && !snapshot.same_order(
+                &self.library_view.items,
+                self.library_view.letter.as_deref(),
+            );
         if let Some(scope) = &self.library_cache_scope {
             self.library_cache.insert(scope, snapshot.clone());
         }
@@ -1811,7 +1828,11 @@ impl CinlumApp {
             offset: 0,
             limit: 2000,
         };
-        let Some(server) = self.servers.iter().find(|s| s.id == query.server_id) else {
+        let Some(server) = crate::library_cache::current_server(
+            &self.engine,
+            self.active_profile.as_ref().map(|p| p.id.as_str()),
+            &query.server_id,
+        ) else {
             self.library_view.items = Default::default();
             self.library_view.has_snapshot = false;
             self.library_view.is_loading = false;
@@ -1823,8 +1844,7 @@ impl CinlumApp {
             cx.notify();
             return;
         };
-        let scope = LibraryCacheScope::new(server, &query, collections_mode);
-        let server = server.clone();
+        let scope = LibraryCacheScope::new(&server, &query, collections_mode);
         let same_view =
             self.library_cache_scope.as_ref() == Some(&scope) && self.library_view.has_snapshot;
         self.library_cache_scope = Some(scope.clone());
@@ -2139,15 +2159,18 @@ impl CinlumApp {
             let res = tk
                 .spawn(async move { engine.shuffle_library(sid, lid).await })
                 .await;
-            if let Ok(Ok(items)) = res
-                && let Some(first) = items.into_iter().next()
-            {
-                let _ = weak.update_in(cx, |app, window, cx| {
-                    if intent.applies(app.shuffle_intent(), &scene, &app.selection) {
-                        app.play_item(first, None, window, cx);
+            let _ = weak.update_in(cx, |app, window, cx| {
+                if !intent.applies(app.shuffle_intent(), &scene, &app.selection) {
+                    return;
+                }
+                match shuffle_result(res.ok().and_then(Result::ok)) {
+                    Ok(first) => app.play_item(first, None, window, cx),
+                    Err(message) => {
+                        app.error_banner = Some(message.into());
+                        cx.notify();
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -2669,6 +2692,7 @@ impl CinlumApp {
                 app.library_cache.expire_after_change(
                     &item.server_id,
                     &app.library_view.server_id,
+                    app.library_snapshot.as_mut(),
                     &mut app.pending_library_snapshot,
                 );
                 app.refresh_all(cx);
@@ -2717,6 +2741,7 @@ impl CinlumApp {
                 app.library_cache.expire_after_change(
                     &item.server_id,
                     &app.library_view.server_id,
+                    app.library_snapshot.as_mut(),
                     &mut app.pending_library_snapshot,
                 );
                 cx.notify();
@@ -3428,7 +3453,12 @@ impl CinlumApp {
                 let _ = window.drop_image(old_frame);
             }
             self.submit_progress(Progress::video(&v, "stopped"));
-            self.library_cache.expire_server(&v.item.server_id);
+            self.library_cache.expire_after_change(
+                &v.item.server_id,
+                &self.library_view.server_id,
+                self.library_snapshot.as_mut(),
+                &mut self.pending_library_snapshot,
+            );
             if let Some(player) = &v.player {
                 player.stop_immediately();
             }
