@@ -734,9 +734,10 @@ impl PlexClient {
         }
         let container = &json["MediaContainer"];
         if !container.is_object()
-            || container
-                .get("Directory")
-                .is_some_and(|rows| !rows.is_array())
+            || match container.get("Directory") {
+                Some(rows) => !rows.is_array(),
+                None => container["size"] != 0 && container["totalSize"] != 0,
+            }
         {
             return Err(CinlumError::Protocol {
                 message: "Plex returned an invalid library section list.".into(),
@@ -764,10 +765,26 @@ impl PlexClient {
             let hub_key = h["hubKey"].as_str().unwrap_or("").to_string();
             let id = h["hubIdentifier"].as_str().unwrap_or(&hub_key).to_string();
             let title = h["title"].as_str().unwrap_or("Hub").to_string();
-            let items: Vec<MediaItem> = h["Metadata"]
-                .as_array()
-                .map(|m| m.iter().map(|v| parse_plex_item(server, v)).collect())
-                .unwrap_or_default();
+            let rows = match h.get("Metadata") {
+                Some(Value::Array(rows)) => rows.as_slice(),
+                None if h["size"] == 0 || h["totalSize"] == 0 => &[],
+                _ => {
+                    return Err(CinlumError::Protocol {
+                        message: "Invalid Plex home hub metadata.".into(),
+                    });
+                }
+            };
+            if rows.is_empty()
+                && (plex_flag(&h["more"])
+                    || ["size", "totalSize"]
+                        .iter()
+                        .any(|key| h.get(*key).is_some_and(|n| n != 0)))
+            {
+                return Err(CinlumError::Protocol {
+                    message: "Plex omitted the advertised home hub items.".into(),
+                });
+            }
+            let items: Vec<_> = rows.iter().map(|v| parse_plex_item(server, v)).collect();
             if !items.is_empty() {
                 hubs.push(Hub {
                     id: format!("{}:{}", server.id, id),
@@ -1220,97 +1237,88 @@ impl PlexClient {
             music: vec![],
             people: vec![],
         };
-        let container = &json["MediaContainer"];
-        let mut complete = container["size"] == 0 && container.get("Hub").is_none();
-        if let Some(hubs) = container["Hub"].as_array() {
-            complete = container
-                .get("size")
-                .is_none_or(|size| size.as_u64() == Some(hubs.len() as u64));
-            for h in hubs {
-                let kind = h["type"].as_str().unwrap_or("");
-                if kind.trim().is_empty() {
-                    complete = false;
-                }
-                if kind == "actor" || kind == "director" {
-                    let dirs = h["Directory"].as_array();
-                    let count = dirs.map_or(0, Vec::len);
-                    if (dirs.is_none() && (h.get("Directory").is_some() || h["size"] != 0))
-                        || plex_flag(&h["more"])
-                        || count >= 80
-                        || ["size", "totalSize"].iter().any(|key| {
-                            h.get(*key)
-                                .is_some_and(|v| v.as_u64() != Some(count as u64))
-                        })
-                    {
-                        complete = false;
-                    }
-                    if let Some(dirs) = dirs {
-                        for d in dirs {
-                            if d["tag"].as_str().is_none_or(|s| s.trim().is_empty())
-                                || d["id"].as_i64().is_none()
-                            {
-                                complete = false;
-                            }
-                            results.people.push(PersonCredit {
-                                id: d["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                name: d["tag"].as_str().unwrap_or("").to_string(),
-                                role: None,
-                                kind: kind.to_string(),
-                                thumb_url: Self::image_url_sized(
-                                    server,
-                                    d["thumb"].as_str(),
-                                    256,
-                                    256,
-                                ),
-                            });
-                        }
-                    }
-                    continue;
-                }
-                let metas = h["Metadata"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                // Only media hubs use Metadata for their advertised size.
-                // Other hub kinds can use Directory instead.
-                let media_hub = matches!(
-                    kind,
-                    "movie" | "show" | "episode" | "artist" | "album" | "track"
-                );
-                if metas.len() >= 80
+        let total = json["MediaContainer"].get("totalSize").cloned();
+        let hubs = plex_container_rows(json, "Hub")?;
+        let mut complete = total.is_none_or(|n| n.as_u64() == Some(hubs.len() as u64));
+        for h in hubs {
+            let kind = h["type"].as_str().unwrap_or("");
+            if kind.trim().is_empty() {
+                complete = false;
+            }
+            if kind == "actor" || kind == "director" {
+                let dirs = h["Directory"].as_array();
+                let count = dirs.map_or(0, Vec::len);
+                if (dirs.is_none() && (h.get("Directory").is_some() || h["size"] != 0))
                     || plex_flag(&h["more"])
-                    || h.get("Metadata").is_some_and(|rows| !rows.is_array())
-                    || (media_hub
-                        && h.get("size")
-                            .is_some_and(|size| size.as_u64() != Some(metas.len() as u64)))
-                    || h.get("totalSize")
-                        .is_some_and(|total| total.as_u64().is_none_or(|n| n > metas.len() as u64))
+                    || count >= 80
+                    || ["size", "totalSize"].iter().any(|key| {
+                        h.get(*key)
+                            .is_some_and(|v| v.as_u64() != Some(count as u64))
+                    })
                 {
                     complete = false;
                 }
-                for m in metas {
-                    let item = parse_plex_item(server, m);
-                    if item.id.trim().is_empty() || item.media_type == MediaType::Unknown {
-                        complete = false;
-                        continue;
-                    }
-                    if media_hub
-                        && (m["type"] != kind
-                            || m["title"]
-                                .as_str()
-                                .is_none_or(|title| title.trim().is_empty()))
-                    {
-                        complete = false;
-                    }
-                    match item.media_type {
-                        MediaType::Movie => results.movies.push(item),
-                        MediaType::Show => results.shows.push(item),
-                        MediaType::Episode => results.episodes.push(item),
-                        MediaType::Artist | MediaType::Album | MediaType::Track => {
-                            results.music.push(item)
+                if let Some(dirs) = dirs {
+                    for d in dirs {
+                        if d["tag"].as_str().is_none_or(|s| s.trim().is_empty())
+                            || d["id"].as_i64().is_none()
+                        {
+                            complete = false;
                         }
-                        _ => {}
+                        results.people.push(PersonCredit {
+                            id: d["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                            name: d["tag"].as_str().unwrap_or("").to_string(),
+                            role: None,
+                            kind: kind.to_string(),
+                            thumb_url: Self::image_url_sized(server, d["thumb"].as_str(), 256, 256),
+                        });
                     }
+                }
+                continue;
+            }
+            let metas = h["Metadata"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            // Only media hubs use Metadata for their advertised size.
+            // Other hub kinds can use Directory instead.
+            let media_hub = matches!(
+                kind,
+                "movie" | "show" | "episode" | "artist" | "album" | "track"
+            );
+            if metas.len() >= 80
+                || plex_flag(&h["more"])
+                || h.get("Metadata").is_some_and(|rows| !rows.is_array())
+                || (media_hub
+                    && h.get("size")
+                        .is_some_and(|size| size.as_u64() != Some(metas.len() as u64)))
+                || h.get("totalSize")
+                    .is_some_and(|total| total.as_u64().is_none_or(|n| n > metas.len() as u64))
+            {
+                complete = false;
+            }
+            for m in metas {
+                let item = parse_plex_item(server, m);
+                if item.id.trim().is_empty() || item.media_type == MediaType::Unknown {
+                    complete = false;
+                    continue;
+                }
+                if media_hub
+                    && (m["type"] != kind
+                        || m["title"]
+                            .as_str()
+                            .is_none_or(|title| title.trim().is_empty()))
+                {
+                    complete = false;
+                }
+                match item.media_type {
+                    MediaType::Movie => results.movies.push(item),
+                    MediaType::Show => results.shows.push(item),
+                    MediaType::Episode => results.episodes.push(item),
+                    MediaType::Artist | MediaType::Album | MediaType::Track => {
+                        results.music.push(item)
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1701,7 +1709,7 @@ impl PlexClient {
         server: &ServerConnection,
         retain_failed_tuners: bool,
     ) -> Result<LiveTvLineup> {
-        let dvrs = plex_container_rows(self.get_json(server, "/livetv/dvrs").await?, "Dvr")?;
+        let dvrs = plex_inventory_rows(self.get_json(server, "/livetv/dvrs").await?, "Dvr")?;
         let mut channels = Vec::new();
         let mut failure = None;
         let mut refreshed = false;
@@ -1728,7 +1736,7 @@ impl PlexClient {
                     match self
                         .get_json(server, &path)
                         .await
-                        .and_then(|json| plex_container_rows(json, "Channel"))
+                        .and_then(|json| plex_inventory_rows(json, "Channel"))
                     {
                         Ok(rows) => Some(rows),
                         Err(error) => {
@@ -1843,7 +1851,7 @@ impl PlexClient {
         );
 
         // A failed server request must never look like an empty, healthy dashboard.
-        let sessions_json = sessions_res?;
+        let sessions = plex_inventory_rows(sessions_res?, "Metadata")?;
         let mut account_map = std::collections::HashMap::<i64, String>::new();
         if let Ok(accts) = accts_res
             && let Some(arr) = accts["MediaContainer"]["Account"].as_array()
@@ -1855,10 +1863,7 @@ impl PlexClient {
             }
         }
 
-        let active_sessions = sessions_json["MediaContainer"]["Metadata"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+        let active_sessions = sessions
             .into_iter()
             .map(|m| {
                 let player = &m["Player"];
@@ -2810,6 +2815,19 @@ fn dashboard_history_distinguishes_empty_from_unavailable() {
             .1,
         42
     );
+}
+
+// Full inventories are authoritative for removals. A paged history response,
+// in contrast, may legitimately advertise a larger total than this page.
+fn plex_inventory_rows(json: Value, field: &str) -> Result<Vec<Value>> {
+    let total = json["MediaContainer"].get("totalSize").cloned();
+    let rows = plex_container_rows(json, field)?;
+    if total.is_some_and(|n| n.as_u64() != Some(rows.len() as u64)) {
+        return Err(CinlumError::Protocol {
+            message: format!("Incomplete Plex {field} inventory."),
+        });
+    }
+    Ok(rows)
 }
 
 fn plex_container_rows(mut json: Value, field: &str) -> Result<Vec<Value>> {
@@ -3794,6 +3812,97 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn library_discovery_requires_a_list_or_explicit_zero() {
+        let path = "GET /library/sections ";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", r#"{"MediaContainer":{}}"#),
+            (
+                path,
+                "200 OK",
+                r#"{"MediaContainer":{"size":0,"Directory":null}}"#,
+            ),
+            (path, "200 OK", r#"{"MediaContainer":{"totalSize":1}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"totalSize":0}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Directory":[]}}"#),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        for _ in 0..3 {
+            assert!(matches!(
+                client.get_libraries(&server).await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        for _ in 0..3 {
+            assert!(client.get_libraries(&server).await.unwrap().is_empty());
+        }
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn full_session_and_guide_inventories_require_consistent_totals() {
+        use serde_json::json;
+        for field in ["Metadata", "Dvr", "Channel"] {
+            for invalid in [
+                json!({}),
+                json!({"MediaContainer":{}}),
+                json!({"MediaContainer":{"size":0,"totalSize":1}}),
+                json!({"MediaContainer":{field:[{"lineup":"A","key":"1"}],"totalSize":2}}),
+                json!({"MediaContainer":{field:[{"lineup":"A","key":"1"}],"totalSize":0}}),
+            ] {
+                assert!(matches!(
+                    plex_inventory_rows(invalid, field),
+                    Err(CinlumError::Protocol { .. })
+                ));
+            }
+            for empty in [
+                json!({"MediaContainer":{"size":0}}),
+                json!({"MediaContainer":{field:[]}}),
+            ] {
+                assert!(plex_inventory_rows(empty, field).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn search_requires_a_valid_hub_envelope() {
+        let path = "GET /hubs/search?";
+        let (server, task) = plex_responses(vec![
+            (path, "200 OK", "{}"),
+            (path, "200 OK", r#"{"MediaContainer":{}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0,"Hub":{}}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[null]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[]}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"type":"movie","more":1,"Metadata":[{"ratingKey":"1","type":"movie","title":"Title"}]}]}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        for _ in 0..4 {
+            assert!(matches!(
+                client.search_with_completion(&server, "Title").await,
+                Err(CinlumError::Protocol { .. })
+            ));
+        }
+        for _ in 0..2 {
+            assert!(
+                client
+                    .search_with_completion(&server, "Title")
+                    .await
+                    .unwrap()
+                    .1
+            );
+        }
+        let (hits, complete) = client
+            .search_with_completion(&server, "Title")
+            .await
+            .unwrap();
+        assert!(!complete);
+        assert_eq!(hits.movies[0].id, "1");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn home_hubs_require_a_list_or_an_explicit_zero_size() {
         let path = "GET /hubs?";
         let (server, task) = plex_responses(vec![
@@ -3802,6 +3911,22 @@ mod detail_loading_tests {
             (path, "200 OK", r#"{"MediaContainer":{}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"size":1}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"size":0,"Hub":{}}}"#),
+            (path, "200 OK", r#"{"MediaContainer":{"Hub":[{"size":1}]}}"#),
+            (
+                path,
+                "200 OK",
+                r#"{"MediaContainer":{"Hub":[{"size":0,"Metadata":{}}]}}"#,
+            ),
+            (
+                path,
+                "200 OK",
+                r#"{"MediaContainer":{"Hub":[{"totalSize":2,"Metadata":[]}]}}"#,
+            ),
+            (
+                path,
+                "200 OK",
+                r#"{"MediaContainer":{"Hub":[{"size":0},{"Metadata":[]}]}}"#,
+            ),
             (path, "200 OK", r#"{"MediaContainer":{"Hub":[]}}"#),
             (path, "200 OK", r#"{"MediaContainer":{"size":0}}"#),
             (
@@ -3812,13 +3937,13 @@ mod detail_loading_tests {
         ])
         .await;
         let client = PlexClient::new("test".into());
-        for _ in 0..5 {
+        for _ in 0..8 {
             assert!(matches!(
                 client.get_hubs(&server).await,
                 Err(CinlumError::Protocol { .. })
             ));
         }
-        for _ in 0..2 {
+        for _ in 0..3 {
             assert!(client.get_hubs(&server).await.unwrap().is_empty());
         }
         assert_eq!(client.get_hubs(&server).await.unwrap()[0].items[0].id, "7");
