@@ -195,7 +195,7 @@ pub fn render_panel(
                     cx,
                 ));
             }
-            rows.push(note(p, "Use + / − to zoom and 0 to reset. Zoom changes the picture without restarting playback."));
+            rows.push(note(p, &crate::playback::zoom_help(&this.settings.hotkeys)));
         }
         PlayerPanel::Speed => {
             for speed in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
@@ -730,7 +730,11 @@ pub fn render_panel(
             ));
         }
         PlayerPanel::Shortcuts => {
-            for binding in &this.settings.hotkeys {
+            let bindings = &this.settings.hotkeys;
+            for binding in bindings
+                .iter()
+                .filter(|binding| crate::playback::active_binding(bindings, binding))
+            {
                 rows.push(value_label(
                     p,
                     &binding.action.replace('_', " "),
@@ -745,7 +749,12 @@ pub fn render_panel(
                     ),
                 ));
             }
-            rows.push(note(p, "Shift + arrows: previous/next chapter. N / B: next/previous episode. Shift + S: save screenshot. Esc closes menus before exiting playback."));
+            for &(_, _, action, _) in crate::playback::PLAYER_FALLBACKS {
+                if let Some(label) = crate::playback::fallback_hint(bindings, action) {
+                    rows.push(value_label(p, &action.replace('_', " "), label));
+                }
+            }
+            rows.push(note(p, "Esc closes menus before exiting playback."));
         }
     }
     let height: f32 = window.viewport_size().height.into();

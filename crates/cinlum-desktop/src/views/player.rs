@@ -613,7 +613,8 @@ pub fn render_video_player(
                     popover_row(
                         "chapter-previous".into(),
                         "Previous chapter".into(),
-                        Some("Shift + ←".into()),
+                        crate::playback::fallback_hint(&this.settings.hotkeys, "previous_chapter")
+                            .map(str::to_owned),
                         false,
                         p,
                         |app, _, cx| app.video_step_chapter(-1, cx),
@@ -622,7 +623,8 @@ pub fn render_video_player(
                     popover_row(
                         "chapter-next".into(),
                         "Next chapter".into(),
-                        Some("Shift + →".into()),
+                        crate::playback::fallback_hint(&this.settings.hotkeys, "next_chapter")
+                            .map(str::to_owned),
                         false,
                         p,
                         |app, _, cx| app.video_step_chapter(1, cx),
@@ -633,10 +635,15 @@ pub fn render_video_player(
                     v.session
                         .chapters
                         .iter()
-                        .map(|ch| {
+                        .enumerate()
+                        .map(|(index, ch)| {
                             let start = ch.start_ms;
-                            let active =
-                                v.current_time_ms >= ch.start_ms && v.current_time_ms < ch.end_ms;
+                            let active = crate::playback::chapter_active(
+                                &v.session.chapters,
+                                index,
+                                v.current_time_ms,
+                                v.duration_ms,
+                            );
                             popover_row(
                                 format!("ch-opt-{}", ch.id),
                                 ch.title.clone(),

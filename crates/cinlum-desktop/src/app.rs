@@ -6885,44 +6885,11 @@ impl CinlumApp {
                 cx.stop_propagation();
                 return;
             }
-            let action = self
-                .settings
-                .hotkeys
-                .iter()
-                .filter(|binding| binding.action != "file_info")
-                .find(|binding| {
-                    let expected = binding.key.to_lowercase();
-                    let key_matches =
-                        expected == ks.key.to_lowercase() || (expected == "=" && ks.key == "+");
-                    let has = |labels: &[&str]| {
-                        binding
-                            .modifiers
-                            .iter()
-                            .any(|m| labels.contains(&m.to_lowercase().as_str()))
-                    };
-                    key_matches
-                        && has(&["shift"]) == ks.modifiers.shift
-                        && has(&["alt", "option"]) == ks.modifiers.alt
-                        && has(&["ctrl", "control"]) == ks.modifiers.control
-                        && has(&["cmd", "command", "meta", "super"]) == ks.modifiers.platform
-                })
-                .map(|b| b.action.clone());
-            if let Some(action) = action {
+            if let Some(action) =
+                crate::playback::player_action(&self.settings.hotkeys, &ks.key, ks.modifiers)
+                    .map(str::to_owned)
+            {
                 self.run_player_action(&action, window, cx);
-                cx.stop_propagation();
-            } else {
-                match (ks.key.as_str(), ks.modifiers.shift) {
-                    ("left", true) => self.video_step_chapter(-1, cx),
-                    ("right", true) => self.video_step_chapter(1, cx),
-                    ("n", false) => self.video_step_episode(1, window, cx),
-                    ("b", false) => self.video_step_episode(-1, window, cx),
-                    ("s", true) => self.video_screenshot(cx),
-                    ("+", _) => {
-                        let zoom = self.active_video.as_ref().map(|v| v.zoom).unwrap_or(1.0);
-                        self.video_set_zoom(zoom + 0.1, cx);
-                    }
-                    _ => return,
-                }
                 cx.stop_propagation();
             }
             return;

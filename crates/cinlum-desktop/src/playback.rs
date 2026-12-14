@@ -113,6 +113,134 @@ pub fn download_session(
     Some((item, session))
 }
 
+fn binding_modifiers(binding: &cinlum_core::HotkeyBinding) -> gpui::Modifiers {
+    let has = |labels: &[&str]| {
+        binding
+            .modifiers
+            .iter()
+            .any(|m| labels.contains(&m.to_lowercase().as_str()))
+    };
+    gpui::Modifiers {
+        shift: has(&["shift"]),
+        alt: has(&["alt", "option"]),
+        control: has(&["ctrl", "control"]),
+        platform: has(&["cmd", "command", "meta", "super"]),
+        ..Default::default()
+    }
+}
+
+fn configured_binding<'a>(
+    bindings: &'a [cinlum_core::HotkeyBinding],
+    key: &str,
+    modifiers: gpui::Modifiers,
+) -> Option<&'a cinlum_core::HotkeyBinding> {
+    let key = key.to_lowercase();
+    bindings.iter().find(|binding| {
+        let expected = binding.key.to_lowercase();
+        let wanted = binding_modifiers(binding);
+        binding.action != "file_info"
+            && (expected == key || (expected == "=" && key == "+"))
+            && wanted.shift == modifiers.shift
+            && wanted.alt == modifiers.alt
+            && wanted.control == modifiers.control
+            && wanted.platform == modifiers.platform
+    })
+}
+
+pub fn active_binding(
+    bindings: &[cinlum_core::HotkeyBinding],
+    binding: &cinlum_core::HotkeyBinding,
+) -> bool {
+    !binding.key.eq_ignore_ascii_case("escape")
+        && configured_binding(bindings, &binding.key, binding_modifiers(binding))
+            .is_some_and(|first| std::ptr::eq(first, binding))
+}
+
+pub const PLAYER_FALLBACKS: &[(&str, bool, &str, &str)] = &[
+    ("left", true, "previous_chapter", "Shift + ←"),
+    ("right", true, "next_chapter", "Shift + →"),
+    ("n", false, "next_episode", "N"),
+    ("b", false, "previous_episode", "B"),
+    ("s", true, "screenshot", "Shift + S"),
+];
+
+pub fn player_action<'a>(
+    bindings: &'a [cinlum_core::HotkeyBinding],
+    key: &str,
+    modifiers: gpui::Modifiers,
+) -> Option<&'a str> {
+    if let Some(binding) = configured_binding(bindings, key, modifiers) {
+        return Some(&binding.action);
+    }
+    if key == "+" {
+        return Some("zoom_in");
+    }
+    PLAYER_FALLBACKS
+        .iter()
+        .find(|(k, shift, _, _)| *k == key && *shift == modifiers.shift)
+        .map(|(_, _, action, _)| *action)
+}
+
+pub fn fallback_hint(
+    bindings: &[cinlum_core::HotkeyBinding],
+    action: &str,
+) -> Option<&'static str> {
+    let &(key, shift, _, label) = PLAYER_FALLBACKS
+        .iter()
+        .find(|(_, _, name, _)| *name == action)?;
+    configured_binding(
+        bindings,
+        key,
+        gpui::Modifiers {
+            shift,
+            ..Default::default()
+        },
+    )
+    .is_none()
+    .then_some(label)
+}
+
+pub fn zoom_help(bindings: &[cinlum_core::HotkeyBinding]) -> String {
+    let action = |key, shift| {
+        player_action(
+            bindings,
+            key,
+            gpui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        )
+    };
+    let mut hints = vec![];
+    if action("+", false) == Some("zoom_in") && action("+", true) == Some("zoom_in") {
+        hints.push("+ to zoom in");
+    }
+    if action("-", false) == Some("zoom_out") {
+        hints.push("− to zoom out");
+    }
+    if action("0", false) == Some("zoom_reset") {
+        hints.push("0 to reset");
+    }
+    let mut help = String::from("Zoom changes the picture without restarting playback.");
+    if !hints.is_empty() {
+        help.push_str(&format!(" Use {}.", hints.join(", ")));
+    }
+    help
+}
+
+pub fn chapter_active(chapters: &[Chapter], index: usize, position: i64, duration: i64) -> bool {
+    let chapter = &chapters[index];
+    let end = if chapter.end_ms != 0 {
+        Some(chapter.end_ms)
+    } else {
+        chapters
+            .get(index + 1)
+            .map(|next| next.start_ms)
+            .or_else(|| (duration > 0).then_some(duration))
+    };
+    position >= chapter.start_ms && end.is_none_or(|end| position < end)
+}
+
 pub fn order_chapters(chapters: &mut [Chapter]) {
     chapters.sort_by_key(|chapter| chapter.start_ms);
 }
@@ -365,6 +493,61 @@ mod tests {
             thumb_url: None,
         }
     }
+    #[test]
+    fn shortcut_hints_follow_custom_binding_precedence_and_modifiers() {
+        let mut bindings = cinlum_core::AppSettings::default().hotkeys;
+        assert!(zoom_help(&bindings).contains("0 to reset"));
+        assert_eq!(fallback_hint(&bindings, "next_episode"), Some("N"));
+        for (key, shift) in [
+            ("N", false),
+            ("b", true),
+            ("Left", true),
+            ("S", true),
+            ("=", false),
+            ("0", false),
+        ] {
+            bindings.insert(
+                0,
+                cinlum_core::HotkeyBinding {
+                    key: key.into(),
+                    modifiers: if shift { vec!["Shift".into()] } else { vec![] },
+                    action: "mute".into(),
+                },
+            );
+        }
+        assert_eq!(
+            player_action(&bindings, "n", Default::default()),
+            Some("mute")
+        );
+        assert_eq!(fallback_hint(&bindings, "next_episode"), None);
+        assert_eq!(fallback_hint(&bindings, "previous_episode"), Some("B"));
+        assert_eq!(fallback_hint(&bindings, "previous_chapter"), None);
+        assert_eq!(fallback_hint(&bindings, "next_chapter"), Some("Shift + →"));
+        assert_eq!(fallback_hint(&bindings, "screenshot"), None);
+        assert!(!zoom_help(&bindings).contains("+ to zoom"));
+        assert!(!zoom_help(&bindings).contains("0 to reset"));
+        assert!(zoom_help(&bindings).contains("− to zoom"));
+        let reset = bindings.iter().find(|b| b.action == "zoom_reset").unwrap();
+        assert!(!active_binding(&bindings, reset));
+    }
+
+    #[test]
+    fn chapter_highlight_infers_only_missing_ends() {
+        let chapters = [
+            chapter("first", 0, 0),
+            chapter("second", 100, 150),
+            chapter("last", 200, 0),
+        ];
+        assert!(chapter_active(&chapters, 0, 99, 0));
+        assert!(!chapter_active(&chapters, 0, 100, 0));
+        assert!(chapter_active(&chapters, 1, 100, 0));
+        assert!(!chapter_active(&chapters, 1, 150, 0));
+        assert!(!chapter_active(&chapters, 2, 199, 300));
+        assert!(chapter_active(&chapters, 2, 299, 300));
+        assert!(!chapter_active(&chapters, 2, 300, 300));
+        assert!(chapter_active(&chapters, 2, 500, 0));
+    }
+
     #[test]
     fn opening_words_are_not_intro_labels_and_next_uses_first_future_chapter() {
         let mut chapters = [
