@@ -2145,11 +2145,13 @@ impl CinlumEngine {
     }
 
     pub fn wt_list_recent_rooms(&self) -> Result<Vec<RecentWatchRoom>> {
+        self.watch_together.flush_history();
         let profile = self.storage.active_profile()?;
         self.storage.list_recent_watch_rooms(&profile.id)
     }
 
     pub fn wt_remove_recent_room(&self, code: String, relay_url: Option<String>) -> Result<()> {
+        self.watch_together.flush_history();
         let profile = self.storage.active_profile()?;
         self.storage
             .remove_recent_watch_room(&profile.id, &code, relay_url.as_deref())
