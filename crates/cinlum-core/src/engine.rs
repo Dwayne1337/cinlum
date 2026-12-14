@@ -4126,9 +4126,8 @@ mod home_tests {
                 crate::clients::plex::serve_test_identity(&listener, "test").await;
                 for _ in 0..2 {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut buf = vec![0; 4096];
-                    let count = socket.read(&mut buf).await.unwrap();
-                    assert!(String::from_utf8_lossy(&buf[..count]).contains("/hubs/search?query=Film"));
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    assert!(request.starts_with("GET /hubs/search?query=Film"));
                     barrier.wait().await;
                     let body = serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":[{
                         "ratingKey":"1","type":"movie","title":"Film","year":2025,
@@ -4591,9 +4590,7 @@ mod home_tests {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let mut buf = vec![0; 8192];
-                    let n = socket.read(&mut buf).await.unwrap();
-                    let request = String::from_utf8_lossy(&buf[..n]);
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
                     let path = request.split_whitespace().nth(1).unwrap_or("");
                     assert!(
                         !path.contains("includeRelated"),

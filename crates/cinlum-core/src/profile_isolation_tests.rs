@@ -550,7 +550,6 @@ async fn shared_directory_orders_replay_and_live_delivery_without_blocking_stagi
 
 #[tokio::test]
 async fn live_success_and_concurrent_replays_cannot_restore_an_old_position() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (_data, engine) = engine();
     let profile = engine.active_profile().unwrap().id;
     let mut connection = server(&profile, "account", ServerType::Jellyfin);
@@ -561,44 +560,26 @@ async fn live_success_and_concurrent_replays_cannot_restore_an_old_position() {
         .storage
         .stage_watch_update(&connection, "item", 1, false)
         .unwrap();
-    let endpoint = tokio::spawn(async move {
-        for expected in [10000, 50000] {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0 && request.len() < 8192);
-                request.extend_from_slice(&buf[..n]);
-                if request.ends_with(b"}") {
-                    break;
-                }
-            }
-            assert!(
-                String::from_utf8_lossy(&request)
-                    .contains(&format!("\"PositionTicks\":{expected}"))
-            );
-            let status = if expected == 10000 {
-                "503 Busy"
-            } else {
-                "204 No Content"
-            };
-            socket
-                .write_all(
-                    format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                        .as_bytes(),
-                )
-                .await
-                .unwrap();
+    let waiting = std::cell::Cell::new(10000);
+    let endpoint = async {
+        for (expected, status) in [(10000, "503 Busy"), (50000, "204 No Content")] {
+            waiting.set(expected);
+            let event = watch_event(&listener, "/Sessions/Playing/Progress", status).await;
+            assert_eq!(event["PositionTicks"], expected);
         }
+        waiting.set(0);
+    };
+    let (a,b,c,()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(biased;engine.sync_offline_watch_states(),
+            engine.report_progress_for_profile(profile.clone(),connection.id,"item".into(),5,100,"playing".into()),
+            engine.sync_offline_watch_states(), endpoint)
+    }).await.unwrap_or_else(|_| match waiting.get() {
+        0 => panic!("Replay did not finish after both POSTs"),
+        ticks => panic!("Missing POST /Sessions/Playing/Progress with PositionTicks={ticks}")
     });
-    let (a, b, c) = tokio::join!(biased;engine.sync_offline_watch_states(),
-        engine.report_progress_for_profile(profile.clone(),connection.id,"item".into(),5,100,"playing".into()),
-        engine.sync_offline_watch_states());
     assert_eq!(a.unwrap(), 0);
     b.unwrap();
     assert_eq!(c.unwrap(), 0);
-    endpoint.await.unwrap();
     assert!(
         engine
             .storage

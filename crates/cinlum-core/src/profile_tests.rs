@@ -491,7 +491,9 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
         is_online: true,
         profile_id: "owner".into(),
     };
-    let task = tokio::spawn(async move {
+    let completed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let served = completed.clone();
+    let mut task = tokio::spawn(async move {
         let mut paths = Vec::new();
         for step in 0..=fail_step.unwrap_or(2) {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -538,6 +540,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
                 }
             }
             paths.push(path);
+            served.store(paths.len(), std::sync::atomic::Ordering::Relaxed);
             let response = if step == 0 { r#"{"id":3}"# } else { "{}" };
             let status = if Some(step) == fail_step {
                 "400 Bad Request"
@@ -549,9 +552,24 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
         paths
     });
     let client = PlexClient::with_account_base(base);
-    let result = client
-        .create_managed_user(&server, "New", &[1, 2], Some("5678"))
-        .await;
+    let (result, requests) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            client.create_managed_user(&server, "New", &[1, 2], Some("5678")),
+            &mut task
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        task.abort();
+        let count = completed.load(std::sync::atomic::Ordering::Relaxed);
+        if count > fail_step.unwrap_or(2) {
+            panic!("Managed user client did not finish after {count} requests");
+        }
+        panic!(
+            "Missing managed user {} request",
+            ["create", "PIN", "share"][count]
+        )
+    });
     if fail_step.is_some() {
         assert!(
             matches!(result,Err(crate::error::CinlumError::ManagedUserCreated{user_id,..}) if user_id=="3")
@@ -559,7 +577,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
     } else {
         assert_eq!(result.unwrap(), "3");
     }
-    assert_eq!(task.await.unwrap().len(), fail_step.unwrap_or(2) + 1);
+    assert_eq!(requests.unwrap().len(), fail_step.unwrap_or(2) + 1);
 }
 
 #[tokio::test]
