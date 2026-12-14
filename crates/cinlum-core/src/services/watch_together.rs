@@ -239,6 +239,7 @@ struct SessionInternals {
     base_position_ms: i64,
     clock: ClockTracker,
     player_state: String,
+    status_pending: bool,
     match_state: &'static str,
     local_offset_ms: i64,
 }
@@ -254,9 +255,41 @@ impl Default for SessionInternals {
             base_position_ms: 0,
             clock: ClockTracker::default(),
             player_state: "idle".into(),
+            status_pending: false,
             match_state: "unavailable",
             local_offset_ms: 0,
         }
+    }
+}
+
+impl SessionInternals {
+    // The fields above already hold the latest status. A full queue needs
+    // just one retry flag, reset with the room or on a new media epoch.
+    fn enqueue_status(&mut self, outbound: Option<&mpsc::Sender<String>>) -> bool {
+        self.status_pending = false;
+        let Some(outbound) = outbound else {
+            return false;
+        };
+        let permit = match outbound.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.status_pending = self.state.as_ref().is_some_and(|room| room.is_connected);
+                return false;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return false,
+        };
+        let mut msg = json!({
+            "type": "status",
+            "epoch": self.epoch,
+            "player": self.player_state,
+            "offsetMs": self.local_offset_ms,
+            "match": {"state": self.match_state},
+        });
+        if let Some(rtt) = self.clock.best_rtt_ms {
+            msg["rttMs"] = json!(rtt);
+        }
+        permit.send(msg.to_string());
+        true
     }
 }
 
@@ -609,6 +642,7 @@ impl WatchTogetherService {
             let internals_ref = self.internals.clone();
             let events_ref = self.events.clone();
             let relay_clone = relay.clone();
+            let retry_tx = tx.downgrade();
 
             // One owner for reads, writes and pings: dropping the sender closes the
             // socket task instead of a separate ping sender keeping it alive forever.
@@ -631,6 +665,14 @@ impl WatchTogetherService {
                         }
                         msg = rx.recv() => {
                             let Some(msg) = msg else { break };
+                            // Receiving frees a slot. Retry at the back of the queue
+                            // without keeping the session alive or reordering commands.
+                            {
+                                let mut state = internals_ref.lock().unwrap();
+                                if state.generation == generation && state.status_pending {
+                                    state.enqueue_status(retry_tx.upgrade().as_ref());
+                                }
+                            }
                             if !matches!(tokio::time::timeout(Duration::from_secs(1), write.send(Message::Text(msg.into()))).await, Ok(Ok(()))) {
                                 break;
                             }
@@ -750,6 +792,7 @@ impl WatchTogetherService {
                 let mut lock = internals_ref.lock().unwrap();
                 if lock.generation == generation {
                     lock.clock.sent.clear();
+                    lock.status_pending = false;
                     if let Some(s) = lock.state.as_mut() {
                         s.is_connected = false;
                         s.is_playing = false;
@@ -797,9 +840,7 @@ impl WatchTogetherService {
             }
             _ => "The room is disconnected. Rejoin to send commands.",
         };
-        if val["type"] != "status" {
-            self.notify("error", message);
-        }
+        self.notify("error", message);
         false
     }
 
@@ -919,7 +960,7 @@ impl WatchTogetherService {
         let identity = (room.room_code.clone(), room.relay_url.clone());
         state.player_state = "ready".into();
         state.match_state = "matched";
-        self.enqueue_status(current, &state);
+        state.enqueue_status(current.map(|s| &s.outbound));
         Ok(Some(identity))
     }
 
@@ -961,21 +1002,7 @@ impl WatchTogetherService {
             Some("mismatched") => "mismatched",
             _ => "unavailable",
         };
-        self.enqueue_status(current, &state)
-    }
-
-    fn enqueue_status(&self, session: Option<&RoomSession>, state: &SessionInternals) -> bool {
-        let mut msg = json!({
-            "type": "status",
-            "epoch": state.epoch,
-            "player": state.player_state,
-            "offsetMs": state.local_offset_ms,
-            "match": {"state": state.match_state},
-        });
-        if let Some(rtt) = state.clock.best_rtt_ms {
-            msg["rttMs"] = json!(rtt);
-        }
-        self.enqueue(session, msg)
+        state.enqueue_status(current.map(|s| &s.outbound))
     }
 
     pub fn send_play(&self) {
@@ -1003,12 +1030,10 @@ impl WatchTogetherService {
         if let Some(s) = state.state.as_mut() {
             s.local_offset_ms = clamped;
         }
-        self.enqueue_status(
-            session
-                .as_ref()
-                .filter(|s| s.generation == state.generation),
-            &state,
-        );
+        let current = session
+            .as_ref()
+            .filter(|s| s.generation == state.generation);
+        state.enqueue_status(current.map(|s| &s.outbound));
     }
 
     pub fn set_shared_control(&self, everyone: bool) {
@@ -1218,6 +1243,7 @@ fn apply_joined_snapshot(
         None,
     );
     st.is_connected = true;
+    lock.status_pending = false;
     lock.epoch = room["epoch"].as_i64().unwrap_or(0);
     lock.rev = room["rev"].as_i64().unwrap_or(1);
     lock.at_ms = room["atMs"].as_i64().unwrap_or(0);
@@ -1244,6 +1270,7 @@ fn apply_room_snapshot(
     let new_epoch = epoch != lock.epoch;
     lock.rev = rev;
     if new_epoch {
+        lock.status_pending = false;
         lock.player_state = "idle".into();
         lock.match_state = "unavailable";
     }
@@ -1826,6 +1853,12 @@ mod lifecycle_tests {
     }
 
     async fn connected_fixture() -> (WatchTogetherService, JoinHandle<Vec<String>>) {
+        connected_fixture_with_status(None).await
+    }
+
+    async fn connected_fixture_with_status(
+        mut status: Option<oneshot::Sender<Value>>,
+    ) -> (WatchTogetherService, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let relay = RelayEntry {
@@ -1847,6 +1880,11 @@ mod lifecycle_tests {
                             "type": "joined", "code": "K7MQ2X", "you": {"peerId": "self"},
                             "room": {"epoch": 1, "rev": 1, "phase": "paused", "participants": []}
                         }).to_string().into())).await.unwrap();
+                    }
+                    if kind == "status"
+                        && let Some(sender) = status.take()
+                    {
+                        sender.send(value).unwrap();
                     }
                     messages.push(kind);
                 }
@@ -1957,6 +1995,68 @@ mod lifecycle_tests {
         assert_eq!(status["match"]["state"], "unavailable");
         service.leave_room();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_queue_retries_only_the_latest_status_after_commands() {
+        let (tx, rx) = oneshot::channel();
+        let (service, server) = connected_fixture_with_status(Some(tx)).await;
+        // The current-thread writer cannot run until this test yields.
+        for _ in 0..MAX_OUTBOUND_MESSAGES {
+            service.send_play();
+        }
+        let target = Some(("K7MQ2X", 1));
+        assert!(!service.report_status_if_current(target, "idle", None));
+        service.set_offset(25);
+        assert!(!service.report_status_if_current(target, "ready", Some("matched")));
+        assert!(service.drain_events().is_empty());
+        let status = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status["player"], "ready");
+        assert_eq!(status["match"]["state"], "matched");
+        assert_eq!(status["offsetMs"], 25);
+        assert_eq!(status["epoch"], 1);
+        service.leave_room();
+        let messages = server.await.unwrap();
+        assert_eq!(messages.iter().filter(|m| *m == "status").count(), 1);
+        assert_eq!(
+            messages
+                .iter()
+                .take_while(|m| *m != "status")
+                .filter(|m| *m == "play")
+                .count(),
+            MAX_OUTBOUND_MESSAGES
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_status_is_discarded_on_epoch_and_room_changes() {
+        let (service, server) = connected_fixture().await;
+        for _ in 0..MAX_OUTBOUND_MESSAGES {
+            service.send_play();
+        }
+        service.report_player_status("ready", Some("matched"));
+        assert!(service.internals.lock().unwrap().status_pending);
+        apply_room_snapshot(
+            &service.internals,
+            &service.events,
+            &json!({"epoch":2,"rev":2,"phase":"paused"}),
+            0,
+        );
+        assert!(!service.internals.lock().unwrap().status_pending);
+        service.set_offset(10);
+        assert!(service.internals.lock().unwrap().status_pending);
+        service.leave_room();
+        assert!(!service.internals.lock().unwrap().status_pending);
+        assert!(
+            !server
+                .await
+                .unwrap()
+                .iter()
+                .any(|message| message == "status")
+        );
     }
 
     #[tokio::test]
