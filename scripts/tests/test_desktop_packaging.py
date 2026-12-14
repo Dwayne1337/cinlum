@@ -305,7 +305,7 @@ class DesktopPackagingTests(unittest.TestCase):
         result = self.run_project(project, env)
         self.assert_ok(result)
         self.assertEqual(self.calls("cargo")[0][1], ["build", "--workspace", "--bin", "cinlum", "--profile", "ci", "--locked"])
-        self.assertEqual(len(self.calls("python3")), 3)
+        self.assertEqual(len(self.calls("python3")), 2)
         self.assertFalse((project / "target/ci/Cinlum.app").exists())
         notices = project / "target/ci/licenses/velorra"
         self.assertEqual((notices.parent / "LICENSE").read_bytes(), (project / "LICENSE").read_bytes())
@@ -316,6 +316,47 @@ class DesktopPackagingTests(unittest.TestCase):
         for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "licenses/nested/component.txt"):
             self.assertEqual((notices / name).read_bytes(), (dependency / name).read_bytes())
         self.assertIn("with the distributed executable", result.stdout)
+
+    def test_repeat_portable_packaging_replaces_only_generated_notice_trees(self):
+        project, env = self.fixture_project("Linux")
+        self.assert_ok(self.run_project(project, env))
+        notices = project / "target/ci/licenses"
+        sibling = notices / "independent.txt"
+        sibling.write_text("keep")
+        stale = [notices / relative for relative in (
+            "licenses/removed.txt", "velorra/obsolete.txt", "velorra/licenses/nested/old.txt")]
+        for path in stale:
+            path.write_text("obsolete")
+        self.assert_ok(self.run_project(project, env))
+        for path in stale:
+            self.assertFalse(path.exists())
+        self.assertEqual(sibling.read_text(), "keep")
+        self.assertTrue((notices / "velorra/licenses/nested/component.txt").is_file())
+        self.assertEqual((notices / "Inter-OFL.txt").read_bytes(),
+                         (project / "assets/typography/licenses/Inter-OFL.txt").read_bytes())
+
+    def test_unknown_or_linked_notice_destination_leaves_both_trees_intact(self):
+        project, env = self.fixture_project("Linux")
+        notices = project / "target/ci/licenses"
+        for tree in ("licenses", "velorra"):
+            for linked in (False, True):
+                with self.subTest(tree=tree, linked=linked):
+                    target = notices / tree
+                    actual = self.root / ("external-" + tree) if linked else target
+                    actual.mkdir(parents=True)
+                    (actual / "keep").write_text("independent")
+                    if linked:
+                        target.symlink_to(actual, target_is_directory=True)
+                    result = self.run_project(project, env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Refusing to replace", result.stderr)
+                    self.assertEqual((actual / "keep").read_text(), "independent")
+                    self.assertEqual(list(notices.iterdir()), [target])
+                    if linked:
+                        target.unlink()
+                    else:
+                        (actual / "keep").unlink()
+                        actual.rmdir()
 
     def test_macos_keeps_both_guards_signing_assets_and_cache_hit(self):
         project, env = self.fixture_project()
@@ -332,14 +373,14 @@ class DesktopPackagingTests(unittest.TestCase):
         for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "licenses/nested/component.txt"):
             self.assertEqual((notices / name).read_bytes(), (dependency / name).read_bytes())
         self.assertEqual(self.calls("cargo")[1][1], ["metadata", "--locked", "--format-version", "1"])
-        self.assertEqual(len(self.calls("python3")), 4)
+        self.assertEqual(len(self.calls("python3")), 3)
         self.assertEqual(len(self.calls("sips")), 10)
         self.assertEqual(len(self.calls("iconutil")), 1)
         self.assertEqual([call[1][:-1] for call in self.calls("codesign")], [["--force", "--deep", "--sign", "-"], ["--verify", "--deep", "--strict"]])
         second = self.run_project(project, env)
         self.assert_ok(second)
         self.assertIn("BENCH_ICON_CACHE hit", second.stdout)
-        self.assertEqual(len(self.calls("python3")), 8)
+        self.assertEqual(len(self.calls("python3")), 6)
         self.assertEqual(len(self.calls("sips")), 10)
 
     def test_missing_velorra_notice_stops_packaging_before_signing(self):

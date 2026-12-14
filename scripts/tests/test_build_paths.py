@@ -81,13 +81,18 @@ class BuildPathTests(unittest.TestCase):
         # Stop just after ReadAllBytes. No compilation or packaging is needed.
         probe = """
             function cargo {
-                if ($args[0] -eq 'metadata') { throw 'reached metadata' }
                 if ($args[0] -ne 'build') { throw 'unexpected cargo command' }
                 $global:LASTEXITCODE = 0
             }
+            function python {
+                if ($args[1] -ne '--bundle' -or $args[3] -ne '--desktop' -or $args[4] -ne 'portable') {
+                    throw 'unexpected notice arguments'
+                }
+                throw 'reached notice bundling'
+            }
             try { & $env:FIXTURE_SCRIPT }
             catch {
-                if ($_.Exception.Message -ne 'reached metadata') { throw }
+                if ($_.Exception.Message -ne 'reached notice bundling') { throw }
                 exit 0
             }
             exit 1

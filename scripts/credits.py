@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,13 @@ def read_overrides():
     return result
 
 
-def generate():
+def cargo_metadata():
+    return json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT, text=True, encoding="utf-8"
+    ))
+
+
+def generate(metadata=None):
     verify_static_inputs()
     # Cargo's registry cache and cargo vendor expose different metadata files.
     # The lockfile is the same in a checkout and its matching source archive.
@@ -80,9 +87,8 @@ def generate():
         (package["name"], package["version"], package.get("source")): package.get("checksum")
         for package in locked["package"]
     }
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT, text=True, encoding="utf-8"
-    ))
+    if metadata is None:
+        metadata = cargo_metadata()
     workspace = set(metadata["workspace_members"])
     overrides = read_overrides()
     generated = {}
@@ -290,15 +296,77 @@ def check(generated):
         raise ValueError("Credits are out of date; run python3 scripts/credits.py --write:\n  " + "\n  ".join(sorted(set(problems))[:30]))
 
 
-def bundle(destination):
+PROJECT_FILES = ("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md")
+VELORRA_FILES = ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md")
+
+
+def velorra_root(metadata):
+    packages = [package for package in metadata["packages"] if package["name"] == "velorra"]
+    if len(packages) != 1:
+        raise ValueError("Expected exactly one resolved Velorra dependency for packaging")
+    source = Path(packages[0]["manifest_path"]).resolve().parent
+    for name in VELORRA_FILES:
+        if not (source / name).is_file():
+            raise ValueError(f"Missing required Velorra notice: {source / name}")
+    if not (source / "licenses").is_dir():
+        raise ValueError(f"Missing required Velorra license directory: {source / 'licenses'}")
+    return source
+
+
+def check_notice_tree(path, markers):
+    # Accept an empty directory or a previous generated bundle, including
+    # bundles made before replacement was introduced. Never follow a link
+    # (including a Windows junction) or remove an unrelated directory.
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"Refusing to replace linked notice directory: {path}")
+    if not path.exists():
+        return
+    if (not path.is_dir() or path.is_mount() or (path / ".git").exists() or (path / "Cargo.toml").exists()
+            or (any(path.iterdir()) and not all((path / name).is_file() for name in markers))):
+        raise ValueError(f"Refusing to replace unrecognized notice directory: {path}")
+
+
+def bundle(destination, *, desktop=None, velorra=None):
     verify_android_inputs()
-    destination = destination.resolve()
-    if destination == ROOT or destination.is_relative_to(LICENSES) or LICENSES.is_relative_to(destination):
+    if bool(desktop) != bool(velorra):
+        raise ValueError("Desktop packaging requires resolved Velorra notices")
+    if destination.is_symlink():
         raise ValueError("Choose a separate staging directory for the notice bundle")
+    destination = destination.resolve()
+    sources = [LICENSES] + ([velorra] if velorra else [])
+    if (any(destination.is_relative_to(source) or source.is_relative_to(destination) for source in sources)
+            or (destination / "Cargo.toml").exists() or (destination / ".git").exists()):
+        raise ValueError("Choose a separate staging directory for the notice bundle")
+
+    # Resources/licenses contains Velorra on macOS. Portable packages place
+    # licenses and velorra side by side, along with Inter's separate notice.
+    trees = {"licenses": ("android-dependencies.json", "rust-dependencies.json")}
+    if desktop == "portable":
+        trees["velorra"] = VELORRA_FILES
+    for name, markers in trees.items():
+        check_notice_tree(destination / name, markers)
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md"):
-        shutil.copy2(ROOT / name, destination / name)
-    shutil.copytree(LICENSES, destination / "licenses", dirs_exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination, prefix=".notices-") as directory:
+        stage = Path(directory)
+        shutil.copytree(LICENSES, stage / "licenses")
+        if velorra:
+            dependency = stage / ("licenses/velorra" if desktop == "macos" else "velorra")
+            dependency.mkdir()
+            for name in VELORRA_FILES:
+                shutil.copy2(velorra / name, dependency / name)
+            shutil.copytree(velorra / "licenses", dependency / "licenses")
+        files = [ROOT / name for name in PROJECT_FILES]
+        if desktop == "portable":
+            files.append(ROOT / "assets/typography/licenses/Inter-OFL.txt")
+        for source in files:
+            shutil.copy2(source, stage / source.name)
+        for name in trees:
+            target = destination / name
+            if target.exists():
+                shutil.rmtree(target)
+            (stage / name).rename(target)
+        for source in files:
+            (stage / source.name).replace(destination / source.name)
 
 
 def main():
@@ -307,8 +375,13 @@ def main():
     mode.add_argument("--write", action="store_true", help="Refresh tracked credits and Rust notices")
     mode.add_argument("--check", action="store_true", help="Check the locked inventory and every notice")
     mode.add_argument("--bundle", type=Path, help="Verify then copy all project and third-party notices")
+    parser.add_argument("--desktop", choices=("macos", "portable"), help="Include resolved desktop notices")
     args = parser.parse_args()
-    generated, count = generate()
+    if args.desktop and not args.bundle:
+        parser.error("--desktop requires --bundle")
+    metadata = cargo_metadata() if args.desktop else None
+    velorra = velorra_root(metadata) if args.desktop else None
+    generated, count = generate(metadata)
     if args.write:
         rust = LICENSES / "rust"
         if rust.exists():
@@ -320,7 +393,7 @@ def main():
     else:
         check(generated)
         if args.bundle:
-            bundle(args.bundle)
+            bundle(args.bundle, desktop=args.desktop, velorra=velorra)
     print(f"Verified credits for {count} locked Rust dependencies.")
 
 

@@ -105,15 +105,12 @@ PLIST
 
     cinlum_phase desktop_shaders_copy cp -R "$ROOT_DIR/assets/shaders" "$APP_BUNDLE/Contents/Resources/shaders"
     cinlum_phase desktop_bundle_guard verify_no_debug_bridge "$APP_BUNDLE/Contents/MacOS/Cinlum"
-    cinlum_phase desktop_notices cinlum_copy_velorra_notices "$APP_BUNDLE/Contents/Resources/licenses/velorra"
-    cinlum_phase desktop_project_notices python3 "$ROOT_DIR/scripts/credits.py" --bundle "$APP_BUNDLE/Contents/Resources"
+    cinlum_phase desktop_notices python3 "$ROOT_DIR/scripts/credits.py" --bundle "$APP_BUNDLE/Contents/Resources" --desktop macos
     cinlum_phase desktop_codesign codesign --force --deep --sign - "$APP_BUNDLE"
     cinlum_phase desktop_verify codesign --verify --deep --strict "$APP_BUNDLE"
     echo "==> macOS GPUI bundle ready: ${APP_BUNDLE}"
 else
-    cinlum_phase desktop_notices cinlum_copy_velorra_notices "$BUILD_DIR/licenses/velorra"
-    cp "$ROOT_DIR/assets/typography/licenses/Inter-OFL.txt" "$BUILD_DIR/licenses/"
-    cinlum_phase desktop_project_notices python3 "$ROOT_DIR/scripts/credits.py" --bundle "$BUILD_DIR/licenses"
+    cinlum_phase desktop_notices python3 "$ROOT_DIR/scripts/credits.py" --bundle "$BUILD_DIR/licenses" --desktop portable
     echo "==> Desktop binary ready: $BUILD_DIR/cinlum"
     echo "    Include $BUILD_DIR/licenses with the distributed executable."
 fi

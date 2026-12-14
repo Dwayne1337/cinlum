@@ -31,31 +31,8 @@ foreach ($Marker in @("VELORRA_DEBUG_DIR", "VELORRA_BACKGROUND", "VELORRA_WINDOW
     }
 }
 
-$MetadataJson = cargo metadata --locked --format-version 1
-if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed with exit code $LASTEXITCODE" }
-$Metadata = ($MetadataJson -join "`n") | ConvertFrom-Json
-$VelorraPackages = @($Metadata.packages | Where-Object { $_.name -eq "velorra" })
-if ($VelorraPackages.Count -ne 1) { throw "Expected exactly one resolved Velorra dependency for packaging" }
-$VelorraRoot = Split-Path -Parent $VelorraPackages[0].manifest_path
-$NoticeFiles = @("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md")
-foreach ($Name in $NoticeFiles) {
-    if (-not (Test-Path -LiteralPath (Join-Path $VelorraRoot $Name) -PathType Leaf)) {
-        throw "Missing required Velorra notice: $Name"
-    }
-}
-$LicenseSource = Join-Path $VelorraRoot "licenses"
-if (-not (Test-Path -LiteralPath $LicenseSource -PathType Container)) {
-    throw "Missing required Velorra license directory"
-}
-$Notices = Join-Path (Split-Path -Parent $BinaryPath) "licenses\velorra"
-New-Item -ItemType Directory -Force -Path $Notices | Out-Null
-foreach ($Name in $NoticeFiles) {
-    Copy-Item -LiteralPath (Join-Path $VelorraRoot $Name) -Destination (Join-Path $Notices $Name) -Force
-}
-Copy-Item -LiteralPath $LicenseSource -Destination $Notices -Recurse -Force
-
-Copy-Item -LiteralPath "$RootDir\assets\typography\licenses\Inter-OFL.txt" -Destination (Split-Path -Parent $Notices) -Force
-python "$RootDir\scripts\credits.py" --bundle (Split-Path -Parent $Notices)
+$Notices = Join-Path (Split-Path -Parent $BinaryPath) "licenses"
+python "$RootDir\scripts\credits.py" --bundle $Notices --desktop portable
 if ($LASTEXITCODE -ne 0) { throw "Project and dependency notice verification failed with exit code $LASTEXITCODE" }
 
 Write-Host "==> Windows desktop binary ready: $BinaryPath"

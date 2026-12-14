@@ -9,36 +9,6 @@ verify_no_debug_bridge() {
     python3 "$CINLUM_BUILD_SUPPORT_DIR/verify-no-debug-bridge.py" "$1"
 }
 
-cinlum_copy_velorra_notices() {
-    # Resolve the built dependency, not an adjacent developer checkout.
-    python3 - "$1" <<'PY'
-import json
-from pathlib import Path
-import shutil
-import subprocess
-import sys
-
-metadata = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--locked", "--format-version", "1"], text=True
-))
-packages = [package for package in metadata["packages"] if package["name"] == "velorra"]
-if len(packages) != 1:
-    raise SystemExit("Expected exactly one resolved Velorra dependency for packaging")
-source = Path(packages[0]["manifest_path"]).parent
-files = ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md")
-for name in files:
-    if not (source / name).is_file():
-        raise SystemExit(f"Missing required Velorra notice: {source / name}")
-if not (source / "licenses").is_dir():
-    raise SystemExit(f"Missing required Velorra license directory: {source / 'licenses'}")
-destination = Path(sys.argv[1])
-destination.mkdir(parents=True, exist_ok=True)
-for name in files:
-    shutil.copy2(source / name, destination / name)
-shutil.copytree(source / "licenses", destination / "licenses", dirs_exist_ok=True)
-PY
-}
-
 # Invoke normally, never as an if/&&/|| condition: Bash disables errexit within
 # functions used as conditions. The subshell preserves both failures and the
 # caller's traps. Timings are emitted to the job log without host-specific paths.
