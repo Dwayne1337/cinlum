@@ -141,7 +141,17 @@ The publication job creates release-manifest.json and SHA256SUMS, verifies them,
 
 ## Signing and distribution scope
 
-Android release signing uses four repository secrets:
+Before running an Android release, create the **android-release** environment
+under **Settings → Environments**. Under **Deployment branches and tags**,
+choose **Selected branches and tags** and allow only the branch `main`.
+Leave tags disallowed. Require reviewed pull requests on `main`, including
+changes to release workflows. The Android job runs after candidate selection
+and CI, which check the selected source against reviewed main history.
+
+Configure these four **environment secrets** in **android-release**. Remove
+any same-named repository secrets and exclude this repository from any
+organization-wide grants for those keys so other jobs cannot inherit them.
+If you require environment approval, scheduled Android builds also wait for it.
 
 | Secret | Purpose |
 | --- | --- |

@@ -23,6 +23,15 @@ ANDROID_AUDIT = load("github-android-audit")
 
 
 class WorkflowQueues(unittest.TestCase):
+    def test_android_release_environment_is_limited_to_main_after_checks(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        job = re.split(r"\n  \S", release.split("\n  android:\n", 1)[1])[0]
+        self.assertIn("    needs: [prepare, checks]", job)
+        self.assertIn("    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'", job)
+        self.assertIn("    environment: android-release", job)
+        self.assertEqual(job.count("secrets.ANDROID_"), 4)
+        self.assertEqual(release.count("secrets.ANDROID_"), 4)
+
     def test_publication_and_triage_locks_queue_without_cancelling(self):
         # Corresponds to the narrowly scoped actionlint 1.7.12 exception.
         workflows = ROOT / ".github/workflows"

@@ -206,7 +206,8 @@ jobs:
   android:
     name: Signed Android APK
     needs: [prepare, checks]
-    if: needs.prepare.outputs.has_android == 'true'
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'
+    environment: android-release
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:

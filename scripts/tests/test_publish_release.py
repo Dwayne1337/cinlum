@@ -90,10 +90,15 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(self.gh.call_args.args[:2], ("release", "upload"))
 
     def test_verified_draft_only_publishes_when_requested(self):
-        self.run_release(public=False)
-        self.assertEqual(self.repo.published, [])
-        self.run_release()
-        self.assertEqual(self.repo.published, [self.repo.item])
+        for public in (False, True):
+            with self.subTest(public=public):
+                self.repo = Repository()
+                self.gh.reset_mock()
+                self.run_release(public=public)
+                creates = [call.args for call in self.gh.call_args_list if call.args[:2] == ("release", "create")]
+                self.assertEqual(len(creates), 1)
+                self.assertIn("--draft", creates[0])
+                self.assertEqual(self.repo.published, [self.repo.item] if public else [])
         self.paused.assert_not_called()
 
     def test_changed_draft_or_notes_fail_before_publication(self):

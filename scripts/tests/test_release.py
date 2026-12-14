@@ -426,11 +426,14 @@ class WindowsArchiveTests(unittest.TestCase):
     def test_oversized_notice_path_fails_before_creating_zip(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            stage = root / "Cinlum-3.0.0-nightly.20261212.401-windows-x64"
-            notice = stage / ("nested" * 10) / "licenses/licenses/android/androidx.lifecycle/lifecycle-viewmodel-savedstate-android-2.9.4/lifecycle-viewmodel-savedstate-release.aar/META-INF/androidx/lifecycle/lifecycle-viewmodel-savedstate/LICENSE.txt"
+            stage = root / "s"
+            notice = stage / ("nested" * 17) / "LICENSE.txt"
             notice.parent.mkdir(parents=True)
             notice.write_bytes(b"Upstream copyright and license must remain intact.\n")
-            output = root / (stage.name + ".zip")
+            output = root / ("Cinlum-" + "x" * 105 + ".zip")
+            extracted = (PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / output.stem
+                         / "Cinlum" / notice.relative_to(stage).as_posix())
+            self.assertGreater(len(str(extracted).encode("utf-16-le")) // 2 + 1, 260)
             with self.assertRaisesRegex(ValueError, "Windows archive path exceeds"):
                 release.zip_directory(stage, output)
             self.assertFalse(output.exists())
