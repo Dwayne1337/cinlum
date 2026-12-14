@@ -1009,10 +1009,30 @@ pub fn order_episode_queue(
     {
         queue.push(playing.clone());
     }
-    if let Some(known) = next.as_ref()
-        && !queue.iter().any(|episode| episode.id == known.id)
-    {
-        queue.push(known.clone());
+    if let Some(known) = next.as_ref() {
+        // Core looks up the successor among the current season's children.
+        // Plex may omit the season number on either copy of that row.
+        let current_season = playing.parent_index_number.or_else(|| {
+            queue
+                .iter()
+                .find(|row| row.id == playing.id)?
+                .parent_index_number
+        });
+        if !queue.iter().any(|row| row.id == known.id) {
+            queue.push(known.clone());
+        }
+        for row in queue.iter_mut() {
+            if row.id == known.id {
+                row.parent_index_number = row
+                    .parent_index_number
+                    .or(known.parent_index_number)
+                    .or(current_season);
+                row.index_number = row.index_number.or(known.index_number);
+            } else if row.id == playing.id {
+                row.parent_index_number = current_season;
+                row.index_number = row.index_number.or(playing.index_number);
+            }
+        }
     }
     queue.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
     let Some(index) = queue.iter().position(|episode| episode.id == playing.id) else {
@@ -3023,6 +3043,16 @@ mod tests {
             ["1-1", "1-2", "1-3"]
         );
         assert_eq!(next.unwrap().id, "1-3");
+
+        let mut sparse = episode(5, 6);
+        sparse.parent_index_number = None;
+        for mut desktop in [vec![], vec![sparse.clone(), episode(6, 1)]] {
+            let mut core = Some(sparse.clone());
+            order_episode_queue(&mut desktop, &episode(5, 5), &mut core);
+            assert_eq!(desktop[1].id, "5-6");
+            assert_eq!(desktop[1].parent_index_number, Some(5));
+            assert_eq!(core.unwrap().id, "5-6");
+        }
     }
 
     #[test]
