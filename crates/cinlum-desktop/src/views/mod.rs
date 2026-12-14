@@ -147,23 +147,14 @@ fn poster_card_inner(
     open_details: bool,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
-    let height = match item.media_type {
-        cinlum_core::MediaType::Episode | cinlum_core::MediaType::Clip if open_details => {
-            width * 9.0 / 16.0
-        }
-        cinlum_core::MediaType::Album
-        | cinlum_core::MediaType::Artist
-        | cinlum_core::MediaType::Track => width,
-        _ => width * 1.5,
-    };
+    let (height, decode_size) =
+        crate::library_artwork::card_dimensions(item.media_type, width, open_details);
     let progress = if item.duration_ms > 0 && item.view_offset_ms > 0 {
         Some((item.view_offset_ms as f32 / item.duration_ms as f32).clamp(0.02, 1.0))
     } else {
         None
     };
 
-    // Share thumbnail buckets between differently sized grid/carousel cards.
-    let decode_size = ((height * 2.0).ceil() as u32).div_ceil(128) * 128;
     let thumb_source = item.thumb_url.as_deref().map(|url| {
         this.images
             .visible_image(url, decode_size, this.tokio.clone(), 10.0)
@@ -173,6 +164,9 @@ fn poster_card_inner(
     let server_id = item.server_id.clone();
     let item_id = item.id.clone();
     let item_clone = item.clone();
+    let is_folder = matches!(this.selection, crate::state::Destination::Library { .. })
+        && this.library_view.folder_mode
+        && item.media_type == cinlum_core::MediaType::Folder;
     let is_episode_or_track = matches!(
         item.media_type,
         cinlum_core::MediaType::Episode | cinlum_core::MediaType::Track
@@ -199,7 +193,9 @@ fn poster_card_inner(
         .gap(px(7.0))
         .cursor_pointer()
         .on_click(cx.listener(move |app, _, window, cx| {
-            if is_episode_or_track && !open_details {
+            if is_folder {
+                app.open_library_folder(&item_clone, cx);
+            } else if is_episode_or_track && !open_details {
                 app.play_item(item_clone.clone(), None, window, cx);
             } else {
                 app.open_detail(server_id.clone(), item_id.clone(), cx);
@@ -238,7 +234,10 @@ fn poster_card_inner(
                 .when_some(thumb_source, |el, source| {
                     el.child(div().absolute().inset_0().size_full().child(source))
                 })
-                .when(hovered, |el| el.child(media_hover_overlay(item, p, cx)))
+                .when(
+                    hovered && !is_folder && item.media_type != cinlum_core::MediaType::Playlist,
+                    |el| el.child(media_hover_overlay(item, p, cx)),
+                )
                 // Top-right crisp vector watched badge
                 .when(item.is_watched, |el| {
                     el.child(

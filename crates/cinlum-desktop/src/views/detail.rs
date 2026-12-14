@@ -61,6 +61,14 @@ fn render_detail_view(
                         .unwrap_or_else(|| "Item details unavailable.".into()),
                 )),
             )
+            .child(secondary_icon_button(
+                "detail-retry-overview",
+                Some("icons/refresh-cw.svg"),
+                "Retry",
+                p,
+                |app, _, cx| app.retry_detail_overview(cx),
+                cx,
+            ))
             .into_any_element();
     };
 
@@ -330,7 +338,7 @@ fn render_detail_view(
                                                 el.child(badge_pill(
                                                     format!("★ {r:.1}"),
                                                     rgba(0xE5A00D30),
-                                                    p.accent,
+                                                    rgb(0xFFFFFF),
                                                 ))
                                             })
                                             .when_some(resolution, |el, res| {
@@ -743,7 +751,7 @@ fn render_version_picker(
                                                 != choice.copy.server_id
                                                 || app.detail_view.item_id != choice.copy.item_id)
                                             {
-                                                app.open_detail(
+                                                app.open_detail_copy(
                                                     choice.copy.server_id.clone(),
                                                     choice.copy.item_id.clone(),
                                                     cx,

@@ -69,29 +69,40 @@ impl DetailRead {
     }
 }
 
-pub fn search_display<'a>(providers: impl Iterator<Item = &'a SearchResults>) -> SearchResults {
+#[derive(Clone, Debug, Default)]
+pub struct SearchDisplay {
+    pub failed_servers: Vec<String>,
+    pub movies: Vec<MediaItem>,
+    pub shows: Vec<MediaItem>,
+    pub episodes: Vec<MediaItem>,
+    pub music: Vec<MediaItem>,
+    pub people: Vec<(String, cinlum_core::PersonCredit)>,
+}
+
+pub fn search_display<'a>(
+    providers: impl Iterator<Item = (&'a str, &'a SearchResults)>,
+) -> SearchDisplay {
     use cinlum_core::services::dedup::deduplicate_continue_watching;
-    let mut all = SearchResults {
-        failed_servers: vec![],
-        movies: vec![],
-        shows: vec![],
-        episodes: vec![],
-        music: vec![],
-        people: vec![],
-    };
-    for rows in providers {
+    let mut all = SearchDisplay::default();
+    let mut seen = HashSet::new();
+    for (server, rows) in providers {
         all.movies.extend_from_slice(&rows.movies);
         all.shows.extend_from_slice(&rows.shows);
         all.episodes.extend_from_slice(&rows.episodes);
         all.music.extend_from_slice(&rows.music);
-        all.people.extend_from_slice(&rows.people);
+        for person in &rows.people {
+            if server.trim().is_empty()
+                || person.id.trim().is_empty()
+                || seen.insert((server, &person.id))
+            {
+                all.people.push((server.to_owned(), person.clone()));
+            }
+        }
     }
     all.movies = deduplicate_continue_watching(all.movies);
     all.shows = deduplicate_continue_watching(all.shows);
     all.episodes = deduplicate_continue_watching(all.episodes);
     all.music = deduplicate_continue_watching(all.music);
-    let mut seen = HashSet::new();
-    all.people.retain(|p| seen.insert(p.name.to_lowercase()));
     all
 }
 
@@ -1066,9 +1077,48 @@ pub struct LibraryViewState {
     pub unwatched_only: bool,
     pub collections_mode: bool,
     pub folder_mode: bool,
+    pub folder_path: Vec<String>,
     pub letter: Option<String>,
     pub total_count: Option<i32>,
     pub error: Option<String>,
+}
+
+impl LibraryViewState {
+    pub fn query(&self) -> cinlum_core::LibraryQuery {
+        cinlum_core::LibraryQuery {
+            server_id: self.server_id.clone(),
+            library_id: self.library_id.clone(),
+            sort_by: self.sort_by.clone(),
+            sort_descending: self.sort_desc,
+            unwatched_only: self.unwatched_only,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: self.folder_mode,
+            folder_id: self.folder_path.last().cloned(),
+            offset: 0,
+            limit: 2000,
+        }
+    }
+}
+
+#[test]
+fn nested_library_folders_use_the_current_parent_and_restore_root() {
+    let mut view = LibraryViewState {
+        library_id: "movies".into(),
+        folder_mode: true,
+        ..Default::default()
+    };
+    view.folder_path.push("/folder/1".into());
+    view.folder_path.push("/folder/2".into());
+    for parent in [Some("/folder/2"), Some("/folder/1"), None] {
+        let query = view.query();
+        assert_eq!(query.library_id, "movies");
+        assert!(query.folder_mode);
+        assert_eq!(query.folder_id.as_deref(), parent);
+        view.folder_path.pop();
+    }
 }
 
 impl Default for LibraryViewState {
@@ -1088,6 +1138,7 @@ impl Default for LibraryViewState {
             unwatched_only: false,
             collections_mode: false,
             folder_mode: false,
+            folder_path: Vec::new(),
             letter: None,
             total_count: None,
             error: None,
@@ -1394,7 +1445,7 @@ pub struct SecondaryData {
     pub catalog_search: Vec<CatalogItem>,
     pub catalog_search_loading: bool,
     pub catalog_search_error: Option<String>,
-    pub search_results: Option<SearchResults>,
+    pub search_results: Option<SearchDisplay>,
     pub search_query: String,
     pub search_loading: bool,
     pub search_error: Option<String>,
@@ -1852,6 +1903,11 @@ struct SeerrSubmission {
     observed: bool,
 }
 
+struct AcceptedRequest {
+    latest: u64,
+    expires: Instant,
+}
+
 #[derive(Default)]
 pub struct SeerrRequests {
     revision: u64,
@@ -1861,7 +1917,7 @@ pub struct SeerrRequests {
     service: Arc<SeerrService>,
     known_status: HashMap<(String, cinlum_core::MediaType, i64), (u64, Option<String>)>,
     in_flight: HashMap<SeerrTarget, SeerrSubmission>,
-    accepted: HashMap<(String, SeerrTarget), u64>,
+    accepted: HashMap<(String, SeerrTarget), AcceptedRequest>,
 }
 impl SeerrRequests {
     fn target(&self, kind: cinlum_core::MediaType, id: i64) -> SeerrTarget {
@@ -1903,8 +1959,13 @@ impl SeerrRequests {
         {
             // Acceptance belongs to the submitter even if they navigated
             // away, switched profiles or switched services during the POST.
-            self.accepted
-                .insert((submission.profile, target), submission.started);
+            self.accepted.insert(
+                (submission.profile, target),
+                AcceptedRequest {
+                    latest: self.revision,
+                    expires: Instant::now() + std::time::Duration::from_secs(30),
+                },
+            );
         }
     }
 
@@ -1996,10 +2057,13 @@ impl SeerrRequests {
         let owner = (profile.to_owned(), target);
         if let Some(accepted) = self.accepted.get_mut(&owner) {
             // A missing status immediately after acceptance can be read lag.
-            // Once Seerr reports the status, normal reads can clear it again.
-            if !fresh || started < *accepted || status.is_none() {
+            // Do not extend the grace period when a lookup comes back empty.
+            if !fresh
+                || started <= accepted.latest
+                || (status.is_none() && Instant::now() < accepted.expires)
+            {
                 if fresh {
-                    *accepted = (*accepted).max(started);
+                    accepted.latest = accepted.latest.max(started);
                 }
                 *status = Some("Pending".into());
                 return;
@@ -2634,6 +2698,30 @@ mod tests {
     }
 
     #[test]
+    fn seerr_acceptance_expires_only_on_new_successful_lookup() {
+        use cinlum_core::MediaType::Movie;
+        let mut requests = SeerrRequests::default();
+        let post = requests.reserve("p", Movie, 42).unwrap();
+        let stale = requests.begin_read();
+        requests.finish(post, true);
+        let lag = requests.begin_read();
+        let mut status = None;
+        requests.reconcile("p", Movie, 42, lag, true, &mut status);
+        assert_eq!(status.as_deref(), Some("Pending"));
+        requests.accepted.values_mut().next().unwrap().expires = Instant::now();
+        let failed = requests.begin_read();
+        for (revision, fresh) in [(stale, true), (lag, true), (failed, false)] {
+            let mut status = None;
+            requests.reconcile("p", Movie, 42, revision, fresh, &mut status);
+            assert_eq!(status.as_deref(), Some("Pending"));
+        }
+        let current = requests.begin_read();
+        let mut status = None;
+        requests.reconcile("p", Movie, 42, current, true, &mut status);
+        assert!(status.is_none() && requests.accepted.is_empty());
+    }
+
+    #[test]
     fn accepted_seerr_request_survives_older_and_failed_lookups() {
         use cinlum_core::MediaType::{Movie, Show};
         let mut requests = SeerrRequests::default();
@@ -3022,6 +3110,43 @@ mod tests {
     }
 
     #[test]
+    fn search_people_require_matching_server_and_nonempty_id() {
+        let person = |id: &str| cinlum_core::PersonCredit {
+            id: id.into(),
+            name: "Alex".into(),
+            role: None,
+            kind: "actor".into(),
+            thumb_url: None,
+        };
+        let rows = SearchResults {
+            people: ["1", "2", "1", "", ""].map(person).to_vec(),
+            movies: vec![],
+            shows: vec![],
+            episodes: vec![],
+            music: vec![],
+            failed_servers: vec![],
+        };
+        let display = search_display([("a", &rows), ("b", &rows)].into_iter());
+        assert_eq!(
+            display
+                .people
+                .iter()
+                .map(|(s, p)| (s.as_str(), p.id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("a", "1"),
+                ("a", "2"),
+                ("a", ""),
+                ("a", ""),
+                ("b", "1"),
+                ("b", "2"),
+                ("b", ""),
+                ("b", "")
+            ]
+        );
+    }
+
+    #[test]
     fn partial_search_preserves_bridging_aliases_in_every_section() {
         let mut a = search_item("a");
         a.external_ids.imdb = Some("tt1".into());
@@ -3042,7 +3167,7 @@ mod tests {
             let mut raw = std::collections::BTreeMap::new();
             for index in order {
                 raw.insert(index, &rows[index]);
-                let display = search_display(raw.values().copied());
+                let display = search_display(raw.values().map(|&rows| ("server", rows)));
                 for group in [
                     display.movies,
                     display.shows,

@@ -241,18 +241,24 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
                             .text_color(p.text)
                             .child("People"),
                     )
-                    .child(div().flex().flex_wrap().gap(px(20.0)).children(
-                        results.people.iter().enumerate().map(|(i, person)| {
-                            super::browse::person_card(
-                                this,
-                                person,
-                                None,
-                                format!("search-person-{i}"),
-                                p,
-                                cx,
-                            )
-                        }),
-                    )),
+                    .child(
+                        div().flex().flex_wrap().gap(px(20.0)).children(
+                            results
+                                .people
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (server, person))| {
+                                    super::browse::person_card(
+                                        this,
+                                        person,
+                                        Some(server.clone()),
+                                        format!("search-person-{server}-{}-{i}", person.id),
+                                        p,
+                                        cx,
+                                    )
+                                }),
+                        ),
+                    ),
             );
         }
         if this.secondary.search_loading {

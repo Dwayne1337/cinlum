@@ -11,7 +11,43 @@ use tokio::{runtime::Handle, sync::Semaphore};
 use velorra::ImageCache;
 
 const PREFETCH_CONCURRENCY: usize = 3;
-pub const GRID_DECODE_SIZE: u32 = 512;
+pub const GRID_CARD_WIDTH: f32 = 156.0;
+
+pub fn card_dimensions(kind: cinlum_core::MediaType, width: f32, open_details: bool) -> (f32, u32) {
+    let height = match kind {
+        cinlum_core::MediaType::Episode | cinlum_core::MediaType::Clip if open_details => {
+            width * 9.0 / 16.0
+        }
+        cinlum_core::MediaType::Album
+        | cinlum_core::MediaType::Artist
+        | cinlum_core::MediaType::Track => width,
+        _ => width * 1.5,
+    };
+    let decode_size = ((height * 2.0).ceil() as u32).div_ceil(128) * 128;
+    (height, decode_size)
+}
+
+pub fn grid_artwork(item: &cinlum_core::MediaItem) -> Option<(String, u32)> {
+    let url = item.thumb_url.clone()?;
+    Some((
+        url,
+        card_dimensions(item.media_type, GRID_CARD_WIDTH, false).1,
+    ))
+}
+
+#[test]
+fn library_grid_prefetch_matches_square_and_poster_buckets() {
+    use cinlum_core::MediaType::*;
+    for (kind, size) in [
+        (Track, 384),
+        (Artist, 384),
+        (Album, 384),
+        (Movie, 512),
+        (Show, 512),
+    ] {
+        assert_eq!(card_dimensions(kind, GRID_CARD_WIDTH, false).1, size);
+    }
+}
 
 #[derive(Clone)]
 pub struct ArtworkPrefetcher {
@@ -35,14 +71,14 @@ impl ArtworkPrefetcher {
         self.generation.load(Ordering::Relaxed)
     }
 
-    pub fn schedule(&self, urls: Vec<String>, images: Arc<ImageCache>, runtime: &Handle) {
+    pub fn schedule(&self, urls: Vec<(String, u32)>, images: Arc<ImageCache>, runtime: &Handle) {
         self.schedule_images(urls, images, runtime, None);
     }
 
     pub fn schedule_preview(
         &self,
         version: u64,
-        urls: Vec<String>,
+        urls: Vec<(String, u32)>,
         images: Arc<ImageCache>,
         runtime: &Handle,
     ) {
@@ -51,7 +87,7 @@ impl ArtworkPrefetcher {
 
     fn schedule_images(
         &self,
-        urls: Vec<String>,
+        urls: Vec<(String, u32)>,
         images: Arc<ImageCache>,
         runtime: &Handle,
         expected: Option<u64>,
@@ -59,10 +95,10 @@ impl ArtworkPrefetcher {
         self.schedule_with(
             urls,
             runtime,
-            move |url| {
+            move |(url, size)| {
                 let images = images.clone();
                 async move {
-                    if let Err(request) = images.get_or_claim_sized(&url, GRID_DECODE_SIZE) {
+                    if let Err(request) = images.get_or_claim_sized(&url, size) {
                         images.fetch_and_store_sized(request).await;
                     }
                 }
@@ -71,14 +107,14 @@ impl ArtworkPrefetcher {
         );
     }
 
-    fn schedule_with<F, Fut>(
+    fn schedule_with<T: Clone + Send + Sync + 'static, F, Fut>(
         &self,
-        urls: Vec<String>,
+        urls: Vec<T>,
         runtime: &Handle,
         load: F,
         expected: Option<u64>,
     ) where
-        F: Fn(String) -> Fut + Send + Sync + 'static,
+        F: Fn(T) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let generation = match expected {

@@ -107,6 +107,16 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 .flex()
                 .items_center()
                 .justify_between()
+                .when(!lv.folder_path.is_empty(), |row| {
+                    row.child(secondary_icon_button(
+                        "lib-parent",
+                        Some("icons/chevron-left.svg"),
+                        "Back",
+                        p,
+                        |app, _, cx| app.navigate_back(cx),
+                        cx,
+                    ))
+                })
                 .flex_wrap()
                 .gap_3()
                 .child(
@@ -285,7 +295,7 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                                 "library-grid",
                                 lv.items.len(),
                                 &this.library_grid,
-                                156.0,
+                                crate::library_artwork::GRID_CARD_WIDTH,
                                 299.0,
                                 16.0,
                                 cx,
@@ -294,7 +304,7 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                                         app,
                                         &app.library_view.items[index],
                                         "lib-grid",
-                                        156.0,
+                                        crate::library_artwork::GRID_CARD_WIDTH,
                                         p,
                                         cx,
                                     )
@@ -357,7 +367,9 @@ pub fn visible_library_letter(this: &CinlumApp) -> Option<String> {
 /// Follow the edge where new titles enter while scrolling. A mixed-letter row
 /// switches immediately when any title in the new section becomes visible.
 pub fn active_library_item_index(this: &CinlumApp) -> usize {
-    let range = this.library_grid.visible_range(156.0, 16.0);
+    let range = this
+        .library_grid
+        .visible_range(crate::library_artwork::GRID_CARD_WIDTH, 16.0);
     entering_item_index(range, this.library_scroll_forward)
 }
 

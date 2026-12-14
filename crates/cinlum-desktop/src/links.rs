@@ -99,6 +99,30 @@ fn matches_channel(row: &LiveTvChannel, channel: &str, server: Option<&str>) -> 
             || channel.eq_ignore_ascii_case(&row.call_sign))
 }
 
+fn resolve_channel(
+    lineup: cinlum_core::LiveTvLineup,
+    channel: &str,
+    server: Option<&str>,
+) -> anyhow::Result<LiveTvChannel> {
+    if let Some(row) = lineup
+        .channels
+        .into_iter()
+        .find(|row| matches_channel(row, channel, server))
+    {
+        return Ok(row);
+    }
+    if lineup
+        .failed_server_ids
+        .iter()
+        .any(|id| server.is_none_or(|s| s == id))
+    {
+        anyhow::bail!(
+            "The channel lookup was incomplete. A server could not be checked. Try again."
+        );
+    }
+    anyhow::bail!("This channel is unavailable on the requested server.")
+}
+
 fn metadata_query(server_id: String, library_id: String) -> LibraryQuery {
     LibraryQuery {
         server_id,
@@ -160,14 +184,9 @@ pub async fn resolve(engine: &CinlumEngine, action: DeepLinkAction) -> anyhow::R
                 start == "live",
                 "Desktop can only tune live channels from the current broadcast."
             );
-            let channels = engine.get_live_tv_channels().await?;
-            channels
-                .into_iter()
-                .find(|row| matches_channel(row, &channel, server_id.as_deref()))
+            let lineup = engine.get_live_tv_lineup().await?;
+            resolve_channel(lineup, &channel, server_id.as_deref())
                 .map(|channel| Target::Channel(Box::new(channel)))
-                .ok_or_else(|| {
-                    anyhow::anyhow!("This channel is unavailable on the requested server.")
-                })
         }
         DeepLinkAction::PlayByExternalId {
             media_type,
@@ -496,6 +515,29 @@ mod tests {
         let channel: LiveTvChannel = serde_json::from_value(serde_json::json!({
             "server_id":"s","server_name":"server","id":"ch","number":"12","name":"News","call_sign":"ABC","is_favorite":false
         })).unwrap();
+        let lineup = cinlum_core::LiveTvLineup {
+            channels: vec![channel.clone()],
+            failed_server_ids: vec!["s".into()],
+            failed_dvr_keys: Default::default(),
+            failed_lineup_ids: Default::default(),
+            failed_tuners: vec![],
+        };
+        assert_eq!(
+            resolve_channel(lineup.clone(), "12", Some("s")).unwrap().id,
+            "ch"
+        );
+        for (server, message) in [
+            (Some("s"), "incomplete"),
+            (None, "incomplete"),
+            (Some("other"), "unavailable"),
+        ] {
+            assert!(
+                resolve_channel(lineup.clone(), "missing", server)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(message)
+            );
+        }
         for name in ["ch", "12", "abc"] {
             assert!(matches_channel(&channel, name, Some("s")));
             assert!(!matches_channel(&channel, name, Some("other")));

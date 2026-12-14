@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
-    LibraryQuery, LibrarySection, MediaItem, MediaStream, MediaType, SeerrRequestPayload,
-    ServerConnection, ServerType, SkipMode, UserProfile, WatchTogetherRoomState,
+    LibrarySection, MediaItem, MediaStream, MediaType, SeerrRequestPayload, ServerConnection,
+    ServerType, SkipMode, UserProfile, WatchTogetherRoomState,
 };
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, KeyDownEvent, RenderImage, SharedString,
@@ -1719,6 +1719,12 @@ impl CinlumApp {
 
     pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
         self.retire_shuffle();
+        if matches!(self.selection, Destination::Library { .. })
+            && self.library_view.folder_path.pop().is_some()
+        {
+            self.reload_library(cx);
+            return;
+        }
         let destination = self.nav_history.pop().unwrap_or(Destination::Home);
         if let Destination::MediaDetail { server_id, item_id } = &destination
             && (self.detail_view.server_id != *server_id || self.detail_view.item_id != *item_id)
@@ -1791,8 +1797,13 @@ impl CinlumApp {
         if !self.library_view.has_snapshot {
             return;
         }
-        let first = self.library_grid.first_visible_item(156.0, 16.0);
-        let columns = self.library_grid.columns(156.0, 16.0).max(1);
+        let first = self
+            .library_grid
+            .first_visible_item(crate::library_artwork::GRID_CARD_WIDTH, 16.0);
+        let columns = self
+            .library_grid
+            .columns(crate::library_artwork::GRID_CARD_WIDTH, 16.0)
+            .max(1);
         let offset = -f32::from(self.library_scroll.offset().y);
         self.library_cache.remember(
             scope,
@@ -1833,7 +1844,10 @@ impl CinlumApp {
                         .position(|i| i.server_id == server && i.id == id)
                 })
                 .unwrap_or(0);
-            let columns = self.library_grid.columns(156.0, 16.0).max(1);
+            let columns = self
+                .library_grid
+                .columns(crate::library_artwork::GRID_CARD_WIDTH, 16.0)
+                .max(1);
             self.library_scroll.set_offset(gpui::point(
                 px(0.0),
                 px(-((index / columns) as f32 * 315.0 + position.within_row)),
@@ -1901,21 +1915,7 @@ impl CinlumApp {
         }
         let lv = &self.library_view;
         let collections_mode = lv.collections_mode;
-        let query = LibraryQuery {
-            server_id: lv.server_id.clone(),
-            library_id: lv.library_id.clone(),
-            sort_by: lv.sort_by.clone(),
-            sort_descending: lv.sort_desc,
-            unwatched_only: lv.unwatched_only,
-            favorites_only: false,
-            genre: None,
-            year: None,
-            letter: None,
-            folder_mode: lv.folder_mode,
-            folder_id: None,
-            offset: 0,
-            limit: 2000,
-        };
+        let query = lv.query();
         let Some(server) = crate::library_cache::current_server(
             &self.engine,
             self.active_profile.as_ref().map(|p| p.id.as_str()),
@@ -2004,7 +2004,7 @@ impl CinlumApp {
                             items
                                 .iter()
                                 .take(18)
-                                .filter_map(|item| item.thumb_url.clone())
+                                .filter_map(crate::library_artwork::grid_artwork)
                                 .collect(),
                             images.clone(),
                             &runtime,
@@ -2123,7 +2123,9 @@ impl CinlumApp {
             self.library_artwork.cancel_queued();
             return;
         }
-        let visible = self.library_grid.visible_range(156.0, 16.0);
+        let visible = self
+            .library_grid
+            .visible_range(crate::library_artwork::GRID_CARD_WIDTH, 16.0);
         if visible.is_empty() || self.library_view.items.is_empty() {
             if self.library_artwork_target.take().is_some() {
                 self.library_artwork.cancel_queued();
@@ -2142,7 +2144,8 @@ impl CinlumApp {
         self.library_artwork_target = Some(target);
         let ahead = crate::library_artwork::lookahead_range(
             visible,
-            self.library_grid.columns(156.0, 16.0),
+            self.library_grid
+                .columns(crate::library_artwork::GRID_CARD_WIDTH, 16.0),
             self.library_view.items.len(),
             self.library_scroll_forward,
         );
@@ -2151,7 +2154,7 @@ impl CinlumApp {
                 self.library_view
                     .items
                     .get(index)
-                    .and_then(|item| item.thumb_url.clone())
+                    .and_then(crate::library_artwork::grid_artwork)
             })
             .collect();
         self.library_artwork
@@ -2206,17 +2209,27 @@ impl CinlumApp {
         self.library_view.collections_mode = !self.library_view.collections_mode;
         if self.library_view.collections_mode {
             self.library_view.folder_mode = false;
+            self.library_view.folder_path.clear();
         }
         self.reload_library(cx);
     }
 
     pub fn toggle_library_folders(&mut self, cx: &mut Context<Self>) {
         self.library_view.letter = None;
+        self.library_view.folder_path.clear();
         self.library_view.folder_mode = !self.library_view.folder_mode;
         if self.library_view.folder_mode {
             self.library_view.collections_mode = false;
         }
         self.reload_library(cx);
+    }
+
+    pub fn open_library_folder(&mut self, folder: &MediaItem, cx: &mut Context<Self>) {
+        if self.library_view.folder_mode && folder.server_id == self.library_view.server_id {
+            self.retire_shuffle();
+            self.library_view.folder_path.push(folder.id.clone());
+            self.reload_library(cx);
+        }
     }
 
     fn retire_shuffle(&mut self) {
@@ -2276,6 +2289,26 @@ impl CinlumApp {
             item_id,
             crate::state::HistoryMode::Record,
             None,
+            cx,
+        );
+    }
+
+    pub fn open_detail_copy(&mut self, server_id: String, item_id: String, cx: &mut Context<Self>) {
+        self.open_detail_with_history(
+            server_id,
+            item_id,
+            crate::state::HistoryMode::Record,
+            self.detail_view.catalog_key.clone(),
+            cx,
+        );
+    }
+
+    pub fn retry_detail_overview(&mut self, cx: &mut Context<Self>) {
+        self.open_detail_with_history(
+            self.detail_view.server_id.clone(),
+            self.detail_view.item_id.clone(),
+            crate::state::HistoryMode::Preserve,
+            self.detail_view.catalog_key.clone(),
             cx,
         );
     }
@@ -4169,8 +4202,10 @@ impl CinlumApp {
                             Ok((index, mut result)) => {
                                 failed.append(&mut result.failed_servers);
                                 raw.insert(index, result);
-                                app.secondary.search_results =
-                                    Some(crate::state::search_display(raw.values()));
+                                app.secondary.search_results = Some(crate::state::search_display(
+                                    raw.iter()
+                                        .map(|(&index, rows)| (servers[index].0.as_str(), rows)),
+                                ));
                                 app.secondary.search_error = None;
                             }
                             Err(error) => {
@@ -4194,8 +4229,7 @@ impl CinlumApp {
                 let _ = weak.update(cx, |app, cx| {
                     if app.search_generation == generation {
                         app.secondary.search_loading = false;
-                        app.secondary.search_results =
-                            Some(crate::state::search_display(raw.values()));
+                        app.secondary.search_results = Some(crate::state::SearchDisplay::default());
                         cx.notify();
                     }
                 });

@@ -48,12 +48,13 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
     }
 
     if hubs.is_empty() {
-        if this.server_statuses.iter().any(|s| s.error.is_some())
+        let hidden = !crate::state::ordered_home_hubs(&this.all_hubs, &this.settings).is_empty();
+        if !hidden
+            && this.server_statuses.iter().any(|s| s.error.is_some())
             && !crate::state::has_healthy_home_items(&this.all_hubs, &this.server_statuses)
         {
             return content.into_any_element();
         }
-        let hidden = !crate::state::ordered_home_hubs(&this.all_hubs, &this.settings).is_empty();
         content = content.child(
             div()
                 .w_full()
