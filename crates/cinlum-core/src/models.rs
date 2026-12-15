@@ -20,6 +20,10 @@ pub struct ServerConnection {
     pub is_owned: bool,
     pub is_online: bool,
     pub profile_id: String,
+    /// Derived from the stored link. Ignored when adding a manual server.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub plex_linked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]

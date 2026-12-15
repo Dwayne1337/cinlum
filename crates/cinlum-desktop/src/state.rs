@@ -162,6 +162,7 @@ pub fn mutation_owner(
 #[test]
 fn queued_mutations_capture_profile_and_provider_account() {
     let mut server = cinlum_core::ServerConnection {
+        plex_linked: false,
         server_type: cinlum_core::ServerType::Jellyfin,
         id: "library".into(),
         name: "Library".into(),

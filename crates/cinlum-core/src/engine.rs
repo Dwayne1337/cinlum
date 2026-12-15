@@ -3866,6 +3866,7 @@ mod home_tests {
     }
     fn server(url: String, id: &str) -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: id.into(),
             name: id.into(),
             server_type: ServerType::Plex,
@@ -4078,7 +4079,9 @@ mod home_tests {
         assert!(engine.plex.route_member(&saved).is_err());
         other.remove_server(saved.id.clone()).unwrap();
         other.add_manual_server(saved.clone()).unwrap();
-        assert_eq!(engine.plex.route_member(&saved).unwrap(), None);
+        assert!(engine.plex.route_member(&saved).is_err());
+        let manual = engine.storage.get_server(&saved.id).unwrap();
+        assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
     }
 
     #[tokio::test]
@@ -4338,6 +4341,63 @@ mod home_tests {
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_history_never_replays_to_a_manual_registration_with_the_same_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine = open();
+        let linked = store_linked_server(
+            &engine,
+            &server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "shared",
+            ),
+        );
+        let owner = ProgressOwner::from(&linked);
+        let id = engine
+            .storage
+            .stage_watch_timeline(&owner, "42", 22, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .set_watched(linked.id.clone(), "43".into(), true)
+                .await
+                .is_err()
+        );
+        engine.remove_server(linked.id.clone()).unwrap();
+        // Even a caller passing the entire previous record cannot carry
+        // over its registration mode or its history.
+        engine.add_manual_server(linked.clone()).unwrap();
+        drop(engine);
+        let engine = open();
+        let manual = engine.storage.get_server(&linked.id).unwrap();
+        assert!(!manual.plex_linked);
+        assert_ne!(ProgressOwner::from(&manual), owner);
+        assert!(engine.plex.route_member(&linked).is_err());
+        tokio::select! {
+            _ = listener.accept() => panic!("a manual endpoint received linked history"),
+            result = engine.sync_offline_watch_states() => assert_eq!(result.unwrap(), 0),
+        }
+        assert_eq!(
+            engine.storage.item_watch_update_id(&manual, "42").unwrap(),
+            None
+        );
+        engine.remove_server(manual.id).unwrap();
+        let restored = store_linked_server(&engine, &linked);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&restored, "42")
+                .unwrap(),
+            Some(id)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "43").unwrap(),
+            Some((true, None, false))
         );
     }
 

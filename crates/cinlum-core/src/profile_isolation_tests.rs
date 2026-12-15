@@ -9,6 +9,7 @@ fn engine() -> (tempfile::TempDir, Arc<CinlumEngine>) {
 
 fn server(profile: &str, token: &str, kind: ServerType) -> ServerConnection {
     ServerConnection {
+        plex_linked: false,
         id: "fixture-server".into(),
         name: "Fixture".into(),
         server_type: kind,

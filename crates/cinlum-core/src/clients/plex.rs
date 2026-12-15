@@ -262,6 +262,7 @@ impl PlexClient {
                     let best_url = verified_url.unwrap_or_else(|| urls[0].clone());
                     let alternate_urls = urls.into_iter().filter(|u| u != &best_url).collect();
                     servers.push(ServerConnection {
+                        plex_linked: false,
                         id: format!("plex-{}", machine_id),
                         name,
                         server_type: ServerType::Plex,
@@ -3508,6 +3509,7 @@ mod detail_loading_tests {
 
     fn fixture_server(base_url: String) -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,
@@ -5208,6 +5210,7 @@ mod detail_loading_tests {
     async fn playback_recovers_when_marker_metadata_is_invalid() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,
@@ -5276,6 +5279,7 @@ mod detail_loading_tests {
             paths
         });
         let server = ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,

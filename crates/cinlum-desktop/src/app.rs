@@ -7696,6 +7696,7 @@ mod progress_tests {
                 cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let server = ServerConnection {
+                plex_linked: false,
                 server_type: kind,
                 id: "library".into(),
                 name: "Library".into(),

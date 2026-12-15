@@ -24,6 +24,11 @@ pub(crate) fn watch_account(server: &ServerConnection) -> String {
     // A verified provider user survives token refresh. A connection without a
     // user ID is scoped to the current credential generation.
     let identity = match server.user_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        // An explicitly supplied manual user ID cannot inherit a linked
+        // Plex user's deferred writes, even with identical local IDs.
+        Some(id) if server.server_type == ServerType::Plex && !server.plex_linked => {
+            ("manual-plex-user", id)
+        }
         Some(id) => ("user", id),
         None => ("connection", server.access_token.as_str()),
     };
@@ -1254,8 +1259,10 @@ impl Storage {
             )
             .optional()?;
         match link {
-            Some((None, None)) => Ok(None),
-            Some((Some(_), Some(member))) if !member.is_empty() => Ok(Some(member)),
+            Some((None, None)) if !server.plex_linked => Ok(None),
+            Some((Some(_), Some(member))) if server.plex_linked && !member.is_empty() => {
+                Ok(Some(member))
+            }
             _ => Err(CinlumError::Network {
                 message: "Plex connection changed. Refresh the server and try again.".into(),
             }),
@@ -1402,7 +1409,7 @@ impl Storage {
     pub fn list_servers(&self, profile_id: &str) -> Result<Vec<ServerConnection>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id
+            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id, linked_owner IS NOT NULL
              FROM servers WHERE profile_id = ?1 ORDER BY name ASC",
         )?;
         let rows = stmt
@@ -1417,6 +1424,7 @@ impl Storage {
                 let alternate_urls: Vec<String> =
                     serde_json::from_str(&alt_json).unwrap_or_default();
                 Ok(ServerConnection {
+                    plex_linked: r.get(10)?,
                     id: r.get(0)?,
                     name: r.get(1)?,
                     server_type,
@@ -1446,7 +1454,7 @@ impl Storage {
     ) -> Result<ServerConnection> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id
+            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id, linked_owner IS NOT NULL
              FROM servers WHERE id = ?1 AND profile_id = ?2",
             params![server_id,profile_id],
             |r| {
@@ -1460,7 +1468,8 @@ impl Storage {
                 let alternate_urls: Vec<String> =
                     serde_json::from_str(&alt_json).unwrap_or_default();
                 Ok(ServerConnection {
-                    id: r.get(0)?,
+                    plex_linked: r.get(10)?,
+id: r.get(0)?,
                     name: r.get(1)?,
                     server_type,
                     base_url: r.get(3)?,

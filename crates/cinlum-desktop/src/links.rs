@@ -443,6 +443,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         engine
             .add_manual_server(cinlum_core::ServerConnection {
+                plex_linked: false,
                 id: "fixture".into(),
                 name: "Fixture".into(),
                 server_type: cinlum_core::ServerType::Jellyfin,

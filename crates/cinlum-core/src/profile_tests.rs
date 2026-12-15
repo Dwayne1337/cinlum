@@ -431,6 +431,7 @@ fn legacy_database_migration_preserves_local_servers_and_invalidates_unscoped_ho
         CREATE TABLE home_cache(server_id TEXT PRIMARY KEY,json TEXT NOT NULL);").unwrap();
     let mut snapshot = ServerHomeSnapshot {
         server: ServerConnection {
+            plex_linked: false,
             id: "j".into(),
             name: "Local".into(),
             server_type: ServerType::Jellyfin,
@@ -497,6 +498,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = ServerConnection {
+        plex_linked: false,
         id: "server".into(),
         name: "Server".into(),
         server_type: ServerType::Plex,
@@ -617,6 +619,7 @@ async fn linking_accounts_preserves_other_sources_and_remembers_each_member() {
     let e = engine(data.path(), &fixture.base);
     let local = e.active_profile().unwrap().id;
     e.add_manual_server(ServerConnection {
+        plex_linked: false,
         id: "jf-local".into(),
         name: "Movies".into(),
         server_type: ServerType::Jellyfin,

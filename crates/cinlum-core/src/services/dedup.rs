@@ -386,6 +386,7 @@ mod tests {
 
     fn item(server: &str, id: &str, title: &str, media_type: &str) -> MediaItem {
         let server = ServerConnection {
+            plex_linked: false,
             id: server.into(),
             name: server.into(),
             server_type: ServerType::Plex,
