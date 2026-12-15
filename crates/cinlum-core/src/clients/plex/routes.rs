@@ -142,7 +142,7 @@ fn connection_routes(server: &ServerConnection) -> Vec<String> {
 /// An alternate's identity alone cannot displace the saved base for metadata
 /// or history. Keep HTTPS first among alternates and during discovery.
 pub(super) fn metadata_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = connection_routes(server);
+    let mut routes = saved_routes(server);
     routes.sort_by_key(|route| !same_route(route, &server.base_url));
     routes
 }
@@ -260,24 +260,33 @@ impl PlexClient {
     }
 
     pub(super) async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
-        // Poll concurrently within the calling future, preserving preference
-        // order even when a relay answers first.
-        let candidates: Vec<_> = urls
-            .iter()
-            .filter(|url| server_url(url).is_some())
-            .take(MAX_ROUTES)
-            .cloned()
-            .collect();
-        let probes = stream::iter(candidates)
-            .map(|url| async move { self.probe_identity(&url, machine_id).await.then_some(url) })
-            .buffered(MAX_ROUTES);
-        futures_util::pin_mut!(probes);
-        while let Some(result) = probes.next().await {
-            if result.is_some() {
-                return result;
+        // A crowded listing can place the only reachable LAN address after
+        // the first batch. Keep concurrency and total waiting time bounded.
+        tokio::time::timeout(Duration::from_secs(9), async {
+            for batch in urls.chunks(MAX_ROUTES) {
+                let candidates: Vec<_> = batch
+                    .iter()
+                    .filter(|url| server_url(url).is_some())
+                    .cloned()
+                    .collect();
+                let probes =
+                    stream::iter(candidates)
+                        .map(|url| async move {
+                            self.probe_identity(&url, machine_id).await.then_some(url)
+                        })
+                        .buffered(MAX_ROUTES);
+                futures_util::pin_mut!(probes);
+                while let Some(result) = probes.next().await {
+                    if result.is_some() {
+                        return result;
+                    }
+                }
             }
-        }
-        None
+            None
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn serves_part(&self, url: &str, token: &str) -> bool {
@@ -343,18 +352,30 @@ impl PlexClient {
         .then(|| resource.clone())
     }
 
+    pub(crate) fn requires_numeric_confirmation(server: &ServerConnection, route: &str) -> bool {
+        ambiguous_numeric_routes(server).contains(route.trim_end_matches('/'))
+    }
+
     /// A separately advertised numeric route can still be the only working
     /// metadata path. Resolve legacy ambiguity without persisting the result.
-    pub(crate) async fn confirmed_numeric_base(&self, server: &ServerConnection) -> Option<String> {
-        let stored = saved_numeric_routes(server);
+    pub(super) async fn confirmed_numeric_base(
+        &self,
+        server: &ServerConnection,
+        base_only: bool,
+    ) -> Option<String> {
+        if !server.id.starts_with("plex-") || (base_only && !server.base_url.starts_with("http://"))
+        {
+            return None;
+        }
+        let mut stored = saved_numeric_routes(server);
+        stored.retain(|route| same_route(route, &server.base_url) == base_only);
         if stored.is_empty() {
             return None;
         }
         let lookup = self.linked_member.as_ref()?;
         let member = lookup(server)?;
         let resource = self.current_resource(server, &member).await?;
-        // Intersect the complete listing first. Only the identity probes
-        // for the remaining saved candidates are subject to MAX_ROUTES.
+        // Intersect the complete listing before batching identity probes.
         let routes: Vec<_> = advertised_routes(&resource)
             .into_iter()
             .filter(|url| stored.contains(url.trim_end_matches('/')))
@@ -656,6 +677,104 @@ mod tests {
         assert_eq!(routes.len(), MAX_ROUTES);
         assert!(routes.contains(&local.to_owned()));
         assert!(routes.contains(&public.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn discovery_and_reconnect_try_the_second_http_address_after_a_full_batch_fails() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let working = "http://10.20.30.40:32400";
+        let mut connections = vec![
+            json!({"uri":"http://10.20.30.39:32400", "local":true}),
+            json!({"uri":working, "local":true}),
+        ];
+        connections.extend(
+            (0..MAX_ROUTES).map(|id| json!({"uri":format!("https://remote-{id}.invalid")})),
+        );
+        let resource = json!({"httpsRequired":false, "connections":connections});
+        let urls = advertised_routes(&resource);
+        let mut server = fixture(&urls[0], urls[1..].to_vec());
+        server.id = "plex-m".into();
+        for candidates in [urls, metadata_routes(&server)] {
+            assert!(!candidates[..MAX_ROUTES].iter().any(|url| url == working));
+            let provider = async {
+                for _ in 0..candidates.len() {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = super::super::read_fixture_headers(&mut socket).await;
+                    if request.starts_with(&format!("GET {working}/identity ")) {
+                        let body = r#"{"MediaContainer":{"machineIdentifier":"m"}}"#;
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                        continue;
+                    }
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                }
+            };
+            let (selected, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(client.probe_urls(&candidates, "m"), provider)
+            })
+            .await
+            .expect("second batch did not reach the working address");
+            assert_eq!(selected.as_deref(), Some(working));
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_numeric_base_is_reconfirmed_before_cached_identity_only_alias() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Some("member".into()));
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let mut server = fixture(numeric, vec![alias.into()]);
+        server.id = "plex-m".into();
+        let slot = client
+            .connections
+            .get(super::super::plex_connection_key(&server));
+        *slot.lock().await = Some((std::time::Instant::now(), Some(alias.into())));
+        let provider = async {
+            for path in ["/library/sections", "/:/scrobble?"] {
+                let listing = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                    "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}]);
+                for (prefix, data) in [
+                    (
+                        "GET http://account.invalid/api/v2/resources?".to_owned(),
+                        listing,
+                    ),
+                    (
+                        format!("GET {numeric}/identity "),
+                        json!({"MediaContainer":{"machineIdentifier":"m"}}),
+                    ),
+                    (format!("GET {numeric}{path}"), json!({})),
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = super::super::read_fixture_headers(&mut socket).await;
+                    assert!(request.starts_with(&prefix));
+                    let body = data.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            }
+        };
+        let exercise = async {
+            let (_, base) = client
+                .get_json_with_route(&server, "/library/sections")
+                .await
+                .unwrap();
+            assert_eq!(base, numeric);
+            client.set_watched(&server, "42", true).await.unwrap();
+            assert_eq!(
+                slot.lock().await.as_ref().unwrap().1.as_deref(),
+                Some(alias)
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(exercise, provider)
+        })
+        .await
+        .expect("saved numeric priority fixture timed out");
     }
 
     fn active_session(base: &str) -> (MediaVersion, PlaybackSessionInfo) {

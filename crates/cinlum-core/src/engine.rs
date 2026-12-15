@@ -479,7 +479,9 @@ impl CinlumEngine {
     async fn ensure_reachable_server(&self, mut server: ServerConnection) -> ServerConnection {
         if server.server_type == ServerType::Plex {
             if let Some(url) = self.plex.resolve_working_url(&server).await {
-                if url != server.base_url {
+                if url != server.base_url
+                    && !PlexClient::requires_numeric_confirmation(&server, &url)
+                {
                     let old = std::mem::replace(&mut server.base_url, url.clone());
                     let old_alternates = server.alternate_urls.clone();
                     server.alternate_urls.retain(|u| *u != url && *u != old);
@@ -490,9 +492,7 @@ impl CinlumEngine {
                 }
                 server.is_online = true;
             } else {
-                // Reachability is not permission for later calls. Preserve the
-                // alias and saved candidates throughout this metadata operation.
-                server.is_online = self.plex.confirmed_numeric_base(&server).await.is_some();
+                server.is_online = false;
             }
         }
         server
@@ -1258,9 +1258,6 @@ impl CinlumEngine {
             {
                 continue;
             }
-            let Ok(server) = self.watch_server(&server).await else {
-                continue;
-            };
             let Some((duration_ms, updated)) = self.storage.watch_timeline(id, &server)? else {
                 continue;
             };
@@ -3684,49 +3681,9 @@ impl CinlumEngine {
         Ok(replay)
     }
 
-    /// Restrict a single history delivery to its freshly confirmed route.
-    /// Multi-request metadata loads must retain the original server instead.
-    async fn confirmed_numeric_watch_server(
-        &self,
-        server: &ServerConnection,
-    ) -> Option<ServerConnection> {
-        let base_url = self.plex.confirmed_numeric_base(server).await?;
-        Some(ServerConnection {
-            base_url,
-            alternate_urls: vec![],
-            is_online: true,
-            ..server.clone()
-        })
-    }
-
-    async fn watch_server<'a>(
-        &self,
-        server: &'a ServerConnection,
-    ) -> Result<std::borrow::Cow<'a, ServerConnection>> {
-        if server.server_type != ServerType::Plex
-            || self.plex.resolve_working_url(server).await.is_some()
-        {
-            return Ok(std::borrow::Cow::Borrowed(server));
-        }
-        let unavailable = || CinlumError::Network {
-            message: format!("Could not verify a route to {}.", server.name),
-        };
-        let temporary = self
-            .confirmed_numeric_watch_server(server)
-            .await
-            .ok_or_else(unavailable)?;
-        // The account lookup can race a new sign-in. Leave the journal and
-        // checkpoint intact until a fresh attempt can resolve the current owner.
-        if self
-            .playback_server(&server.into())
-            .map_err(|_| unavailable())?
-            .is_none_or(|current| current.access_token != server.access_token)
-        {
-            return Err(unavailable());
-        }
-        Ok(std::borrow::Cow::Owned(temporary))
-    }
-
+    // Plex resolves the route once at the request boundary. For temporary
+    // addresses linked_plex_client rechecks the owner and current token after
+    // the identity probe, including during offline replay.
     async fn send_progress(
         &self,
         server: &ServerConnection,
@@ -3737,9 +3694,8 @@ impl CinlumEngine {
     ) -> Result<()> {
         match server.server_type {
             ServerType::Plex => {
-                let resolved = self.watch_server(server).await?;
                 self.plex
-                    .report_progress(&resolved, item_id, position_ms, duration_ms, state)
+                    .report_progress(server, item_id, position_ms, duration_ms, state)
                     .await
             }
             ServerType::Jellyfin | ServerType::Emby => {
@@ -3757,10 +3713,7 @@ impl CinlumEngine {
         watched: bool,
     ) -> Result<()> {
         match server.server_type {
-            ServerType::Plex => {
-                let resolved = self.watch_server(server).await?;
-                self.plex.set_watched(&resolved, item_id, watched).await
-            }
+            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
             ServerType::Jellyfin | ServerType::Emby => {
                 self.jellyfin.set_watched(server, item_id, watched).await
             }

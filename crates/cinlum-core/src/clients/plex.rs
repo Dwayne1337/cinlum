@@ -474,6 +474,18 @@ impl PlexClient {
     }
 
     pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
+        // A separately advertised numeric base must pass fresh checks even
+        // when an alternate has a cached identity success. Never cache it.
+        if let Some(base) = self.confirmed_numeric_base(server, true).await {
+            return Some(base);
+        }
+        if let Some(base) = self.cached_ordinary_url(server).await {
+            return Some(base);
+        }
+        self.confirmed_numeric_base(server, false).await
+    }
+
+    async fn cached_ordinary_url(&self, server: &ServerConnection) -> Option<String> {
         // Share connection checks between concurrent home/admin requests. A negative result
         // is cached briefly so an offline server cannot trigger dozens of timeout chains.
         let key = plex_connection_key(server);
@@ -491,12 +503,7 @@ impl PlexClient {
     }
 
     async fn verified_base(&self, server: &ServerConnection) -> Result<String> {
-        if let Some(base) = self.resolve_working_url(server).await {
-            return Ok(base);
-        }
-        // A temporary numeric address must never enter the ordinary route
-        // cache. Reconfirm it for each request, including subsequent pages.
-        self.confirmed_numeric_base(server)
+        self.resolve_working_url(server)
             .await
             .ok_or_else(|| CinlumError::Network {
                 message: format!("Could not verify a route to {}.", server.name),
