@@ -263,9 +263,10 @@ struct SettingsView: View {
                     Text("360p · 720 kbps").tag(TranscodeQuality.p360Kbps720)
                     Text("240p · 320 kbps").tag(TranscodeQuality.p240Kbps320)
                 }
+                bufferPicker
                 Toggle("Hardware decoding", isOn: $appState.settings.hardwareDecoding)
             } footer: {
-                Text("Original uses the file on your server. Lower quality requires server conversion.")
+                Text("Original uses the file on your server. Lower quality requires server conversion. Buffer ahead applies on the next play and may be limited by available memory.")
             }
             Section {
                 Picker("Music quality", selection: $appState.settings.audioQuality) {
@@ -630,6 +631,16 @@ struct SettingsView: View {
         }
     }
 
+    private var bufferPicker: some View {
+        Picker("Buffer ahead", selection: $appState.settings.cacheAhead) {
+            Text("Automatic").tag(CacheAhead.automatic)
+            Text("30 seconds").tag(CacheAhead.thirtySeconds)
+            Text("1 minute").tag(CacheAhead.oneMinute)
+            Text("2 minutes").tag(CacheAhead.twoMinutes)
+            Text("5 minutes").tag(CacheAhead.fiveMinutes)
+        }
+    }
+
     private var playbackSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             settingsCard(title: "Streaming Quality") {
@@ -648,6 +659,11 @@ struct SettingsView: View {
                         }
                         .labelsHidden()
                         .frame(width: CinlumLayout.tv(200, 480))
+                    }
+                    Divider().opacity(0.35).padding(.leading, 14)
+                    settingsRow(title: "Buffer Ahead", subtitle: "Target for the next stream. The player may buffer less to limit memory use.") {
+                        bufferPicker.labelsHidden()
+                            .frame(width: CinlumLayout.tv(200, 480))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "Music Quality", subtitle: "Request a streaming bitrate from Jellyfin or Emby. Plex and offline files play at original quality.") {

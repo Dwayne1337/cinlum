@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -211,6 +212,21 @@ private fun PlayerScreen(
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val player = remember(session, lifecycle) {
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                    .apply {
+                        model.settings?.cacheAhead?.let(::cacheAheadSeconds)?.let { seconds ->
+                            val targetMs = seconds * 1000
+                            // Keep startup thresholds independent of read-ahead. Limit encoded
+                            // samples even when a high bitrate prevents reaching the target.
+                            val budget = minOf(Runtime.getRuntime().maxMemory() / 5, 64L * 1024 * 1024)
+                            setLoadControl(DefaultLoadControl.Builder()
+                                .setBufferDurationsMs(targetMs, targetMs,
+                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                                .setTargetBufferBytes(budget.toInt())
+                                .setPrioritizeTimeOverSizeThresholds(false)
+                                .build())
+                        }
+                    }
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true).build()
             }
