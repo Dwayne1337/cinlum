@@ -24,7 +24,21 @@ if [[ -z "$sdkmanager_bin" ]]; then
   sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 fi
 [[ -x "$sdkmanager_bin" ]] || { echo "Android sdkmanager is missing under $ANDROID_HOME" >&2; exit 1; }
-"$sdkmanager_bin" --sdk_root="$ANDROID_HOME" \
+# Large NDK downloads occasionally arrive truncated on hosted runners.
+# sdkmanager skips installed packages and verifies each download on retry.
+install_sdk_packages() {
+  local attempt status
+  for attempt in 1 2 3; do
+    "$sdkmanager_bin" "$@" && return 0
+    status=$?
+    if (( attempt == 3 )); then
+      return "$status"
+    fi
+    echo "Android SDK installation failed (attempt $attempt/3), retrying..." >&2
+    sleep "$((attempt * 10))"
+  done
+}
+install_sdk_packages --sdk_root="$ANDROID_HOME" \
   "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
