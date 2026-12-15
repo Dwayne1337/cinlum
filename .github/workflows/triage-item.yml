@@ -1,0 +1,37 @@
+name: Reconcile one triage item
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  reconcile:
+    # Old jobs can update any item. Hold their exact lock from the first
+    # live read through the final write and recheck, including on a revert.
+    concurrency:
+      group: cinlum-maintainer-triage
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Reconcile current labels and assignment for this item
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM_NUMBER: ${{ inputs.number }}
+        run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"
