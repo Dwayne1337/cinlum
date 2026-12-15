@@ -308,6 +308,9 @@ final class MusicPlayerEngine: ObservableObject {
             }
             let item = AVPlayerItem(asset: AVURLAsset(url: url, options: opts))
             if !session.isOffline {
+                if let seconds = cacheAheadSeconds(target: preferences.cacheAhead) {
+                    item.preferredForwardBufferDuration = Double(seconds)
+                }
                 item.preferredPeakBitRate = preferences.audioQuality.preferredBitRate
             }
             statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] playerItem, _ in

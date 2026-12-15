@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import uniffi.cinlum_core.CacheAhead
 import uniffi.cinlum_core.TranscodeQuality
 import uniffi.cinlum_core.VideoFit
 import androidx.compose.ui.Alignment
@@ -62,6 +63,16 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                     Column {
                         Choice("Quality", settings.transcodeQuality, qualities) { quality ->
                             model.updateSettings { copy(transcodeQuality = quality) }
+                        }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Choice("Buffer ahead", settings.cacheAhead, mapOf(
+                            CacheAhead.AUTOMATIC to "Automatic",
+                            CacheAhead.THIRTY_SECONDS to "30 seconds",
+                            CacheAhead.ONE_MINUTE to "1 minute",
+                            CacheAhead.TWO_MINUTES to "2 minutes",
+                            CacheAhead.FIVE_MINUTES to "5 minutes",
+                        )) { target ->
+                            model.updateSettings { copy(cacheAhead = target) }
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Video fit", defaults.fit, VideoFit.entries.associateWith { it.label }) { mode ->

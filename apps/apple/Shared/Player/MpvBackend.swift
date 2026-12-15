@@ -367,6 +367,9 @@ final class MpvBackend {
         setOption(handle, "keep-open", "yes")
         setOption(handle, "idle", "yes")
         setOption(handle, "cache", "yes")
+        if let seconds = cacheAheadSeconds(target: settings.cacheAhead) {
+            setOption(handle, "cache-secs", String(seconds))
+        }
         setOption(handle, "demuxer-max-bytes", "150MiB")
         setOption(handle, "demuxer-max-back-bytes", "50MiB")
         // Full libass + embedded fonts support for Anime ASS/SSA and PGS/SRT/VobSub

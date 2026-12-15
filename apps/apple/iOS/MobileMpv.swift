@@ -36,6 +36,10 @@ final class MobileMpv {
         option("sub-auto", "no")
         option("audio-file-auto", "no")
         option("network-timeout", "12")
+        if let seconds = cacheAheadSeconds(target: settings.cacheAhead) {
+            option("cache", "yes")
+            option("cache-secs", String(seconds))
+        }
         option("demuxer-max-bytes", "64MiB")
         option("demuxer-max-back-bytes", "12MiB")
         option("pause", paused ? "yes" : "no")

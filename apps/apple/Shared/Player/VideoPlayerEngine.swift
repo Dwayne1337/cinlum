@@ -370,6 +370,9 @@ final class VideoPlayerEngine: ObservableObject {
         let fields = Dictionary(session.headers.map { ($0.key, $0.value) }, uniquingKeysWith: { _, last in last })
         let asset = AVURLAsset(url: url, options: fields.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": fields])
         let item = AVPlayerItem(asset: asset)
+        if let currentSettings, let seconds = cacheAheadSeconds(target: currentSettings.cacheAhead) {
+            item.preferredForwardBufferDuration = Double(seconds)
+        }
         item.appliesPerFrameHDRDisplayMetadata = currentSettings?.hdrEnabled ?? true
         #if os(iOS)
         if audioOnly && !session.isOffline { item.preferredPeakBitRate = currentSettings?.audioQuality.preferredBitRate ?? 0 }
