@@ -8,6 +8,12 @@ Stable versions use names such as 3.0.0. Nightlies use names such as 3.0.0-night
 
 The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
+## Plex history and older builds
+
+After upgrading to a build that separates linked and manual Plex history, keep using a compatible build with that data directory. An older build can open the database but cannot see migrated history. It may report a storage error for a title with pending changes. Other edits made by the older build can remain unavailable after upgrading again.
+
+For a desktop downgrade, quit Cinlum and launch the older executable with `CINLUM_DATA_DIR` set to a separate, empty private directory. Use the original directory again only with a compatible build. There is no automatic merge between directories. If you already opened the original directory with an older build, quit it, reopen with a compatible build and check your watched choices against Plex before making further changes.
+
 ## macOS
 
 Download the archive for Apple silicon (arm64) or Intel (x64), unzip it, and move Cinlum.app into Applications. Install the playback runtime:

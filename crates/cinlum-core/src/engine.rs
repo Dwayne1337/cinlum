@@ -5054,6 +5054,67 @@ mod home_tests {
     }
 
     #[test]
+    fn rollback_cannot_stage_a_competing_bare_plex_history() {
+        for linked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let engine = open();
+            let mut saved = server("http://127.0.0.1:1".into(), "fixture");
+            if linked {
+                saved = store_linked_server(&engine, &saved);
+            } else {
+                saved.user_id = Some("viewer".into());
+                engine.add_manual_server(saved.clone()).unwrap();
+            }
+            let old = legacy_plex_owner(&saved);
+            let current = ProgressOwner::from(&saved);
+            let row = engine
+                .storage
+                .stage_watch_timeline(&current, "movie", 25, false, Some(100))
+                .unwrap();
+            engine
+                .storage
+                .journal_watched_change(&current, "show", true, None)
+                .unwrap();
+            drop(engine);
+
+            // Execute the previous build's statements on a separate connection.
+            let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+            for item in ["movie", "show"] {
+                for sql in [
+                    "INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,account,item_id,position_ms,is_watched,updated_at)
+                     VALUES(?1,?2,?3,?4,50,0,1)",
+                    "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id)
+                     VALUES(?1,?2,?3,?4,0,NULL)",
+                ] {
+                    let err = db.execute(sql, rusqlite::params![old.profile_id,old.server_id,old.account,item]).unwrap_err();
+                    assert!(err.to_string().contains("Pending Plex history"));
+                }
+            }
+            drop(db);
+            let engine = open();
+            assert_eq!(
+                engine
+                    .storage
+                    .item_watch_update_id(&saved, "movie")
+                    .unwrap(),
+                Some(row)
+            );
+            assert_eq!(
+                engine.pending_watched_choice(&current, "show").unwrap(),
+                Some(true)
+            );
+            assert_eq!(engine.pending_watched_choice(&old, "show").unwrap(), None);
+            assert!(
+                engine
+                    .storage
+                    .journal_watched_change(&current, "show", false, None)
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn linked_history_upgrade_preserves_checkpoint_boundary_and_download_identity() {
         let dir = tempfile::tempdir().unwrap();
         let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();

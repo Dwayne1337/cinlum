@@ -92,6 +92,33 @@ fn migrate_plex_accounts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+// The previous binary ignores user_version and stages both kinds of
+// history with INSERT before delivery. Refuse a parallel bare-key history
+// for the same item while a scoped change or checkpoint is outstanding.
+// Matching the digest also avoids blocking a different provider or member
+// that reused the server ID.
+fn guard_plex_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    for table in ["offline_watch_queue", "manual_watch_changes"] {
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS guard_legacy_{table}
+             BEFORE INSERT ON {table}
+             WHEN length(NEW.account)=64 AND EXISTS (
+                 SELECT 1 FROM offline_watch_queue
+                 WHERE profile_id=NEW.profile_id AND server_id=NEW.server_id AND item_id=NEW.item_id
+                   AND account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.account, '{MANUAL_PLEX_ACCOUNT}' || NEW.account)
+                 UNION ALL
+                 SELECT 1 FROM manual_watch_changes
+                 WHERE profile_id=NEW.profile_id AND server_id=NEW.server_id AND item_id=NEW.item_id
+                   AND account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.account, '{MANUAL_PLEX_ACCOUNT}' || NEW.account)
+             )
+             BEGIN
+                 SELECT RAISE(ABORT, 'Pending Plex history requires a newer Cinlum version.');
+             END;"
+        ))?;
+    }
+    Ok(())
+}
+
 /// The server accepted a watched change. A recorded receipt prevents
 /// resending it even if the previous checkpoint still needs cleanup.
 #[derive(Debug)]
@@ -627,6 +654,7 @@ impl Storage {
         // Persist that stable scope for connections written before this migration.
         conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
         migrate_plex_accounts(&conn)?;
+        guard_plex_history(&conn)?;
         conn.commit()?;
         let storage = Self {
             plex_lock_dir: database
