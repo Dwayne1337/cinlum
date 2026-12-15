@@ -3271,13 +3271,12 @@ impl CinlumEngine {
                 .ok_or_else(|| CinlumError::Protocol {
                     message: "The playing Plex edition or part has changed.".into(),
                 })?;
-            resolved.base_url = self
+            let route = self
                 .plex
                 .session_part_route(&resolved, part, member.as_deref())
-                .await
-                .ok_or_else(|| CinlumError::Protocol {
-                    message: "The current playback route or edition is no longer available.".into(),
-                })?;
+                .await?;
+            // Keep the registration lock through relative URL construction.
+            resolved.base_url = route.base.clone();
             resources.bind(&mut detail, &resolved);
         }
         Ok(detail)
@@ -4125,6 +4124,100 @@ mod home_tests {
         assert!(engine.plex.route_member(&saved).is_err());
         let manual = engine.storage.get_server(&saved.id).unwrap();
         assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn subtitle_refresh_rechecks_registration_after_the_playing_route_probe() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let metadata = "http://metadata.invalid:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        for case in ["unchanged", "remove_playing", "remove_both"] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, metadata, numeric);
+            saved.alternate_urls.push(alias.into());
+            let saved = store_linked_server(&engine, &saved);
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let probed = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                    } else if url.ends_with("/identity") {
+                        if url.starts_with(numeric) {
+                            assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+                            probed.set(true);
+                            if case != "unchanged" {
+                                let mut replacement = saved.clone();
+                                replacement.alternate_urls.retain(|route| route != numeric);
+                                if case == "remove_both" {
+                                    replacement.base_url = alias.into();
+                                    replacement.alternate_urls.clear();
+                                }
+                                store_linked_server(&other, &replacement);
+                                assert!(engine.plex.route_link_current(&saved, Some("member")));
+                            }
+                        }
+                        json!({"MediaContainer":{"machineIdentifier":"test"}})
+                    } else {
+                        assert!(url.starts_with(&format!("{metadata}/library/metadata/42?")));
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"Film",
+                            "Media":[{"id":1,"Part":[{"id":2,"key":"/parts/movie","Stream":[
+                                {"streamType":3,"key":"/captions"}]}]}]}]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let refresh = async {
+                let detail = engine
+                    .get_media_playback_detail(saved.id.clone(), "42".into())
+                    .await
+                    .unwrap();
+                let mut playing = saved.clone();
+                playing.base_url = numeric.into();
+                let session = engine
+                    .video_session(&playing, &detail, None, TranscodeQuality::Original)
+                    .unwrap();
+                let part = crate::clients::plex::PlexPlaybackPart::capture(
+                    "42",
+                    &detail.versions,
+                    &session,
+                )
+                .unwrap();
+                engine
+                    .refresh_playback_detail(saved.id.clone(), "42".into(), &session, Some(&part))
+                    .await
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = refresh => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("subtitle refresh stalled during {case}"),
+            };
+            assert!(probed.get());
+            if case == "remove_both" {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+            } else {
+                let expected = if case == "unchanged" {
+                    numeric
+                } else {
+                    metadata
+                };
+                assert_eq!(
+                    result.unwrap().versions[0].streams[0].external_url,
+                    Some(format!("{expected}/captions?X-Plex-Token=test"))
+                );
+            }
+        }
     }
 
     #[tokio::test]

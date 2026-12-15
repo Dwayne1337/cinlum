@@ -714,34 +714,38 @@ impl PlexClient {
         server: &ServerConnection,
         part: &PlexPlaybackPart,
         member: Option<&str>,
-    ) -> Option<String> {
+    ) -> crate::error::Result<PlaybackRoute> {
         // Never contact a destination based on the captured URL alone.
-        let metadata = &server.base_url;
         let old = &part.route;
         let matches = |base: &String| server_url(base).as_ref() == Some(old);
-        if matches(metadata) {
-            return self
-                .route_link_current(server, member)
-                .then(|| metadata.clone());
+        if !matches(&server.base_url) {
+            let candidate = if member.is_some() && ambiguous_numeric_routes(server).contains(old) {
+                self.numeric_playback_routes(server, member)
+                    .await
+                    .into_iter()
+                    .find(|route| matches(&route.base))
+            } else {
+                saved_routes(server, member.is_some())
+                    .into_iter()
+                    .find(matches)
+                    .map(RouteCandidate::saved)
+            };
+            // A local refresh can remove just this address during the probe
+            // without changing either credential. Recheck before binding.
+            if let Some(route) = candidate
+                && self.probe_identity(&route.base, &server.machine_id).await
+                && let Ok(verified) = self.playback_handoff(server, member, &route).await
+            {
+                return Ok(verified);
+            }
         }
-        let candidate = if member.is_some() && ambiguous_numeric_routes(server).contains(old) {
-            self.numeric_playback_routes(server, member)
-                .await
-                .into_iter()
-                .find(|route| matches(&route.base))
-                .map(|route| route.base)
-        } else {
-            saved_routes(server, member.is_some())
-                .into_iter()
-                .find(matches)
-        };
-        // External subtitles can use the verified route that just returned
-        // this edition even if the original media endpoint is now offline.
-        let route = match candidate {
-            Some(route) if self.probe_identity(&route, &server.machine_id).await => route,
-            _ => metadata.clone(),
-        };
-        self.route_link_current(server, member).then_some(route)
+        // The metadata endpoint must still be eligible too.
+        self.playback_handoff(
+            server,
+            member,
+            &RouteCandidate::saved(server.base_url.clone()),
+        )
+        .await
     }
 
     pub(crate) async fn transcode_route(
@@ -1174,7 +1178,7 @@ mod tests {
             } else {
                 &server.base_url
             };
-            assert_eq!(result.as_deref(), Some(expected));
+            assert_eq!(result.unwrap().base, expected);
         }
     }
 
@@ -1206,11 +1210,15 @@ mod tests {
                     "m"
                 };
                 for (prefix, data) in [
-                    ("GET http://account.invalid/api/v2/resources?", listing),
+                    (
+                        "GET http://account.invalid/api/v2/resources?",
+                        listing.clone(),
+                    ),
                     (
                         "GET http://10.20.30.40:32400/identity ",
                         json!({"MediaContainer":{"machineIdentifier":machine}}),
                     ),
+                    ("GET http://account.invalid/api/v2/resources?", listing),
                 ] {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let request = super::super::read_fixture_headers(&mut socket).await;
@@ -1229,8 +1237,8 @@ mod tests {
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("subtitle fixture timed out"),
             };
             assert_eq!(
-                route.as_deref().map(|r| r.trim_end_matches('/')),
-                Some(if case == "available" { numeric } else { alias })
+                route.unwrap().base.trim_end_matches('/'),
+                if case == "available" { numeric } else { alias }
             );
         }
     }
@@ -1271,10 +1279,17 @@ mod tests {
                 let listing = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
                     "httpsRequired":false,"connections":connections}]);
                 let identity = json!({"MediaContainer":{"machineIdentifier":machine}});
-                for (prefix, data) in [
-                    ("GET http://account.invalid/api/v2/resources?", listing),
+                let mut responses = vec![
+                    (
+                        "GET http://account.invalid/api/v2/resources?",
+                        listing.clone(),
+                    ),
                     ("GET http://10.20.30.40:32400/identity ", identity),
-                ] {
+                ];
+                if machine == "m" {
+                    responses.push(("GET http://account.invalid/api/v2/resources?", listing));
+                }
+                for (prefix, data) in responses {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let request = super::super::read_fixture_headers(&mut socket).await;
                     assert!(request.starts_with(prefix));
@@ -1298,7 +1313,7 @@ mod tests {
             } else {
                 &server.base_url
             };
-            assert_eq!(result.as_deref(), Some(expected));
+            assert_eq!(result.unwrap().base, expected);
         }
     }
 
