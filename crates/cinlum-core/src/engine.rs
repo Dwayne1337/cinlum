@@ -4319,6 +4319,8 @@ mod home_tests {
             "withdraw",
             "recover",
             "new_alternate",
+            "reclassify_original",
+            "reclassify_denied",
             "new_alias",
             "new_alias_withdraw_hls",
             "new_alias_withdraw_file",
@@ -4331,7 +4333,8 @@ mod home_tests {
             let new_alias = case.starts_with("new_alias");
             let metadata = if new_alias { alternate } else { numeric };
             let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, metadata, alias);
-            if new_alias {
+            let reclassify = case.starts_with("reclassify");
+            if new_alias || reclassify {
                 saved.alternate_urls.clear();
                 saved = store_linked_server(&engine, &saved);
             }
@@ -4387,7 +4390,7 @@ mod home_tests {
                         } else {
                             // Plex still lists the address. Only local registration changed.
                             json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
-                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric},{"uri":alternate}]}])
+                            "httpsRequired":case == "reclassify_denied","connections":[{"uri":alias},{"uri":numeric},{"uri":alternate}]}])
                         .to_string()
                         }
                     } else if url.ends_with("/identity") {
@@ -4403,7 +4406,7 @@ mod home_tests {
                         assert!(!probed.get());
                         season.set(true);
                         begin_season_response(&mut socket, &other, &saved.profile_id).await;
-                        if new_alias {
+                        if new_alias || reclassify {
                             let mut replacement = saved.clone();
                             replacement.alternate_urls.push(alias.into());
                             store_linked_server(&other, &replacement);
@@ -4438,8 +4441,15 @@ mod home_tests {
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("playback stalled during {case}"),
             };
             assert!(season.get());
-            assert_eq!(probed.get(), case != "withdraw");
-            if matches!(case, "withdraw" | "after_probe" | "new_alias_withdraw_both") {
+            assert_eq!(
+                probed.get(),
+                !matches!(case, "withdraw" | "reclassify_denied"),
+                "{case}"
+            );
+            if matches!(
+                case,
+                "withdraw" | "after_probe" | "new_alias_withdraw_both" | "reclassify_denied"
+            ) {
                 assert!(matches!(result, Err(CinlumError::Network { .. })));
             } else {
                 let (_, session) = result.unwrap();
@@ -4498,6 +4508,7 @@ mod home_tests {
             "unchanged",
             "deregister",
             "replace",
+            "lose_alias",
         ] {
             let fallback = "http://replacement.invalid:32400";
             let pages = Cell::new(0);
@@ -4516,6 +4527,12 @@ mod home_tests {
                     let response = if url.starts_with("http://account.invalid/api/v2/resources?") {
                         if later {
                             rechecks.set(rechecks.get() + 1);
+                            if change == "lose_alias" && rechecks.get() == 1 {
+                                let mut replacement = saved.clone();
+                                replacement.base_url = numeric.into();
+                                replacement.alternate_urls = vec![fallback.into()];
+                                store_linked_server(&other, &replacement);
+                            }
                         }
                         let mut connections = vec![serde_json::json!({"uri":alias})];
                         if !later || change != "withdraw" {
@@ -4524,7 +4541,7 @@ mod home_tests {
                             );
                         }
                         serde_json::json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
-                            "httpsRequired":later && change=="require_https","connections":connections}])
+                            "httpsRequired":later && matches!(change, "require_https" | "lose_alias"),"connections":connections}])
                     } else if url == format!("{numeric}/identity") {
                         if later {
                             identities.set(identities.get() + 1);
@@ -4544,10 +4561,10 @@ mod home_tests {
                         };
                         serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
                     } else if url == format!("{fallback}/identity") {
-                        assert!(later && change == "replace");
+                        assert!(later && matches!(change, "replace" | "lose_alias"));
                         serde_json::json!({"MediaContainer":{"machineIdentifier":"test"}})
                     } else {
-                        let expected = if later && change == "replace" {
+                        let expected = if later && matches!(change, "replace" | "lose_alias") {
                             fallback
                         } else {
                             numeric
@@ -4560,7 +4577,7 @@ mod home_tests {
                                 .is_err()
                         );
                         assert!(
-                            !later || matches!(change, "unchanged" | "replace"),
+                            !later || matches!(change, "unchanged" | "replace" | "lose_alias"),
                             "unauthorized second page after {change}"
                         );
                         let index = pages.get();
@@ -4586,7 +4603,7 @@ mod home_tests {
                 result = engine.get_complete_library(query.clone()) => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric library fixture timed out"),
             };
-            if change == "replace" {
+            if matches!(change, "replace" | "lose_alias") {
                 assert_eq!(result.unwrap().items.len(), 2);
                 assert_eq!(pages.get(), 3);
                 store_linked_server(&other, &saved);
