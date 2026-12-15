@@ -21,6 +21,9 @@ class PlexFixture(BaseHTTPRequestHandler):
                      duration=7200000, viewOffset=6950000, guid="plex://movie/testfixture",
                      librarySectionID=1, librarySectionUUID="films-001")
         url = urlsplit(self.path)
+        if url.path == self.server.unavailable:
+            self.send_error(503)
+            return
         responses = {
             "/": dict(machineIdentifier="menu-fixture"),
             "/identity": dict(machineIdentifier="menu-fixture"),
@@ -100,6 +103,15 @@ def exercise(client, server):
     assert write.path == "/playlists/33/items"
     assert parse_qs(write.query)["uri"] == ["server://menu-fixture/com.plexapp.plugins.library/library/metadata/42"]
 
+    for path in ["/library/metadata/42", "/library/sections/1/collections"]:
+        server.unavailable = path
+        menu = open_menu()
+        client.command("click", x=menu["x"] + 75, y=menu["y"] + 34 * 7 + 9 + 17)
+        lists = menu_with("Playlist · Road trip")
+        assert "Collection · Space" not in lists["actions"]
+        dismiss()
+    server.unavailable = None
+
     for action, expected in [("Fix Match…", "Film (2026)"), ("Unmatch…", "Confirm"),
                              ("Optimize…", "Optimized for Mobile")]:
         choose_from_bottom(action)
@@ -140,6 +152,7 @@ def main():
     os.environ.update(VELORRA_WINDOW_SIZE="1150x760", VELORRA_BACKGROUND="1",
                       HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
     with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
+        server.unavailable = None
         server.writes = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory(prefix="cinlum-menu-", dir="/tmp") as root:

@@ -3237,16 +3237,31 @@ impl CinlumApp {
                 {
                     d.item.is_watched = next;
                 }
-                app.library_cache.expire_after_change(
-                    &item.server_id,
-                    &app.library_view.server_id,
-                    app.library_snapshot.as_mut(),
-                    &mut app.pending_library_snapshot,
-                );
+                app.expire_item_library(&item);
                 app.refresh_all(cx);
             });
         })
         .detach();
+    }
+
+    fn expire_item_library(&mut self, item: &MediaItem) {
+        self.library_cache.expire_after_change(
+            &item.server_id,
+            &self.library_view.server_id,
+            self.library_snapshot.as_mut(),
+            &mut self.pending_library_snapshot,
+        );
+    }
+
+    pub(crate) fn plex_item_updated(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        self.detail_cache
+            .remove(&(item.server_id.clone(), item.id.clone()));
+        self.expire_item_library(item);
+        if matches!(&self.selection, Destination::Library { server_id, .. } if server_id == &item.server_id)
+        {
+            self.refresh_library(cx);
+        }
+        self.refresh_all(cx);
     }
 
     pub fn toggle_favorite(&mut self, item: MediaItem, cx: &mut Context<Self>) {
@@ -3286,12 +3301,7 @@ impl CinlumApp {
                 {
                     d.item.is_favorite = next;
                 }
-                app.library_cache.expire_after_change(
-                    &item.server_id,
-                    &app.library_view.server_id,
-                    app.library_snapshot.as_mut(),
-                    &mut app.pending_library_snapshot,
-                );
+                app.expire_item_library(&item);
                 cx.notify();
             });
         })

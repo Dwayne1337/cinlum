@@ -32,7 +32,10 @@ pub enum Action {
 
 pub enum Outcome {
     Updated,
-    Choices(Vec<(String, Action)>),
+    Choices {
+        items: Vec<(String, Action)>,
+        collections_unavailable: bool,
+    },
     History(Vec<(i64, String)>),
 }
 
@@ -137,10 +140,7 @@ fn optimization_playlist(rows: &[Value]) -> Result<&str> {
     };
     // Some server versions ignore unknown filters. An ordinary playlist
     // must never become the destination of a background-processing job.
-    if matches!(
-        job["playlistType"].as_str(),
-        Some("audio" | "video" | "photo")
-    ) {
+    if job["playlistType"] != "backgroundProcessing" {
         return Err(invalid());
     }
     key(job["ratingKey"].as_str().ok_or_else(invalid)?)
@@ -166,7 +166,47 @@ fn choices(rows: Vec<Value>, collection: bool) -> Vec<(String, Action)> {
         .collect()
 }
 
+fn list_choices(
+    mut items: Vec<(String, Action)>,
+    collections: Result<Vec<(String, Action)>>,
+) -> Outcome {
+    let collections_unavailable = collections.is_err();
+    if let Ok(choices) = collections {
+        items.extend(choices);
+    }
+    Outcome::Choices {
+        items,
+        collections_unavailable,
+    }
+}
+
 impl PlexClient {
+    async fn collection_choices(
+        &self,
+        server: &ServerConnection,
+        path: &str,
+        id: &str,
+    ) -> Result<Vec<(String, Action)>> {
+        let detail = self.get_json(server, path).await?;
+        let info = &detail["MediaContainer"];
+        let item = &info["Metadata"][0];
+        if item["ratingKey"] != id {
+            return Err(invalid());
+        }
+        let Some(section) = item["librarySectionID"]
+            .as_u64()
+            .or_else(|| info["librarySectionID"].as_u64())
+        else {
+            return Ok(vec![]);
+        };
+        let json = self
+            .get_json(server, &format!("/library/sections/{section}/collections"))
+            .await?;
+        let mut rows = plex_container_rows(json, "Metadata")?;
+        rows.retain(|row| row["subtype"] == item["type"]);
+        Ok(choices(rows, true))
+    }
+
     pub(crate) async fn item_action(
         &self,
         server: &ServerConnection,
@@ -222,7 +262,10 @@ impl PlexClient {
                         ))
                     })
                     .collect();
-                Ok(Outcome::Choices(profiles))
+                Ok(Outcome::Choices {
+                    items: profiles,
+                    collections_unavailable: false,
+                })
             }
             Action::History => {
                 let history = format!(
@@ -245,8 +288,10 @@ impl PlexClient {
                     .get_json(server, &format!("{path}/matches?manual=1"))
                     .await?;
                 let rows = plex_container_rows(json, "SearchResult")?;
-                Ok(Outcome::Choices(
-                    rows.into_iter()
+                Ok(Outcome::Choices {
+                    collections_unavailable: false,
+                    items: rows
+                        .into_iter()
                         .filter_map(|row| {
                             let name = row["name"].as_str()?.to_string();
                             let guid = row["guid"].as_str()?.to_string();
@@ -257,7 +302,7 @@ impl PlexClient {
                             Some((label, Action::Match { guid, name }))
                         })
                         .collect(),
-                ))
+                })
             }
             Action::Lists => {
                 let rows = plex_container_rows(
@@ -265,27 +310,13 @@ impl PlexClient {
                         .await?,
                     "Metadata",
                 )?;
-                let mut lists = choices(rows, false);
-                if server.is_owned {
-                    let detail = self.get_json(server, &path).await?;
-                    let info = &detail["MediaContainer"];
-                    let item = &info["Metadata"][0];
-                    if item["ratingKey"] != id {
-                        return Err(invalid());
-                    }
-                    if let Some(section) = item["librarySectionID"]
-                        .as_u64()
-                        .or_else(|| info["librarySectionID"].as_u64())
-                    {
-                        let json = self
-                            .get_json(server, &format!("/library/sections/{section}/collections"))
-                            .await?;
-                        let mut rows = plex_container_rows(json, "Metadata")?;
-                        rows.retain(|row| row["subtype"] == item["type"]);
-                        lists.extend(choices(rows, true));
-                    }
-                }
-                Ok(Outcome::Choices(lists))
+                let playlists = choices(rows, false);
+                let collections = if server.is_owned {
+                    self.collection_choices(server, &path, id).await
+                } else {
+                    Ok(vec![])
+                };
+                Ok(list_choices(playlists, collections))
             }
             action => {
                 let suffix = action.write_path(&server.machine_id, id)?;
@@ -384,6 +415,40 @@ mod tests {
         assert!(optimization_playlist(std::slice::from_ref(&normal)).is_err());
         assert!(optimization_playlist(&[job, normal]).is_err());
         assert!(optimization_playlist(&[]).is_err());
+        assert!(optimization_playlist(&[serde_json::json!({"ratingKey":"4"})]).is_err());
+        assert!(
+            optimization_playlist(&[serde_json::json!({"ratingKey":"4","playlistType":"unknown"})])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn playlist_choices_survive_collection_failure() {
+        let playlists = vec![("Films".into(), Action::AddToPlaylist("12".into()))];
+        let Outcome::Choices {
+            items,
+            collections_unavailable,
+        } = list_choices(playlists.clone(), Err(invalid()))
+        else {
+            panic!()
+        };
+        assert_eq!(items, playlists);
+        assert!(collections_unavailable);
+        let Outcome::Choices {
+            items,
+            collections_unavailable,
+        } = list_choices(
+            playlists,
+            Ok(vec![(
+                "Favorites".into(),
+                Action::AddToCollection("4".into()),
+            )]),
+        )
+        else {
+            panic!()
+        };
+        assert_eq!(items.len(), 2);
+        assert!(!collections_unavailable);
     }
 
     #[test]

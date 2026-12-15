@@ -840,9 +840,12 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                             }
                         }
                     }
-                    app.refresh_all(cx);
+                    app.plex_item_updated(&item, cx);
                 }
-                Ok(Ok(Outcome::Choices(choices))) => {
+                Ok(Ok(Outcome::Choices {
+                    items: choices,
+                    collections_unavailable,
+                })) => {
                     for (title, action) in choices {
                         let target = if matches!(action, Plex::Match { .. } | Plex::Optimize { .. })
                         {
@@ -852,7 +855,11 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                         };
                         rows.push(Row::new("icons/plus.svg", title, target));
                     }
-                    if rows.is_empty() {
+                    if collections_unavailable {
+                        rows.push(Row::note(
+                            "Collections unavailable. Try opening this menu again.",
+                        ));
+                    } else if rows.is_empty() {
                         rows.push(Row::note(if command == Plex::Lists {
                             "No compatible playlists or collections."
                         } else if command == Plex::OptimizationProfiles {
