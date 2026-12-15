@@ -63,6 +63,25 @@ impl WatchlistAssociation {
         self.revision.is_some()
     }
 
+    pub(crate) fn allows_target(&self, item: &crate::models::MediaItem, rating_key: &str) -> bool {
+        if !self.allows(item) {
+            return false;
+        }
+        let prefix = match item.media_type {
+            crate::models::MediaType::Movie => "plex://movie/",
+            crate::models::MediaType::Show => "plex://show/",
+            _ => return false,
+        };
+        // Legacy agents can supply an external GUID instead of a Discover
+        // key. An unresolved match still requires that exact GUID above.
+        match item.external_ids.plex_guid.as_deref() {
+            Some(guid) if guid.starts_with("plex://") => {
+                guid.strip_prefix(prefix) == Some(rating_key)
+            }
+            _ => true,
+        }
+    }
+
     pub fn allows(&self, item: &crate::models::MediaItem) -> bool {
         item.server_id == self.owner.server_id
             && item.id == self.item_id

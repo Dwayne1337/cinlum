@@ -130,6 +130,10 @@ async fn fixture() -> Fixture {
                     json!({"MediaContainer":{"machineIdentifier":"shared-machine"}})
                 } else if path.starts_with("/hubs?") {
                     json!({"MediaContainer":{"Hub":[{"hubIdentifier":"continueWatching","hubKey":"/hubs/continueWatching","title":"Continue Watching","Metadata":[{"ratingKey":"episode","type":"episode","title":format!("{token} episode"),"viewOffset":10000}]}]}})
+                } else if path.starts_with("/library/metadata/42?") {
+                    json!({"MediaContainer":{"Metadata":[{"type":"movie","title":"Film","ratingKey":"42","guid":"plex://movie/current"}]}})
+                } else if path.starts_with("/library/sections/watchlist/all?") {
+                    json!({"MediaContainer":{"size":0,"totalSize":0}})
                 } else if path == "/library/sections" {
                     json!({"MediaContainer":{"Directory":[]}})
                 } else if path == "/api/v2/home/users/restricted/2" {
@@ -160,7 +164,9 @@ async fn fixture() -> Fixture {
 
 fn engine(path: &std::path::Path, base: &str) -> Arc<CinlumEngine> {
     let mut engine = CinlumEngine::new(path.to_string_lossy().into()).unwrap();
-    Arc::get_mut(&mut engine).unwrap().plex = PlexClient::with_account_base(base.into());
+    let inner = Arc::get_mut(&mut engine).unwrap();
+    inner.plex = PlexClient::with_account_base(base.into());
+    inner.explore = ExploreClient::with_watchlist_base(base.into());
     engine
 }
 
@@ -590,6 +596,139 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
         assert_eq!(result.unwrap(), "3");
     }
     assert_eq!(count, expected);
+}
+
+#[tokio::test]
+async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_keep_the_first() {
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    for (account, member, pin) in [
+        ("owner", "child-uuid", Some("1234")),
+        ("second", "second-uuid", None),
+    ] {
+        let link = engine
+            .prepare_plex_link(profile.clone(), account.into())
+            .await
+            .unwrap();
+        engine
+            .select_plex_member(link, member.into(), pin.map(String::from))
+            .await
+            .unwrap();
+    }
+    let servers = engine.list_servers().unwrap();
+    assert_eq!(servers.len(), 2);
+    let primary = engine.plex_session(&servers[0]).unwrap().unwrap();
+    let selected = engine.plex_session(&servers[1]).unwrap().unwrap();
+    assert_ne!(primary, selected);
+    let association = engine
+        .plex_watchlist_association(&servers[1], "42")
+        .unwrap();
+    fixture.requests.lock().unwrap().clear();
+    for add in [true, false] {
+        engine
+            .toggle_resolved_watchlist(
+                profile.clone(),
+                "current".into(),
+                add,
+                Some(association.clone()),
+            )
+            .await
+            .unwrap();
+    }
+    engine
+        .toggle_watchlist_for_profile(profile.clone(), "global".into(), true)
+        .await
+        .unwrap();
+    engine.remove_server(servers[1].id.clone()).unwrap();
+    assert!(
+        engine
+            .toggle_resolved_watchlist(profile, "current".into(), true, Some(association))
+            .await
+            .is_err()
+    );
+    let writes = fixture.requests.lock().unwrap().clone();
+    assert_eq!(
+        writes,
+        [
+            (
+                "/actions/addToWatchlist?ratingKey=current".into(),
+                selected.clone()
+            ),
+            (
+                "/actions/removeFromWatchlist?ratingKey=current".into(),
+                selected
+            ),
+            ("/actions/addToWatchlist?ratingKey=global".into(), primary),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
+    use crate::clients::plex::item_actions::Action;
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    let link = engine
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    engine
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = engine.list_servers().unwrap().remove(0);
+    let key = MetadataScope::for_server(&server).item_key("42");
+    // Simulate an earlier request with an unknown outcome. The fixture
+    // returns the earlier title after the retry, then the intended title.
+    engine
+        .storage
+        .begin_plex_match(&key, Some("uncertain"))
+        .unwrap();
+    for id in ["retry", "current"] {
+        engine
+            .plex_item_action(
+                (&server).into(),
+                "42".into(),
+                Action::Match {
+                    guid: format!("plex://movie/{id}"),
+                    name: "Film".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let association = engine.plex_watchlist_association(&server, "42").unwrap();
+        fixture.requests.lock().unwrap().clear();
+        for add in [true, false] {
+            let result = engine
+                .toggle_resolved_watchlist(
+                    profile.clone(),
+                    id.into(),
+                    add,
+                    Some(association.clone()),
+                )
+                .await;
+            assert_eq!(result.is_ok(), id == "current");
+        }
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(path, token)| path.starts_with("/library/metadata/42?")
+                    && token == "owner-server")
+                .count(),
+            2
+        );
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|(path, _)| path.starts_with("/actions/"))
+            .collect();
+        assert_eq!(writes.len(), if id == "current" { 2 } else { 0 });
+        assert!(writes.iter().all(|(_, token)| token == "owner"));
+    }
 }
 
 #[tokio::test]

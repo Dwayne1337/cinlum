@@ -431,8 +431,14 @@ def exercise(launch, server):
     client.wait(lambda s: not s["media_menu"] and s["toast"] == "Metadata match updated",
                 "retry confirmed by Plex")
     assert open_menu()["catalog_id"] == "retry"
-    dismiss()
+    # The earlier request lands while the retry's menu is still open.
+    # No journal entry changes, so only another Plex read detects this.
+    server.overview_token = None
     server.detail_title, server.detail_guid = server.deferred_match
+    choose_from_bottom("Add to Watchlist", submenu=True)
+    client.wait(lambda s: "Plex match changed" in (s["error_banner"] or ""),
+                "late Plex match refused from retained menu")
+    assert server.overview_token == connection["access_token"]
     restart("late-match")
     unresolved_menu()
     dismiss()

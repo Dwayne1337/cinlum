@@ -8,6 +8,7 @@ use std::time::Duration;
 pub struct ExploreClient {
     http: Client,
     write_http: Client,
+    watchlist_base: String,
 }
 
 impl AppSettings {
@@ -72,7 +73,19 @@ impl ExploreClient {
         let (http, write_http) = super::http_policy::provider_clients(|| {
             Client::builder().timeout(Duration::from_secs(15))
         });
-        Self { http, write_http }
+        Self {
+            http,
+            write_http,
+            watchlist_base: "https://discover.provider.plex.tv".into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_watchlist_base(base: String) -> Self {
+        Self {
+            watchlist_base: base,
+            ..Self::new()
+        }
     }
 
     pub async fn get_explore_result(
@@ -156,12 +169,12 @@ impl ExploreClient {
         feeds
     }
 
-    async fn plex_discover_watchlist(&self, token: &str) -> Result<Vec<CatalogItem>> {
+    pub(crate) async fn plex_discover_watchlist(&self, token: &str) -> Result<Vec<CatalogItem>> {
         tokio::time::timeout(
             Duration::from_secs(30),
             self.plex_catalog_feed(
                 token,
-                "https://discover.provider.plex.tv/library/sections/watchlist/all",
+                &format!("{}/library/sections/watchlist/all", self.watchlist_base),
                 true,
             ),
         )
@@ -543,13 +556,8 @@ impl ExploreClient {
         rating_key: &str,
         add: bool,
     ) -> Result<()> {
-        self.toggle_plex_watchlist_at(
-            "https://discover.provider.plex.tv",
-            plex_token,
-            rating_key,
-            add,
-        )
-        .await
+        self.toggle_plex_watchlist_at(&self.watchlist_base, plex_token, rating_key, add)
+            .await
     }
 
     async fn toggle_plex_watchlist_at(

@@ -36,6 +36,12 @@ struct QuickAttempt {
     secret: String,
 }
 
+fn changed_plex_match() -> CinlumError {
+    CinlumError::InvalidInput {
+        message: "The Plex match changed. Reopen the title before editing your Watchlist.".into(),
+    }
+}
+
 fn cancelled_room_request() -> CinlumError {
     CinlumError::Auth {
         message: "The room request was cancelled.".into(),
@@ -2657,6 +2663,27 @@ impl CinlumEngine {
         })
     }
 
+    fn watchlist_server(
+        &self,
+        profile_id: &str,
+        expected: &WatchlistAssociation,
+    ) -> Result<ServerConnection> {
+        let server = self.mutation_server(&expected.owner)?;
+        if server.server_type != ServerType::Plex
+            || expected.owner.profile_id != profile_id
+            || self.plex_watchlist_association(&server, &expected.item_id)? != *expected
+        {
+            return Err(changed_plex_match());
+        }
+        Ok(server)
+    }
+
+    fn watchlist_token(&self, server: &ServerConnection) -> Result<String> {
+        Ok(self
+            .plex_session(server)?
+            .unwrap_or_else(|| server.access_token.clone()))
+    }
+
     pub async fn toggle_resolved_watchlist(
         &self,
         profile_id: String,
@@ -2665,30 +2692,31 @@ impl CinlumEngine {
         association: Option<WatchlistAssociation>,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
-        let servers = self.storage.list_servers(&profile_id)?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
-        // This is the last local check before the provider write. Do not
-        // substitute a new title for the one the user clicked.
-        if let Some(expected) = association {
-            let server = self.mutation_server(&expected.owner)?;
-            if expected.owner.profile_id != profile_id
-                || self.plex_watchlist_association(&server, &expected.item_id)? != expected
-            {
-                return Err(CinlumError::InvalidInput {
-                    message:
-                        "The Plex match changed. Reopen the title before editing your Watchlist."
-                            .into(),
-                });
+        let server = if let Some(expected) = &association {
+            let server = self.watchlist_server(&profile_id, expected)?;
+            if expected.needs_lookup() {
+                // Plex may apply an older request after a retry without
+                // changing the local journal. Never retarget the user's edit.
+                let current = self.plex.get_overview(&server, &expected.item_id).await?;
+                if !expected.allows_target(&current.item, &rating_key) {
+                    return Err(changed_plex_match());
+                }
+                // A local rematch or account switch can race that read.
+                self.watchlist_server(&profile_id, expected)?
+            } else {
+                server
             }
-        }
+        } else {
+            // Profile-wide Discover actions have no local library owner.
+            self.storage
+                .list_servers(&profile_id)?
+                .into_iter()
+                .find(|s| s.server_type == ServerType::Plex)
+                .ok_or_else(|| CinlumError::Auth {
+                    message: "No Plex account connected for watchlist".into(),
+                })?
+        };
+        let token = self.watchlist_token(&server)?;
         self.explore
             .toggle_plex_watchlist(&token, &rating_key, add)
             .await
