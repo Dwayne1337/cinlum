@@ -29,11 +29,15 @@ pub(super) fn confirmed_write(response: Response) -> Result<Response> {
     Ok(response)
 }
 
+pub(super) fn write_rejected(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429)
+}
+
 /// A lost response or temporary server failure leaves the watched journal
 /// pending. Keep explicit rejections distinct from reqwest transport errors.
 pub(super) fn confirmed_watch_write(response: Response) -> Result<()> {
     let status = response.status();
-    if status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429) {
+    if write_rejected(status) {
         return Err(CinlumError::Protocol {
             message: format!("Watched change was rejected ({status})."),
         });

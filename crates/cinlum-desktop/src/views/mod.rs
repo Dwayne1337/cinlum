@@ -4,6 +4,7 @@ pub mod detail;
 pub mod floating_player;
 pub mod home;
 pub mod library;
+pub mod media_menu;
 pub mod mini_player;
 pub mod player;
 pub mod player_settings;
@@ -90,6 +91,67 @@ impl ActionControl for gpui::Stateful<gpui::Div> {}
 pub const PAGE_TOP_PADDING: f32 = 6.0;
 pub const PAGE_INSET: f32 = 28.0;
 
+/// Keep horizontal wheel input available to nested rows. GPUI otherwise
+/// maps pure horizontal gestures to vertical movement on a Y-only viewport.
+/// Velorra's scroll_area hides the viewport, so compose its scrollbar here.
+fn axis_scroll_area(
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    state: &velorra::ScrollbarState,
+    content: AnyElement,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(scroll)
+                .child(div().w_full().flex_none().child(content)),
+        )
+        .child(velorra::vertical_scrollbar(
+            format!("{id}-bar"),
+            scroll,
+            state,
+            p,
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// Give the scroll area a bounded viewport while letting wrapped content grow vertically.
+fn scroll_page(
+    this: &CinlumApp,
+    id: &'static str,
+    content: gpui::Div,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    let content = content.into_any_element();
+    let area = match id {
+        "person-scroll" | "detail-scroll" => {
+            axis_scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx)
+        }
+        _ => velorra::scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(area)
+        .into_any_element()
+}
+
 fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
     div()
         .min_w(px(0.0))
@@ -150,8 +212,53 @@ pub fn profile_avatar(
         .into_any_element()
 }
 
+fn media_card(
+    this: &CinlumApp,
+    elem_id: SharedString,
+    cx: &mut Context<CinlumApp>,
+) -> (gpui::Stateful<gpui::Div>, bool) {
+    let hover_id = elem_id.to_string();
+    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
+    let card = div()
+        .id(elem_id)
+        .on_hover(cx.listener(move |app, over, _, cx| {
+            if *over {
+                app.hovered_media_card = Some(hover_id.clone());
+            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
+                app.hovered_media_card = None;
+            }
+            cx.notify();
+        }));
+    (card, hovered)
+}
+
+/// GPUI masks child paint to a rectangle. Keep both ends inside the
+/// straight section of the rounded card and clear of the hover stroke.
+fn card_progress(ratio: f32, radius: f32, p: Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(6.))
+        .left(px(radius))
+        .right(px(radius))
+        .h(px(4.))
+        .rounded_full()
+        .bg(rgba(0x000000B0))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .w(gpui::relative(ratio.clamp(0., 1.)))
+                .bg(p.accent),
+        )
+}
+
 /// Keep hover feedback on the artwork: accent outline and one white play control.
-fn media_hover_overlay(item: &MediaItem, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+fn media_hover_overlay(
+    item: &MediaItem,
+    radius: f32,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
     let item = item.clone();
     velorra::HoverOverlay::new(
         "media-hover-fade",
@@ -174,6 +281,7 @@ fn media_hover_overlay(item: &MediaItem, p: Palette, cx: &mut Context<CinlumApp>
                     })),
             ),
     )
+    .radius(radius)
     .border_color(p.accent)
     .into_any_element()
 }
@@ -238,18 +346,8 @@ fn poster_card_inner(
 
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
         .w(px(width))
         .flex_none()
         .flex()
@@ -300,7 +398,7 @@ fn poster_card_inner(
                 })
                 .when(
                     hovered && !is_folder && item.media_type != cinlum_core::MediaType::Playlist,
-                    |el| el.child(media_hover_overlay(item, p, cx)),
+                    |el| el.child(media_hover_overlay(item, 11., p, cx)),
                 )
                 // Top-right crisp vector watched badge
                 .when(item.is_watched, |el| {
@@ -320,18 +418,7 @@ fn poster_card_inner(
                     )
                 })
                 // Bottom progress bar
-                .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(4.0))
-                            .bg(rgba(0x000000B0))
-                            .child(div().h_full().w(px(width * ratio)).bg(p.accent)),
-                    )
-                }),
+                .when_some(progress, |el, ratio| el.child(card_progress(ratio, 11., p))),
         )
         .child(
             // Definite widths are essential inside an intrinsic horizontal scroller:
@@ -403,18 +490,8 @@ pub fn landscape_card(
     let item_clone = item.clone();
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
         .w(px(width))
         .flex_none()
         .flex()
@@ -447,19 +524,10 @@ pub fn landscape_card(
                 .when_some(art_img, |el, image| {
                     el.child(div().absolute().inset_0().size_full().child(image))
                 })
-                .when(hovered, |el| el.child(media_hover_overlay(item, p, cx)))
-                .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(4.0))
-                            .bg(rgba(0x000000B0))
-                            .child(div().h_full().w(px(width * ratio)).bg(p.accent)),
-                    )
-                }),
+                .when(hovered, |el| {
+                    el.child(media_hover_overlay(item, 12., p, cx))
+                })
+                .when_some(progress, |el, ratio| el.child(card_progress(ratio, 12., p))),
         )
         .child(
             // Definite widths are essential inside an intrinsic horizontal scroller:

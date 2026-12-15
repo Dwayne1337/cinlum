@@ -22,13 +22,13 @@ from urllib.parse import urlparse
 
 
 class Client:
-    def __init__(self, binary, root, name):
+    def __init__(self, binary, root, name, *, data_dir=None):
         self.root = root / name
         self.debug = self.root / 'debug'
         self.debug.mkdir(parents=True)
         self.log = (self.root / 'app.log').open('w')
         env = os.environ.copy()
-        env.update(CINLUM_DATA_DIR=str(self.root / 'data'),
+        env.update(CINLUM_DATA_DIR=str(data_dir or self.root / 'data'),
                    VELORRA_DEBUG_DIR=str(self.debug), GPUI_DEBUG_DIR=str(self.debug))
         try:
             self.process = subprocess.Popen([str(binary), '--background'], env=env,

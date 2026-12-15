@@ -2,7 +2,14 @@
 
 Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
 
-Pull requests run the full matrix by default. When the merge diff against the PR base contains only Android files or Java/Gradle action pin updates, CI runs the Android build, both emulators, source quality and security checks. Android dependency notices, credits and accompanying build or CI documentation can travel with these updates. Shared changes such as Cargo dependencies, Python setup, other workflow edits or unknown paths retain the full matrix. An empty or unavailable diff also keeps full coverage. The quality job logs the selected platforms, and the aggregate check verifies that selection.
+Pull requests always run source quality (including the Python automation tests and workflow lint) and security. The complete merge diff against the PR base selects additional jobs.
+
+- Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
+- Android changes, including Java/Gradle action pin updates and accompanying credits, run the Android build and both emulators.
+- Apple app changes run iOS and tvOS simulator and device jobs.
+- Desktop Rust source and tests run all five desktop builds and both media jobs.
+
+Documentation and metadata can accompany one platform. Mixed platforms, shared code, manifests outside the app scopes, unknown paths and empty or unavailable diffs retain the full matrix. Both sides of renames count. See [the selector](../scripts/pr_platforms.py) for exact paths. The quality job logs the plan and the aggregate check requires exactly the selected jobs to succeed.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -21,7 +28,15 @@ An aggregate **All supported platforms passed** check fails if a required job fa
 
 For a partial nightly, the aggregate verifies the selected CI scope and requires unselected jobs to be skipped. macOS selects Apple silicon and Intel desktop checks plus macOS playback tests; Linux selects x64 and ARM64 plus Linux playback tests. Windows selects its x64 desktop checks, and Android selects its build/lint/unit and emulator jobs. Apple mobile simulator and unsigned device checks run when the full platform set is selected. Shared source, version, dependency and security checks remain required for every selection.
 
+## Runner and cache usage
+
+New pushes supersede older automatic runs on main. New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns and release calls use their own run IDs so they can finish independently.
+
+Platform jobs restore Rust dependencies on every run. Only successful jobs on pushes to main save these caches. Both Android emulator jobs build the same x86_64 Rust target, so API 36 writes the shared entry. The RustSec job caches only its pinned executable by runner, architecture, toolchain and tool version. It verifies the executable version and checks the lockfile against current advisories on every run.
+
 ## Evidence and isolation
+
+iPhone and iPad run sequentially on one runner, sharing the iOS simulator library, generated Swift bindings and Xcode build directory. Each family has a separate XCTest summary and result bundle. The iPad step rebuilds if the first build did not signal readiness. Device and tvOS targets compile independently.
 
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 
