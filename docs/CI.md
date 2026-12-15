@@ -2,14 +2,17 @@
 
 Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
 
-Pull requests always run source quality (including the Python automation tests and workflow lint) and security. The complete merge diff against the PR base selects additional jobs.
+Pull requests always run source quality (including the Python automation tests and workflow lint) and security. A short planning job resolves the selected source's exact Rust toolchain. Platform jobs start alongside quality once planning succeeds. The [PR selector](../scripts/pr_platforms.py) checks the complete merge diff against the base, including both sides of renames.
 
 - Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
-- Android changes, including Java/Gradle action pin updates and accompanying credits, run the Android build and both emulators.
-- Apple app changes run iOS and tvOS simulator and device jobs.
-- Desktop Rust source and tests run all five desktop builds and both media jobs.
+- Desktop source, Rust tests and `scripts/tests/desktop_*.py` select Linux x64, Windows x64 and macOS Apple silicon. These jobs run workspace tests and Clippy on the CI profile. Linux and macOS also execute real playback tests. The Python desktop drivers select this scope but require a separate interactive debug-bridge run.
+- Apple app and home-loading changes select both simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests.
+- Android changes, including Java/Gradle action pin updates and accompanying credits, select host unit tests, debug lint, resolved dependency verification and the API 36 emulator.
+- Mixed app changes select the union of those checks. Shared core source and tests select all three app families at this PR coverage level.
 
-Documentation and metadata can accompany one platform. Mixed platforms, shared code, manifests outside the app scopes, unknown paths and empty or unavailable diffs retain the full matrix. Both sides of renames count. See [the selector](../scripts/pr_platforms.py) for exact paths. The quality job logs the plan and the aggregate check requires exactly the selected jobs to succeed.
+**Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
+
+The complete gate adds desktop Linux ARM64 and native macOS Intel, production packaging and archive checks on all five desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 26 emulator. These checks can catch issues after merge when a PR used the smaller matrix. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -32,15 +35,21 @@ For a partial nightly, the aggregate verifies the selected CI scope and requires
 
 New pushes supersede older automatic runs on main. New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns and release calls use their own run IDs so they can finish independently.
 
-Platform jobs restore Rust dependencies on every run. Only successful jobs on pushes to main save these caches. Both Android emulator jobs build the same x86_64 Rust target, so API 36 writes the shared entry. The RustSec job caches only its pinned executable by runner, architecture, toolchain and tool version. It verifies the executable version and checks the lockfile against current advisories on every run.
+Full CI requests five macOS runners per run. Two run desktop checks, two run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
+
+Platform jobs restore Rust dependencies on every run. Only successful jobs on pushes to main save these caches. Release packaging reads the corresponding CI entries and rebuilds stamped application artifacts. Gradle cache writes are restricted to main CI builds and the API 36 emulator. Both Android emulator jobs build the same x86_64 Rust target, so API 36 writes the shared entry.
+
+Apple jobs share a Swift package cache keyed by architecture, Xcode, SDKs and the pinned project and generator inputs. The XcodeGen release archive is checked against a fixed SHA-256 before extraction and the executable version is checked on every use. The simulator and device codec caches hold only four link inputs and their hashes. Reuse requires matching build settings, FFmpeg revision, script and selected MPVKit binary contents. Main pushes populate these caches and the pinned actionlint cache. Cache misses rebuild or fetch the verified inputs.
+
+The RustSec job caches only its pinned executable by runner, architecture, toolchain and tool version. It verifies the executable version and checks the lockfile against current advisories on every run.
 
 ## Evidence and isolation
 
-iPhone and iPad run sequentially on one runner, sharing the iOS simulator library, generated Swift bindings and Xcode build directory. Each family has a separate XCTest summary and result bundle. The iPad step rebuilds if the first build did not signal readiness. Device and tvOS targets compile independently.
+iPhone and iPad run sequentially on one runner. The iPhone step builds the Release scheme for testing and requires exactly one test specification before signaling readiness. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. The iPad step builds independently if readiness was never signaled. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
 
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 
-Tests use temporary databases, generated fixtures, and local mock services. They do not use a maintainer's personal media-server accounts. Four opt-in desktop media tests are explicitly executed by the media job with a null audio sink. The real-server integration diagnostic stays separate; its ignored status is visible rather than represented as coverage.
+Tests use temporary databases, generated fixtures, and local mock services. They do not use a maintainer's personal media-server accounts. Five opt-in desktop media tests are explicitly executed on each media-capable desktop runner with a null audio sink. The real-server integration diagnostic stays separate; its ignored status is visible rather than represented as coverage.
 
 No hosted runner tests a physical iPhone, hardware HDR behavior, every codec/file combination, or an app store installation. Those require separate device/media validation.
 
@@ -78,6 +87,6 @@ Application pull-request jobs use contents:read and do not receive release signi
 
 CI does not deploy cinlum.com or publish a release on push. The separate Release workflow checks every 30 minutes for a main commit without an all-platform nightly, requiring a six-hour gap from the latest nightly publication; PAUSE_NIGHTLY=true pauses those scheduled releases. Scheduled nightlies select all platforms. A partial manual nightly does not prevent a later full nightly at the same commit once the interval passes.
 
-Stable rebuilds the exact source commit of the published nightly selected by a maintainer and always runs the complete gate and publishes the full download set. The manifest and notes retain the source nightly's original platform scope. Source archives, checksums, manifests, and attestations remain required for every release.
+Release runs its own selected-source gate even after a successful main run. The gate supplies the pinned Rust toolchain to packaging and runs current advisory checks against the selected commit. Stable rebuilds the exact source commit of the published nightly selected by a maintainer and always runs the complete gate and publishes the full download set. The manifest and notes retain the source nightly's original platform scope. Source archives, checksums, manifests, and attestations remain required for every release.
 
 Release-helper tests cover source and platform selection, complete and partial artifact sets, stable promotion, schedule limits, global version/build ordering, candidate validation, source archives, and contributor-aware notes. Nightly changelog baselines must cover all selected platforms so a partial nightly does not hide changes from later full-platform notes.

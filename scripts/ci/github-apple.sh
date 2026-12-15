@@ -40,10 +40,11 @@ else
   rustup target add "$rust_target"
   cargo build --locked -p cinlum-core --release
   mkdir -p apps/apple/Shared/Generated
-  cargo run --locked -p uniffi-bindgen -- generate \
+  cargo run --locked --profile ci -p uniffi-bindgen -- generate \
     --library target/release/libcinlum_core.dylib --language swift \
     --out-dir apps/apple/Shared/Generated
-  if [[ "$platform:$mode:$family" == iOS:simulator:iPhone ]]; then
+  # The host check exercises shared Swift code. Keep it off the two-family job.
+  if [[ "$platform:$mode" == tvOS:simulator ]]; then
     bash scripts/check-home-loading.sh
   fi
 fi
@@ -58,9 +59,6 @@ fi
 if [[ "$reuse_ios" != true ]]; then
   cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
   (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
-  if [[ "$platform:$mode:$family" == iOS:simulator:iPhone && -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
-  fi
 fi
 
 args=(
@@ -68,6 +66,7 @@ args=(
   -configuration Release -sdk "$sdk" -derivedDataPath "$derived_data"
   -clonedSourcePackagesDirPath "$build_root/SourcePackages"
   CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+  "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
   simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
@@ -77,12 +76,28 @@ if [[ "$mode" == simulator ]]; then
   }
   trap cleanup EXIT
   xcrun simctl boot "$simulator"
+  destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+  test_args=("${args[@]}")
+  action=test
+  if [[ "$platform" == iOS ]]; then
+    if [[ "$reuse_ios" != true ]]; then
+      xcodebuild "${args[@]}" "${destination[@]}" build-for-testing 2>&1 | tee "$out/build.log"
+    fi
+    # Use the produced test specification directly. This avoids resolving
+    # packages, rerunning build phases or thinning assets for a new family.
+    shopt -s nullglob
+    specs=("$derived_data"/Build/Products/*.xctestrun)
+    [[ ${#specs[@]} == 1 ]] || { echo "Expected exactly one iOS test specification" >&2; exit 1; }
+    test_args=(-xctestrun "${specs[0]}")
+    action=test-without-building
+    if [[ "$family" == iPhone && -n "${GITHUB_OUTPUT:-}" ]]; then
+      echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
+    fi
+  fi
   xcrun simctl bootstatus "$simulator" -b
   result_bundle="$out/TestResults-$(date -u +%Y%m%dT%H%M%SZ)-$$.xcresult"
-  xcodebuild "${args[@]}" \
-    -destination "platform=$platform Simulator,id=$simulator" \
-    -destination-timeout 120 -parallel-testing-enabled NO \
-    -resultBundlePath "$result_bundle" test 2>&1 | tee "$out/xcodebuild.log"
+  xcodebuild "${test_args[@]}" "${destination[@]}" -parallel-testing-enabled NO \
+    -resultBundlePath "$result_bundle" "$action" 2>&1 | tee "$out/xcodebuild.log"
   xcrun xcresulttool get test-results summary --path "$result_bundle" > "$out/test-summary.json"
   python3 scripts/ci/github-test-results.py xctest "$out/test-summary.json"
 else

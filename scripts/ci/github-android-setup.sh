@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-# CI passes the version resolved by the quality job. Standalone runs use
+# CI passes the version resolved by the plan job. Standalone runs use
 # the same checkout pin unless the caller explicitly selected a toolchain.
 if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]]; then
   RUSTUP_TOOLCHAIN="$(python3 -I - <<'PY'

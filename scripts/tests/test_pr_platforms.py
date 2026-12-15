@@ -1,5 +1,6 @@
 """PR scope is based on the complete tree change, regardless of author."""
 from contextlib import chdir
+import itertools
 import os
 from pathlib import Path
 import re
@@ -53,12 +54,19 @@ class PullRequestScopeTests(unittest.TestCase):
             check(full)
 
     def test_scoped_jobs_and_mixed_changes(self):
-        shared = {"quality", "dependency-audit"}
+        shared = {"quality", "plan", "dependency-audit"}
         cases = [
             (["docs/BUILDING.md", "README.md"], ["metadata"], set()),
             ([".github/workflows/triage.yml", "scripts/tests/test_github_ci.py"], ["metadata"], set()),
-            (["apps/apple/Shared/Player.swift", "docs/CI.md"], ["apple"], {"apple-device", "apple-simulator"}),
-            (["crates/cinlum-desktop/src/main.rs"], ["macos", "windows", "linux"], {"desktop", "media-integration"}),
+            (["apps/apple/Shared/Player.swift", "docs/CI.md"], ["apple"], {"apple-simulator"}),
+            (["crates/cinlum-desktop/src/main.rs"], ["desktop"], {"desktop"}),
+            (["scripts/tests/desktop_media_menu.py", "crates/cinlum-desktop/src/app.rs"], ["desktop"], {"desktop"}),
+            (["scripts/tests/desktop_timeline.py", "apps/apple/Shared/Player.swift"],
+             ["desktop", "apple"], {"desktop", "apple-simulator"}),
+            (["apps/apple/a", "apps/android/b"], ["apple", "android"],
+             {"apple-simulator", "android", "android-emulator"}),
+            (["crates/cinlum-core/src/lib.rs"], list(platforms.PR_SCOPES),
+             {"desktop", "apple-simulator", "android", "android-emulator"}),
             (["apps/android/settings.gradle.kts", "CREDITS.md"], ["android"], {"android", "android-emulator"}),
         ]
         for paths, selection, extra in cases:
@@ -66,22 +74,45 @@ class PullRequestScopeTests(unittest.TestCase):
                                                         return_value="\0".join(paths).encode()):
                 self.assertEqual(pr.select("base"), selection)
                 required = shared | extra
-                self.assertEqual(platforms.required_ci_jobs(selection), required)
+                self.assertEqual(platforms.required_ci_jobs(selection, pull_request=True), required)
                 jobs = {name: {"result": "success" if name in required else "skipped"}
                         for name in platforms.CI_JOBS}
-                platforms.verify_ci_results(selection, jobs)
+                platforms.verify_ci_results(selection, jobs, pull_request=True)
                 for name in required:
                     with self.assertRaises(ValueError):
-                        platforms.verify_ci_results(selection, {**jobs, name: {"result": "skipped"}})
-        for paths in (["apps/apple/a", "apps/android/b"], ["docs/CI.md", "Cargo.lock"],
+                        platforms.verify_ci_results(selection, {**jobs, name: {"result": "skipped"}},
+                                                   pull_request=True)
+        for paths in (["scripts/tests/desktop_/nested.py"], ["docs/CI.md", "Cargo.lock"],
                       ["crates/cinlum-desktop/Cargo.toml"], ["apps/apple/a", "CREDITS.md"],
-                      ["crates/cinlum-core/src/lib.rs"], [".github/workflows/security.yml"]):
+                      ["crates/cinlum-core/Cargo.toml"], ["Cargo.toml"], [".github/workflows/security.yml"]):
             with self.subTest(paths=paths), patch.object(pr.subprocess, "check_output",
                                                         return_value="\0".join(paths).encode()):
                 self.assertEqual(pr.select("base"), list(pr.ALL_OS))
 
+    def test_fast_matrix_and_fail_closed_fallback(self):
+        for count in range(1, 4):
+            for scopes in itertools.combinations(platforms.PR_SCOPES, count):
+                plan = platforms.plan(list(scopes), pull_request=True)
+                self.assertTrue(plan["fast"])
+                rows = plan["desktop_matrix"]["include"]
+                self.assertEqual([row["runner"] for row in rows],
+                                 ["ubuntu-24.04", "windows-2025", "macos-26"] if "desktop" in scopes else [])
+                self.assertEqual(plan["has_android"], "android" in scopes)
+                self.assertEqual(plan["has_apple"], "apple" in scopes)
+                self.assertEqual(plan["android_apis"], [36])
+        for invalid in ([], ["apple", "apple"], ["metadata", "desktop"], ["android", "linux"]):
+            with self.assertRaises(ValueError):
+                platforms.plan(invalid, pull_request=True)
+        for event in (True, False):
+            plan = platforms.plan(list(pr.ALL_OS), pull_request=event)
+            self.assertFalse(plan["fast"])
+            self.assertEqual(len(plan["desktop_matrix"]["include"]), 5)
+            self.assertEqual(plan["android_apis"], [26, 36])
+            self.assertEqual(platforms.required_ci_jobs(list(pr.ALL_OS), pull_request=event), platforms.CI_JOBS)
+        self.assertFalse(platforms.plan(["android"])["fast"])
+
     def test_pr_only_scopes_cannot_be_requested_by_release(self):
-        for scope in ("metadata", "apple"):
+        for scope in ("metadata", "desktop", "apple"):
             command = [sys.executable, str(ROOT / "scripts/release_platforms.py"), "plan",
                        "--platforms", f'["{scope}"]']
             for event in ("pull_request", "workflow_dispatch", "push", "schedule"):

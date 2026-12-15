@@ -9,7 +9,7 @@ on:
     outputs:
       rust_toolchain:
         description: Exact Rust version from the selected application source
-        value: ${{ jobs.quality.outputs.rust_toolchain }}
+        value: ${{ jobs.plan.outputs.rust_toolchain }}
     inputs:
       ref:
         description: Exact source commit selected by the release workflow
@@ -49,17 +49,17 @@ jobs:
     with:
       ref: ${{ inputs.ref || github.sha }}
 
-  quality:
-    name: Source, versions, notices and workflow checks
+  plan:
+    name: Select platforms and Rust toolchain
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     outputs:
       rust_toolchain: ${{ steps.rust.outputs.channel }}
       platforms: ${{ steps.scope.outputs.platforms }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
-      media_matrix: ${{ steps.scope.outputs.media_matrix }}
+      fast: ${{ steps.scope.outputs.fast }}
+      android_apis: ${{ steps.scope.outputs.android_apis }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
-      has_media: ${{ steps.scope.outputs.has_media }}
       has_android: ${{ steps.scope.outputs.has_android }}
       has_apple: ${{ steps.scope.outputs.has_apple }}
     steps:
@@ -79,7 +79,7 @@ jobs:
         id: scope
         env:
           SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
-          PR_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          PR_BASE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && github.event.pull_request.base.sha || '' }}
         run: |
           if [[ -n "$PR_BASE" ]]; then
             SELECTED_OS=$(python3 scripts/pr_platforms.py "$PR_BASE")
@@ -101,11 +101,25 @@ jobs:
               channel = tomllib.load(source)["toolchain"]["channel"]
           if not isinstance(channel, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", channel):
               raise SystemExit("rust-toolchain.toml must pin an exact Rust version")
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              print(f"RUSTUP_TOOLCHAIN={channel}", file=env)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"channel={channel}", file=output)
           PYTHON
+
+  quality:
+    name: Source, versions, notices and workflow checks
+    needs: plan
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
       - name: Install pinned Rust tools
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -117,20 +131,36 @@ jobs:
           python3 scripts/android-source.py --check
       - name: Test build and release helpers
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Restore pinned workflow linter
+        id: actionlint
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint/actionlint
+          key: actionlint-ubuntu-24.04-${{ runner.arch }}-v1.7.12
       - name: Validate GitHub workflows
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint" -color
+          export GOBIN="$RUNNER_TEMP/lint"
+          if [[ ! -x "$GOBIN/actionlint" ]]; then
+            go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          fi
+          "$GOBIN/actionlint" -version | grep -Fx 'v1.7.12'
+          "$GOBIN/actionlint" -color
+      - name: Save pinned workflow linter
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.actionlint.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint/actionlint
+          key: ${{ steps.actionlint.outputs.cache-primary-key }}
 
   desktop:
     name: Desktop (${{ matrix.name }})
-    needs: quality
+    needs: plan
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_desktop == 'true'
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    if: needs.plan.outputs.has_desktop == 'true'
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.quality.outputs.desktop_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     steps:
@@ -162,14 +192,33 @@ jobs:
       - name: Test Plex history replay through a local HTTPS proxy
         if: runner.os == 'Linux'
         run: python3 scripts/tests/plex_history_https.py
+      - name: Install macOS media runtime
+        if: matrix.media && runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install mpv ffmpeg
+      - name: Install Linux media runtime
+        if: matrix.media && runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends libmpv2 mpv ffmpeg
+      - name: Test generated media fixtures with real libmpv
+        if: matrix.media
+        run: bash scripts/ci/github-media.sh
+      - name: Preserve playback test results and runtime versions
+        if: always() && matrix.media
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-media-tests-${{ matrix.runner }}
+          path: target/media-ci/
+          retention-days: 7
       - name: Build and verify Unix release bundle
-        if: runner.os != 'Windows'
+        if: needs.plan.outputs.fast == 'false' && runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh
       - name: Build and verify Windows release bundle
-        if: runner.os == 'Windows'
+        if: needs.plan.outputs.fast == 'false' && runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/github-desktop.ps1
       - name: Preserve packaged CI build
+        if: needs.plan.outputs.fast == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-${{ matrix.runner }}
@@ -177,52 +226,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  media-integration:
-    name: Native playback and audio lifecycle (${{ matrix.runner }})
-    needs: quality
-    env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_media == 'true'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.quality.outputs.media_matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - name: Install pinned Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Install macOS media runtime
-        if: runner.os == 'macOS'
-        run: brew install mpv ffmpeg
-      - name: Install Linux media runtime and build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          bash scripts/ci/github-linux-deps.sh
-          sudo apt-get install -y --no-install-recommends libmpv2 mpv ffmpeg
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: media-${{ matrix.runner }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Test generated media fixtures with real libmpv
-        run: bash scripts/ci/github-media.sh
-      - name: Preserve playback test results and runtime versions
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: native-media-tests-${{ matrix.runner }}
-          path: target/media-ci/
-          retention-days: 7
-
   apple-simulator:
     name: ${{ matrix.platform }} (${{ matrix.devices }} Simulator)
-    needs: quality
+    needs: plan
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_apple == 'true'
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      CODEC_SDK: ${{ matrix.platform == 'iOS' && 'iphonesimulator' || '' }}
+    if: needs.plan.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -246,6 +256,38 @@ jobs:
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+      - &apple-toolchain
+        name: Identify Xcode and iOS SDKs
+        id: xcode
+        shell: bash
+        run: |
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            xcrun --sdk iphonesimulator --show-sdk-build-version
+          } | shasum -a 256 | awk '{print "id=" $1}' >> "$GITHUB_OUTPUT"
+      - &apple-packages
+        name: Restore pinned Apple packages and generator archive
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &package-paths |
+            ${{ runner.temp }}/cinlum-apple-build/SourcePackages
+            ${{ runner.temp }}/cinlum-xcodegen/*.zip
+          key: apple-packages-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('apps/apple/project.yml', 'scripts/ci/github-xcodegen.sh') }}
+      - &apple-codecs
+        name: Restore supplemental iOS codec outputs
+        if: env.CODEC_SDK != ''
+        id: codecs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cinlum-apple-build/codecs
+          key: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('scripts/apple-codecs.py', 'apps/apple/project.yml') }}
+      - name: Test tvOS icon generation with AppKit
+        if: matrix.platform == 'tvOS'
+        run: |
+          swift --version
+          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
       - name: Build native libraries and execute XCTest
         id: first
         env:
@@ -262,6 +304,19 @@ jobs:
           CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
           CINLUM_REUSE_IOS_SIM: ${{ steps.first.outputs.ios_sim_ready }}
         run: bash scripts/ci/github-apple.sh iOS simulator iPad
+      - name: Save pinned Apple packages and generator archive
+        if: matrix.platform == 'iOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *package-paths
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - &save-codecs
+        name: Save supplemental iOS codec outputs
+        if: env.CODEC_SDK != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.codecs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cinlum-apple-build/codecs
+          key: ${{ steps.codecs.outputs.cache-primary-key }}
       - name: Preserve XCTest result bundles and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -276,15 +331,12 @@ jobs:
           retention-days: 7
 
   apple-device:
-    name: ${{ matrix.platform }} device compile
-    needs: quality
+    name: iOS and tvOS device compiles
+    needs: plan
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_apple == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [iOS, tvOS]
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      CODEC_SDK: iphoneos
+    if: needs.plan.outputs.has_apple == 'true' && needs.plan.outputs.fast == 'false'
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -296,31 +348,32 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: apple-device-${{ matrix.platform }}
+          key: apple-devices
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Test tvOS icon generation with AppKit
-        if: matrix.platform == 'tvOS'
-        run: |
-          swift --version
-          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
-      - name: Compile device application without distribution credentials
-        env:
-          CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
-        run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" device
+      - *apple-toolchain
+      - *apple-packages
+      - *apple-codecs
+      - name: Compile unsigned iOS application
+        id: ios
+        run: bash scripts/ci/github-apple.sh iOS device
+      - name: Compile unsigned tvOS application
+        if: "!cancelled() && (steps.ios.outcome == 'success' || steps.ios.outcome == 'failure')"
+        run: bash scripts/ci/github-apple.sh tvOS device
+      - *save-codecs
       - name: Preserve device build log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apple-device-log-${{ matrix.platform }}
+          name: apple-device-logs
           path: target/apple-ci/**/*.log
           retention-days: 7
 
   android:
-    name: Android unit tests, lint and all release ABIs
-    needs: quality
+    name: Android unit tests and lint
+    needs: plan
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_android == 'true'
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    if: needs.plan.outputs.has_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -333,15 +386,24 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-all-abis
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Test JNI host bindings, lint and build release
+      - name: Test JNI host bindings, lint and check release ABIs on full builds
         working-directory: apps/android
-        run: ./gradlew --no-daemon --info --stacktrace :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
+        env:
+          FAST: ${{ needs.plan.outputs.fast }}
+        run: |
+          tasks=(:app:testDebugUnitTest :app:lintDebug)
+          if [[ "$FAST" != true ]]; then
+            tasks+=(:app:lintRelease :app:assembleRelease)
+          fi
+          ./gradlew --no-daemon --info --stacktrace "${tasks[@]}"
       - name: Verify that unit tests executed
         run: python3 scripts/ci/github-test-results.py junit apps/android/app/build/test-results
       - name: Verify Android dependency credits and locks
@@ -358,14 +420,14 @@ jobs:
 
   android-emulator:
     name: Android instrumented tests (API ${{ matrix.api }})
-    needs: quality
+    needs: plan
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.has_android == 'true'
+      RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+    if: needs.plan.outputs.has_android == 'true'
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 36]
+        api: ${{ fromJSON(needs.plan.outputs.android_apis) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -378,6 +440,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ matrix.api != 36 || github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -417,7 +481,7 @@ jobs:
   required:
     name: All supported platforms passed
     if: always()
-    needs: [dependency-audit, quality, desktop, media-integration, apple-simulator, apple-device, android, android-emulator]
+    needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, android, android-emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -428,5 +492,5 @@ jobs:
       - name: Require every selected test and build job
         env:
           RESULTS: ${{ toJSON(needs) }}
-          SELECTED_OS: ${{ needs.quality.outputs.platforms }}
+          SELECTED_OS: ${{ needs.plan.outputs.platforms }}
         run: python3 scripts/release_platforms.py verify-ci --platforms "$SELECTED_OS" --results "$RESULTS"

@@ -187,7 +187,8 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: release-${{ matrix.runner }}
+          key: desktop-${{ matrix.runner }}
+          save-if: 'false'
       - name: Stamp this release only
         shell: bash
         run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
@@ -250,11 +251,14 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
       - name: Install native Android build tools
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: release-android
+          key: android-all-abis
+          save-if: 'false'
       - name: Stamp this release only
         run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
       - name: Decode private signing material

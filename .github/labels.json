@@ -1,5 +1,10 @@
 [
   {
+    "name": "full-ci",
+    "color": "1d76db",
+    "description": "Run the complete platform matrix on the next PR push or reopen"
+  },
+  {
     "name": "size:XS",
     "color": "0e8a16",
     "description": "0–9 effective changed lines; tests excluded in mixed PRs"

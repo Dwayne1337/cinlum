@@ -1,5 +1,6 @@
 """Regression tests for CI's no-tests and isolated Simulator failure modes."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,14 +37,14 @@ class SourceToolchain(unittest.TestCase):
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 
     def test_selected_checkout_supplies_ci_and_release_toolchain(self):
-        quality = workflow_job(self.ci, "quality")
-        self.assertLess(quality.index("ref: ${{ inputs.ref }}"), quality.index("id: rust"))
-        self.assertLess(quality.index("id: rust"), quality.index('rustup toolchain install "$RUSTUP_TOOLCHAIN"'))
-        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", quality)
-        self.assertIn("value: ${{ jobs.quality.outputs.rust_toolchain }}", self.ci)
+        plan = workflow_job(self.ci, "plan")
+        self.assertLess(plan.index("ref: ${{ inputs.ref }}"), plan.index("id: rust"))
+        self.assertNotIn("rustup toolchain install", plan)
+        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", plan)
+        self.assertIn("value: ${{ jobs.plan.outputs.rust_toolchain }}", self.ci)
         self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", workflow_job(self.release, "checks"))
         for workflow, dependency, jobs in (
-            (self.ci, "quality", ["desktop", "media-integration", "apple-simulator",
+            (self.ci, "plan", ["quality", "desktop", "apple-simulator",
                                  "apple-device", "android", "android-emulator"]),
             (self.release, "checks", ["desktop", "android", "source", "publish"]),
         ):
@@ -54,7 +56,7 @@ class SourceToolchain(unittest.TestCase):
                                   job.split("    steps:\n")[0])
 
     def test_resolver_and_android_setup_use_fixture_pin_without_installing(self):
-        step = workflow_job(self.ci, "quality").split("        id: rust\n        run: |\n", 1)[1]
+        step = workflow_job(self.ci, "plan").split("        id: rust\n        run: |\n", 1)[1]
         command = textwrap.dedent(step.split("\n      - ", 1)[0])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -84,7 +86,6 @@ class SourceToolchain(unittest.TestCase):
             pin.write_text("[toolchain]\nchannel = '1.89.2' # selected source\n", encoding="utf-8")
             result = run("-c", command)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / "env").read_text(), "RUSTUP_TOOLCHAIN=1.89.2\n")
             self.assertEqual((root / "output").read_text(), "channel=1.89.2\n")
             for override in ("", "1.90.0"):
                 result = run(script, RUSTUP_TOOLCHAIN=override)
@@ -94,6 +95,36 @@ class SourceToolchain(unittest.TestCase):
 
 
 class WorkflowQueues(unittest.TestCase):
+    def test_full_ci_override_and_fast_job_boundaries(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        plan = workflow_job(ci, "plan")
+        self.assertIn("!contains(github.event.pull_request.labels.*.name, 'full-ci')", plan)
+        self.assertIn('if [[ -n "$PR_BASE" ]]', plan)
+        desktop = workflow_job(ci, "desktop")
+        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
+        self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
+        self.assertIn("needs.plan.outputs.fast == 'false'", workflow_job(ci, "apple-device"))
+        self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
+        self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
+        self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
+                      "android, android-emulator]", workflow_job(ci, "required"))
+
+    def test_release_consumes_ci_caches_without_publishing_them(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        for job, key in (("desktop", "desktop-${{ matrix.runner }}"), ("android", "android-all-abis")):
+            self.assertIn(f"key: {key}\n", workflow_job(ci, job))
+            self.assertIn(f"key: {key}\n          save-if: 'false'", workflow_job(release, job))
+        self.assertIn("cache-read-only: true", workflow_job(release, "android"))
+        self.assertIn("uses: ./.github/workflows/ci.yml", workflow_job(release, "checks"))
+        for step in re.split(r"(?m)^      - ", ci):
+            if "uses: actions/cache/save@" in step:
+                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref", step)
+        device = workflow_job(ci, "apple-device")
+        self.assertNotIn("matrix:", device)
+        for platform in ("iOS", "tvOS"):
+            self.assertIn(f"run: bash scripts/ci/github-apple.sh {platform} device", device)
+
     def test_release_downloads_require_matching_digests(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         downloads = re.findall(r"actions/download-artifact@(\w+).*?\n        with:\n((?:          [^\n]+\n)+)", release)
@@ -178,7 +209,7 @@ class WorkflowQueues(unittest.TestCase):
 
     def test_tvos_icon_regression_runs_on_macos(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(ci, "apple-device")
+        job = workflow_job(ci, "apple-simulator")
         self.assertIn("    runs-on: macos-", job)
         self.assertIn("        if: matrix.platform == 'tvOS'\n        run: |\n"
                       "          swift --version\n"
@@ -227,36 +258,71 @@ class WorkflowQueues(unittest.TestCase):
 
 
 class XcodeGen(unittest.TestCase):
-    def test_relative_path_and_build_directory_survive_changing_directory(self):
-        helper = ROOT / "scripts/ci/github-xcodegen.sh"
-        revision = re.search(r"(?m)^revision=([0-9a-f]{40})$", helper.read_text(encoding="utf-8"))[1]
+    def test_cached_generator_archive_is_verified_before_extraction(self):
+        helper = (ROOT / "scripts/ci/github-xcodegen.sh").read_text()
+        pin = re.search(r"(?m)^sha256=([0-9a-f]{64})$", helper)[1]
         with tempfile.TemporaryDirectory() as temporary:
-            tools = Path(temporary) / "relative tools"
-            tools.mkdir()
-            relative = os.path.relpath(tools, ROOT)
-            env = {"PATH": f"{relative}:/usr/bin:/bin", "RUNNER_TEMP": relative}
+            root = Path(temporary)
+            ci = root / "scripts/ci"
+            ci.mkdir(parents=True)
+            tools = root / "relative tools"
+            folder = tools / "cinlum-xcodegen"
+            folder.mkdir(parents=True)
+            fixture = b"fixture"
+            digest = hashlib.sha256(fixture).hexdigest()
+            archive = folder / f"xcodegen-{digest}.zip"
+            script = ci / "github-xcodegen.sh"
+            script.write_text(helper.replace(pin, digest))
+            (tools / "curl").write_text("#!/bin/sh\nexit 1\n")
+            (tools / "unzip").write_text(
+                "#!/bin/sh\nmkdir -p xcodegen/bin\n"
+                "echo '#!/bin/sh' > xcodegen/bin/xcodegen\n"
+                "echo 'echo Version: 2.49.0' >> xcodegen/bin/xcodegen\nchmod +x xcodegen/bin/xcodegen\n")
+            for tool in ("curl", "unzip"):
+                (tools / tool).chmod(0o755)
+            env = {"PATH": f"{tools}:/usr/bin:/bin", "RUNNER_TEMP": tools.name}
+            archive.write_bytes(b"corrupt")
+            result = subprocess.run(["bash", script], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((folder / "xcodegen").exists())
+            archive.write_bytes(fixture)
+            result = subprocess.run(["bash", script], env=env, capture_output=True, text=True, check=True)
+            path = Path(result.stdout.strip())
+            self.assertTrue(path.is_absolute())
+            self.assertTrue(path.samefile(folder / "xcodegen/bin/xcodegen"))
 
-            def executable(path, command):
-                path.write_text("#!/bin/sh\n" + command + "\n", encoding="utf-8")
-                path.chmod(0o755)
 
-            # Exercise the fallback without fetching or building XcodeGen.
-            executable(tools / "git", f'case "$3" in rev-parse) echo {revision} ;; fetch) exit 1 ;; esac')
-            executable(tools / "swift", "exit 0")
-            package = tools / f"cinlum-xcodegen-{revision}"
-            fallback = package / ".build/release/xcodegen"
-            fallback.parent.mkdir(parents=True)
-            (package / "Package.swift").touch()
-            for binary in (fallback, tools / "xcodegen"):
-                with self.subTest(binary=binary):
-                    executable(binary, "echo 'Version: 2.49.0'")
-                    result = subprocess.run(["bash", str(helper)], cwd=ROOT, env=env,
-                                            capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    path = Path(result.stdout.strip())
-                    self.assertTrue(path.is_absolute())
-                    self.assertTrue(path.samefile(binary))
-                    subprocess.run([path, "generate"], cwd=ROOT / "apps/apple", check=True, capture_output=True)
+class AppleCodecCache(unittest.TestCase):
+    def test_cached_outputs_bind_to_sdk_architecture_and_package_binaries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = dict(BUILT_PRODUCTS_DIR=temporary, DERIVED_FILE_DIR=temporary, ARCHS="arm64",
+                       PLATFORM_NAME="iphoneos", CINLUM_CODEC_CACHE=str(root / "cache"))
+            with patch.dict(os.environ, env):
+                codecs = load("../apple-codecs")
+                for name in ("Libavcodec", "Libavformat"):
+                    binary = root / (name + ".framework") / name
+                    binary.parent.mkdir()
+                    binary.write_bytes(b"MPVKit")
+                cache = codecs.cache_directory()
+                for key, value in (("PLATFORM_NAME", "iphonesimulator"), ("ARCHS", "x86_64"),
+                                   ("SDK_PRODUCT_BUILD_VERSION", "different")):
+                    with patch.dict(os.environ, {key: value}):
+                        self.assertNotEqual(cache, codecs.cache_directory())
+                binary.write_bytes(b"changed")
+                self.assertNotEqual(cache, codecs.cache_directory())
+                self.assertFalse(codecs.restore(cache))
+                cache.mkdir(parents=True)
+                codecs.ROOT.mkdir()
+                for name in codecs.OUTPUTS:
+                    (cache / name).write_bytes(name.encode())
+                manifest = {name: codecs.digest(cache / name) for name in codecs.OUTPUTS}
+                (cache / "sha256.json").write_text(json.dumps(manifest))
+                self.assertTrue(codecs.restore(cache))
+                self.assertEqual({name: codecs.digest(codecs.ROOT / name) for name in codecs.OUTPUTS}, manifest)
+                (cache / codecs.OUTPUTS[0]).write_bytes(b"corrupt")
+                with self.assertRaises(RuntimeError):
+                    codecs.restore(cache)
 
 
 class AndroidAudit(unittest.TestCase):
@@ -352,8 +418,8 @@ class SimulatorSelection(unittest.TestCase):
 
 class AppleBuildReuse(unittest.TestCase):
     def test_only_second_ios_family_reuses_native_build(self):
-        # Exercise the build portion without starting a simulator or installing tools.
-        script = (ROOT / "scripts/ci/github-apple.sh").read_text().split("args=(", 1)[0]
+        # Exercise the full shell flow with fake tools and no Simulator.
+        script = (ROOT / "scripts/ci/github-apple.sh").read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             ci = root / "scripts/ci"
@@ -366,21 +432,37 @@ class AppleBuildReuse(unittest.TestCase):
                 stub = root / tool
                 stub.write_text("#!/bin/sh\n" + ("echo arm64" if tool == "uname" else 'echo "$0 $@"') + "\n")
                 stub.chmod(0o755)
+            (root / "python3").symlink_to(sys.executable)
+            (ci / "github-simulator.py").write_text("print('fake-udid')")
+            (ci / "github-test-results.py").write_text("print('verified')")
+            (root / "xcodebuild").write_text(
+                '#!/bin/sh\necho "xcodebuild $*"\n'
+                'case "$*" in *build-for-testing*) mkdir -p "$CINLUM_APPLE_DERIVED_DATA/Build/Products"\n'
+                'touch "$CINLUM_APPLE_DERIVED_DATA/Build/Products/Cinlum.xctestrun" ;; esac\n')
             output = root / "outputs"
 
             def run(platform, mode, family, ready=""):
                 env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
-                       "CINLUM_REUSE_IOS_SIM": ready}
+                       "CINLUM_REUSE_IOS_SIM": ready, "CINLUM_APPLE_DERIVED_DATA": str(root / "Derived Data")}
                 return subprocess.check_output(["bash", ci / "github-apple.sh", platform, mode, family],
                                                text=True, env=env)
 
             first = run("iOS", "simulator", "iPhone")
-            self.assertIn("home", first)
+            self.assertNotIn("home", first)
+            self.assertIn("build-for-testing", first)
+            self.assertIn("test-without-building", first)
+            self.assertIn("-xctestrun", first)
             self.assertIn("cargo rustc", first)
             self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
-            self.assertNotIn("cargo ", run("iOS", "simulator", "iPad", "true"))
+            second = run("iOS", "simulator", "iPad", "true")
+            self.assertNotIn("cargo ", second)
+            self.assertNotIn("build-for-testing", second)
+            self.assertIn("test-without-building", second)
+            self.assertIn("verified", second)
             self.assertIn("cargo rustc", run("iOS", "simulator", "iPad"))
-            self.assertIn("cargo rustc", run("tvOS", "simulator", "AppleTV", "true"))
+            tv = run("tvOS", "simulator", "AppleTV", "true")
+            self.assertIn("cargo rustc", tv)
+            self.assertIn("home", tv)
             self.assertIn("cargo rustc", run("iOS", "device", "device", "true"))
 
 
