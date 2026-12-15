@@ -1131,8 +1131,20 @@ impl PlexClient {
             return Ok(verified);
         }
         let deadline = Instant::now() + Duration::from_secs(12);
-        let file = Some(FileProbe { version, deadline });
-        let recovered = tokio::time::timeout_at(deadline, async {
+        // Slow serial file requests must leave time for a fresh listing of
+        // the original HTTP transcoder, within the same recovery budget.
+        let linked_http =
+            member.is_some() && server_url(base).is_some_and(|url| url.scheme() == "http");
+        let probe_deadline = if linked_http {
+            deadline - PROBE_TIMEOUT
+        } else {
+            deadline
+        };
+        let file = Some(FileProbe {
+            version,
+            deadline: probe_deadline,
+        });
+        let recovered = tokio::time::timeout_at(probe_deadline, async {
             if let Some(route) = self
                 .saved_playback_alternate(server, base, member, file)
                 .await
@@ -1148,7 +1160,6 @@ impl PlexClient {
             }
             let resource = self.current_resource(&current, member?).await?;
             let mut fallback = recovery_fallbacks(&resource, captured, &current);
-            let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| {
                 !same_route(&route.base, base) || (!probed && route.matches(&original))
             });
@@ -1158,15 +1169,6 @@ impl PlexClient {
             {
                 return Some(route);
             }
-            // Never reuse the initial approval after recovery. A timeout,
-            // withdrawal or failed identity check must also retire HLS.
-            if numeric_base
-                && allowed
-                && listed
-                && self.probe_identity(base, &server.machine_id).await
-            {
-                return self.playback_handoff(server, member, &original).await.ok();
-            }
             None
         })
         .await
@@ -1174,19 +1176,19 @@ impl PlexClient {
         .flatten();
         match recovered {
             Some(route) => Ok(route),
-            None if numeric_base => Err(playback_route_error()),
-            // An alternate and the previous HTTP transcoder may both have
-            // disappeared during recovery. Registration alone cannot restore it.
-            None if member.is_some()
-                && server_url(base).is_some_and(|url| url.scheme() == "http") =>
-            {
-                if Instant::now() >= deadline {
-                    return Err(playback_route_error());
-                }
-                tokio::time::timeout_at(
-                    deadline.min(Instant::now() + PROBE_TIMEOUT),
-                    self.alternate_handoff(server, member, &original),
-                )
+            None if numeric_base && !allowed => Err(playback_route_error()),
+            None if linked_http => {
+                tokio::time::timeout_at(deadline.min(Instant::now() + PROBE_TIMEOUT), async {
+                    // Numeric addresses also need fresh authorization before
+                    // identity probing and another check at final handoff.
+                    if numeric_base {
+                        drop(self.alternate_handoff(server, member, &original).await?);
+                        if !self.probe_identity(base, &server.machine_id).await {
+                            return Err(playback_route_error());
+                        }
+                    }
+                    self.alternate_handoff(server, member, &original).await
+                })
                 .await
                 .map_err(|_| playback_route_error())?
             }
@@ -1916,6 +1918,60 @@ mod tests {
                 .unwrap(),
             http
         );
+    }
+
+    #[tokio::test]
+    async fn stalled_alternate_files_leave_time_to_reauthorize_original_http_transcoder() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let original = "http://metadata.invalid";
+        let server = fixture(
+            original,
+            (1..=4).map(|i| format!("http://file{i}.invalid")).collect(),
+        );
+        let (edition, session) = active_session(original);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Ok(Some("member".into())));
+        let mut stalled = Vec::new();
+        let mut last_listing = 0;
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                let url = request.split_whitespace().nth(1).unwrap();
+                let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                    last_listing = stalled.len();
+                    let connections: Vec<_> = server
+                        .alternate_urls
+                        .iter()
+                        .chain([&server.base_url])
+                        .map(|uri| json!({"uri":uri}))
+                        .collect();
+                    json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                        "httpsRequired":false,"connections":connections}])
+                    .to_string()
+                } else if url.ends_with("/identity") {
+                    json!({"MediaContainer":{"machineIdentifier":"m"}}).to_string()
+                } else if url.starts_with(original) {
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                } else {
+                    assert!(url.contains("/library/parts/2/file?"));
+                    stalled.push(socket);
+                    continue;
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let route = tokio::select! {
+            _ = provider => unreachable!(),
+            route = client.resolve_direct_play_route(&server, original, &edition, &session, Some("member")) => route.unwrap(),
+            _ = tokio::time::sleep(Duration::from_secs(12)) => panic!("recovery exceeded its deadline"),
+        };
+        assert_eq!(route.base, original);
+        assert!(!stalled.is_empty());
+        assert_eq!(last_listing, stalled.len());
     }
 
     #[tokio::test]
