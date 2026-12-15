@@ -23,7 +23,9 @@ SCOPES = frozenset({
 })
 MAVEN_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,255}\Z")
 MAVEN_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,255}\Z")
-GRADLE_SCOPE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
+# AGP locks internal tooling configurations such as _internal-unified-test-platform-core.
+# Only exact names in SCOPES are published.
+GRADLE_SCOPE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
 
 
 def coordinate_parts(identifier):
