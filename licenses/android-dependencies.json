@@ -136,8 +136,8 @@
     {
       "artifacts": [],
       "group": "androidx.annotation",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.9.1",
-      "id": "androidx.annotation:annotation:1.9.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0",
+      "id": "androidx.annotation:annotation:1.10.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -159,12 +159,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/c733881c2e17d5f7c8661cc02a9159cb160b7b2094a27d593916c87d3e250636.txt",
-          "sha256": "c733881c2e17d5f7c8661cc02a9159cb160b7b2094a27d593916c87d3e250636",
-          "source_filename": "annotation-1.9.1.pom"
+          "path": "licenses/android/poms/880f7bf4b35d060746cbef319d4a052b4bd826bb71b40500e55319721ffa4e76.txt",
+          "sha256": "880f7bf4b35d060746cbef319d4a052b4bd826bb71b40500e55319721ffa4e76",
+          "source_filename": "annotation-1.10.0.pom"
         }
       ],
-      "version": "1.9.1"
+      "version": "1.10.0"
     },
     {
       "artifacts": [
@@ -207,13 +207,13 @@
     {
       "artifacts": [
         {
-          "filename": "annotation-jvm-1.9.1.jar",
-          "sha256": "1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0"
+          "filename": "annotation-jvm-1.10.0.jar",
+          "sha256": "ddd072ddbb553178e205517ce777b2f05aa9e412982d9ecb4eedc74f1212f697"
         }
       ],
       "group": "androidx.annotation",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.9.1",
-      "id": "androidx.annotation:annotation-jvm:1.9.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0",
+      "id": "androidx.annotation:annotation-jvm:1.10.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -224,7 +224,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/annotation/annotation/LICENSE.txt",
-          "artifact_filename": "annotation-jvm-1.9.1.jar",
+          "artifact_filename": "annotation-jvm-1.10.0.jar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -241,12 +241,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/89b99c218d60019316b50aab79816707bc21696c896a030e1b1ae038961bcb8e.txt",
-          "sha256": "89b99c218d60019316b50aab79816707bc21696c896a030e1b1ae038961bcb8e",
-          "source_filename": "annotation-jvm-1.9.1.pom"
+          "path": "licenses/android/poms/5eece0903b4810aa1da85414dc4c2746046d878a543aa12dd4f1fe74171f7506.txt",
+          "sha256": "5eece0903b4810aa1da85414dc4c2746046d878a543aa12dd4f1fe74171f7506",
+          "source_filename": "annotation-jvm-1.10.0.pom"
         }
       ],
-      "version": "1.9.1"
+      "version": "1.10.0"
     },
     {
       "artifacts": [
@@ -3698,13 +3698,13 @@
     {
       "artifacts": [
         {
-          "filename": "startup-runtime-1.1.1.aar",
-          "sha256": "e0a6329a371262fe4c450372b70fdaf33b769ef6917094723787cfce896b1dd3"
+          "filename": "startup-runtime-1.2.0.aar",
+          "sha256": "f51d361d17b30b09cfb9e2aebf301d113f99437cbf462a066092795fb60eddd2"
         }
       ],
       "group": "androidx.startup",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/startup#1.1.1",
-      "id": "androidx.startup:startup-runtime:1.1.1",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/startup#1.2.0",
+      "id": "androidx.startup:startup-runtime:1.2.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3713,6 +3713,12 @@
       ],
       "name": "startup-runtime",
       "notices": [
+        {
+          "archive_entry": "META-INF/androidx/startup/startup-runtime/LICENSE.txt",
+          "artifact_filename": "startup-runtime-1.2.0.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
         {
           "path": "licenses/standard/Apache-2.0.txt",
           "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
@@ -3726,12 +3732,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/f4114b5c6859bb1bc3caf281cb6d6f25998fa7f7292c64ceaea74a93210e746b.txt",
-          "sha256": "f4114b5c6859bb1bc3caf281cb6d6f25998fa7f7292c64ceaea74a93210e746b",
-          "source_filename": "startup-runtime-1.1.1.pom"
+          "path": "licenses/android/poms/69594163d8bb148df97a9fbb5aa8a92486bb8961db5f73871b8a84122616593b.txt",
+          "sha256": "69594163d8bb148df97a9fbb5aa8a92486bb8961db5f73871b8a84122616593b",
+          "source_filename": "startup-runtime-1.2.0.pom"
         }
       ],
-      "version": "1.1.1"
+      "version": "1.2.0"
     },
     {
       "artifacts": [
@@ -4435,29 +4441,18 @@
       "version": "2.1.1"
     },
     {
-      "artifacts": [
-        {
-          "filename": "okhttp-4.12.0.jar",
-          "sha256": "b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0"
-        }
-      ],
+      "artifacts": [],
       "group": "com.squareup.okhttp3",
-      "homepage": "https://square.github.io/okhttp/",
-      "id": "com.squareup.okhttp3:okhttp:4.12.0",
+      "homepage": "https://lysine.dev/okhttp/",
+      "id": "com.squareup.okhttp3:okhttp:5.5.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
-          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
         }
       ],
       "name": "okhttp",
       "notices": [
-        {
-          "archive_entry": "okhttp3/internal/publicsuffix/NOTICE",
-          "artifact_filename": "okhttp-4.12.0.jar",
-          "path": "licenses/android/notices/8a9c58fbded5ea3474315e4a9824ca8b1486098a1a03e897e0b19419d5e1876a.txt",
-          "sha256": "8a9c58fbded5ea3474315e4a9824ca8b1486098a1a03e897e0b19419d5e1876a"
-        },
         {
           "path": "licenses/standard/Apache-2.0.txt",
           "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
@@ -4470,18 +4465,55 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38.txt",
-          "sha256": "7c737040a9419522e7c50cc027416a70fe7c7629e52b219935ade6b4119c7d38",
-          "source_filename": "okhttp-4.12.0.pom"
+          "path": "licenses/android/poms/a834a8f02cbcaaf6a3968b439596e14d528a32160d4b235d95f2ab51163bbf2f.txt",
+          "sha256": "a834a8f02cbcaaf6a3968b439596e14d528a32160d4b235d95f2ab51163bbf2f",
+          "source_filename": "okhttp-5.5.1.pom"
         }
       ],
-      "version": "4.12.0"
+      "version": "5.5.1"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "okhttp.aar",
+          "sha256": "ce00fd7751cf7e4f28ba73a0287b3cc0c62b8b83f038e428592eeef189513ee1"
+        }
+      ],
+      "group": "com.squareup.okhttp3",
+      "homepage": "https://lysine.dev/okhttp/",
+      "id": "com.squareup.okhttp3:okhttp-android:5.5.1",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "okhttp-android",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/d9aa6a615a54146f08ce0e298b382e79ebe310161992040b07ed52ed29de8c3b.txt",
+          "sha256": "d9aa6a615a54146f08ce0e298b382e79ebe310161992040b07ed52ed29de8c3b",
+          "source_filename": "okhttp-android-5.5.1.pom"
+        }
+      ],
+      "version": "5.5.1"
     },
     {
       "artifacts": [],
       "group": "com.squareup.okio",
-      "homepage": "https://github.com/square/okio/",
-      "id": "com.squareup.okio:okio:3.9.0",
+      "homepage": "https://github.com/lysine-dev/okio/",
+      "id": "com.squareup.okio:okio:3.18.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -4502,23 +4534,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/14f351da9b97b4369e3f6e8f696b0ad4036d14d21b0fd97aa5c8c6ec15be7d90.txt",
-          "sha256": "14f351da9b97b4369e3f6e8f696b0ad4036d14d21b0fd97aa5c8c6ec15be7d90",
-          "source_filename": "okio-3.9.0.pom"
+          "path": "licenses/android/poms/3320a24236b2b43db1515b56587b18a8a1cdf238f4465e20e3e19e5f4fd10214.txt",
+          "sha256": "3320a24236b2b43db1515b56587b18a8a1cdf238f4465e20e3e19e5f4fd10214",
+          "source_filename": "okio-3.18.1.pom"
         }
       ],
-      "version": "3.9.0"
+      "version": "3.18.1"
     },
     {
       "artifacts": [
         {
-          "filename": "okio-jvm-3.9.0.jar",
-          "sha256": "ddc386ff14bd25d5c934167196eaf45b18de4f28e1c55a4db37ae594cbfd37e4"
+          "filename": "okio-jvm-3.18.1.jar",
+          "sha256": "b97b640557a650d15411f2be29aef558c4e422a83653cb18ba494311dbed18be"
         }
       ],
       "group": "com.squareup.okio",
-      "homepage": "https://github.com/square/okio/",
-      "id": "com.squareup.okio:okio-jvm:3.9.0",
+      "homepage": "https://github.com/lysine-dev/okio/",
+      "id": "com.squareup.okio:okio-jvm:3.18.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -4539,12 +4571,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/54488d454aaccaf68f7199f3de5dcdb380816e57d4609049174e85652011387e.txt",
-          "sha256": "54488d454aaccaf68f7199f3de5dcdb380816e57d4609049174e85652011387e",
-          "source_filename": "okio-jvm-3.9.0.pom"
+          "path": "licenses/android/poms/6457712bf7dfdfa0d1b25a303600288c34a1ff8613d55c24c8c99bcc63301dd0.txt",
+          "sha256": "6457712bf7dfdfa0d1b25a303600288c34a1ff8613d55c24c8c99bcc63301dd0",
+          "source_filename": "okio-jvm-3.18.1.pom"
         }
       ],
-      "version": "3.9.0"
+      "version": "3.18.1"
     },
     {
       "artifacts": [
@@ -5087,16 +5119,16 @@
     {
       "artifacts": [
         {
-          "filename": "kotlin-stdlib-2.2.10.jar",
-          "sha256": "9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a"
+          "filename": "kotlin-stdlib-2.2.21.jar",
+          "sha256": "6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd"
         }
       ],
       "group": "org.jetbrains.kotlin",
       "homepage": "https://kotlinlang.org/",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib:2.2.21",
       "licenses": [
         {
-          "name": "The Apache License, Version 2.0",
+          "name": "Apache-2.0",
           "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
         }
       ],
@@ -5115,21 +5147,21 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/454ba507a3d36b4ac253df6df96f8739bd26ea19df3f332b10b13f2c5715f787.txt",
-          "sha256": "454ba507a3d36b4ac253df6df96f8739bd26ea19df3f332b10b13f2c5715f787",
-          "source_filename": "kotlin-stdlib-2.2.10.pom"
+          "path": "licenses/android/poms/cf31f923196c63aedecd0a57c24269bd3702a4e47c0bf0bd64b5ada5de522272.txt",
+          "sha256": "cf31f923196c63aedecd0a57c24269bd3702a4e47c0bf0bd64b5ada5de522272",
+          "source_filename": "kotlin-stdlib-2.2.21.pom"
         }
       ],
-      "version": "2.2.10"
+      "version": "2.2.21"
     },
     {
       "artifacts": [],
       "group": "org.jetbrains.kotlin",
       "homepage": "https://kotlinlang.org/",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib-common:2.2.10",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib-common:2.2.21",
       "licenses": [
         {
-          "name": "The Apache License, Version 2.0",
+          "name": "Apache-2.0",
           "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
         }
       ],
@@ -5148,12 +5180,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/e199b04f736f0c7334ed5deb737899233442b36238a59310790b216b6934c067.txt",
-          "sha256": "e199b04f736f0c7334ed5deb737899233442b36238a59310790b216b6934c067",
-          "source_filename": "kotlin-stdlib-common-2.2.10.pom"
+          "path": "licenses/android/poms/618dc3acc77345acadc30c0deef8a5a0e603f8eef3af42e576f058a1754c2c7c.txt",
+          "sha256": "618dc3acc77345acadc30c0deef8a5a0e603f8eef3af42e576f058a1754c2c7c",
+          "source_filename": "kotlin-stdlib-common-2.2.21.pom"
         }
       ],
-      "version": "2.2.10"
+      "version": "2.2.21"
     },
     {
       "artifacts": [
