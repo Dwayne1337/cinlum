@@ -470,13 +470,8 @@ impl CinlumEngine {
                         .update_server_route(&server, &old, &old_alternates);
                 }
                 server.is_online = true;
-            } else if let Ok(Some(member)) = self.plex_session(&server)
-                && let Some(route) = self.plex.confirmed_numeric_base(&server, &member).await
-            {
-                // Use this freshly advertised route for this request only.
-                server.base_url = route;
-                server.alternate_urls.clear();
-                server.is_online = true;
+            } else if let Some(temporary) = self.confirmed_numeric_server(&server).await {
+                return temporary;
             } else {
                 server.is_online = false;
             }
@@ -1244,11 +1239,9 @@ impl CinlumEngine {
             {
                 continue;
             }
-            if server.server_type == ServerType::Plex
-                && self.plex.resolve_working_url(&server).await.is_none()
-            {
+            let Ok(server) = self.watch_server(&server).await else {
                 continue;
-            }
+            };
             let Some((duration_ms, updated)) = self.storage.watch_timeline(id, &server)? else {
                 continue;
             };
@@ -3662,6 +3655,50 @@ impl CinlumEngine {
         Ok(replay)
     }
 
+    /// Never store a temporary route or append it to the saved candidates.
+    /// Each request must first recheck the linked member's current listing.
+    async fn confirmed_numeric_server(
+        &self,
+        server: &ServerConnection,
+    ) -> Option<ServerConnection> {
+        let member = self.plex_session(server).ok()??;
+        let base_url = self.plex.confirmed_numeric_base(server, &member).await?;
+        Some(ServerConnection {
+            base_url,
+            alternate_urls: vec![],
+            is_online: true,
+            ..server.clone()
+        })
+    }
+
+    async fn watch_server<'a>(
+        &self,
+        server: &'a ServerConnection,
+    ) -> Result<std::borrow::Cow<'a, ServerConnection>> {
+        if server.server_type != ServerType::Plex
+            || self.plex.resolve_working_url(server).await.is_some()
+        {
+            return Ok(std::borrow::Cow::Borrowed(server));
+        }
+        let unavailable = || CinlumError::Network {
+            message: format!("Could not verify a route to {}.", server.name),
+        };
+        let temporary = self
+            .confirmed_numeric_server(server)
+            .await
+            .ok_or_else(unavailable)?;
+        // The account lookup can race a new sign-in. Leave the journal and
+        // checkpoint intact until a fresh attempt can resolve the current owner.
+        if self
+            .playback_server(&server.into())
+            .map_err(|_| unavailable())?
+            .is_none_or(|current| current.access_token != server.access_token)
+        {
+            return Err(unavailable());
+        }
+        Ok(std::borrow::Cow::Owned(temporary))
+    }
+
     async fn send_progress(
         &self,
         server: &ServerConnection,
@@ -3672,8 +3709,9 @@ impl CinlumEngine {
     ) -> Result<()> {
         match server.server_type {
             ServerType::Plex => {
+                let resolved = self.watch_server(server).await?;
                 self.plex
-                    .report_progress(server, item_id, position_ms, duration_ms, state)
+                    .report_progress(&resolved, item_id, position_ms, duration_ms, state)
                     .await
             }
             ServerType::Jellyfin | ServerType::Emby => {
@@ -3691,7 +3729,10 @@ impl CinlumEngine {
         watched: bool,
     ) -> Result<()> {
         match server.server_type {
-            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
+            ServerType::Plex => {
+                let resolved = self.watch_server(server).await?;
+                self.plex.set_watched(&resolved, item_id, watched).await
+            }
             ServerType::Jellyfin | ServerType::Emby => {
                 self.jellyfin.set_watched(server, item_id, watched).await
             }
@@ -3883,6 +3924,117 @@ mod home_tests {
             engine.list_downloads().unwrap()[0].status,
             DownloadStatus::Completed
         );
+    }
+
+    #[tokio::test]
+    async fn linked_numeric_watch_delivery_rechecks_permission_for_live_writes_and_replay() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::cell::{Cell, RefCell};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        Arc::get_mut(&mut engine).unwrap().plex =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let mut saved = server(alias.into(), "plex-linked-test");
+        saved.alternate_urls = vec![numeric.into()];
+        let profile = engine.active_profile().unwrap();
+        engine
+            .storage
+            .commit_plex_link(crate::storage::PlexLinkUpdate {
+                local: &profile.id,
+                owner: &profile,
+                member: &profile,
+                account_token: "account",
+                member_token: "member",
+                servers: std::slice::from_ref(&saved),
+                expected_revision: None,
+            })
+            .unwrap();
+        let required = Cell::new(false);
+        let advertised = Cell::new(true);
+        let machine = Cell::new("test");
+        let lookups = Cell::new(0);
+        let writes = RefCell::new(Vec::new());
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                if request.starts_with("CONNECT ") {
+                    // The HTTPS alias is offline.
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
+                let url = request.split_whitespace().nth(1).unwrap();
+                let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                    lookups.set(lookups.get() + 1);
+                    let mut connections = vec![
+                        serde_json::json!({"uri":alias,"local":true,"relay":false,"address":"10.20.30.40","port":32400}),
+                    ];
+                    if advertised.get() {
+                        connections.push(serde_json::json!({"uri":format!("{numeric}/"),"local":true,"relay":false}));
+                    }
+                    serde_json::json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                        "httpsRequired":required.get(),"connections":connections}]).to_string()
+                } else if url == format!("{numeric}/identity") {
+                    serde_json::json!({"MediaContainer":{"machineIdentifier":machine.get()}})
+                        .to_string()
+                } else {
+                    assert!(url.starts_with(&format!("{numeric}/:/")), "{url}");
+                    writes.borrow_mut().push(url.to_owned());
+                    "{}".into()
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let exercise = async {
+            let progress = |id: &str| {
+                engine.report_progress(saved.id.clone(), id.into(), 42, 100, "playing".into())
+            };
+            progress("live").await.unwrap();
+            engine
+                .set_watched(saved.id.clone(), "manual".into(), true)
+                .await
+                .unwrap();
+            assert_eq!(writes.borrow().len(), 2);
+            assert!(writes.borrow()[0].contains("/:/timeline?ratingKey=live"));
+            assert!(writes.borrow()[1].contains("/:/scrobble?"));
+            assert_eq!(lookups.get(), 2);
+
+            required.set(true);
+            progress("queued").await.unwrap();
+            assert!(
+                engine
+                    .set_watched(saved.id.clone(), "pending".into(), false)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+            required.set(false);
+            advertised.set(false);
+            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+            advertised.set(true);
+            machine.set("different");
+            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+            assert_eq!(writes.borrow().len(), 2);
+            machine.set("test");
+            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 2);
+            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+            assert_eq!(writes.borrow().len(), 4);
+            assert!(writes.borrow()[2].contains("/:/unscrobble?"));
+            assert!(writes.borrow()[3].contains("/:/timeline?ratingKey=queued"));
+            assert!(writes.borrow()[3].contains("offline=1"));
+            let stored = engine.storage.get_server(&saved.id).unwrap();
+            assert_eq!(stored.base_url, saved.base_url);
+            assert_eq!(stored.alternate_urls, saved.alternate_urls);
+        };
+        tokio::select! {
+            _ = provider => unreachable!(),
+            _ = exercise => {},
+            _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("numeric watch fixture timed out"),
+        }
     }
 
     #[tokio::test]

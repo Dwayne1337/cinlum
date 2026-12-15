@@ -647,6 +647,51 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn identity_only_lan_alternate_cannot_displace_working_metadata_base() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let public = "http://remote.invalid:32400";
+        let local = "http://10.20.30.40:32400";
+        let server = fixture(public, vec![local.into()]);
+        let provider = async {
+            // Let both probes arrive before replying so the slower probe
+            // cannot be cancelled while the fixture reads its request.
+            let mut probes = std::collections::HashMap::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                probes.insert(
+                    request.split_whitespace().nth(1).unwrap().to_owned(),
+                    socket,
+                );
+            }
+            let body = r#"{"MediaContainer":{"machineIdentifier":"m"}}"#;
+            for base in [local, public] {
+                let mut socket = probes.remove(&format!("{base}/identity")).unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = super::super::read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with(&format!("GET {public}/library/sections ")));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(
+                client.get_json_with_route(&server, "/library/sections"),
+                provider
+            )
+        })
+        .await
+        .expect("metadata fixture timed out");
+        assert_eq!(result.unwrap().1, public);
+    }
+
     #[test]
     fn metadata_keeps_saved_https_while_recovery_prefers_local_and_deduplicates() {
         let local = "https://10-20-30-40.certificate.plex.direct:32400";

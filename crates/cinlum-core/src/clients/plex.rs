@@ -78,6 +78,19 @@ impl PlexClient {
         client
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_fixture_proxy(proxy: &str) -> Self {
+        // Keep both advertised numeric addresses and Plex Direct aliases
+        // inside the loopback fixture, without DNS or LAN connections.
+        let mut client = Self::with_account_base("http://account.invalid".into());
+        (client.http, client.write_http) = super::http_policy::provider_clients(|| {
+            Client::builder()
+                .proxy(reqwest::Proxy::all(proxy).unwrap())
+                .timeout(Duration::from_secs(3))
+        });
+        client
+    }
+
     fn base_headers(&self, token: Option<&str>) -> header::HeaderMap {
         let mut h = header::HeaderMap::new();
         h.insert(
