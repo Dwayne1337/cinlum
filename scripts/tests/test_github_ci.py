@@ -191,11 +191,23 @@ class WorkflowQueues(unittest.TestCase):
         release = (workflows / "release.yml").read_text(encoding="utf-8")
         finalizer = (workflows / "finalize-release.yml").read_text(encoding="utf-8")
         triage = (workflows / "triage.yml").read_text(encoding="utf-8")
+        item = (workflows / "triage-item.yml").read_text(encoding="utf-8")
+        # Matching the literal pre-rollout group protects against both a stale
+        # catalog write and an in-flight label deletion by the old workflow.
+        legacy_lock = "cinlum-maintainer-triage"
+        catalog = workflow_job(triage, "catalog")
+        self.assertIn("    needs: select\n", catalog)
+        self.assertNotIn("always()", catalog)
+        self.assertNotIn("!cancelled()", catalog)
+        self.assertIn(f"    concurrency:\n      group: {legacy_lock}\n", catalog)
+        self.assertIn("run: python3 scripts/github_triage.py --sync-labels", catalog)
+        item_lock = "cinlum-maintainer-triage-${{ matrix.number }}"
         channel = "release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}"
         publication = "cinlum-release-publication"
         for text, job, groups in ((release, "publish", [channel, publication]),
                                   (finalizer, "finalize", [publication]),
-                                  (triage, "triage", ["cinlum-maintainer-triage"])):
+                                  (triage, "triage", [legacy_lock, item_lock]),
+                                  (item, "reconcile", [legacy_lock])):
             with self.subTest(job=job):
                 # Match the entire mapping, including indentation, so an extra
                 # key or a changed cancellation policy also fails the gate.
@@ -203,10 +215,13 @@ class WorkflowQueues(unittest.TestCase):
                 expected = []
                 for group in groups:
                     indent = "" if group == channel else "    "
-                    fields = (f"group: {group}", "cancel-in-progress: false", "queue: max")
+                    fields = [f"group: {group}", "cancel-in-progress: false"]
+                    if group != item_lock:
+                        fields.append("queue: max")
                     expected.append((indent, "".join(f"{indent}  {field}\n" for field in fields)))
                 self.assertEqual(blocks, expected)
-                self.assertEqual(len(re.findall(r"(?m)^ *[\"']?queue[\"']? *:", text)), len(groups))
+                self.assertEqual(len(re.findall(r"(?m)^ *[\"']?queue[\"']? *:", text)),
+                                 sum(group != item_lock for group in groups))
                 job_body = text.split(f"\n  {job}:\n", 1)[1]
                 self.assertIn("    concurrency:\n" + expected[-1][1], re.split(r"\n  \S", job_body)[0])
 

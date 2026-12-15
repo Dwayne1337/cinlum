@@ -144,6 +144,7 @@ class SelectionTests(unittest.TestCase):
                 env=dict(os.environ, GITHUB_OUTPUT=str(output)), check=True, text=True, capture_output=True,
             )
             fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(json.loads(fields["platforms"]), ["android"])
             self.assertEqual(json.loads(fields["desktop_matrix"]), {"include": []})
             self.assertEqual(fields["has_android"], "true")
             self.assertEqual(fields["has_desktop"], "false")

@@ -13,6 +13,8 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from pr_metadata import IncompleteDiscovery, decode_file, workflow_pulls, write_plan
+
 ROOT = Path(__file__).resolve().parents[1]
 STATES = frozenset({
     "takeover:in-progress", "takeover:blocked", "takeover:needs-dwayne",
@@ -20,6 +22,7 @@ STATES = frozenset({
 })
 ROUTES = frozenset({"needs-dwayne", "takeover:needs-dwayne"})
 MAINTAINER = "Dwayne1337"
+ITEM_ERRORS = (ValueError, KeyError, OSError, RuntimeError, TypeError, AttributeError)
 
 
 def number(value):
@@ -28,8 +31,8 @@ def number(value):
     return int(value)
 
 
-def read_catalog(path=ROOT / ".github/labels.json"):
-    entries = json.loads(path.read_text(encoding="utf-8"))
+def parse_catalog(text):
+    entries = json.loads(text)
     if not isinstance(entries, list) or not entries:
         raise ValueError("Label catalog must be a nonempty array")
     names = set()
@@ -191,8 +194,10 @@ def fresh_plan(api, item_number, path, *, verify_assignment=False):
     result = decision(item)
     # A queued old event must not undo newer human edits.
     fresh = api.request("GET", path)
+    # Size and Vouch can label the PR concurrently without changing this decision.
+    relevant = STATES | ROUTES | {"takeover"}
     signature = lambda value: (
-        value.get("state"), sorted(label["name"] for label in value.get("labels", [])),
+        value.get("state"), relevant.intersection(label["name"] for label in value.get("labels", [])),
         sorted(user["login"] for user in value.get("assignees", [])),
     )
     # A status can disappear and be re-added between reads with the same
@@ -235,18 +240,20 @@ def reconcile(api, item_number):
     raise RuntimeError(f"#{item_number} kept changing during reconciliation; rerun the workflow")
 
 
-def event_targets(event_name, event, selected=""):
-    if event_name in {"issues", "pull_request_target"}:
+def event_targets(event_name, event, selected="", *, api=None):
+    if event_name == "workflow_run":
+        return workflow_pulls(event, api.pages("/pulls?state=open"))
+    if event_name == "issues":
         if event.get("action") not in {"labeled", "unlabeled", "reopened"}:
             return []
         label = (event.get("label") or {}).get("name")
         if event["action"] != "reopened" and label not in STATES | ROUTES | {"takeover"}:
             return []
-        item = event.get("issue") or event.get("pull_request") or {}
+        item = event.get("issue") or {}
         return [number(item.get("number"))]
     if event_name == "workflow_dispatch":
         return [number(selected)] if selected else None
-    if event_name == "push":
+    if event_name in {"push", "schedule"}:
         return None
     raise ValueError("Unsupported triage event")
 
@@ -254,28 +261,49 @@ def event_targets(event_name, event, selected=""):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--sync-labels", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--sync-labels", action="store_true")
+    action.add_argument("--plan", action="store_true")
+    action.add_argument("--item", type=number)
     parser.add_argument("--number", default="")
     args = parser.parse_args()
     api = GitHub(args.repository)
     if args.sync_labels:
-        print(f"Synchronized {sync_catalog(api, read_catalog())} label definitions.")
+        # The catalog job holds the writer lock. Omit ref so GitHub serves the
+        # current default branch even when an older workflow is rerun.
+        content = api.request("GET", "/contents/.github/labels.json")
+        entries = parse_catalog(decode_file(content, "labels.json"))
+        print(f"Synchronized {sync_catalog(api, entries)} label definitions.")
         return
     event_path = os.environ.get("GITHUB_EVENT_PATH")
-    if event_path:
+    incomplete = False
+    if args.item is not None:
+        targets = [args.item]
+    elif event_path:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-        targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number)
+        try:
+            targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number, api=api)
+        except IncompleteDiscovery as error:
+            if not args.plan:
+                raise
+            targets = error.matches
+            incomplete = True
     else:
         targets = [number(args.number)] if args.number else None
     if targets is None:
         targets = [number(item["number"]) for item in api.pages("/issues?state=open")
                    if "pull_request" in item or any(label["name"] in STATES | ROUTES | {"takeover"}
                                                     for label in item.get("labels", []))]
+    if args.plan:
+        # Only the per-item writer can decide that no work is needed.
+        # An earlier writer may still be removing a reapplied label.
+        write_plan(targets, incomplete=incomplete)
+        return
     failures = []
     for target in targets:
         try:
             result = reconcile(api, target)
-        except (ValueError, KeyError, OSError, RuntimeError, TypeError, AttributeError) as error:
+        except ITEM_ERRORS as error:
             failures.append(f"#{target}")
             print(f"#{target}: {error}", file=sys.stderr)
             continue
