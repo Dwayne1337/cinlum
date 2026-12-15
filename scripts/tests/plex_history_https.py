@@ -83,10 +83,10 @@ def main():
             finally:
                 server.shutdown()
                 thread.join()
-            assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"], server.metadata_reads
+            assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 2, server.metadata_reads
             assert not server.proxy_writes
             assert server.direct_updates == [
-                "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash",
+                "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",
             ], server.direct_updates
             assert server.timelines == [["standalone"]], server.timelines
             assert server.writes == [("/:/scrobble", ["42"])] * 4 + [("/:/unscrobble", ["42"])]

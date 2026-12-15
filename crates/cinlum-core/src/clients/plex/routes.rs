@@ -413,12 +413,14 @@ impl PlexPlaybackPart {
         let Some(version) = versions.iter().find(|v| v.id == self.version_id) else {
             return !versions.is_empty();
         };
-        let current = PartIdentity::from_version(version);
-        match (&self.part, current) {
-            (PartIdentity::Id(a), Some(PartIdentity::Id(b))) => a != &b,
-            (PartIdentity::Key(a), Some(PartIdentity::Key(b))) => a != &b,
-            _ => false,
+        // A complete identity of a different kind cannot be reconciled
+        // with the capture by retrying the same refresh.
+        if version.part_id.trim().is_empty()
+            && version_part_url(self.route.as_str(), version, "").is_err()
+        {
+            return false;
         }
+        PartIdentity::from_version(version).is_some_and(|current| current != self.part)
     }
 
     pub(crate) fn matches(
@@ -1517,16 +1519,22 @@ mod tests {
             PlexPlaybackPart::capture(base, "movie", std::slice::from_ref(v), &session)
         };
         let part = capture(&version).unwrap();
+        version.part_key = Some("/new/path".into());
+        assert!(!part.changed(std::slice::from_ref(&version)));
         version.part_id = "replacement".into();
         assert!(part.changed(std::slice::from_ref(&version)));
         version.part_id.clear();
+        version.part_key = None;
+        assert!(!part.changed(std::slice::from_ref(&version)));
         version.part_key = Some("/file?a=1".into());
+        assert!(part.changed(std::slice::from_ref(&version)));
         let part = capture(&version).unwrap();
         assert!(part.matches("movie", &session, std::slice::from_ref(&version)));
         version.part_key = Some("/file?a=2".into());
         assert!(!part.matches("movie", &session, std::slice::from_ref(&version)));
         version.part_key = Some("//other.invalid/file".into());
         assert!(capture(&version).is_none());
+        assert!(!part.changed(std::slice::from_ref(&version)));
     }
 
     #[test]
@@ -1561,6 +1569,7 @@ mod tests {
         let matches = |v: &MediaVersion| part.matches("movie", &session, std::slice::from_ref(v));
         assert!(matches(&version));
         version.part_id = "2".into();
+        assert!(part.changed(std::slice::from_ref(&version)));
         assert!(!matches(&version));
         version.part_id.clear();
         version.part_key = Some("/parts/movie?edition=two".into());

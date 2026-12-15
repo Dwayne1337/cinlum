@@ -3172,11 +3172,12 @@ impl CinlumEngine {
         let profile = self.storage.active_profile()?;
         // A local copy is optional for streaming. Enqueue must confirm its
         // absence before creating a transfer, even if a row is unreadable.
-        let local = match self.storage.find_completed_download(
+        let local = match self.storage.completed_copy(
             &profile.id,
             &server_id,
             &item_id,
             version_id.as_deref(),
+            for_playback,
         ) {
             Ok(row) => row,
             Err(_) if for_playback => {
@@ -3187,7 +3188,6 @@ impl CinlumEngine {
         };
         // Pre-upgrade files remain playable without attributing their history.
         if let Some(dl) = local
-            && (for_playback || dl.progress_owner.is_some())
             && let Some(local_path) = dl.local_path
         {
             return Ok((
@@ -3700,11 +3700,12 @@ impl CinlumEngine {
         if session.is_offline {
             return self
                 .storage
-                .find_completed_download(
+                .completed_copy(
                     &profile.id,
                     &item.server_id,
                     &item.id,
                     version_id.as_deref(),
+                    false,
                 )?
                 .ok_or_else(|| CinlumError::NotFound {
                     message: "The downloaded file is no longer available.".into(),
@@ -5085,6 +5086,22 @@ mod home_tests {
             .admin_empty_trash(saved.id.clone(), "1".into())
             .await
             .unwrap();
+        // Keep ordinary metadata on the proxy while directing only the
+        // validated legacy title update to the verified write endpoint.
+        let mut metadata_first = reordered.clone();
+        let proxy = format!("https://127.0.0.1:{port}");
+        metadata_first.alternate_urls.retain(|url| url != &proxy);
+        metadata_first.base_url = proxy;
+        store_linked_server(&other, &metadata_first);
+        engine
+            .edit_metadata_fields(
+                saved.id.clone(),
+                "42".into(),
+                edit(serde_json::json!({"genres":[],"title":"Film"})),
+            )
+            .await
+            .unwrap();
+        store_linked_server(&other, &reordered);
         // The first actual delivery gets an unmarked 404. A generic
         // protocol header on the next 404 cannot establish rejection either.
         let change = engine
@@ -5393,6 +5410,17 @@ mod home_tests {
             .await
             .unwrap();
         assert!(offline.is_offline && offline.progress_owner.is_none());
+        let item = crate::clients::plex::parse_plex_item(
+            &saved,
+            &serde_json::json!({"ratingKey":"42","title":"Fixture","type":"movie"}),
+        );
+        let existing = engine
+            .enqueue_download_version(item, Some("cut".into()))
+            .await
+            .unwrap();
+        assert_eq!(existing.id, download_id);
+        assert!(existing.progress_owner.is_none());
+        assert_eq!(engine.storage.list_downloads("default").unwrap().len(), 1);
         assert!(!crate::storage::matches_download_edition(
             &download,
             "different"
@@ -6534,6 +6562,8 @@ mod home_tests {
             assert!(!part.changed(&[]));
             assert!(part.changed(&changed[..1]));
             changed[1].part_id.clear();
+            assert!(part.changed(&changed));
+            changed[1].part_key = None;
             assert!(!part.changed(&changed));
             assert!(!part.matches("other", &session, &versions));
             assert!(

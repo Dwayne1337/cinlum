@@ -1960,6 +1960,17 @@ impl Storage {
         item_id: &str,
         version_id: Option<&str>,
     ) -> Result<Option<DownloadItem>> {
+        self.completed_copy(profile_id, server_id, item_id, version_id, true)
+    }
+
+    pub(crate) fn completed_copy(
+        &self,
+        profile_id: &str,
+        server_id: &str,
+        item_id: &str,
+        version_id: Option<&str>,
+        allow_ownerless: bool,
+    ) -> Result<Option<DownloadItem>> {
         let selected =
             version_id.map(|version| scoped_download_id(profile_id, server_id, item_id, version));
         let current = match self.get_server_for_profile(server_id, profile_id) {
@@ -1970,6 +1981,9 @@ impl Storage {
         Ok(self.list_downloads(profile_id)?.into_iter().filter(|d| {
             d.server_id == server_id
                 && d.item_id == item_id
+                // Check download eligibility before stripping an ambiguous
+                // legacy history owner from the returned playback record.
+                && (allow_ownerless || d.progress_owner.is_some())
                 && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now && !legacy_plex_download_owner(saved, now))
                 && selected.as_ref().is_none_or(|id| matches_download_edition(d, id))
                 && d.status == DownloadStatus::Completed
@@ -2348,6 +2362,15 @@ impl Storage {
         item: &str,
         before: Option<i64>,
     ) -> Result<bool> {
+        Self::peer_history_pending(&self.conn.lock().unwrap(), owner, item, before)
+    }
+
+    fn peer_history_pending(
+        conn: &Connection,
+        owner: &ProgressOwner,
+        item: &str,
+        before: Option<i64>,
+    ) -> Result<bool> {
         // The delivery lock also covers the other registration mode. Both
         // modes can update the same Plex item, but neither may send, discard
         // or claim a pending edit from the other registration.
@@ -2362,32 +2385,17 @@ impl Storage {
                     .map(|digest| format!("{LINKED_PLEX_ACCOUNT}{digest}"))
             });
         if let Some(account) = peer {
-            let other = ProgressOwner {
-                account,
-                ..owner.clone()
-            };
-            // AUTOINCREMENT orders checkpoints across both registrations.
-            // Only the newer one waits, so the oldest can always drain.
-            // An unstaged edit waits for every existing peer checkpoint.
-            if self.conn.lock().unwrap().query_row(
+            // Compare both queues in one snapshot. AUTOINCREMENT orders
+            // checkpoints across registrations. Only the newer one waits.
+            return Ok(conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM offline_watch_queue
                  WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4
-                 AND (?5 IS NULL OR id < ?5))",
-                params![
-                    other.profile_id,
-                    other.server_id,
-                    other.account,
-                    item,
-                    before
-                ],
+                 AND (?5 IS NULL OR id < ?5)
+                 UNION ALL SELECT 1 FROM manual_watch_changes
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4 AND accepted=0)",
+                params![owner.profile_id, owner.server_id, account, item, before],
                 |row| row.get::<_, bool>(0),
-            )? {
-                return Ok(true);
-            }
-            return Ok(matches!(
-                self.manual_watch_change(&other, item)?,
-                Some((_, _, false))
-            ));
+            )?);
         }
         Ok(false)
     }
@@ -2413,21 +2421,27 @@ impl Storage {
         pending: Option<i64>,
         request_id: &str,
     ) -> Result<bool> {
-        if self.pending_in_other_plex_mode(owner, item, None)? {
+        // Staging a playback stop does not take the delivery lock. Serialize
+        // its commit against both the peer lookup and this journal write.
+        let mut connection = self.conn.lock().unwrap();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::peer_history_pending(&tx, owner, item, None)? {
             return Err(CinlumError::InvalidInput {
                 message: "This title has unsynced history on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
             });
         }
         // Only a request known never to have left this client can be
         // replaced. Move its checkpoint boundary to the latest button press.
-        Ok(self.conn.lock().unwrap().execute(
+        let written = tx.execute(
             "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id,attempted,request_id)
              VALUES(?1,?2,?3,?4,?5,?6,0,?7)
              ON CONFLICT(profile_id,server_id,account,item_id) DO UPDATE SET
                  watched=excluded.watched,checkpoint_id=excluded.checkpoint_id,request_id=excluded.request_id
              WHERE attempted=0 AND accepted=0",
             params![owner.profile_id,owner.server_id,owner.account,item,watched,pending,request_id],
-        )? == 1)
+        )?;
+        tx.commit()?;
+        Ok(written == 1)
     }
 
     pub(crate) fn mark_watch_attempt(&self, owner: &ProgressOwner, item: &str) -> Result<()> {

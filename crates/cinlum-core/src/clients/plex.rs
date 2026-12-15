@@ -1761,15 +1761,8 @@ impl PlexClient {
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
             let path = format!("/library/metadata/{}", urlencoding(item_id));
-            let current: Value = match &route {
-                Some(route) => {
-                    self.request_json_at(server, &route.base, &path)
-                        .await?
-                        .json()
-                        .await?
-                }
-                None => self.get_json(server, &path).await?,
-            };
+            // A linked write endpoint may support PUT without serving metadata.
+            let current = self.get_json(server, &path).await?;
             let metadata = current["MediaContainer"]["Metadata"]
                 .as_array()
                 .and_then(|items| items.first())
