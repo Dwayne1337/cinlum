@@ -5241,9 +5241,7 @@ impl CinlumApp {
             return;
         };
         let key = association.member().to_owned();
-        if self.secondary.other_watchlists.contains_key(&key)
-            || !self.secondary.loading_watchlists.insert(key.clone())
-        {
+        if !self.secondary.begin_other_watchlist(&key) {
             return;
         }
         let engine = self.engine.clone();
@@ -5260,12 +5258,8 @@ impl CinlumApp {
                 {
                     return;
                 }
-                app.secondary.loading_watchlists.remove(&key);
-                if let Ok(Ok(items)) = result {
-                    app.secondary
-                        .other_watchlists
-                        .insert(key, items.into_iter().collect());
-                }
+                app.secondary
+                    .finish_other_watchlist(&key, result.ok().and_then(Result::ok));
                 cx.notify();
             });
         })

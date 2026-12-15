@@ -1688,6 +1688,34 @@ pub fn channel_unavailable(plex: bool, channel: &LiveTvChannel) -> Option<&'stat
         .then_some("Cannot play this channel because Plex provided no DVR key.")
 }
 
+type WatchlistKey = (cinlum_core::MediaType, String);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MemberWatchlist {
+    saved: Option<HashSet<WatchlistKey>>,
+    // The primary member can change between submitting and acknowledging
+    // an edit. Until a full read succeeds, only these titles are known.
+    edits: HashMap<WatchlistKey, bool>,
+    loading: bool,
+}
+
+impl MemberWatchlist {
+    fn apply(saved: &mut HashSet<WatchlistKey>, key: WatchlistKey, add: bool) {
+        if add {
+            saved.insert(key);
+        } else {
+            saved.remove(&key);
+        }
+    }
+
+    fn membership(&self, key: WatchlistKey) -> Option<bool> {
+        self.edits
+            .get(&key)
+            .copied()
+            .or_else(|| self.saved.as_ref().map(|ids| ids.contains(&key)))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SecondaryData {
     pub playlist_refresh: Refresh,
@@ -1698,8 +1726,7 @@ pub struct SecondaryData {
     // need only their own membership IDs for local Library actions.
     pub(crate) explore_member: Option<String>,
     pub(crate) member_generation: u64,
-    pub(crate) other_watchlists: HashMap<String, HashSet<(cinlum_core::MediaType, String)>>,
-    pub(crate) loading_watchlists: HashSet<String>,
+    pub(crate) other_watchlists: HashMap<String, MemberWatchlist>,
     // Only changes confirmed during the single in-flight Explore read.
     pub(crate) watchlist_changes: Vec<CatalogItem>,
     // A confirmed removal survives failed reads even without a complete list.
@@ -1947,8 +1974,10 @@ impl SecondaryData {
         self.suggestions_failed = false;
         self.watchlist_changes.clear();
         self.watchlist_removals.clear();
-        self.other_watchlists.clear();
-        self.loading_watchlists.clear();
+        self.other_watchlists.retain(|key, list| {
+            list.loading = false;
+            !list.edits.is_empty() && Some(key) != self.explore_member.as_ref()
+        });
         true
     }
 
@@ -1958,7 +1987,10 @@ impl SecondaryData {
 
     pub fn watchlist_loading_for(&self, account: Option<&str>) -> bool {
         match self.secondary_member(account) {
-            Some(key) => self.loading_watchlists.contains(key),
+            Some(key) => self
+                .other_watchlists
+                .get(key)
+                .is_some_and(|list| list.loading),
             None => self.explore_loading && !self.explore_loaded,
         }
     }
@@ -1972,19 +2004,41 @@ impl SecondaryData {
             Some(key) => self
                 .other_watchlists
                 .get(key)
-                .map(|ids| ids.contains(&(item.media_type, item.id.clone()))),
+                .and_then(|list| list.membership((item.media_type, item.id.clone()))),
             None => self.watchlist_membership(item),
         }
     }
 
-    pub fn update_other_watchlist(&mut self, account: &str, item: &CatalogItem) {
-        if let Some(ids) = self.other_watchlists.get_mut(account) {
-            let key = (item.media_type, item.id.clone());
-            if item.in_watchlist {
-                ids.insert(key);
-            } else {
-                ids.remove(&key);
+    pub fn begin_other_watchlist(&mut self, account: &str) -> bool {
+        let list = self.other_watchlists.entry(account.to_owned()).or_default();
+        if list.saved.is_some() || list.loading {
+            return false;
+        }
+        list.loading = true;
+        true
+    }
+
+    pub fn finish_other_watchlist(&mut self, account: &str, result: Option<Vec<WatchlistKey>>) {
+        let Some(list) = self.other_watchlists.get_mut(account) else {
+            return;
+        };
+        list.loading = false;
+        if let Some(items) = result {
+            let mut saved = items.into_iter().collect();
+            for (key, add) in list.edits.drain() {
+                MemberWatchlist::apply(&mut saved, key, add);
             }
+            list.saved = Some(saved);
+        }
+    }
+
+    pub fn update_other_watchlist(&mut self, account: &str, item: &CatalogItem) {
+        let list = self.other_watchlists.entry(account.to_owned()).or_default();
+        let key = (item.media_type, item.id.clone());
+        if let Some(saved) = &mut list.saved {
+            MemberWatchlist::apply(saved, key, item.in_watchlist);
+        } else {
+            list.edits.insert(key, item.in_watchlist);
         }
     }
 
@@ -2223,11 +2277,11 @@ fn changing_explore_member_retires_membership_and_pending_watchlist_reads() {
         in_watchlist: false,
         ..item.clone()
     });
-    data.loading_watchlists.insert("second".into());
+    assert!(data.begin_other_watchlist("second"));
     assert!(data.set_explore_member(Some("second".into())));
     assert!(!data.explore_loaded && !data.explore_loading);
     assert!(data.watchlist_changes.is_empty() && data.watchlist_removals.is_empty());
-    assert!(data.loading_watchlists.is_empty());
+    assert!(data.other_watchlists.is_empty());
     assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
     data.explore_loading = true;
     let new = (data.member_generation, 1);
@@ -2246,6 +2300,71 @@ fn changing_explore_member_retires_membership_and_pending_watchlist_reads() {
     assert!(!data.explore_loaded);
 }
 
+#[tokio::test]
+async fn acknowledged_secondary_edits_survive_primary_change_and_late_reads() {
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let other = CatalogItem {
+        id: "other".into(),
+        ..item.clone()
+    };
+    for add in [true, false] {
+        let mut data = SecondaryData::default();
+        data.set_explore_member(Some("first".into()));
+        let mut before = vec![(other.media_type, other.id.clone())];
+        if !add {
+            before.push((item.media_type, item.id.clone()));
+        }
+        assert!(data.begin_other_watchlist("third"));
+        data.finish_other_watchlist("third", Some(before.clone()));
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(!add)
+        );
+        // Hold both responses. The replacement read captures the pre-edit
+        // membership, but its result reaches the UI after the acknowledgement.
+        let (ack, edit) = tokio::sync::oneshot::channel();
+        item.in_watchlist = add;
+        ack.send(item.clone()).unwrap();
+        data.set_explore_member(Some("second".into()));
+        assert!(data.begin_other_watchlist("third"));
+        let (reply, stale) = tokio::sync::oneshot::channel();
+        reply.send(before.clone()).unwrap();
+        data.update_other_watchlist("third", &edit.await.unwrap());
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(data.watchlist_membership_for(&other, Some("third")), None);
+        assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+        data.finish_other_watchlist("third", Some(stale.await.unwrap()));
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(
+            data.watchlist_membership_for(&other, Some("third")),
+            Some(true)
+        );
+        assert!(!data.begin_other_watchlist("third"));
+
+        // A failed read cannot clear a partial result or manufacture a full list.
+        data.set_explore_member(Some("first".into()));
+        data.update_other_watchlist("third", &item);
+        assert!(data.begin_other_watchlist("third"));
+        data.finish_other_watchlist("third", None);
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(data.watchlist_membership_for(&other, Some("third")), None);
+        assert!(data.begin_other_watchlist("third"));
+    }
+}
+
 #[test]
 fn secondary_watchlist_edits_do_not_change_explore_or_another_member() {
     let mut data = SecondaryData::default();
@@ -2256,9 +2375,10 @@ fn secondary_watchlist_edits_do_not_change_explore_or_another_member() {
     .unwrap();
     data.update_watchlist(item.clone());
     assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
-    data.other_watchlists
-        .insert("second".into(), HashSet::new());
-    data.other_watchlists.insert("third".into(), HashSet::new());
+    for member in ["second", "third"] {
+        assert!(data.begin_other_watchlist(member));
+        data.finish_other_watchlist(member, Some(vec![]));
+    }
     assert_eq!(
         data.watchlist_membership_for(&item, Some("second")),
         Some(false)
