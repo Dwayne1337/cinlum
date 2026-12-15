@@ -1928,17 +1928,17 @@ type WatchlistKey = (cinlum_core::MediaType, String);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MemberWatchlist {
-    saved: Option<HashSet<WatchlistKey>>,
+    saved: Option<HashMap<WatchlistKey, CatalogItem>>,
     // The primary member can change between submitting and acknowledging
     // an edit. Until a full read succeeds, only these titles are known.
-    edits: HashMap<WatchlistKey, bool>,
+    edits: HashMap<WatchlistKey, CatalogItem>,
     loading: bool,
 }
 
 impl MemberWatchlist {
-    fn apply(saved: &mut HashSet<WatchlistKey>, key: WatchlistKey, add: bool) {
-        if add {
-            saved.insert(key);
+    fn apply(saved: &mut HashMap<WatchlistKey, CatalogItem>, key: WatchlistKey, item: CatalogItem) {
+        if item.in_watchlist {
+            saved.insert(key, item);
         } else {
             saved.remove(&key);
         }
@@ -1947,8 +1947,8 @@ impl MemberWatchlist {
     fn membership(&self, key: WatchlistKey) -> Option<bool> {
         self.edits
             .get(&key)
-            .copied()
-            .or_else(|| self.saved.as_ref().map(|ids| ids.contains(&key)))
+            .map(|item| item.in_watchlist)
+            .or_else(|| self.saved.as_ref().map(|ids| ids.contains_key(&key)))
     }
 }
 
@@ -2210,9 +2210,17 @@ impl SecondaryData {
         self.suggestions_failed = false;
         self.watchlist_changes.clear();
         self.watchlist_removals.clear();
-        self.other_watchlists.retain(|key, list| {
+        if let Some(member) = &self.explore_member
+            && let Some(list) = self.other_watchlists.remove(member)
+        {
+            for item in list.edits.into_values() {
+                self.apply_watchlist_change(item);
+            }
+        }
+        self.other_watchlists.retain(|_, list| {
             list.loading = false;
-            !list.edits.is_empty() && Some(key) != self.explore_member.as_ref()
+            list.saved = None;
+            !list.edits.is_empty()
         });
         true
     }
@@ -2245,24 +2253,39 @@ impl SecondaryData {
         }
     }
 
+    pub fn member_catalog(&self, account: &str) -> impl Iterator<Item = &CatalogItem> {
+        self.other_watchlists
+            .get(account)
+            .into_iter()
+            .flat_map(|list| {
+                list.saved
+                    .iter()
+                    .flat_map(|items| items.values())
+                    .chain(list.edits.values())
+            })
+    }
+
     pub fn begin_other_watchlist(&mut self, account: &str) -> bool {
         let list = self.other_watchlists.entry(account.to_owned()).or_default();
-        if list.saved.is_some() || list.loading {
+        if list.loading {
             return false;
         }
         list.loading = true;
         true
     }
 
-    pub fn finish_other_watchlist(&mut self, account: &str, result: Option<Vec<WatchlistKey>>) {
+    pub fn finish_other_watchlist(&mut self, account: &str, result: Option<Vec<CatalogItem>>) {
         let Some(list) = self.other_watchlists.get_mut(account) else {
             return;
         };
         list.loading = false;
         if let Some(items) = result {
-            let mut saved = items.into_iter().collect();
-            for (key, add) in list.edits.drain() {
-                MemberWatchlist::apply(&mut saved, key, add);
+            let mut saved = items
+                .into_iter()
+                .map(|item| ((item.media_type, item.id.clone()), item))
+                .collect();
+            for (key, item) in list.edits.drain() {
+                MemberWatchlist::apply(&mut saved, key, item);
             }
             list.saved = Some(saved);
         }
@@ -2272,9 +2295,10 @@ impl SecondaryData {
         let list = self.other_watchlists.entry(account.to_owned()).or_default();
         let key = (item.media_type, item.id.clone());
         if let Some(saved) = &mut list.saved {
-            MemberWatchlist::apply(saved, key, item.in_watchlist);
-        } else {
-            list.edits.insert(key, item.in_watchlist);
+            MemberWatchlist::apply(saved, key.clone(), item.clone());
+        }
+        if list.loading || list.saved.is_none() {
+            list.edits.insert(key, item.clone());
         }
     }
 
@@ -2550,9 +2574,9 @@ async fn acknowledged_secondary_edits_survive_primary_change_and_late_reads() {
     for add in [true, false] {
         let mut data = SecondaryData::default();
         data.set_explore_member(Some("first".into()));
-        let mut before = vec![(other.media_type, other.id.clone())];
+        let mut before = vec![other.clone()];
         if !add {
-            before.push((item.media_type, item.id.clone()));
+            before.push(item.clone());
         }
         assert!(data.begin_other_watchlist("third"));
         data.finish_other_watchlist("third", Some(before.clone()));
@@ -2585,7 +2609,18 @@ async fn acknowledged_secondary_edits_survive_primary_change_and_late_reads() {
             data.watchlist_membership_for(&other, Some("third")),
             Some(true)
         );
+        assert!(data.begin_other_watchlist("third"));
         assert!(!data.begin_other_watchlist("third"));
+        data.update_other_watchlist("third", &item);
+        data.finish_other_watchlist("third", Some(vec![]));
+        assert_eq!(
+            data.watchlist_membership_for(&other, Some("third")),
+            Some(false)
+        );
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
 
         // A failed read cannot clear a partial result or manufacture a full list.
         data.set_explore_member(Some("first".into()));
@@ -2598,6 +2633,9 @@ async fn acknowledged_secondary_edits_survive_primary_change_and_late_reads() {
         );
         assert_eq!(data.watchlist_membership_for(&other, Some("third")), None);
         assert!(data.begin_other_watchlist("third"));
+        data.set_explore_member(Some("third".into()));
+        assert_eq!(data.watchlist_membership(&item), Some(add));
+        assert_eq!(data.watchlist_membership(&other), None);
     }
 }
 

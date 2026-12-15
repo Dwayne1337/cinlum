@@ -80,6 +80,7 @@ pub struct Menu {
     scrollbar: velorra::ScrollbarState,
     request: Rc<()>,
     catalog_lookup: Option<Rc<()>>,
+    overview: Option<MediaItem>,
 }
 
 pub fn for_item(
@@ -154,6 +155,7 @@ fn open(
         scrollbar: Default::default(),
         selected: None,
         request: Rc::new(()),
+        overview: None,
         catalog_lookup: lookup.as_ref().and(owner.as_ref()).map(|_| request.clone()),
     });
     app.hovered_media_card = None;
@@ -178,15 +180,16 @@ fn open(
                 .spawn(async move { engine.get_media_overview(sid, id).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                let resolved = detail
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|detail| app.catalog_for_media(&detail.item, association.as_ref()));
+                let overview = detail.ok().and_then(Result::ok).map(|detail| detail.item);
+                let resolved = overview
+                    .as_ref()
+                    .and_then(|item| app.catalog_for_media(item, association.as_ref()));
                 if let Some(menu) = app.media_menu.as_mut().filter(|m| {
                     m.catalog_lookup
                         .as_ref()
                         .is_some_and(|id| Rc::ptr_eq(&request, id))
                 }) {
+                    menu.overview = overview;
                     menu.catalog = resolved;
                     menu.catalog_lookup = None;
                     cx.notify();
@@ -221,6 +224,18 @@ pub(crate) fn catalog_key(c: &CatalogItem) -> String {
     format!("{:?}:{:?}:{}", c.source, c.media_type, c.id)
 }
 impl Menu {
+    pub(crate) fn resolve_member(&mut self, app: &CinlumApp, member: &str) {
+        if self.catalog.is_none()
+            && self
+                .association
+                .as_ref()
+                .is_some_and(|a| a.member() == member)
+            && let Some(item) = &self.overview
+        {
+            self.catalog = app.catalog_for_media(item, self.association.as_ref());
+        }
+    }
+
     pub(crate) fn depends_on(&self, server_id: &str, id: &str) -> bool {
         self.item.as_ref().is_some_and(|item| {
             item.server_id == server_id

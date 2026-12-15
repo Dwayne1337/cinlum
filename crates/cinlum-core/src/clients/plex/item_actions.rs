@@ -106,13 +106,15 @@ pub fn matches_watchlist_target(item: &MediaItem, target: &CatalogItem) -> bool 
     // A legacy or missing GUID needs an explicit shared identifier and
     // no conflicting ones. A title/year match alone is insufficient.
     let other = &target.external_ids;
-    [
-        (&ids.imdb, &other.imdb),
-        (&ids.tmdb, &other.tmdb),
-        (&ids.tvdb, &other.tvdb),
-    ]
-    .iter()
-    .any(|(x, y)| x.as_ref().is_some_and(|id| !id.trim().is_empty()) && x == y)
+    let legacy = crate::services::versions::legacy_imdb_id(item);
+    (legacy.is_some() && legacy == other.imdb.as_deref()
+        || [
+            (&ids.imdb, &other.imdb),
+            (&ids.tmdb, &other.tmdb),
+            (&ids.tvdb, &other.tvdb),
+        ]
+        .iter()
+        .any(|(x, y)| x.as_ref().is_some_and(|id| !id.trim().is_empty()) && x == y))
         && crate::services::versions::matches_title(
             target.media_type,
             other,

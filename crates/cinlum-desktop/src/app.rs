@@ -3686,11 +3686,20 @@ impl CinlumApp {
         }
         // Overview and full metadata can disagree after Plex changes a match.
         // Reuse the same view (including pending edits) only for the same key.
+        self.resolve_detail_watchlist(item);
+        if self.detail_view.catalog_key.is_some()
+            || self.detail_view.watchlist_association.is_some()
+        {
+            self.load_watchlist(self.detail_view.watchlist_association.clone(), cx);
+        }
+    }
+
+    fn resolve_detail_watchlist(&mut self, item: &MediaItem) {
+        let resolved =
+            self.catalog_for_media(item, self.detail_view.watchlist_association.as_ref());
         self.detail_view.catalog_key = None;
         self.detail_view.watchlist_target = None;
-        if let Some(item) =
-            self.catalog_for_media(item, self.detail_view.watchlist_association.as_ref())
-        {
+        if let Some(item) = resolved {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
             // The shared catalog view may have been seeded by a different
             // Library copy. Retain the identifiers used by this resolution.
@@ -3699,7 +3708,6 @@ impl CinlumApp {
                 .entry(key.clone())
                 .or_insert_with(|| crate::state::CatalogViewState::new(item));
             self.detail_view.catalog_key = Some(key);
-            self.load_watchlist(self.detail_view.watchlist_association.clone(), cx);
         }
     }
 
@@ -3895,11 +3903,21 @@ impl CinlumApp {
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             });
-        let existing = self
-            .secondary
-            .explore_rows
-            .iter()
-            .flat_map(|r| &r.items)
+        let member = association.map(WatchlistAssociation::member);
+        let carried = self
+            .detail_view
+            .catalog_key
+            .as_ref()
+            .filter(|_| {
+                self.detail_view.server_id == item.server_id && self.detail_view.item_id == item.id
+            })
+            .and_then(|key| self.catalog_views.get(key))
+            .map(|view| &view.detail.item);
+        let existing = member
+            .into_iter()
+            .flat_map(|key| self.secondary.member_catalog(key))
+            .chain(carried)
+            .chain(self.secondary.explore_rows.iter().flat_map(|r| &r.items))
             .find(|c| matches_watchlist_target(item, c))
             .cloned();
         existing.or_else(|| {
@@ -6103,6 +6121,27 @@ impl CinlumApp {
         true
     }
 
+    fn resolve_loaded_watchlist(&mut self, member: &str) {
+        if let Some(mut menu) = self.media_menu.take() {
+            menu.resolve_member(self, member);
+            self.media_menu = Some(menu);
+        }
+        if self.detail_view.catalog_key.is_none()
+            && self
+                .detail_view
+                .watchlist_association
+                .as_ref()
+                .is_some_and(|a| a.member() == member)
+            && let Some(item) = self
+                .detail_view
+                .detail
+                .as_ref()
+                .map(|detail| detail.item.clone())
+        {
+            self.resolve_detail_watchlist(&item);
+        }
+    }
+
     pub(crate) fn load_watchlist(
         &mut self,
         association: Option<WatchlistAssociation>,
@@ -6137,6 +6176,7 @@ impl CinlumApp {
                 }
                 app.secondary
                     .finish_other_watchlist(&key, result.ok().and_then(Result::ok));
+                app.resolve_loaded_watchlist(&key);
                 cx.notify();
             });
         })
@@ -6338,6 +6378,9 @@ impl CinlumApp {
                     }) {
                         view.detail.item.in_watchlist = ids.contains(&view.detail.item.id);
                     }
+                }
+                if let Some(member) = app.secondary.explore_member.clone() {
+                    app.resolve_loaded_watchlist(&member);
                 }
                 cx.notify();
             });

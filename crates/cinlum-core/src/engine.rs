@@ -2897,13 +2897,9 @@ impl CinlumEngine {
     pub async fn watchlist_for_association(
         &self,
         association: &WatchlistAssociation,
-    ) -> Result<Vec<(MediaType, String)>> {
+    ) -> Result<Vec<crate::CatalogItem>> {
         let (_, token) = self.watchlist_server(&association.owner.profile_id, association)?;
-        let items = self.explore.plex_discover_watchlist(&token).await?;
-        Ok(items
-            .into_iter()
-            .map(|item| (item.media_type, item.id))
-            .collect())
+        self.explore.plex_discover_watchlist(&token).await
     }
 
     fn primary_watchlist_token(&self, profile_id: &str) -> Result<Option<String>> {

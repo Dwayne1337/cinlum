@@ -641,6 +641,25 @@ fn discover_movie(id: &str) -> CatalogItem {
     .unwrap()
 }
 
+#[test]
+fn legacy_imdb_guid_resolves_only_the_matching_discover_movie() {
+    use crate::clients::plex::item_actions::matches_watchlist_target;
+    let item: MediaItem = serde_json::from_value(json!({
+        "id":"42","server_id":"plex","server_name":"Plex","server_type":"Plex",
+        "media_type":"Movie","title":"Film","duration_ms":0,"view_offset_ms":0,
+        "is_watched":false,"is_favorite":false,"genres":[],"alternate_copies":[],
+        "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+        "external_ids":{"plex_guid":"com.plexapp.agents.imdb://tt42?lang=de"}
+    }))
+    .unwrap();
+    let mut target = discover_movie("current");
+    assert!(!matches_watchlist_target(&item, &target));
+    target.external_ids.imdb = Some("tt42".into());
+    assert!(matches_watchlist_target(&item, &target));
+    target.external_ids.imdb = Some("tt43".into());
+    assert!(!matches_watchlist_target(&item, &target));
+}
+
 #[tokio::test]
 async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_keep_the_first() {
     let fixture = fixture().await;
@@ -682,7 +701,9 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
         .await
         .unwrap();
     assert_eq!(
-        saved.contains(&(MediaType::Movie, "current".into())),
+        saved
+            .iter()
+            .any(|item| item.media_type == MediaType::Movie && item.id == "current"),
         selected == "second"
     );
     assert_eq!(
