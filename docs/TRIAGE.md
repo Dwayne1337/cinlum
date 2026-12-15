@@ -224,8 +224,13 @@ If several PRs share a head, each gets a separate job. Size, Vouch and triage
 each serialize writes by item number across event, manual and scheduled runs.
 A newer pending refresh for the same item and label family can replace an older
 pending refresh. Active writers finish and read current state under the lock.
-Triage also checks live labels and history first, so unrelated PR activity
-does not queue a writer. GitHub allows 256 jobs per matrix. If a refresh
+Triage checks live labels and history first. If one matching PR cannot be
+read or its takeover history is ambiguous, other actionable PRs still run.
+**Report incomplete triage reads** lists the skipped PR numbers and marks
+the run failed. Check those PRs and retry them individually with the
+**Maintainer triage** workflow.
+
+GitHub allows 256 jobs per matrix. If a refresh
 exceeds this limit, the selector reports an error and maintainers can use
 the single-item controls above.
 
@@ -234,7 +239,13 @@ merge conflicts. For an immediate refresh, use the manual controls above.
 Issue routing still listens directly for issue label and reopen events.
 
 The metadata jobs run reviewed default-branch scripts with only the permissions
-needed for labels and assignment. PR commits are passive Git objects for the
+needed for labels and assignment. Each run uses the helper revision that shipped
+with its workflow. For a push to another branch, the Size selector checks out
+the default branch and passes that exact commit to its writers. A revert
+therefore leaves queued jobs using compatible helpers. Cancel outstanding
+runs before reverting if their behavior must stop, then refresh affected items.
+Writers still read current item state and Vouch still resolves the registry
+from the live default branch. PR commits are passive Git objects for the
 size calculation. Contributor code, artifacts, and trust-list edits are never
 executed by these write-token jobs. Application CI and release/signing permissions
 remain separate.

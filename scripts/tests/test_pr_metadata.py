@@ -292,7 +292,7 @@ class LabelOperations(unittest.TestCase):
     def test_size_sweeps_only_the_pushed_base_without_path_filters(self):
         workflow = (META.ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
         self.assertIn("  push:\n    branches: ['**']\n  workflow_dispatch:", workflow)
-        self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+        self.assertIn('echo "ref=refs/heads/$DEFAULT_BRANCH"', workflow)
         api = FakeGitHub()
         with patch.object(api, "pages", return_value=[{"number": 2}, {"number": 3}]) as pages:
             event = {"ref": "refs/heads/release/v1+fix"}
@@ -300,9 +300,43 @@ class LabelOperations(unittest.TestCase):
             self.assertEqual(META.targets(api, "push", dict(event, deleted=True), "size"), [])
             pages.assert_called_once_with("pulls?state=open&base=release%2Fv1%2Bfix")
 
+    def test_size_pins_writers_to_trusted_selector_checkout_across_default_branch_changes(self):
+        workflow = (ROOT / ".github/workflows/pr-size.yml").read_text()
+        select, writer = workflow.split("\n  label:", 1)
+        source = textwrap.dedent(select.split("        run: |\n", 1)[1].split("      - id: trusted", 1)[0])
+        self.assertIn("WORKFLOW_SHA: ${{ github.workflow_sha }}", select)
+        self.assertIn("ref: ${{ steps.source.outputs.ref }}", select)
+        self.assertIn("revision: ${{ steps.trusted.outputs.commit }}", select)
+        self.assertIn("needs.select.outputs.revision != ''", writer)
+        self.assertIn("ref: ${{ needs.select.outputs.revision }}", writer)
+        self.assertNotIn("github.workflow_sha", writer)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            for event, branch, expected in [
+                ("workflow_run", "main", BASE),
+                ("workflow_dispatch", "main", BASE),
+                ("schedule", "main", BASE),
+                ("push", "main", BASE),
+                ("push", "topic", "refs/heads/main"),
+                ("push", "MAIN", "refs/heads/main"),
+                ("workflow_dispatch", "MAIN", None),
+                ("workflow_dispatch", "topic", None),
+            ]:
+                with self.subTest(event=event, branch=branch):
+                    output.write_text("")
+                    env = {"PATH": os.environ["PATH"], "DEFAULT_BRANCH": "main",
+                           "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                           "WORKFLOW_SHA": BASE if branch == "main" else HEAD,
+                           "GITHUB_OUTPUT": str(output)}
+                    result = subprocess.run(["bash", "-e", "-c", source], cwd=folder, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"ref={expected}" if expected else "")
+
     def test_size_workflow_bootstraps_only_before_default_branch_installation(self):
         workflow = (ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
-        command = textwrap.dedent(workflow.split("        run: |\n", 1)[1].split("\n  label:", 1)[0])
+        targets = workflow.split("      - id: targets\n", 1)[1]
+        command = textwrap.dedent(targets.split("        run: |\n", 1)[1].split("\n  label:", 1)[0])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
@@ -357,7 +391,14 @@ class LabelOperations(unittest.TestCase):
             self.assertIn("  workflow_run:\n    workflows: [PR metadata event]\n    types: [requested]", workflow)
             self.assertIn("  schedule:", workflow)
             self.assertNotIn("pull_request_target:", workflow)
-            self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+            self.assertNotIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+            self.assertNotIn("github.event.workflow_run.head_sha", workflow)
+            self.assertNotIn("ref: ${{ github.sha }}", workflow)
+            if name != "pr-size":
+                checkouts = 3 if name == "triage" else 2
+                self.assertEqual(workflow.count("ref: ${{ github.workflow_sha }}"), checkouts)
+                self.assertEqual(workflow.count('run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"'),
+                                 checkouts - 1)
             self.assertNotIn("download-artifact", workflow)
             selector = workflow.split("  select:\n", 1)[1].split("\n  label:", 1)[0].split("\n  triage:", 1)[0]
             self.assertNotIn(": write", selector)

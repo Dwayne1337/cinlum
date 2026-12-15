@@ -30,10 +30,27 @@ jobs:
       pull-requests: read
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
+      revision: ${{ steps.trusted.outputs.commit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A size sweep can start on any branch. Only a default-branch
+      # workflow revision is eligible to supply the helper.
+      - name: Choose trusted helper source
+        id: source
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "ref=$WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "ref=refs/heads/$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
+          else
+            exit 1
+          fi
+      - id: trusted
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ steps.source.outputs.ref }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -66,7 +83,7 @@ jobs:
   label:
     name: Classify effective PR size
     needs: select
-    if: needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
+    if: needs.select.outputs.revision != '' && needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -86,7 +103,7 @@ jobs:
       # Never checkout a PR head or consume results from the notifying job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ needs.select.outputs.revision }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
