@@ -1018,7 +1018,11 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        if v.subtitle_search_busy || v.transitioning || !v.supports_subtitle_search() {
+        if v.video_requests.part_changed
+            || v.subtitle_search_busy
+            || v.transitioning
+            || !v.supports_subtitle_search()
+        {
             return;
         }
         v.online_subtitles.clear();
@@ -1092,7 +1096,11 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        if v.subtitle_search_busy || v.transitioning || !v.supports_subtitle_search() {
+        if v.video_requests.part_changed
+            || v.subtitle_search_busy
+            || v.transitioning
+            || !v.supports_subtitle_search()
+        {
             return;
         }
         v.subtitle_search_busy = true;
@@ -1133,12 +1141,17 @@ impl CinlumApp {
             }
             let result = tk.spawn(async move {
                 let detail = engine.refresh_playback_detail(sid,iid,&playback,plex_part.as_ref()).await?;
-                edition_subtitles(&detail.versions,&playback.version_id)
+                edition_subtitles(&detail.versions,&playback.version_id).map_err(cinlum_core::engine::PlaybackRefreshError::from)
             }).await;
             let _ = weak.update(cx, |app,cx| {
                 let Some(v) = &mut app.active_video else { return; };
                 if !v.video_requests.is_current(session) { return; }
                 v.subtitle_search_busy = false;
+                if matches!(result, Ok(Err(cinlum_core::engine::PlaybackRefreshError::PartChanged))) {
+                    v.video_requests.part_changed = true;
+                    cx.notify();
+                    return;
+                }
                 if v.transitioning {
                     v.subtitle_search_error = Some("Subtitle downloaded. Retry refresh when playback resumes.".into());
                     cx.notify();

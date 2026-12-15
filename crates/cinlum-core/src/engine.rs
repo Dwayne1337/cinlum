@@ -164,6 +164,17 @@ enum PendingReport {
     Watched(WatchedChange),
 }
 
+/// A replacement Plex part cannot be refreshed within the old player session.
+#[derive(Debug, thiserror::Error)]
+pub enum PlaybackRefreshError {
+    #[error(
+        "The playing Plex edition or part has changed. Restart playback to load its subtitles."
+    )]
+    PartChanged,
+    #[error(transparent)]
+    Request(#[from] CinlumError),
+}
+
 /// A manual change can supersede only the checkpoint present at the button press.
 pub struct WatchedChange {
     owner: ProgressOwner,
@@ -3328,12 +3339,13 @@ impl CinlumEngine {
         item_id: String,
         session: &PlaybackSessionInfo,
         prepared: Option<&crate::clients::plex::PlexPlaybackPart>,
-    ) -> Result<MediaDetail> {
+    ) -> std::result::Result<MediaDetail, PlaybackRefreshError> {
         let server = self.media_server(&server_id).await?;
         if session.progress_owner.as_ref() != Some(&ProgressOwner::from(&server)) {
             return Err(CinlumError::Auth {
                 message: "Playback account changed.".into(),
-            });
+            }
+            .into());
         }
         let direct_plex = server.server_type == ServerType::Plex && session.is_direct_play;
         let member = if direct_plex {
@@ -3347,13 +3359,12 @@ impl CinlumEngine {
             if detail.item.id != item_id {
                 return Err(CinlumError::Protocol {
                     message: "Plex returned a different title during subtitle refresh.".into(),
-                });
+                }
+                .into());
             }
             let part = prepared
                 .filter(|part| part.matches(&item_id, session, &detail.versions))
-                .ok_or_else(|| CinlumError::Protocol {
-                    message: "The playing Plex edition or part has changed.".into(),
-                })?;
+                .ok_or(PlaybackRefreshError::PartChanged)?;
             let route = self
                 .plex
                 .session_part_route(&resolved, part, member.as_deref())
@@ -4289,7 +4300,12 @@ mod home_tests {
             };
             assert!(probed.get());
             if case == "remove_both" {
-                assert!(matches!(result, Err(CinlumError::Network { .. })));
+                assert!(matches!(
+                    result,
+                    Err(crate::engine::PlaybackRefreshError::Request(
+                        CinlumError::Network { .. }
+                    ))
+                ));
             } else {
                 let expected = if case == "unchanged" {
                     numeric
@@ -6353,6 +6369,12 @@ mod home_tests {
                 .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                 .await
                 .unwrap();
+            assert!(matches!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, None)
+                    .await,
+                Err(crate::engine::PlaybackRefreshError::PartChanged)
+            ));
             let tracks = &refreshed.versions[1].streams;
             assert_eq!(
                 tracks[0].external_url,
@@ -6445,7 +6467,9 @@ mod home_tests {
                 engine
                     .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                     .await,
-                Err(CinlumError::Auth { .. })
+                Err(crate::engine::PlaybackRefreshError::Request(
+                    CinlumError::Auth { .. }
+                ))
             ));
             assert_eq!(session.resume_position_ms, 42000);
             assert_eq!(session.progress_owner, Some((&connection).into()));

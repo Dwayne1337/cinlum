@@ -476,6 +476,9 @@ pub fn render_panel(
                 ));
             }
         }
+        PlayerPanel::SubtitleSearch if v.video_requests.part_changed => {
+            rows.push(note(p, "Subtitle downloaded. The Plex file changed. Restart playback to load its subtitles."));
+        }
         PlayerPanel::SubtitleSearch => {
             rows.push(this.subtitle_query_input.clone().into_any_element());
             rows.push(this.subtitle_language_input.clone().into_any_element());

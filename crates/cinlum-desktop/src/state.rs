@@ -891,6 +891,7 @@ pub struct ActiveAudioState {
 
 #[derive(Default)]
 pub struct VideoRequests {
+    pub part_changed: bool,
     session: u64,
     pending: HashSet<String>,
 }
