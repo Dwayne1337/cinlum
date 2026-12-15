@@ -2302,6 +2302,30 @@ impl Storage {
         watched: bool,
         pending: Option<i64>,
     ) -> Result<bool> {
+        // The delivery lock also covers the other registration mode. Both
+        // modes can update the same Plex item, but neither may send, discard
+        // or claim a pending edit from the other registration.
+        let peer = owner
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .map(|digest| format!("{MANUAL_PLEX_ACCOUNT}{digest}"))
+            .or_else(|| {
+                owner
+                    .account
+                    .strip_prefix(MANUAL_PLEX_ACCOUNT)
+                    .map(|digest| format!("{LINKED_PLEX_ACCOUNT}{digest}"))
+            });
+        if let Some(account) = peer {
+            let other = ProgressOwner {
+                account,
+                ..owner.clone()
+            };
+            if matches!(self.manual_watch_change(&other, item)?, Some((_, _, false))) {
+                return Err(CinlumError::InvalidInput {
+                    message: "This title has a pending watched change on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
+                });
+            }
+        }
         // Only a request known never to have left this client can be
         // replaced. Move its checkpoint boundary to the latest button press.
         Ok(self.conn.lock().unwrap().execute(

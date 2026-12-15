@@ -5345,6 +5345,28 @@ mod home_tests {
         let manual = engine.storage.get_server(&linked.id).unwrap();
         assert!(!manual.plex_linked);
         assert_ne!(ProgressOwner::from(&manual), owner);
+        // The manual registration cannot submit a competing edit before
+        // a relink would make the original pending choice eligible again.
+        assert!(matches!(
+            engine.set_watched(manual.id.clone(), "43".into(), false).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("previous Plex connection")
+        ));
+        assert_eq!(
+            engine
+                .pending_watched_choice(&(&manual).into(), "43")
+                .unwrap(),
+            None
+        );
+        assert!(
+            engine
+                .storage
+                .journal_watched_change(&(&manual).into(), "other", false, None)
+                .unwrap()
+        );
+        engine
+            .storage
+            .reject_manual_request(&(&manual).into(), "other")
+            .unwrap();
         let legacy = legacy_plex_owner(&manual);
         assert_ne!(legacy, owner);
         assert_eq!(

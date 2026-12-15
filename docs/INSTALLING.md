@@ -12,6 +12,8 @@ The release manifest lists the version, commit, file sizes, and SHA-256 hashes. 
 
 After upgrading to a build that separates linked and manual Plex history, keep using a compatible build with that data directory. An older build can open the database but cannot see migrated history. It may report a storage error for a title with pending changes. Other edits made by the older build can remain unavailable after upgrading again.
 
+Before downgrading or changing how you connect to Plex, let queued watched changes sync and verify them on Plex. If a change is still pending, avoid editing that title from another build or data directory. Both directories write to the same Plex account, and a pending change can overwrite a later edit when you switch back. If you have already made conflicting edits, let the original queue finish syncing and then set the intended watched status again.
+
 For a desktop downgrade, quit Cinlum and launch the older executable with `CINLUM_DATA_DIR` set to a separate, empty private directory. Use the original directory again only with a compatible build. There is no automatic merge between directories. If you already opened the original directory with an older build, quit it, reopen with a compatible build and check your watched choices against Plex before making further changes.
 
 ## macOS

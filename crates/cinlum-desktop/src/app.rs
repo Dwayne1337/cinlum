@@ -577,6 +577,7 @@ fn replay_settles_only_the_matching_watch_notice() {
 enum WatchedOutcome {
     Accepted(Option<String>),
     Queued,
+    InvalidInput(String),
     Rejected,
 }
 
@@ -588,6 +589,7 @@ impl From<Result<WatchedDelivery, cinlum_core::CinlumError>> for WatchedOutcome 
             Err(cinlum_core::CinlumError::WatchedChangeAccepted { message }) => {
                 Self::Accepted(Some(message))
             }
+            Err(cinlum_core::CinlumError::InvalidInput { message }) => Self::InvalidInput(message),
             Err(_) => Self::Rejected,
         }
     }
@@ -3616,6 +3618,11 @@ impl CinlumApp {
                                 saved,
                             );
                         }
+                        cx.notify();
+                        return;
+                    }
+                    Ok(WatchedOutcome::InvalidInput(message)) => {
+                        app.error_banner = Some(message);
                         cx.notify();
                         return;
                     }
