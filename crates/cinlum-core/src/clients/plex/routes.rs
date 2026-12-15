@@ -601,16 +601,26 @@ impl PlexClient {
         let original = RouteCandidate::saved(metadata_base.to_owned());
         let http = |base: &str| server_url(base).is_some_and(|url| url.scheme() == "http");
         let check_hls = member.is_some() && http(metadata_base);
+        // An HTTP file needs its own final listing even if the old
+        // transcoder stalls. Reserve at least half the remaining budget.
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        let probe_budget = if http(&route.base) {
+            (remaining / 2).min(PROBE_TIMEOUT)
+        } else {
+            PROBE_TIMEOUT
+        };
         let confirm = async {
             let eligible = !check_hls
-                || tokio::time::timeout(PROBE_TIMEOUT, async {
-                    self.alternate_handoff(server, member, &original)
-                        .await
-                        .is_ok()
-                        && self.probe_identity(metadata_base, &server.machine_id).await
-                })
-                .await
-                .unwrap_or(false);
+                || (probe_budget >= Duration::from_millis(250)
+                    && tokio::time::timeout(probe_budget, async {
+                        self.alternate_handoff(server, member, &original)
+                            .await
+                            .is_ok()
+                            && self.probe_identity(metadata_base, &server.machine_id).await
+                    })
+                    .await
+                    .unwrap_or(false));
             let listing = if let Some(member) = member
                 && (http(&route.base) || (check_hls && eligible))
                 && self.route_link_current(server, Some(member))
@@ -1771,6 +1781,52 @@ mod tests {
                 &server, Some("member"), &route, original, deadline)) => result.unwrap().unwrap(),
         };
         assert!(stalled);
+        assert_eq!(file.base, alternate);
+        assert!(!file.keep_hls);
+    }
+
+    #[tokio::test]
+    async fn stalled_transcoder_leaves_time_for_required_http_file_listing() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let original = "http://metadata.invalid";
+        let alternate = "http://file.invalid";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = fixture(original, vec![alternate.into()]);
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Ok(Some("member".into())));
+        let provider = async {
+            let (mut stalled, _) = listener.accept().await.unwrap();
+            let request = super::super::read_fixture_headers(&mut stalled).await;
+            assert!(request.starts_with("GET http://account.invalid/api/v2/resources?"));
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = super::super::read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("GET http://account.invalid/api/v2/resources?"));
+            let body = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                "httpsRequired":false,"connections":[{"uri":alternate}]}])
+            .to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        };
+        let route = RouteCandidate::saved(alternate.to_owned());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (file, ()) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(
+                client.file_handoff(&server, Some("member"), &route, original, deadline),
+                provider
+            )
+        })
+        .await
+        .expect("mandatory listing starved by the old transcoder");
+        let file = file.unwrap();
         assert_eq!(file.base, alternate);
         assert!(!file.keep_hls);
     }

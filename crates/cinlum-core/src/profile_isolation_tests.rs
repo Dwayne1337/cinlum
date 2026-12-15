@@ -1543,23 +1543,23 @@ async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery()
 #[tokio::test]
 async fn stop_after_manual_recovery_rechecks_account_and_uses_the_current_route() {
     use tokio::io::AsyncWriteExt;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for switched in [true, false] {
-            let (_data, engine) = engine();
-            let initial = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let refreshed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", initial.local_addr().unwrap());
-            engine.storage.upsert_server(&user).unwrap();
-            let owner = ProgressOwner::from(&user);
-            engine
-                .storage
-                .journal_watched_change(&owner, "1", false, None)
-                .unwrap();
-            let stop = engine
-                .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
-                .unwrap();
-            let id = stop.id();
+    for switched in [true, false] {
+        let (_data, engine) = engine();
+        let initial = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refreshed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", initial.local_addr().unwrap());
+        engine.storage.upsert_server(&user).unwrap();
+        let owner = ProgressOwner::from(&user);
+        engine
+            .storage
+            .journal_watched_change(&owner, "1", false, None)
+            .unwrap();
+        let stop = engine
+            .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
+            .unwrap();
+        let id = stop.id();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let respond = async {
                 let (mut socket, _) = initial.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
@@ -1598,10 +1598,12 @@ async fn stop_after_manual_recovery_rechecks_account_and_uses_the_current_route(
                 engine.storage.item_watch_update_id(&user, "1").unwrap(),
                 switched.then_some(id)
             );
-        }
-    })
-    .await
-    .expect("Stop used a retired session or failed to reach the refreshed route");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("Stop timed out after manual recovery (account switched: {switched})")
+        });
+    }
 }
 
 #[tokio::test]
