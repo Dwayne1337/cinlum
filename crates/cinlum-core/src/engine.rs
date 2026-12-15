@@ -214,21 +214,7 @@ pub struct CinlumEngine {
 
 fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> PlexClient {
     let storage = Arc::clone(storage);
-    client.with_linked_member(move |server| {
-        let current = storage
-            .get_server_for_profile(&server.id, &server.profile_id)
-            .ok()?;
-        if ProgressOwner::from(&current) != ProgressOwner::from(server)
-            || current.access_token != server.access_token
-        {
-            return None;
-        }
-        storage
-            .server_link(&current)
-            .ok()
-            .flatten()
-            .map(|(_, _, member)| member)
-    })
+    client.with_linked_member(move |server| storage.plex_route_member(server))
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -479,8 +465,7 @@ impl CinlumEngine {
     async fn ensure_reachable_server(&self, mut server: ServerConnection) -> ServerConnection {
         if server.server_type == ServerType::Plex {
             if let Some(url) = self.plex.resolve_working_url(&server).await {
-                if url != server.base_url
-                    && !PlexClient::requires_numeric_confirmation(&server, &url)
+                if url != server.base_url && !self.plex.requires_numeric_confirmation(&server, &url)
                 {
                     let old = std::mem::replace(&mut server.base_url, url.clone());
                     let old_alternates = server.alternate_urls.clone();
@@ -3055,7 +3040,7 @@ impl CinlumEngine {
 
         let server = self.media_server(&server_id).await?;
         let playback_member = if for_playback && server.server_type == ServerType::Plex {
-            self.plex_session(&server)?
+            self.plex.route_member(&server)?
         } else {
             None
         };
@@ -3153,9 +3138,11 @@ impl CinlumEngine {
 
         // A relink during a part probe or next-episode lookup also retires
         // the original session, including its transcode fallback.
-        if !self
-            .plex
-            .playback_link_current(&server, playback_member.as_deref())
+        if for_playback
+            && server.server_type == ServerType::Plex
+            && !self
+                .plex
+                .route_link_current(&server, playback_member.as_deref())
         {
             return Err(CinlumError::Auth {
                 message: "Your Plex connection changed. Please start playback again.".into(),
@@ -3930,7 +3917,8 @@ mod home_tests {
             PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap())),
             &engine.storage,
         );
-        let mut saved = server(alias.into(), "plex-linked-test");
+        // Even a legacy ID without the discovery prefix is account-linked.
+        let mut saved = server(alias.into(), "legacy-linked-test");
         saved.alternate_urls = vec![numeric.into()];
         let profile = engine.active_profile().unwrap();
         engine
@@ -4052,6 +4040,28 @@ mod home_tests {
         let stored = engine.storage.get_server(&saved.id).unwrap();
         assert_eq!(stored.base_url, saved.base_url);
         assert_eq!(stored.alternate_urls, saved.alternate_urls);
+    }
+
+    #[tokio::test]
+    async fn manual_plex_prefix_does_not_change_configured_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let manual = server(url, "plex-manual");
+        engine.add_manual_server(manual.clone()).unwrap();
+        assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
+        engine
+            .admin_run_maintenance(manual.id.clone(), "optimize".into())
+            .await
+            .unwrap();
+        engine
+            .set_watched(manual.id.clone(), "42".into(), true)
+            .await
+            .unwrap();
+        engine.remove_server(manual.id.clone()).unwrap();
+        assert!(engine.plex.route_member(&manual).is_err());
+        assert!(engine.plex.set_watched(&manual, "42", false).await.is_err());
+        task.abort();
     }
 
     #[tokio::test]

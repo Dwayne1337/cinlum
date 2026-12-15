@@ -1182,6 +1182,41 @@ impl Storage {
         )?)
     }
 
+    /// Distinguish an explicitly manual connection from a stale or broken link
+    /// in one read. Server IDs are caller supplied and carry no transport policy.
+    pub(crate) fn plex_route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let link = conn
+            .query_row(
+                "SELECT s.linked_owner, l.member_token FROM servers s
+             LEFT JOIN plex_links l ON l.profile_id=s.profile_id AND l.owner_id=s.linked_owner
+                AND l.member_id=s.user_id
+             WHERE s.profile_id=?1 AND s.id=?2 AND s.server_type='plex'
+               AND s.machine_id=?3 AND s.access_token=?4 AND s.user_id IS ?5",
+                params![
+                    server.profile_id,
+                    server.id,
+                    server.machine_id,
+                    server.access_token,
+                    server.user_id
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match link {
+            Some((None, None)) => Ok(None),
+            Some((Some(_), Some(member))) if !member.is_empty() => Ok(Some(member)),
+            _ => Err(CinlumError::Network {
+                message: "Plex connection changed. Refresh the server and try again.".into(),
+            }),
+        }
+    }
+
     pub fn server_link(
         &self,
         server: &ServerConnection,

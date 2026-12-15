@@ -33,7 +33,14 @@ impl PlaybackResources {
     }
 }
 
-type LinkedMember = dyn Fn(&ServerConnection) -> Option<String> + Send + Sync;
+type LinkedMember = dyn Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync;
+
+#[derive(Clone, Copy)]
+enum RouteScope {
+    Manual,
+    LinkedMetadata,
+    LinkedHistory,
+}
 
 pub struct PlexClient {
     linked_member: Option<Box<LinkedMember>>,
@@ -77,7 +84,7 @@ impl PlexClient {
 
     pub(crate) fn with_linked_member(
         mut self,
-        lookup: impl Fn(&ServerConnection) -> Option<String> + Send + Sync + 'static,
+        lookup: impl Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync + 'static,
     ) -> Self {
         self.linked_member = Some(Box::new(lookup));
         self
@@ -473,25 +480,40 @@ impl PlexClient {
         Ok(())
     }
 
-    pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
-        // A separately advertised numeric base must pass fresh checks even
-        // when an alternate has a cached identity success. Never cache it.
-        if let Some(base) = self.confirmed_numeric_base(server, true).await {
-            return Some(base);
+    pub(crate) fn route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
+        match &self.linked_member {
+            Some(lookup) => lookup(server),
+            None => Ok(None),
         }
-        if let Some(base) = self.cached_route(server, false).await {
-            return Some(base);
-        }
-        self.confirmed_numeric_base(server, false).await
     }
 
-    async fn cached_route(&self, server: &ServerConnection, https_only: bool) -> Option<String> {
-        // Share connection checks between concurrent home/admin requests. A negative result
-        // is cached briefly so an offline server cannot trigger dozens of timeout chains.
+    pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
+        let member = self.route_member(server).ok()?;
+        let route = if let Some(member) = member.as_deref() {
+            // A separately advertised numeric base must pass fresh checks even
+            // when an alternate has a cached identity success. Never cache it.
+            if let Some(base) = self.confirmed_numeric_base(server, member, true).await {
+                base
+            } else if let Some(base) = self.cached_route(server, RouteScope::LinkedMetadata).await {
+                base
+            } else {
+                self.confirmed_numeric_base(server, member, false).await?
+            }
+        } else {
+            self.cached_route(server, RouteScope::Manual).await?
+        };
+        self.route_link_current(server, member.as_deref())
+            .then_some(route)
+    }
+
+    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+        // Keep manual routes and linked metadata separate from HTTPS writes,
+        // even if the same server ID and credentials are reused.
         let mut key = plex_connection_key(server);
-        if https_only {
-            // A successful HTTP metadata request cannot authorize history writes.
-            key.insert_str(0, "https:");
+        match scope {
+            RouteScope::Manual => {}
+            RouteScope::LinkedMetadata => key.insert_str(0, "linked:"),
+            RouteScope::LinkedHistory => key.insert_str(0, "https:"),
         }
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
@@ -500,10 +522,10 @@ impl PlexClient {
         {
             return url.clone();
         }
-        let urls = if https_only {
-            routes::https_routes(server)
-        } else {
-            routes::metadata_routes(server)
+        let urls = match scope {
+            RouteScope::Manual => routes::metadata_routes(server, false),
+            RouteScope::LinkedMetadata => routes::metadata_routes(server, true),
+            RouteScope::LinkedHistory => routes::https_routes(server),
         };
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
@@ -521,43 +543,45 @@ impl PlexClient {
     // A media endpoint's self-reported identity cannot settle a durable
     // history entry. Leave it queued if the linked server has no HTTPS route.
     async fn history_base(&self, server: &ServerConnection) -> Result<String> {
-        if !server.id.starts_with("plex-") {
-            return self.verified_base(server).await;
-        }
-        self.cached_route(server, true)
+        let unavailable = || CinlumError::Network {
+            message: format!(
+                "Plex history is waiting for a verified connection to {}. Linked servers require HTTPS.",
+                server.name
+            ),
+        };
+        // Failure to read the current link is not a provider rejection.
+        let member = self.route_member(server).map_err(|_| unavailable())?;
+        let scope = if member.is_some() {
+            RouteScope::LinkedHistory
+        } else {
+            RouteScope::Manual
+        };
+        self.cached_route(server, scope)
             .await
-            .filter(|_| {
-                self.linked_member
-                    .as_ref()
-                    .is_some_and(|lookup| lookup(server).is_some())
-            })
-            .ok_or_else(|| CinlumError::Network {
-                message: format!(
-                    "Plex history is waiting for a verified HTTPS connection to {}.",
-                    server.name
-                ),
-            })
+            .filter(|_| self.route_link_current(server, member.as_deref()))
+            .ok_or_else(unavailable)
     }
 
-    // A media route (including a cached HTTP success) cannot authorize
-    // administration or subtitle installation. Manual servers retain their configured transport.
+    // Only an explicitly manual connection can use its configured HTTP route.
     async fn server_write_base(&self, server: &ServerConnection) -> Result<String> {
-        if server.id.starts_with("plex-") {
-            let urls = routes::https_routes(server);
-            return self
-                .probe_urls(&urls, &server.machine_id)
+        let member = self.route_member(server)?;
+        let route = if member.is_some() {
+            self.probe_urls(&routes::https_routes(server), &server.machine_id)
                 .await
-                .ok_or_else(|| CinlumError::Network {
-                    message: format!(
+        } else {
+            self.cached_route(server, RouteScope::Manual).await
+        };
+        route
+            .filter(|_| self.route_link_current(server, member.as_deref()))
+            .ok_or_else(|| CinlumError::Network {
+                message: if member.is_some() {
+                    format!(
                         "Plex server changes require a verified HTTPS connection to {}.",
                         server.name
-                    ),
-                });
-        }
-        self.resolve_working_url(server)
-            .await
-            .ok_or_else(|| CinlumError::Network {
-                message: format!("Could not verify a route to {}.", server.name),
+                    )
+                } else {
+                    format!("Could not verify a route to {}.", server.name)
+                },
             })
     }
 

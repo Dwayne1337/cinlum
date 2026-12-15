@@ -114,9 +114,13 @@ pub(super) fn advertised_routes(resource: &Value) -> Vec<String> {
 
 // A session can outlive a change of metadata base. Keep recognition separate
 // from the budget for speculative network requests.
-fn saved_routes(server: &ServerConnection) -> Vec<String> {
+fn saved_routes(server: &ServerConnection, linked: bool) -> Vec<String> {
     let saved = std::iter::once(&server.base_url).chain(&server.alternate_urls);
-    let ambiguous = ambiguous_numeric_routes(server);
+    let ambiguous = if linked {
+        ambiguous_numeric_routes(server)
+    } else {
+        Default::default()
+    };
     let ranked = saved
         .filter(|route| !ambiguous.contains(route.trim_end_matches('/')))
         .filter_map(|route| {
@@ -133,22 +137,22 @@ fn saved_routes(server: &ServerConnection) -> Vec<String> {
     ranked_routes(ranked, Some(&server.base_url))
 }
 
-fn connection_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = saved_routes(server);
+fn connection_routes(server: &ServerConnection, linked: bool) -> Vec<String> {
+    let mut routes = saved_routes(server, linked);
     routes.truncate(MAX_ROUTES);
     routes
 }
 
 /// An alternate's identity alone cannot displace the saved base for metadata
 /// reads. Keep HTTPS first among alternates and during discovery.
-pub(super) fn metadata_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = saved_routes(server);
+pub(super) fn metadata_routes(server: &ServerConnection, linked: bool) -> Vec<String> {
+    let mut routes = saved_routes(server, linked);
     routes.sort_by_key(|route| !same_route(route, &server.base_url));
     routes
 }
 
 pub(super) fn https_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = saved_routes(server);
+    let mut routes = saved_routes(server, true);
     routes.retain(|route| server_url(route).is_some_and(|url| url.scheme() == "https"));
     routes.sort_by_key(|route| !same_route(route, &server.base_url));
     routes
@@ -159,15 +163,13 @@ pub(super) fn https_routes(server: &ServerConnection) -> Vec<String> {
 fn ambiguous_numeric_routes(server: &ServerConnection) -> std::collections::HashSet<String> {
     let saved = std::iter::once(&server.base_url).chain(&server.alternate_urls);
     let mut ambiguous = std::collections::HashSet::new();
-    if server.id.starts_with("plex-") {
-        for route in saved {
-            if let Some(url) = server_url(route)
-                && url.path() == "/"
-                && let Some(ip) = plex_lan_ip(&url)
-                && let Some(port) = url.port_or_known_default()
-            {
-                ambiguous.insert(format!("http://{ip}:{port}"));
-            }
+    for route in saved {
+        if let Some(url) = server_url(route)
+            && url.path() == "/"
+            && let Some(ip) = plex_lan_ip(&url)
+            && let Some(port) = url.port_or_known_default()
+        {
+            ambiguous.insert(format!("http://{ip}:{port}"));
         }
     }
     ambiguous
@@ -194,7 +196,7 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String>
     if !permits_http(resource, server) {
         return vec![];
     }
-    let saved = saved_routes(server);
+    let saved = saved_routes(server, true);
     let advertised: std::collections::HashSet<_> = saved
         .iter()
         .map(|route| route.trim_end_matches('/'))
@@ -352,8 +354,13 @@ impl PlexClient {
         .then(|| resource.clone())
     }
 
-    pub(crate) fn requires_numeric_confirmation(server: &ServerConnection, route: &str) -> bool {
-        ambiguous_numeric_routes(server).contains(route.trim_end_matches('/'))
+    pub(crate) fn requires_numeric_confirmation(
+        &self,
+        server: &ServerConnection,
+        route: &str,
+    ) -> bool {
+        !matches!(self.route_member(server), Ok(None))
+            && ambiguous_numeric_routes(server).contains(route.trim_end_matches('/'))
     }
 
     /// A separately advertised numeric route can still be the only working
@@ -361,10 +368,10 @@ impl PlexClient {
     pub(super) async fn confirmed_numeric_base(
         &self,
         server: &ServerConnection,
+        member: &str,
         base_only: bool,
     ) -> Option<String> {
-        if !server.id.starts_with("plex-") || (base_only && !server.base_url.starts_with("http://"))
-        {
+        if base_only && !server.base_url.starts_with("http://") {
             return None;
         }
         let mut stored = saved_numeric_routes(server);
@@ -372,17 +379,13 @@ impl PlexClient {
         if stored.is_empty() {
             return None;
         }
-        let lookup = self.linked_member.as_ref()?;
-        let member = lookup(server)?;
-        let resource = self.current_resource(server, &member).await?;
+        let resource = self.current_resource(server, member).await?;
         // Intersect the complete listing before batching identity probes.
         let routes: Vec<_> = advertised_routes(&resource)
             .into_iter()
             .filter(|url| stored.contains(url.trim_end_matches('/')))
             .collect();
-        let route = self.probe_urls(&routes, &server.machine_id).await?;
-        // A changed link while waiting for the network retires this decision.
-        (lookup(server)? == member).then_some(route)
+        self.probe_urls(&routes, &server.machine_id).await
     }
 
     async fn numeric_playback_routes(
@@ -397,18 +400,13 @@ impl PlexClient {
         numeric_fallbacks(&resource, server)
     }
 
-    pub(crate) fn playback_link_current(
+    pub(crate) fn route_link_current(
         &self,
         server: &ServerConnection,
         member: Option<&str>,
     ) -> bool {
-        member.is_none_or(|expected| {
-            self.linked_member
-                .as_ref()
-                .and_then(|lookup| lookup(server))
-                .as_deref()
-                == Some(expected)
-        })
+        self.route_member(server)
+            .is_ok_and(|current| current.as_deref() == member)
     }
 
     async fn part_route(
@@ -433,14 +431,14 @@ impl PlexClient {
             let Some(route) = result else { continue };
             // Listing and identity probes can complete after a local relink.
             // Check the captured member and server credentials at each handoff.
-            if !self.playback_link_current(server, member) {
+            if !self.route_link_current(server, member) {
                 return None;
             }
             let Ok(url) = version_part_url(&route, version, &server.access_token) else {
                 continue;
             };
             if self.serves_part(&url, &server.access_token).await {
-                return self.playback_link_current(server, member).then_some(route);
+                return self.route_link_current(server, member).then_some(route);
             }
         }
         None
@@ -471,7 +469,9 @@ impl PlexClient {
             // for this metadata read, even when no alias can be synthesized.
             return Some(server.base_url.clone());
         }
-        let saved = saved_routes(server).into_iter().find(matches);
+        let saved = saved_routes(server, member.is_some())
+            .into_iter()
+            .find(matches);
         let route = if let Some(route) = saved {
             route
         } else {
@@ -496,12 +496,7 @@ impl PlexClient {
         if !self.probe_identity(&route, &server.machine_id).await {
             return None;
         }
-        if let (Some(lookup), Some(member)) = (&self.linked_member, member)
-            && lookup(server)? != member
-        {
-            return None;
-        }
-        Some(route)
+        self.route_link_current(server, member).then_some(route)
     }
 
     pub(crate) async fn resolve_direct_play_route(
@@ -513,14 +508,14 @@ impl PlexClient {
         member: Option<&str>,
     ) -> Option<String> {
         let base = metadata_base.trim_end_matches('/');
-        let mut routes = connection_routes(server);
+        let mut routes = connection_routes(server, member.is_some());
         let numeric = member.is_some()
             && routes
                 .iter()
                 .any(|r| server_url(r).and_then(|u| plex_lan_ip(&u)).is_some());
         routes.retain(|route| route.trim_end_matches('/') != base);
         if (routes.is_empty() && !numeric)
-            || !self.playback_link_current(server, member)
+            || !self.route_link_current(server, member)
             || self
                 .serves_part(&session.stream_url, &server.access_token)
                 .await
@@ -534,7 +529,7 @@ impl PlexClient {
             if let Some(route) = self.part_route(server, version, routes, member).await {
                 return Some(route);
             }
-            if !numeric || !self.playback_link_current(server, member) {
+            if !numeric || !self.route_link_current(server, member) {
                 return None;
             }
             let fallback = self.numeric_playback_routes(server, member).await;
@@ -579,7 +574,7 @@ mod tests {
         let routes = advertised_routes(&resource);
         assert_eq!(routes.len(), 5);
         let server = fixture(&routes[0], routes[1..].to_vec());
-        for mut urls in [routes, connection_routes(&server)] {
+        for mut urls in [routes, connection_routes(&server, false)] {
             assert_eq!(urls.last(), Some(&working));
             // Exercise the real probes without contacting any LAN or DNS host.
             for url in &mut urls[..4] {
@@ -619,7 +614,7 @@ mod tests {
         let public = "https://remote.example";
         let last = "http://192.168.1.10:32400";
         let server = fixture(last, local.chain([public.into()]).collect());
-        let routes = connection_routes(&server);
+        let routes = connection_routes(&server, false);
         assert_eq!(routes.len(), MAX_ROUTES);
         assert!(routes.iter().any(|url| url == public));
         assert!(routes.iter().any(|url| url == last));
@@ -694,7 +689,7 @@ mod tests {
                 .alternate_urls
                 .contains(&"https://10-20-30-11.certificate.plex.direct:32400".to_owned())
         );
-        let routes = connection_routes(&server);
+        let routes = connection_routes(&server, false);
         assert_eq!(routes.len(), MAX_ROUTES);
         assert!(routes.contains(&local.to_owned()));
         assert!(routes.contains(&public.to_owned()));
@@ -718,7 +713,7 @@ mod tests {
         let urls = advertised_routes(&resource);
         let mut server = fixture(&urls[0], urls[1..].to_vec());
         server.id = "plex-m".into();
-        for candidates in [urls, metadata_routes(&server)] {
+        for candidates in [urls, metadata_routes(&server, false)] {
             assert!(!candidates[..MAX_ROUTES].iter().any(|url| url == working));
             let provider = async {
                 for _ in 0..candidates.len() {
@@ -747,14 +742,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
             PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
-                .with_linked_member(|_| Some("member".into()));
+                .with_linked_member(|_| Ok(Some("member".into())));
         let alias = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let mut server = fixture(numeric, vec![alias.into()]);
         server.id = "plex-m".into();
-        let slot = client
-            .connections
-            .get(super::super::plex_connection_key(&server));
+        let slot = client.connections.get(format!(
+            "linked:{}",
+            super::super::plex_connection_key(&server)
+        ));
         *slot.lock().await = Some((std::time::Instant::now(), Some(alias.into())));
         let provider = async {
             let listing = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
@@ -820,7 +816,7 @@ mod tests {
             .collect();
         alternates.extend(["http://10.0.0.7:32400".into(), active.into()]);
         let server = fixture("https://public.invalid", alternates);
-        let batch = connection_routes(&server);
+        let batch = connection_routes(&server, false);
         assert_eq!(batch.len(), MAX_ROUTES);
         assert!(!batch.iter().any(|url| url == active));
         let (edition, session) = active_session(active);
@@ -856,7 +852,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
             PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
-                .with_linked_member(|_| Some("member".into()));
+                .with_linked_member(|_| Ok(Some("member".into())));
         let alias = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let mut server = fixture(alias, vec![numeric.into()]);
@@ -911,7 +907,8 @@ mod tests {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
-            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Ok(Some("member".into())));
         let local = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let mut alternates: Vec<_> = (1..=8)
@@ -919,7 +916,11 @@ mod tests {
             .collect();
         alternates.push(local.into());
         let server = fixture("https://public.invalid", alternates);
-        assert!(!connection_routes(&server).iter().any(|url| url == local));
+        assert!(
+            !connection_routes(&server, false)
+                .iter()
+                .any(|url| url == local)
+        );
         let (edition, session) = active_session(numeric);
         for machine in ["m", "different"] {
             let provider = async {
@@ -1047,7 +1048,7 @@ mod tests {
                 "http://{}",
                 listener.local_addr().unwrap()
             ))
-            .with_linked_member(move |_| link.load(Ordering::SeqCst).then(|| "member".into()));
+            .with_linked_member(move |_| Ok(link.load(Ordering::SeqCst).then(|| "member".into())));
             let parts = std::cell::Cell::new(0);
             let provider = async {
                 loop {
@@ -1105,7 +1106,7 @@ mod tests {
         let numeric = "http://10.20.30.40:32400";
         let mut server = fixture(numeric, vec![local.into()]);
         server.id = "plex-scoped-m".into();
-        assert_eq!(connection_routes(&server), [local]);
+        assert_eq!(connection_routes(&server, true), [local]);
         for required in [false, true] {
             let response = async {
                 let (mut socket, _) =
@@ -1131,7 +1132,7 @@ mod tests {
             } else {
                 assert_eq!(routes, [numeric]);
             }
-            assert_eq!(connection_routes(&server), [local]);
+            assert_eq!(connection_routes(&server, true), [local]);
         }
     }
 
@@ -1187,15 +1188,22 @@ mod tests {
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
         let client =
-            PlexClient::new("fixture".into()).with_linked_member(|_| Some("member".into()));
+            PlexClient::new("fixture".into()).with_linked_member(|_| Ok(Some("member".into())));
         let key = super::super::plex_connection_key(&server);
-        for (key, route) in [(format!("https:{key}"), https), (key, http)] {
+        for (key, route) in [
+            (format!("https:{key}"), https),
+            (format!("linked:{key}"), http),
+        ] {
             let slot = client.connections.get(key);
             *slot.lock().await = Some((std::time::Instant::now(), Some(route.into())));
         }
         assert_eq!(client.verified_base(&server).await.unwrap(), http);
         assert_eq!(client.history_base(&server).await.unwrap(), https);
-        let unlinked = client.with_linked_member(|_| None);
+        let unlinked = client.with_linked_member(|_| {
+            Err(crate::CinlumError::Network {
+                message: "retired".into(),
+            })
+        });
         assert!(unlinked.history_base(&server).await.is_err());
     }
 
@@ -1205,7 +1213,7 @@ mod tests {
         let https = "https://public.invalid";
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
-        assert_eq!(metadata_routes(&server), [http, https]);
+        assert_eq!(metadata_routes(&server, false), [http, https]);
         assert_eq!(https_routes(&server), [https]);
         server.alternate_urls.clear();
         assert!(https_routes(&server).is_empty());
@@ -1222,18 +1230,18 @@ mod tests {
             "base_url":public,"alternate_urls":[numeric,local,format!("{local}/"),public]
         }))
         .unwrap();
-        assert_eq!(connection_routes(&server), [local, public, numeric]);
-        assert_eq!(metadata_routes(&server), [public, local, numeric]);
+        assert_eq!(connection_routes(&server, false), [local, public, numeric]);
+        assert_eq!(metadata_routes(&server, false), [public, local, numeric]);
         assert_eq!(
-            metadata_routes(&fixture(numeric, vec![local.into()])),
+            metadata_routes(&fixture(numeric, vec![local.into()]), false),
             [numeric, local]
         );
         let mut linked = fixture(numeric, vec![local.into()]);
         linked.id = "plex-m".into();
-        assert_eq!(metadata_routes(&linked), [local]);
+        assert_eq!(metadata_routes(&linked, true), [local]);
         server
             .alternate_urls
             .extend((0..20).map(|id| format!("https://remote-{id}.example")));
-        assert_eq!(connection_routes(&server).len(), MAX_ROUTES);
+        assert_eq!(connection_routes(&server, false).len(), MAX_ROUTES);
     }
 }
