@@ -315,6 +315,9 @@ fn attach_debug_bridge(cx: &mut App) {
                     },
                     "detail": {
                         "title": app.detail_view.detail.as_ref().map(|d| &d.item.title),
+                        "catalog_id": app.detail_view.catalog_key.as_ref()
+                            .and_then(|key| app.catalog_views.get(key)).map(|view| &view.detail.item.id),
+                        "loading": app.detail_view.is_loading,
                         "cast_count": app.detail_view.detail.as_ref().map(|d| d.cast.len()),
                         "version_menu_open": app.detail_view.version_menu_open,
                     },

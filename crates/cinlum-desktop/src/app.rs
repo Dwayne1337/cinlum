@@ -2762,7 +2762,13 @@ impl CinlumApp {
         };
         self.prune_navigation_caches();
         if let Some(detail) = self.detail_view.detail.clone() {
-            self.accept_detail(detail, cx);
+            // Home and search previews can still carry a previous Plex match.
+            // Only cached full details or a provider response can enable actions.
+            if has_cached_detail {
+                self.accept_detail(detail, cx);
+            } else {
+                self.display_detail(detail, cx);
+            }
         }
         cx.notify();
 
@@ -2859,6 +2865,11 @@ impl CinlumApp {
     }
 
     fn accept_detail(&mut self, detail: cinlum_core::MediaDetail, cx: &mut Context<Self>) {
+        self.attach_detail_watchlist(&detail.item, cx);
+        self.display_detail(detail, cx);
+    }
+
+    fn display_detail(&mut self, detail: cinlum_core::MediaDetail, cx: &mut Context<Self>) {
         let copy = crate::state::media_copy_ref(&detail.item);
         self.detail_view.copy_badges.insert(
             (copy.server_id.clone(), copy.item_id.clone()),
@@ -2885,7 +2896,6 @@ impl CinlumApp {
                 })
                 .cloned();
         }
-        self.attach_detail_watchlist(&detail.item, cx);
         if !self.detail_view.copies_loading_started
             && matches!(detail.item.media_type, MediaType::Movie | MediaType::Show)
         {
@@ -3069,13 +3079,21 @@ impl CinlumApp {
     }
 
     fn attach_detail_watchlist(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
-        if self.detail_view.catalog_key.is_some()
-            || !matches!(item.media_type, MediaType::Movie | MediaType::Show)
+        if !matches!(item.media_type, MediaType::Movie | MediaType::Show) {
+            return;
+        }
+        if let Some(key) = &self.detail_view.catalog_key
+            && (item.server_type != ServerType::Plex
+                || self.catalog_views.get(key).is_some_and(|view| {
+                    view.detail.item.source != cinlum_core::CatalogSource::PlexDiscover
+                }))
         {
             return;
         }
-        let catalog = self.catalog_for_media(item);
-        if let Some(item) = catalog {
+        // Overview and full metadata can disagree after Plex changes a match.
+        // Reuse the same view (including pending edits) only for the same key.
+        self.detail_view.catalog_key = None;
+        if let Some(item) = self.catalog_for_media(item) {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
             self.catalog_views
                 .entry(key.clone())
@@ -3275,6 +3293,9 @@ impl CinlumApp {
                 if server_id == &item.server_id && item_id == &item.id)
             {
                 self.retry_detail_overview(cx);
+                // Keep the old catalog view through navigation pruning, but
+                // detach its actions until the new metadata confirms the ID.
+                self.detail_view.catalog_key = None;
             } else {
                 // A later Back must open a new visit even for the same item.
                 self.detail_view = Default::default();

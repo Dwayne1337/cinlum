@@ -47,12 +47,16 @@ class PlexFixture(BaseHTTPRequestHandler):
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
+        if url.path == "/library/metadata/42" and not self.server.allow_detail.is_set():
+            self.server.detail_requested.set()
+            assert self.server.allow_detail.wait(10)
         responses = {
             "/": dict(machineIdentifier="menu-fixture"),
             "/identity": dict(machineIdentifier="menu-fixture"),
             "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
                                     title="Continue Watching", Metadata=[movie])]),
-            "/library/metadata/42": dict(Metadata=[dict(movie, title=self.server.detail_title)]),
+            "/library/metadata/42": dict(Metadata=[dict(movie, title=self.server.detail_title,
+                                                      guid=self.server.detail_guid)]),
             "/library/metadata/43": dict(Metadata=[movie]),
             "/library/metadata/44": dict(Metadata=[movie]),
             "/library/sections": dict(size=0, Directory=[]),
@@ -61,7 +65,7 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/library/sections/1/collections": dict(Metadata=[
                 dict(ratingKey="32", title="Space", subtype="movie")]),
             "/library/metadata/42/matches": dict(SearchResult=[
-                dict(name="Film", year=2026, guid="plex://movie/movie")]),
+                dict(name="Film", year=2026, guid=self.server.match_guid)]),
         }
         data = responses.get(url.path, {"size": 0})
         if url.path == "/playlists" and parse_qs(url.query).get("type") == ["42"]:
@@ -76,7 +80,10 @@ class PlexFixture(BaseHTTPRequestHandler):
     def do_PUT(self):
         self.server.writes.append(urlsplit(self.path))
         if urlsplit(self.path).path == "/library/metadata/42/match":
-            self.server.detail_title = "Matched Film"
+            self.server.match_requested.set()
+            assert self.server.allow_match.wait(12)
+            self.server.detail_title = self.server.match_title
+            self.server.detail_guid = parse_qs(urlsplit(self.path).query)["guid"][0]
         self.send_response(200)
         self.end_headers()
 
@@ -164,14 +171,44 @@ def exercise(client, server):
     assert "View Queue (1)" in menu["actions"]
     assert menu["overflow"] > 0 and menu["y"] + menu["height"] <= 560
     client.command("click", x=menu["x"] + 75, y=menu["y"] + 17)
-    client.wait(lambda s: s["detail"].get("title") == "Menu Fixture", "View Details")
+
+    def matched_detail(title, discover_id):
+        client.wait(lambda s: s["detail"]["title"] == title and not s["detail"]["loading"]
+                    and s["detail"]["catalog_id"] == discover_id, f"{title} linked to {discover_id}")
+
+    matched_detail("Menu Fixture", "testfixture")
     client.command("home")
     choose_from_bottom("Fix Match…")
     for action in ["Film (2026)", "Confirm"]:
         choose_from_bottom(action, submenu=True)
     client.wait(lambda s: s["toast"] == "Metadata match updated", "Fix Match")
     client.command("back")
-    client.wait(lambda s: s["detail"].get("title") == "Matched Film", "refreshed detail on Back")
+    matched_detail("Matched Film", "movie")
+
+    # Finish writes while the detail is visible. The Home preview still has
+    # the original GUID. Cover both a new ID and a title-only edit.
+    for title in ["New Match", "Retitled Match"]:
+        client.command("home")
+        server.match_requested.clear()
+        server.allow_match.clear()
+        server.match_title = title
+        server.match_guid = "plex://movie/replacement"
+        choose_from_bottom("Fix Match…")
+        for action in ["Film (2026)", "Confirm"]:
+            choose_from_bottom(action, submenu=True)
+        assert server.match_requested.wait(5)
+        client.command("detail", server_id="menu", item_id="42")
+        matched_detail(server.detail_title, server.detail_guid.rsplit("/", 1)[1])
+        server.detail_requested.clear()
+        server.allow_detail.clear()
+        server.allow_match.set()
+        assert server.detail_requested.wait(5)
+        try:
+            assert client.state()["detail"]["catalog_id"] is None, "preview restored stale actions"
+        finally:
+            server.allow_detail.set()
+        matched_detail(title, "replacement")
+
     client.command("fixture_watchlist", items=[saved], show=True)
     for x, kind in [(458, "Show"), (370, "Movie"), (310, None)]:
         client.command("click", x=x, y=130)
@@ -258,6 +295,15 @@ def main():
         server.unavailable = None
         server.writes = []
         server.detail_title = "Menu Fixture"
+        server.detail_guid = "plex://movie/testfixture"
+        server.match_title = "Matched Film"
+        server.match_guid = "plex://movie/movie"
+        server.detail_requested = threading.Event()
+        server.allow_detail = threading.Event()
+        server.allow_detail.set()
+        server.match_requested = threading.Event()
+        server.allow_match = threading.Event()
+        server.allow_match.set()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory(prefix="cinlum-menu-", dir="/tmp") as root:
             client = Client(binary, Path(root), "desktop")
