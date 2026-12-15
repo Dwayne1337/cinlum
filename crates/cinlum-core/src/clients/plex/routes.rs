@@ -437,6 +437,42 @@ impl PlexClient {
                 .is_ok_and(|identity| plex_identity_matches(&identity, machine_id))
     }
 
+    // Discovery lists HTTPS first. Reserve one slot for the first permitted
+    // LAN HTTP address so a long list of slow HTTPS probes cannot starve it.
+    pub(super) async fn probe_discovery(&self, urls: &[String], machine: &str) -> Option<String> {
+        let split = urls.partition_point(|url| url.starts_with("https://"));
+        if split < MAX_ROUTES || split == urls.len() {
+            return self.probe_urls(urls, machine).await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(9);
+        let probe =
+            |url: String| async move { self.probe_identity(&url, machine).await.then_some(url) };
+        let secure = async {
+            stream::iter(urls[..split].to_vec())
+                .map(probe)
+                .buffered(MAX_ROUTES - 1)
+                .filter_map(std::future::ready)
+                .next()
+                .await
+        };
+        let fallback = async {
+            for url in &urls[split..] {
+                if self.probe_identity(url, machine).await {
+                    return Some(url.clone());
+                }
+            }
+            None
+        };
+        tokio::pin!(secure, fallback);
+        tokio::select! {
+            result = tokio::time::timeout_at(deadline, &mut secure) => match result {
+                Ok(Some(url)) => Some(url),
+                _ => tokio::time::timeout_at(deadline, fallback).await.ok().flatten(),
+            },
+            result = &mut fallback => tokio::time::timeout_at(deadline, secure).await.ok().flatten().or(result),
+        }
+    }
+
     pub(super) async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
         // A crowded listing can place the only reachable LAN address after
         // the first batch. Keep concurrency and total waiting time bounded.
@@ -578,6 +614,26 @@ impl PlexClient {
             }
         }
         self.playback_registration(server, member, route, None)
+    }
+
+    // A follow-up request must stay on the mount that supplied its path.
+    // In particular a queued download cannot borrow the metadata request's
+    // permission after waiting for a worker slot.
+    pub(crate) async fn recheck_mount(
+        &self,
+        server: &ServerConnection,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let member = self.route_member(server)?;
+        let route = RouteCandidate::saved(server.base_url.clone());
+        if let Some(member) = member.as_deref() {
+            let checked = self.alternate_handoff(server, Some(member), &route).await?;
+            drop(checked);
+            if !self.probe_identity(&route.base, &server.machine_id).await {
+                return Err(playback_route_error());
+            }
+        }
+        self.alternate_handoff(server, member.as_deref(), &route)
+            .await
     }
 
     async fn alternate_handoff(
@@ -1219,10 +1275,18 @@ mod tests {
                             "connections":connections}])
         .to_string();
         let provider = async {
+            // Stall the first HTTPS probes until the reserved HTTP slot runs.
+            let mut stalled = Vec::new();
+            let mut saw_local = false;
             for _ in 0..=connections.len() {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = super::super::read_fixture_headers(&mut socket).await;
                 if request.starts_with("CONNECT ") {
+                    if !saw_local {
+                        stalled.push(socket);
+                        assert!(stalled.len() < MAX_ROUTES);
+                        continue;
+                    }
                     socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                     continue;
                 }
@@ -1230,6 +1294,10 @@ mod tests {
                     body.as_str()
                 } else {
                     assert!(request.starts_with(&format!("GET {local}/identity ")));
+                    saw_local = true;
+                    for mut pending in stalled.drain(..) {
+                        pending.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    }
                     r#"{"MediaContainer":{"machineIdentifier":"m"}}"#
                 };
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();

@@ -18,8 +18,8 @@ impl PlexClient {
                     .into(),
         })?;
         // A guide display number can differ from the tuner's device channel.
-        let (details, route) = self
-            .get_json_with_route(&server, &format!("/livetv/dvrs/{id}"))
+        let (details, resolved) = self
+            .get_json_with_server(&server, &format!("/livetv/dvrs/{id}"))
             .await?;
         let number = mapped_channel(&details["MediaContainer"], &channel.id).ok_or_else(|| {
             CinlumError::NotFound {
@@ -27,7 +27,8 @@ impl PlexClient {
             }
         })?;
         // Use the same verified route for the tune request and its playlist.
-        server.base_url = route;
+        server = resolved;
+        let guard = self.recheck_mount(&server).await?;
         let url = format!(
             "{}/livetv/dvrs/{id}/channels/{}/tune?waitUntilTuned=1",
             server.base_url.trim_end_matches('/'),
@@ -39,6 +40,7 @@ impl PlexClient {
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
+        drop(guard);
         let tuned = super::super::http_policy::confirmed_write(response)?
             .json::<Value>()
             .await?;

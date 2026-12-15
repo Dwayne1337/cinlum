@@ -275,7 +275,7 @@ impl PlexClient {
 
                 let urls = routes::advertised_routes(res);
                 if !urls.is_empty() {
-                    let verified_url = self.probe_urls(&urls, &machine_id).await;
+                    let verified_url = self.probe_discovery(&urls, &machine_id).await;
                     let is_online = verified_url.is_some();
                     // Retain unreachable advertised servers for offline display and
                     // later reconnection, without treating that address as verified.
@@ -1831,7 +1831,7 @@ impl PlexClient {
         if let Some((stream, url)) = Self::lyric_stream(&detail.versions) {
             let response = if super::http_policy::same_http_origin(&server.base_url, url) {
                 let route = self.verified_base(server).await?;
-                if !super::http_policy::same_http_origin(&route.base, url) {
+                if !routes::same_route(&route.base, &server.base_url) {
                     return Err(CinlumError::Network {
                         message: "Plex route changed. Reload this track.".into(),
                     });
@@ -3811,6 +3811,35 @@ mod detail_loading_tests {
         assert_eq!(resolved.base_url, route);
         let (_, url) = PlexClient::lyric_stream(&detail.versions).unwrap();
         assert!(url.starts_with(&format!("{}/lyrics?", resolved.base_url)));
+        // A replacement mount on the same origin cannot serve the old URL.
+        let mut changed = resolved.clone();
+        changed.alternate_urls = vec![format!("{route}/replacement")];
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()));
+        let provider = async {
+            for _ in 0..2 {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                let id = if request.starts_with(&format!("GET {route}/replacement/identity ")) {
+                    "m"
+                } else {
+                    assert!(request.starts_with(&format!("GET {route}/identity ")));
+                    "retired"
+                };
+                let body =
+                    serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(client.get_lyrics(&changed, &detail), provider)
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(CinlumError::Network { message }) if message.contains("Reload this track"))
+        );
         task.await.unwrap();
     }
 
@@ -3969,6 +3998,60 @@ mod detail_loading_tests {
         fixture.await.unwrap();
     }
 
+    fn fixture_channel(server: &ServerConnection) -> LiveTvChannel {
+        LiveTvChannel {
+            id: "guide".into(),
+            server_id: server.id.clone(),
+            server_name: server.name.clone(),
+            number: "7".into(),
+            call_sign: "TEST".into(),
+            name: "News".into(),
+            thumb_url: None,
+            is_favorite: false,
+            current_program: None,
+            dvr_key: Some(3),
+            lineup_id: Some("A".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn tune_stops_when_the_mapping_mount_loses_http_permission() {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = fixture_server("http://10.20.30.40:32400".into());
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()))
+                .with_linked_member(|_| Ok(Some("member".into())));
+        let provider = async {
+            for (prefix, body) in [
+                (
+                    "GET http://10.20.30.40:32400/identity ",
+                    r#"{"MediaContainer":{"machineIdentifier":"m"}}"#,
+                ),
+                (
+                    "GET http://10.20.30.40:32400/livetv/dvrs/3 ",
+                    r#"{"MediaContainer":{"ChannelMapping":[{"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}}"#,
+                ),
+                ("GET http://account.invalid/api/v2/resources?", "[]"),
+            ] {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                assert!(read_fixture_headers(&mut socket).await.starts_with(prefix));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let channel = fixture_channel(&server);
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(client.tune_channel(server, channel), provider)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(CinlumError::Network { .. })));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), proxy.accept())
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn first_tune_waits_for_the_mapped_channel_and_rejects_unready_playlists() {
         let mapping = (
@@ -3985,19 +4068,7 @@ mod detail_loading_tests {
             mapping,
             (tune, "200 OK", r#"{"MediaContainer":{"tuneStatus":"failed","Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/old/index.m3u8"}]}]}]}}"#),
         ]).await;
-        let channel = LiveTvChannel {
-            id: "guide".into(),
-            server_id: server.id.clone(),
-            server_name: server.name.clone(),
-            number: "7".into(),
-            call_sign: "TEST".into(),
-            name: "News".into(),
-            thumb_url: None,
-            is_favorite: false,
-            current_program: None,
-            dvr_key: Some(3),
-            lineup_id: Some("A".into()),
-        };
+        let channel = fixture_channel(&server);
         let client = PlexClient::new("test".into());
         let play = || client.tune_channel(server.clone(), channel.clone());
         let first = play().await.unwrap();
