@@ -73,7 +73,6 @@ jobs:
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
       incomplete: ${{ steps.targets.outputs.incomplete }}
-      failed: ${{ steps.targets.outputs.failed }}
     steps:
       # Match the exact default branch before pinning the helper to this workflow.
       - name: Verify default branch
@@ -103,20 +102,6 @@ jobs:
     steps:
       - run: |
           echo "::error::Could not finish listing open PRs. Verified matches can proceed. Retry the workflow to discover missing PRs."
-          exit 1
-
-  report:
-    name: Report incomplete triage reads
-    needs: select
-    if: needs.select.outputs.failed != ''
-    permissions: {}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - env:
-          FAILED_NUMBERS: ${{ needs.select.outputs.failed }}
-        run: |
-          echo "::error::Could not evaluate PRs $FAILED_NUMBERS. Check their label history and retry each item."
           exit 1
 
   triage:

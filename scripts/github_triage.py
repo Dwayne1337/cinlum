@@ -258,24 +258,6 @@ def event_targets(event_name, event, selected="", *, api=None):
     raise ValueError("Unsupported triage event")
 
 
-def notification_plan(api, targets):
-    """Keep independent PRs eligible even if another head match cannot be read."""
-    actionable, failed = [], []
-    for target in sorted({number(n) for n in targets}):
-        path = f"/issues/{target}"
-        try:
-            # A racing cleanup can leave a PR actionable with no visible label.
-            decision = plan(api.request("GET", path), api.pages(path + "/events"))
-        except ITEM_ERRORS as error:
-            failed.append(target)
-            print(f"::warning::Could not evaluate triage for PR #{target} ({type(error).__name__})",
-                  file=sys.stderr)
-            continue
-        if any(decision.values()):
-            actionable.append(target)
-    return actionable, failed
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -313,14 +295,9 @@ def main():
                    if "pull_request" in item or any(label["name"] in STATES | ROUTES | {"takeover"}
                                                     for label in item.get("labels", []))]
     if args.plan:
-        failed = []
-        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
-            targets, failed = notification_plan(api, targets)
+        # Only the per-item writer can decide that no work is needed.
+        # An earlier writer may still be removing a reapplied label.
         write_plan(targets, incomplete=incomplete)
-        if failed:
-            # Report independently so a partial read never blocks healthy writers.
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                print("failed=" + json.dumps(failed), file=output)
         return
     failures = []
     for target in targets:

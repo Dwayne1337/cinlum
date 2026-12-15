@@ -368,8 +368,14 @@ class TriageTests(unittest.TestCase):
             self.assertEqual(api.item["assignees"], [{"login": "Dwayne1337"}])
             self.assertEqual("takeover" in {entry["name"] for entry in api.item["labels"]}, pr)
 
-    def test_only_actionable_pr_notifications_enter_the_item_queue(self):
-        api = MemoryAPI(item(["bug"]))
+    def test_notification_waits_for_interrupted_cleanup_before_deciding_on_requeue(self):
+        bot = {"login": "github-actions[bot]"}
+        api = MemoryAPI(item(["bug", "takeover"]), [
+            dict(event(1, "labeled", "takeover"), actor=bot),
+            event(2, "unlabeled", "takeover"), event(3, "labeled", "takeover"),
+        ])
+        # The requeue already looks correct, but an older DELETE is in flight.
+        self.assertFalse(any(triage.plan(api.item, api.events).values()))
         with tempfile.TemporaryDirectory() as folder:
             payload = Path(folder) / "event"
             payload.write_text("{}")
@@ -378,22 +384,21 @@ class TriageTests(unittest.TestCase):
                    "GITHUB_OUTPUT": str(output)}
             with mock.patch.dict(triage.os.environ, env, clear=True), \
                     mock.patch.object(triage, "GitHub", return_value=api), \
-                    mock.patch.object(triage, "event_targets", side_effect=[[], [7], [7]]) as select:
+                    mock.patch.object(triage, "event_targets", side_effect=[[], [7]]) as select:
                 with mock.patch.object(triage.sys, "argv", ["triage", "--plan"]):
                     triage.main()  # superseded notification
-                    self.assertFalse(api.calls)
-                    triage.main()  # unrelated label
-                    status = "takeover:ready"
-                    api.events = [event(1, "labeled", status),
-                                  dict(event(2, "unlabeled", status), actor={"login": "github-actions[bot]"})]
-                    triage.main()  # live history requires repair
-                self.assertEqual(output.read_text().splitlines(), ["numbers=[]", "numbers=[]", "numbers=[7]"])
-                self.assertTrue(all(call[0] == "GET" for call in api.calls))
+                    triage.main()  # live requeue
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[]", "numbers=[7]"])
+                self.assertFalse(api.calls)
+                # The older job stops immediately after its DELETE. Only the
+                # pending writer gets a chance to see the removal and repair it.
+                api.request("DELETE", "/issues/7/labels/takeover")
+                api.events.append(dict(event(4, "unlabeled", "takeover"), actor=bot))
                 with mock.patch.object(triage.sys, "argv", ["triage", "--item", "7"]), \
-                        mock.patch.object(triage, "reconcile", return_value={}) as write:
+                        contextlib.redirect_stdout(io.StringIO()):
                     triage.main()
-                    write.assert_called_once_with(api, 7)
-                    self.assertEqual(select.call_count, 3)
+                    self.assertEqual(select.call_count, 2)
+                self.assertEqual(api.item["labels"], [{"name": "bug"}, {"name": "takeover"}])
 
     def test_shared_head_read_and_history_failures_do_not_block_other_prs(self):
         head = {"ref": "topic", "sha": "a" * 40, "repo": {"id": 2}}
@@ -402,23 +407,28 @@ class TriageTests(unittest.TestCase):
                "head_branch": head["ref"], "head_sha": head["sha"]}
         pulls = [dict(item([]), number=n, head=head) for n in range(7, 12)]
         api = mock.Mock(spec=triage.GitHub)
+        healthy = MemoryAPI(dict(item(["takeover:ready"]), number=8), [event(1, "labeled", "takeover:ready")])
 
-        def read(method, path):
+        def request(method, path, payload=None):
+            if path.startswith("/issues/8"):
+                return healthy.request(method, path, payload)
             self.assertEqual(method, "GET")
             if path == "/issues/7":
-                raise RuntimeError("private API response")
+                raise RuntimeError("item read failed")
             if path == "/issues/9":
                 return item(["takeover:ready", "takeover:blocked"])
-            return item(["needs-dwayne"] if path == "/issues/8" else ["bug"])
+            return item(["bug"])
 
         def pages(path):
             if path == "/pulls?state=open":
                 yield from pulls
                 raise RuntimeError("private API response from next page")
+            if path == "/issues/8/events":
+                yield from healthy.pages(path)
             if path == "/issues/10/events":
                 raise OSError("history read failed")
 
-        api.request.side_effect = read
+        api.request.side_effect = request
         api.pages.side_effect = pages
         with tempfile.TemporaryDirectory() as folder:
             payload = Path(folder) / "event"
@@ -431,17 +441,21 @@ class TriageTests(unittest.TestCase):
                     mock.patch.object(triage.sys, "argv", ["triage", "--plan"]), \
                     contextlib.redirect_stderr(io.StringIO()) as errors:
                 triage.main()
-            self.assertEqual(output.read_text().splitlines(), ["numbers=[8]", "incomplete=true", "failed=[7, 9, 10]"])
+            self.assertEqual(output.read_text().splitlines(),
+                             ["numbers=[7, 8, 9, 10, 11]", "incomplete=true"])
             self.assertNotIn("private API response", errors.getvalue())
-            self.assertEqual(api.request.call_count, 5)
+            api.request.assert_not_called()
+        for target, error in ((7, RuntimeError), (9, ValueError), (10, OSError)):
+            with self.subTest(target=target), self.assertRaises(error):
+                triage.reconcile(api, target)
+        self.assertFalse(any(triage.reconcile(api, 11).values()))
+        self.assertEqual(triage.reconcile(api, 8)["add"], ["takeover"])
+        self.assertIn(("POST", "/issues/8/labels", {"labels": ["takeover"]}), healthy.calls)
         workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text()
-        self.assertIn("failed: ${{ steps.targets.outputs.failed }}", workflow)
-        report, writer = workflow.split("\n  report:\n")[1].split("\n  triage:\n")
-        self.assertIn("if: needs.select.outputs.failed != ''", report)
-        self.assertIn("permissions: {}", report)
-        self.assertIn("exit 1", report)
+        writer = workflow.split("\n  triage:\n")[1]
+        self.assertIn("fail-fast: false", writer)
         self.assertIn("needs: [catalog, select]", writer)
-        self.assertNotIn("needs.report", writer)
+        self.assertIn('run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"', writer)
 
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}

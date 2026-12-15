@@ -233,11 +233,12 @@ If several PRs share a head, each gets a separate job. Size, Vouch and triage
 each serialize writes by item number across event, manual and scheduled runs.
 A newer pending refresh for the same item and label family can replace an older
 pending refresh. Active writers finish and read current state under the lock.
-Triage checks live labels and history first. If one matching PR cannot be
-read or its takeover history is ambiguous, other actionable PRs still run.
-**Report incomplete triage reads** lists the skipped PR numbers and marks
-the run failed. Check those PRs and retry them individually with the
-**Maintainer triage** workflow.
+Triage queues every matching PR, even when its labels already look correct.
+An earlier writer may still be removing a label that a maintainer just
+reapplied. Once the new writer holds the lock, it reads the current labels
+and history and changes only what is needed. A read failure or ambiguous
+takeover history fails that PR’s job while the other jobs continue. Check
+the failed item numbers and retry them individually with **Maintainer triage**.
 
 GitHub allows 256 jobs per matrix. If a refresh
 exceeds this limit, the selector reports an error and maintainers can use
