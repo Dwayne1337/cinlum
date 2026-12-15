@@ -53,12 +53,12 @@ class PullRequestScopeTests(unittest.TestCase):
             check(full)
 
     def test_scoped_jobs_and_mixed_changes(self):
-        shared = {"quality", "dependency-audit"}
+        shared = {"quality", "plan", "dependency-audit"}
         cases = [
             (["docs/BUILDING.md", "README.md"], ["metadata"], set()),
             ([".github/workflows/triage.yml", "scripts/tests/test_github_ci.py"], ["metadata"], set()),
             (["apps/apple/Shared/Player.swift", "docs/CI.md"], ["apple"], {"apple-device", "apple-simulator"}),
-            (["crates/cinlum-desktop/src/main.rs"], ["macos", "windows", "linux"], {"desktop", "media-integration"}),
+            (["crates/cinlum-desktop/src/main.rs"], ["macos", "windows", "linux"], {"desktop"}),
             (["apps/android/settings.gradle.kts", "CREDITS.md"], ["android"], {"android", "android-emulator"}),
         ]
         for paths, selection, extra in cases:

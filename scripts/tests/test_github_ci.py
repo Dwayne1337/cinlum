@@ -35,14 +35,14 @@ class SourceToolchain(unittest.TestCase):
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 
     def test_selected_checkout_supplies_ci_and_release_toolchain(self):
-        quality = workflow_job(self.ci, "quality")
-        self.assertLess(quality.index("ref: ${{ inputs.ref }}"), quality.index("id: rust"))
-        self.assertLess(quality.index("id: rust"), quality.index('rustup toolchain install "$RUSTUP_TOOLCHAIN"'))
-        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", quality)
-        self.assertIn("value: ${{ jobs.quality.outputs.rust_toolchain }}", self.ci)
+        plan = workflow_job(self.ci, "plan")
+        self.assertLess(plan.index("ref: ${{ inputs.ref }}"), plan.index("id: rust"))
+        self.assertNotIn("rustup toolchain install", plan)
+        self.assertIn("rust_toolchain: ${{ steps.rust.outputs.channel }}", plan)
+        self.assertIn("value: ${{ jobs.plan.outputs.rust_toolchain }}", self.ci)
         self.assertIn("ref: ${{ needs.prepare.outputs.sha }}", workflow_job(self.release, "checks"))
         for workflow, dependency, jobs in (
-            (self.ci, "quality", ["desktop", "media-integration", "apple-simulator",
+            (self.ci, "plan", ["quality", "desktop", "apple-simulator",
                                  "apple-device", "android", "android-emulator"]),
             (self.release, "checks", ["desktop", "android", "source", "publish"]),
         ):
@@ -54,7 +54,7 @@ class SourceToolchain(unittest.TestCase):
                                   job.split("    steps:\n")[0])
 
     def test_resolver_and_android_setup_use_fixture_pin_without_installing(self):
-        step = workflow_job(self.ci, "quality").split("        id: rust\n        run: |\n", 1)[1]
+        step = workflow_job(self.ci, "plan").split("        id: rust\n        run: |\n", 1)[1]
         command = textwrap.dedent(step.split("\n      - ", 1)[0])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -84,7 +84,6 @@ class SourceToolchain(unittest.TestCase):
             pin.write_text("[toolchain]\nchannel = '1.89.2' # selected source\n", encoding="utf-8")
             result = run("-c", command)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / "env").read_text(), "RUSTUP_TOOLCHAIN=1.89.2\n")
             self.assertEqual((root / "output").read_text(), "channel=1.89.2\n")
             for override in ("", "1.90.0"):
                 result = run(script, RUSTUP_TOOLCHAIN=override)

@@ -141,23 +141,22 @@ class ReleaseFlowTests(unittest.TestCase):
         self.assertEqual({entry["platform"] for entry in matrix["include"]}, expected - {"android"})
         self.assertEqual(fields["has_desktop"], str(bool(expected - {"android"})).lower())
         self.assertEqual(fields["has_android"], str("android" in selected).lower())
-        self.assertEqual(fields["has_media"], str(bool({"macos", "linux"} & set(selected))).lower())
         self.assertEqual(fields["full"], str(len(selected) == 4).lower())
         expected_media = (["macos-26"] if "macos" in selected else []) + (
             ["ubuntu-24.04"] if "linux" in selected else [])
-        self.assertEqual(json.loads(fields["media_matrix"])["runner"], expected_media)
+        self.assertCountEqual([row["runner"] for row in matrix["include"] if row["media"]], expected_media)
         # These job results model the workflow's conditional jobs using only the
         # serialized planner outputs, then pass through its real aggregate gate.
-        required = {"dependency-audit", "quality"}
+        required = {"dependency-audit", "plan", "quality"}
         for field, names in (
-            ("has_desktop", {"desktop"}), ("has_media", {"media-integration"}),
+            ("has_desktop", {"desktop"}),
             ("has_android", {"android", "android-emulator"}),
             ("full", {"apple-simulator", "apple-device"}),
         ):
             if json.loads(fields[field]):
                 required.update(names)
         jobs = {name: {"result": "success" if name in required else "skipped"} for name in (
-            "dependency-audit", "quality", "desktop", "media-integration",
+            "dependency-audit", "plan", "quality", "desktop",
             "apple-simulator", "apple-device", "android", "android-emulator",
         )}
         result = subprocess.run(

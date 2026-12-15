@@ -25,7 +25,7 @@ DOWNLOAD_NAMES = {
     "android": "a signed Android APK",
 }
 CI_JOBS = {
-    "dependency-audit", "quality", "desktop", "media-integration",
+    "dependency-audit", "plan", "quality", "desktop",
     "apple-simulator", "apple-device", "android", "android-emulator",
 }
 
@@ -82,15 +82,14 @@ def ci_selection(platforms: list[str]) -> list[str]:
 
 def plan(platforms: list[str]) -> dict:
     selected = ci_selection(platforms)
-    desktop = [item for item in DESKTOP if item["platform"].split("-")[0] in selected]
-    media = [runner for os_name, runner in (("macos", "macos-26"), ("linux", "ubuntu-24.04"))
-             if os_name in selected]
+    desktop = [
+        {**item, "media": item["platform"] in ("linux-x64", "macos-arm64")}
+        for item in DESKTOP if item["platform"].split("-")[0] in selected
+    ]
     full = selected == list(ALL_OS)
     return {
         "desktop_matrix": {"include": desktop},
-        "media_matrix": {"runner": media},
         "has_desktop": bool(desktop),
-        "has_media": bool(media),
         "has_android": "android" in selected,
         "full": full,
         "has_apple": full or selected == ["apple"],
@@ -99,11 +98,9 @@ def plan(platforms: list[str]) -> dict:
 
 def required_ci_jobs(platforms: list[str]) -> set[str]:
     scope = plan(platforms)
-    required = {"dependency-audit", "quality"}
+    required = {"dependency-audit", "plan", "quality"}
     if scope["has_desktop"]:
         required.add("desktop")
-    if scope["has_media"]:
-        required.add("media-integration")
     if scope["has_apple"]:
         required.update(("apple-simulator", "apple-device"))
     if scope["has_android"]:
