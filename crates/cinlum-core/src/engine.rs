@@ -3196,7 +3196,7 @@ impl CinlumEngine {
                     .await?
             } else {
                 self.plex
-                    .playback_handoff(&server, member, &resolved.base_url)
+                    .transcode_route(&server, member, &resolved.base_url)
                     .await?
             };
             if route.base != resolved.base_url {
