@@ -109,7 +109,7 @@ pub fn person_card(
         .gap(px(7.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.78))
-        .on_activate(p, cx, move |app, _, cx| {
+        .on_activate(p.text, cx, move |app, _, cx| {
             app.open_person(source.clone(), target.clone(), cx)
         })
         .child(
@@ -171,13 +171,17 @@ pub fn catalog_card(
         gpui::MouseButton::Right,
         super::media_menu::for_catalog(item, cx),
     )
-    .w(px(156.0))
+    // Reserve the inset ring outside the opaque poster. Offset the padding
+    // with an equal negative margin so the grid keeps its original pitch.
+    .w(px(160.0))
+    .p(px(2.0))
+    .m(px(-2.0))
     .flex_none()
     .flex()
     .flex_col()
     .gap(px(7.0))
     .cursor_pointer()
-    .on_activate(p, cx, move |app, _, cx| {
+    .on_activate(p.text, cx, move |app, _, cx| {
         app.open_catalog(target.clone(), cx)
     })
     .child(

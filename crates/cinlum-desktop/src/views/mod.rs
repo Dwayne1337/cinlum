@@ -48,7 +48,7 @@ fn card_and_filter_activation_accepts_only_unmodified_enter_or_space() {
 trait ActionControl: StatefulInteractiveElement + Sized {
     fn on_activate(
         self,
-        p: Palette,
+        ring: gpui::Rgba,
         cx: &mut Context<CinlumApp>,
         action: impl Fn(&mut CinlumApp, &mut gpui::Window, &mut Context<CinlumApp>) + 'static,
     ) -> Self {
@@ -57,9 +57,9 @@ trait ActionControl: StatefulInteractiveElement + Sized {
         self.tab_index(0)
             // GPUI paints drop shadows behind the entire control, including
             // transparent rows and cards. Keep keyboard focus on the edge.
-            .focus_visible(|style| {
+            .focus(|style| {
                 style.shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), p.text.into())
+                    gpui::BoxShadow::new(px(0.), px(0.), ring.into())
                         .spread_radius(px(2.))
                         .inset(),
                 ])

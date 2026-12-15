@@ -94,9 +94,13 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                     )
                 })
                 .child(ch)
-                .on_activate(p, cx, move |app, _, cx| {
-                    app.set_library_letter(target.clone(), cx);
-                })
+                .on_activate(
+                    crate::theme::focus_ring(p, is_active),
+                    cx,
+                    move |app, _, cx| {
+                        app.set_library_letter(target.clone(), cx);
+                    },
+                )
                 .into_any_element()
         })
         .collect();
@@ -488,7 +492,7 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                             .text_color(p.text_muted)
                                             .child(SharedString::from(item.server_name.clone())),
                                     )
-                                    .on_activate(p, cx, move |app, window, cx| {
+                                    .on_activate(p.text, cx, move |app, window, cx| {
                                         app.play_queued(id, false, window, cx);
                                     }),
                             )
@@ -571,7 +575,7 @@ pub(super) fn toggle_chip(
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if active { p.accent_text } else { p.text })
         .child(label)
-        .on_activate(p, cx, on_click)
+        .on_activate(crate::theme::focus_ring(p, active), cx, on_click)
 }
 
 #[cfg(test)]
