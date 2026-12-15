@@ -30,6 +30,8 @@ For a partial nightly, the aggregate verifies the selected CI scope and requires
 
 ## Evidence and isolation
 
+iPhone and iPad run sequentially on one runner, sharing the iOS simulator library, generated Swift bindings and Xcode build directory. Each family has a separate XCTest summary and result bundle. The iPad step rebuilds if the first build did not signal readiness. Device and tvOS targets compile independently.
+
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 
 Tests use temporary databases, generated fixtures, and local mock services. They do not use a maintainer's personal media-server accounts. Four opt-in desktop media tests are explicitly executed by the media job with a null audio sink. The real-server integration diagnostic stays separate; its ignored status is visible rather than represented as coverage.
