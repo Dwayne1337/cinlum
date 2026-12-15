@@ -112,7 +112,9 @@ pub(super) fn advertised_routes(resource: &Value) -> Vec<String> {
     ranked_routes(ranked, None)
 }
 
-pub(super) fn connection_routes(server: &ServerConnection) -> Vec<String> {
+// A session can outlive a change of metadata base. Keep recognition separate
+// from the budget for speculative network requests.
+fn saved_routes(server: &ServerConnection) -> Vec<String> {
     let saved = std::iter::once(&server.base_url).chain(&server.alternate_urls);
     let ambiguous = ambiguous_numeric_routes(server);
     let ranked = saved
@@ -128,22 +130,20 @@ pub(super) fn connection_routes(server: &ServerConnection) -> Vec<String> {
             Some((url.scheme() == "http", u8::from(!local), route.clone()))
         })
         .collect();
-    let mut routes = ranked_routes(ranked, Some(&server.base_url));
+    ranked_routes(ranked, Some(&server.base_url))
+}
+
+fn connection_routes(server: &ServerConnection) -> Vec<String> {
+    let mut routes = saved_routes(server);
     routes.truncate(MAX_ROUTES);
     routes
 }
 
-/// Identity alone does not establish that an alternate serves metadata.
-/// Prefer the last working base within its transport. Discovery and file
-/// recovery keep their own LAN preference, and HTTPS remains first.
+/// An alternate's identity alone cannot displace the saved base for metadata
+/// or history. Keep HTTPS first among alternates and during discovery.
 pub(super) fn metadata_routes(server: &ServerConnection) -> Vec<String> {
     let mut routes = connection_routes(server);
-    routes.sort_by_key(|route| {
-        (
-            server_url(route).is_some_and(|url| url.scheme() == "http"),
-            !same_route(route, &server.base_url),
-        )
-    });
+    routes.sort_by_key(|route| !same_route(route, &server.base_url));
     routes
 }
 
@@ -178,7 +178,11 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String>
     if !permits_http(resource, server) {
         return vec![];
     }
-    let advertised = connection_routes(server);
+    let saved = saved_routes(server);
+    let advertised: std::collections::HashSet<_> = saved
+        .iter()
+        .map(|route| route.trim_end_matches('/'))
+        .collect();
     resource["connections"]
         .as_array()
         .into_iter()
@@ -186,13 +190,12 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String>
         .filter(|c| c["local"].as_bool() == Some(true) && c["relay"].as_bool() == Some(false))
         .filter_map(|c| {
             let uri = c["uri"].as_str()?;
-            if !advertised.iter().any(|r| same_route(r, uri)) {
+            if !advertised.contains(uri.trim_end_matches('/')) {
                 return None;
             }
             numeric_route(c, uri)
         })
-        .filter(|url| !advertised.iter().any(|r| same_route(r, url)))
-        .take(MAX_ROUTES)
+        .filter(|url| !advertised.contains(url.as_str()))
         .collect()
 }
 
@@ -370,6 +373,7 @@ impl PlexClient {
         // Only identity requests are speculative. Try each authenticated
         // part in preference order, with all HTTPS candidates before HTTP.
         let probes = stream::iter(routes)
+            .take(MAX_ROUTES)
             .map(|route| async move {
                 self.probe_identity(&route, &server.machine_id)
                     .await
@@ -414,7 +418,7 @@ impl PlexClient {
             // for this metadata read, even when no alias can be synthesized.
             return Some(server.base_url.clone());
         }
-        let route = match connection_routes(server).into_iter().find(matches) {
+        let route = match saved_routes(server).into_iter().find(matches) {
             Some(route) => route,
             None => self
                 .numeric_playback_routes(server, member)
@@ -624,6 +628,61 @@ mod tests {
         assert!(routes.contains(&public.to_owned()));
     }
 
+    fn active_session(base: &str) -> (MediaVersion, PlaybackSessionInfo) {
+        let edition: MediaVersion = serde_json::from_value(json!({
+            "id":"1","part_id":"2","title":"Edition","streams":[]
+        }))
+        .unwrap();
+        let session: PlaybackSessionInfo = serde_json::from_value(json!({
+            "stream_url":version_part_url(base, &edition, "previous").unwrap(),
+            "version_id":"1","headers":[],"audio_streams":[],"subtitle_streams":[],
+            "chapters":[],"markers":[],"resume_position_ms":0,"is_direct_play":true,"is_offline":false
+        })).unwrap();
+        (edition, session)
+    }
+
+    #[tokio::test]
+    async fn subtitle_refresh_recognizes_the_ninth_saved_route_and_checks_only_its_identity() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let active = "http://10.20.30.40:32400";
+        let mut alternates: Vec<_> = (1..=6)
+            .map(|n| format!("https://10.0.0.{n}:32400"))
+            .collect();
+        alternates.extend(["http://10.0.0.7:32400".into(), active.into()]);
+        let server = fixture("https://public.invalid", alternates);
+        let batch = connection_routes(&server);
+        assert_eq!(batch.len(), MAX_ROUTES);
+        assert!(!batch.iter().any(|url| url == active));
+        let (edition, session) = active_session(active);
+        for machine in ["m", "different"] {
+            let provider = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with(&format!("GET {active}/identity ")));
+                assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+                let body = json!({"MediaContainer":{"machineIdentifier":machine}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    client.session_part_route(
+                        &server,
+                        std::slice::from_ref(&edition),
+                        &session,
+                        None
+                    ),
+                    provider
+                )
+            })
+            .await
+            .expect("saved subtitle route fixture timed out");
+            assert_eq!(result.as_deref(), (machine == "m").then_some(active));
+        }
+    }
+
     #[tokio::test]
     async fn generated_subtitle_route_requires_a_fresh_matching_identity() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
@@ -632,21 +691,27 @@ mod tests {
             PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
         let local = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
-        let server = fixture(local, vec![]);
-        let edition: MediaVersion = serde_json::from_value(json!({
-            "id":"1","part_id":"2","title":"Edition","streams":[]
-        }))
-        .unwrap();
-        let session: PlaybackSessionInfo = serde_json::from_value(json!({
-            "stream_url":version_part_url(numeric, &edition, "previous").unwrap(),
-            "version_id":"1","headers":[],"audio_streams":[],"subtitle_streams":[],
-            "chapters":[],"markers":[],"resume_position_ms":0,"is_direct_play":true,"is_offline":false
-        })).unwrap();
+        let mut alternates: Vec<_> = (1..=8)
+            .map(|n| format!("https://10-0-0-{n}.certificate.plex.direct:32400"))
+            .collect();
+        alternates.push(local.into());
+        let server = fixture("https://public.invalid", alternates);
+        assert!(!connection_routes(&server).iter().any(|url| url == local));
+        let (edition, session) = active_session(numeric);
         for machine in ["m", "different"] {
             let provider = async {
+                let mut connections: Vec<_> = (1..=8)
+                    .map(|n| {
+                        json!({
+                            "uri":server.alternate_urls[n-1], "local":true,"relay":false,
+                            "address":format!("10.0.0.{n}"),"port":32400
+                        })
+                    })
+                    .collect();
+                connections.push(json!({"uri":local,"local":true,"relay":false,
+                    "address":"10.20.30.40","port":32400}));
                 let listing = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
-                    "httpsRequired":false,"connections":[{"uri":local,"local":true,"relay":false,
-                    "address":"10.20.30.40","port":32400}]}]);
+                    "httpsRequired":false,"connections":connections}]);
                 let identity = json!({"MediaContainer":{"machineIdentifier":machine}});
                 for (prefix, data) in [
                     ("GET http://account.invalid/api/v2/resources?", listing),
@@ -824,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_keeps_saved_https_while_recovery_prefers_local_and_deduplicates() {
+    fn metadata_keeps_saved_base_while_recovery_prefers_https_and_deduplicates() {
         let local = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let public = "https://public.example";
@@ -838,8 +903,11 @@ mod tests {
         assert_eq!(metadata_routes(&server), [public, local, numeric]);
         assert_eq!(
             metadata_routes(&fixture(numeric, vec![local.into()])),
-            [local, numeric]
+            [numeric, local]
         );
+        let mut linked = fixture(numeric, vec![local.into()]);
+        linked.id = "plex-m".into();
+        assert_eq!(metadata_routes(&linked), [local]);
         server
             .alternate_urls
             .extend((0..20).map(|id| format!("https://remote-{id}.example")));
