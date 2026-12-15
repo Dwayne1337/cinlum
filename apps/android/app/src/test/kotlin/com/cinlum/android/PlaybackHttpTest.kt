@@ -56,6 +56,26 @@ class PlaybackHttpTest {
         assertNull(header("https://[::1]:8096/segment"))
     }
 
+    @Test fun recoveredFileAndOriginalPlexTranscoderHaveSeparateRequestScopes() {
+        val hls = "https://transcode.example.invalid/master.m3u8?X-Plex-Token=fixture"
+        val session = PlaybackSessionInfo(stream, hls, null, true, false, listOf(KeyValue(name, "fixture")),
+            "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+        val file = session.playbackHttpClient().networkInterceptors.single() as PlaybackHeaders
+        val fallback = session.playbackHttpClient(plexFallback = true).networkInterceptors.single() as PlaybackHeaders
+        fun PlaybackHeaders.request(url: String, start: String = url) =
+            forExchange(start.toHttpUrl(), Request.Builder().url(url).build()).header(name)
+        assertThrows(IOException::class.java) { file.request(hls) }
+        assertEquals("fixture", fallback.request(hls))
+        assertEquals("fixture", fallback.request("https://transcode.example.invalid/segment.ts"))
+        assertNull(fallback.request(stream))
+        assertNull(fallback.request(cdn, hls))
+        val caption = "$subtitle?X-Plex-Token=fixture"
+        val captions = PlaybackHeaders(hls, mapOf(name to "fixture"), listOf(caption), stream)
+        assertNull(captions.request(caption))
+        assertThrows(IOException::class.java) { captions.request(caption, hls) }
+        assertThrows(IOException::class.java) { captions.request("$cdn&X-Plex-Token=fixture") }
+    }
+
     @Test fun onlyOnlineSessionsInstallTheirOwnPerExchangePolicy() {
         val session = PlaybackSessionInfo(stream, playlist, null, true, false, listOf(KeyValue(name, "fixture")),
             "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)

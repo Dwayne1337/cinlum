@@ -189,12 +189,9 @@ private fun PlayerScreen(
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val player = remember(session, lifecycle) {
-                val http = OkHttpDataSource.Factory(session.playbackHttpClient())
-                val data = DefaultDataSource.Factory(context, http)
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
-                    .setHandleAudioBecomingNoisy(true)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
+                    .setHandleAudioBecomingNoisy(true).build()
             }
             var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
             val progress = remember(player) {
@@ -213,7 +210,10 @@ private fun PlayerScreen(
                     } else url
                 }
                 fun prepare(url: String, position: Long) {
-                    player.setMediaItem(session.playerItem(url), position)
+                    val plexFallback = item.serverType == ServerType.PLEX && url != session.streamUrl
+                    val http = OkHttpDataSource.Factory(session.playbackHttpClient(plexFallback))
+                    val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+                    player.setMediaSource(factory.createMediaSource(session.playerItem(url)), position)
                     player.prepare()
                 }
                 val sources = PlaybackSources(session.streamUrl, session.resumePositionMs, fallback,
