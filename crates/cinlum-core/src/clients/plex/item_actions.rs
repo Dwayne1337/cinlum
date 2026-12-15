@@ -482,7 +482,9 @@ impl PlexClient {
                 if let (Some(attempt), Ok(reply)) = (attempt, &response)
                     && crate::clients::http_policy::write_rejected(reply.status())
                 {
-                    storage.reject_plex_match(attempt)?;
+                    if let Err(error) = storage.reject_plex_match(attempt) {
+                        tracing::warn!(%error, "Could not record the rejected Plex match");
+                    }
                     return Ok(Outcome::MatchRejected(reply.status().as_u16()));
                 }
                 let result = match response {

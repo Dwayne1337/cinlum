@@ -1918,21 +1918,41 @@ impl CinlumApp {
             && self.library_load_abort.is_none()
             && self.pending_library_snapshot.is_none()
             && self.library_last_refresh.elapsed() >= Duration::from_secs(60)
-            && self
-                .library_cache_scope
-                .as_ref()
-                .and_then(|scope| {
-                    self.library_cache
-                        .displayed_saved_at(scope, self.library_snapshot.as_ref())
-                })
-                .is_some_and(|saved| {
-                    !cinlum_core::services::library_cache::is_fresh(
-                        saved,
-                        cinlum_core::services::library_cache::now_seconds(),
-                    )
-                })
+            && let Some(scope) = self.library_cache_scope.clone()
         {
-            self.refresh_library(cx);
+            self.library_last_refresh = Instant::now();
+            let saved = self
+                .library_cache
+                .displayed_saved_at(&scope, self.library_snapshot.as_ref());
+            if saved.is_some_and(|time| {
+                !cinlum_core::services::library_cache::is_fresh(
+                    time,
+                    cinlum_core::services::library_cache::now_seconds(),
+                )
+            }) {
+                self.refresh_library(cx);
+            } else if let Some(snapshot) = &self.library_snapshot {
+                let revision = snapshot.revision;
+                let generation = self.library_generation;
+                let engine = self.engine.clone();
+                let job = self
+                    .tokio
+                    .spawn_blocking(move || engine.library_cache_revision(&scope));
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(current) = job.await
+                        && current != revision
+                    {
+                        let _ = weak.update(cx, |app, cx| {
+                            if app.library_generation == generation
+                                && matches!(app.selection, Destination::Library { .. })
+                            {
+                                app.refresh_library(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
         }
 
         // 5. Auto-refresh Admin Now Playing every 6s while visible
@@ -2829,13 +2849,19 @@ impl CinlumApp {
         self.pending_library_snapshot = None;
         self.library_view.error = None;
         self.library_view.refresh_error = None;
+        let revision = self.engine.library_cache_revision(&scope);
+        let matching = self.engine.library_match_in_progress(&server);
         let memory = self.library_cache.get(&scope);
         if let Some(snapshot) = &memory {
             if !same_view {
                 self.show_library_snapshot(snapshot, self.cached_library_position());
             }
             self.library_view.from_cache = true;
-            if !force && is_fresh(snapshot.saved_at, now_seconds()) {
+            if !force
+                && !matching
+                && revision == snapshot.revision
+                && is_fresh(snapshot.saved_at, now_seconds())
+            {
                 self.library_view.is_refreshing = false;
                 cx.notify();
                 return;
@@ -2861,7 +2887,6 @@ impl CinlumApp {
         let preview_version = artwork.version();
         let runtime = self.tokio.clone();
         let prefetch_first_page = !self.library_view.has_snapshot;
-        let revision = engine.library_cache_revision(&scope);
         let job_scope = scope.clone();
         let load_disk = memory.is_none() && !same_view;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -2873,8 +2898,9 @@ impl CinlumApp {
                     tokio::task::spawn_blocking(move || worker.get_cached_library(&disk_scope))
                         .await
                 {
-                    let fresh = is_fresh(cached.saved_at, now_seconds());
+                    let fresh = !matching && is_fresh(cached.saved_at, now_seconds());
                     let _ = sender.send(LoadEvent::Cached(Snapshot {
+                        revision,
                         items: Arc::new(cached.page.items),
                         total_count: cached.page.total_count,
                         saved_at: cached.saved_at,
@@ -2905,7 +2931,7 @@ impl CinlumApp {
             match result {
                 Ok((effective_scope, page)) => {
                     // Revisions belong to a profile/server pair and survive a route change.
-                    let saved_at = now_seconds();
+                    let saved_at = if matching { 0 } else { now_seconds() };
                     let ticket = engine.reserve_library_refresh(&effective_scope, revision);
                     let snapshot = tokio::task::spawn_blocking(move || {
                         let bytes = ticket
@@ -2923,6 +2949,7 @@ impl CinlumApp {
                         Some(LoadEvent::Fresh(
                             effective_scope,
                             Snapshot {
+                                revision,
                                 items: Arc::new(page.items),
                                 total_count: page.total_count,
                                 saved_at,
@@ -4168,11 +4195,6 @@ impl CinlumApp {
             }
         }
         self.refresh_all(cx);
-    }
-
-    pub fn toggle_watched(&mut self, item: MediaItem, cx: &mut Context<Self>) {
-        let next = !item.is_watched;
-        self.set_watched(item, next, cx);
     }
 
     pub fn set_watched(&mut self, item: MediaItem, next: bool, cx: &mut Context<Self>) {

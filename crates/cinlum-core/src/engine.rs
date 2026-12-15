@@ -3032,9 +3032,10 @@ impl CinlumEngine {
         use crate::clients::plex::item_actions::Action;
         let server = self.mutation_server(&owner)?;
         let _match = if matches!(action, Action::Match { .. } | Action::Unmatch) {
-            Some(
+            Some((
                 self.lock_plex_match(&MetadataScope::for_server(&server).item_key(&item_id), true)?,
-            )
+                self.lock_plex_match(&Self::library_match_key(&server), false)?,
+            ))
         } else {
             None
         };
@@ -3228,6 +3229,20 @@ impl CinlumEngine {
             matches: dedup::deduplicate_continue_watching(matches),
             complete,
         }
+    }
+
+    fn library_match_key(server: &ServerConnection) -> String {
+        format!("library-{}", MetadataScope::for_server(server).item_key(""))
+    }
+
+    // Sample after capturing the durable revision. A later write invalidates
+    // that revision. A write already in flight makes this fetch stale even
+    // if its process exits before the second invalidation.
+    pub fn library_match_in_progress(&self, server: &ServerConnection) -> bool {
+        server.server_type == ServerType::Plex
+            && self
+                .lock_plex_match(&Self::library_match_key(server), true)
+                .is_err()
     }
 
     pub fn library_cache_revision(

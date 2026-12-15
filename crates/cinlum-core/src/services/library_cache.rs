@@ -190,6 +190,7 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_fixture_headers(&mut socket).await;
             assert!(request.starts_with("PUT /library/metadata/42/match?"));
+            assert!(open().library_match_in_progress(&plex));
             socket
                 .write_all(
                     format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

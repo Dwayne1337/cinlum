@@ -643,7 +643,7 @@ fn attach_debug_bridge(cx: &mut App) {
                                 let mut items = items.as_ref().clone();
                                 if items.len() > 1 { items.swap(0, 1); }
                                 if let Some(mut item) = items.last().cloned() { item.id.push_str("-cache-qa"); items.push(item); }
-                                crate::library_cache::Snapshot {total_count:Some(items.len() as i32),bytes:items.len()*2048,items:Arc::new(items),saved_at:cinlum_core::services::library_cache::now_seconds()}
+                                crate::library_cache::Snapshot {revision:0,total_count:Some(items.len() as i32),bytes:items.len()*2048,items:Arc::new(items),saved_at:cinlum_core::services::library_cache::now_seconds()}
                             }).await;
                             if let Ok(snapshot) = snapshot { let _=weak.update(cx, |app,cx| {
                                 if app.library_generation==generation { app.receive_library_snapshot(snapshot);cx.notify(); }

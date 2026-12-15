@@ -467,6 +467,9 @@ impl Storage {
                 guid_hash TEXT,
                 confirmed INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS plex_match_rejections (
+                attempt INTEGER PRIMARY KEY
+            );
             CREATE INDEX IF NOT EXISTS plex_match_latest ON plex_match_checks(item_key, attempt);
 
             CREATE TABLE IF NOT EXISTS scoped_track_prefs (
@@ -1357,10 +1360,17 @@ impl Storage {
     }
 
     pub(crate) fn reject_plex_match(&self, attempt: i64) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM plex_match_checks WHERE attempt=?1", [attempt])?;
+        let conn = self.conn.lock().unwrap();
+        if conn
+            .execute("DELETE FROM plex_match_checks WHERE attempt=?1", [attempt])
+            .is_err()
+        {
+            // Keep the rejection durable even when cleanup cannot delete the row.
+            conn.execute(
+                "INSERT OR IGNORE INTO plex_match_rejections VALUES(?1)",
+                [attempt],
+            )?;
+        }
         Ok(())
     }
 
@@ -1377,7 +1387,7 @@ impl Storage {
                  WHERE attempt=?1 AND NOT EXISTS (
                      SELECT 1 FROM plex_match_checks AS prior
                      WHERE prior.item_key=plex_match_checks.item_key
-                       AND prior.attempt < ?1 AND prior.confirmed=0
+                       AND prior.attempt < ?1 AND prior.confirmed=0 AND prior.attempt NOT IN (SELECT attempt FROM plex_match_rejections)
                  )",
                 [attempt],
             )?;
@@ -1406,9 +1416,14 @@ impl Storage {
     ) -> Result<Option<(i64, crate::clients::plex::item_actions::CatalogCheck)>> {
         use crate::clients::plex::item_actions::CatalogCheck;
         let conn = self.conn.lock().unwrap();
+        // Retry only local cleanup. Never repeat the rejected provider request.
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM plex_match_rejections)", [], |r| r.get::<_,bool>(0))?
+            && conn.execute("DELETE FROM plex_match_checks WHERE attempt IN (SELECT attempt FROM plex_match_rejections)", []).is_ok() {
+            let _ = conn.execute("DELETE FROM plex_match_rejections WHERE attempt NOT IN (SELECT attempt FROM plex_match_checks)", []);
+        }
         let check = conn.query_row(
             "SELECT attempt, confirmed, guid_hash FROM plex_match_checks
-             WHERE item_key=?1 ORDER BY attempt DESC LIMIT 1",
+             WHERE item_key=?1 AND attempt NOT IN (SELECT attempt FROM plex_match_rejections) ORDER BY attempt DESC LIMIT 1",
             [key],
             |row| {
                 let check = if row.get::<_, bool>(1)? {
@@ -2956,6 +2971,37 @@ mod tests {
         assert_eq!(
             storage.plex_match_check(&scope.item_key("42")).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn rejected_match_cleanup_retries_without_hiding_the_prior_check() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Machine("shared".into());
+        let key = scope.item_key("film");
+        let prior = storage
+            .begin_plex_match(&scope, "film", Some("old"))
+            .unwrap();
+        let rejected = storage.begin_plex_match(&scope, "film", None).unwrap();
+        storage.conn.lock().unwrap().execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON plex_match_checks BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        storage.reject_plex_match(rejected).unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER blocked")
+            .unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        assert_eq!(
+            storage
+                .conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
         );
     }
 
