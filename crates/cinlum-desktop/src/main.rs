@@ -274,6 +274,7 @@ fn attach_debug_bridge(cx: &mut App) {
                     "settings_tab": format!("{:?}", app.settings_tab),
                     "theme_mode": format!("{:?}", app.settings.theme_mode),
                     "modal": app.modal.as_ref().map(|m| format!("{m:?}")),
+                    "deferred_plex_metadata": app.has_deferred_plex_metadata(),
                     "server_count": app.servers.len(),
                     "library_count": app.libraries.len(),
                     "libraries": app.libraries.iter().map(|library| json!({
@@ -530,6 +531,15 @@ fn attach_debug_bridge(cx: &mut App) {
                         "profile" => app.open_profile_chooser(cx),
                         other => return Err(format!("Unknown modal: `{other}`")),
                     },
+                    "fixture_hold_profile_switch" => {
+                        app.open_profile_chooser(cx);
+                        app.profile_loading = true;
+                        cx.notify();
+                    }
+                    "fixture_reject_profile_switch" => {
+                        app.profile_switch_failed("Fixture switch rejected".into(), cx);
+                        cx.notify();
+                    }
                     "close_modal" => {
                         app.close_modal(cx);
                     }

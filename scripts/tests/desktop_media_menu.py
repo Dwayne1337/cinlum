@@ -196,6 +196,36 @@ def exercise(client, server):
                     and s["detail"]["catalog_id"] == discover_id, f"{title} linked to {discover_id}")
 
     matched_detail("Menu Fixture", "testfixture")
+    # Start with a card that has never been invalidated. Let the server
+    # finish while the profile chooser is still waiting for its answer.
+    for new_id, fail_reply in [("confirmed-switch", False), ("uncertain-switch", True)]:
+        client.command("home")
+        server.match_title = new_id
+        server.match_guid = f"plex://movie/{new_id}"
+        server.fail_reply = fail_reply
+        server.match_applied.clear()
+        server.allow_reply.clear()
+        choose_from_bottom("Fix Match…")
+        for action in ["Film (2026)", "Confirm"]:
+            choose_from_bottom(action, submenu=True)
+        try:
+            assert server.match_applied.wait(5)
+            client.command("fixture_hold_profile_switch")
+        finally:
+            server.allow_reply.set()
+        client.wait(lambda s: s["deferred_plex_metadata"], "metadata completed during switch")
+        client.command("fixture_reject_profile_switch")
+        client.command("close_modal")
+        client.wait(lambda s: not s["modal"] and not s["deferred_plex_metadata"], "return to profile")
+        assert open_menu()["catalog_id"] == new_id
+        dismiss()
+        client.command("back")
+        matched_detail(new_id, new_id)
+
+    server.match_title = "Matched Film"
+    server.match_guid = "plex://movie/movie"
+    server.fail_reply = False
+    server.match_requested.clear()
     client.command("home")
     server.allow_match.clear()
     choose_from_bottom("Fix Match…")

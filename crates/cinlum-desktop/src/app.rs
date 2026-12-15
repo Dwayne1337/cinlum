@@ -199,6 +199,11 @@ fn rollback_only_retires_the_displayed_error_after_successful_open() {
     assert!(error.is_none());
 }
 
+struct PendingPlexMetadata {
+    request: std::rc::Rc<()>,
+    deferred: Option<Box<(cinlum_core::ProgressOwner, MediaItem)>>,
+}
+
 struct Progress {
     owner: cinlum_core::ProgressOwner,
     item: String,
@@ -865,7 +870,7 @@ pub struct CinlumApp {
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
     changed_plex_items: HashSet<(String, String)>,
-    pending_plex_metadata: HashMap<(String, String), std::rc::Rc<()>>,
+    pending_plex_metadata: HashMap<(String, String), PendingPlexMetadata>,
     pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
     pub watchlist_filter: Option<MediaType>,
@@ -3118,8 +3123,13 @@ impl CinlumApp {
     }
 
     pub(crate) fn begin_plex_metadata(&mut self, item: &MediaItem, request: std::rc::Rc<()>) {
-        self.pending_plex_metadata
-            .insert((item.server_id.clone(), item.id.clone()), request);
+        self.pending_plex_metadata.insert(
+            (item.server_id.clone(), item.id.clone()),
+            PendingPlexMetadata {
+                request,
+                deferred: None,
+            },
+        );
         if self.detail_view.server_id == item.server_id && self.detail_view.item_id == item.id {
             self.detail_view.catalog_key = None;
         }
@@ -3128,15 +3138,21 @@ impl CinlumApp {
     pub(crate) fn finish_plex_metadata(
         &mut self,
         item: &MediaItem,
+        owner: &cinlum_core::ProgressOwner,
         request: &std::rc::Rc<()>,
     ) -> bool {
         // A server or profile reset can retire the request and reuse its IDs.
         let key = (item.server_id.clone(), item.id.clone());
-        if !self
-            .pending_plex_metadata
-            .get(&key)
-            .is_some_and(|active| std::rc::Rc::ptr_eq(active, request))
-        {
+        let Some(active) = self.pending_plex_metadata.get_mut(&key) else {
+            return false;
+        };
+        if !std::rc::Rc::ptr_eq(&active.request, request) {
+            return false;
+        }
+        if self.profile_loading {
+            // Keep actions suspended until the switch either retires this
+            // profile or returns us to the cards that need revalidation.
+            active.deferred = Some(Box::new((owner.clone(), item.clone())));
             return false;
         }
         self.pending_plex_metadata.remove(&key);
@@ -6877,6 +6893,39 @@ impl CinlumApp {
         self.switch_profile(target.id.clone(), Some(pin), cx);
     }
 
+    #[cfg(feature = "debug-bridge")]
+    pub(crate) fn has_deferred_plex_metadata(&self) -> bool {
+        self.pending_plex_metadata
+            .values()
+            .any(|entry| entry.deferred.is_some())
+    }
+
+    pub(crate) fn profile_switch_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.profile_loading = false;
+        self.profile_error = Some(error);
+        let mut completed = Vec::new();
+        self.pending_plex_metadata.retain(|_, entry| {
+            if let Some(update) = entry.deferred.take() {
+                completed.push(*update);
+                return false;
+            }
+            true
+        });
+        for (owner, item) in completed {
+            if self
+                .active_profile
+                .as_ref()
+                .and_then(|profile| {
+                    crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
+                })
+                .as_ref()
+                == Some(&owner)
+            {
+                self.plex_item_updated(&item, true, cx);
+            }
+        }
+    }
+
     pub fn switch_profile(&mut self, id: String, pin: Option<String>, cx: &mut Context<Self>) {
         if self.profile_loading {
             return;
@@ -6907,11 +6956,11 @@ impl CinlumApp {
                 .await;
             let _ = handle.update(cx, |_, window, cx| {
                 weak.update(cx, |app, cx| {
-                    app.profile_loading = false;
                     app.profile_pin_input
                         .update(cx, |input, cx| input.set_value("", cx));
                     match result {
                         Ok(Ok(())) => {
+                            app.profile_loading = false;
                             // The UI still holds the outgoing profile for final progress.
                             app.stop_profile_playback(cx);
                             let mut pending = std::mem::take(&mut app.pending_link);
@@ -6922,8 +6971,8 @@ impl CinlumApp {
                                 app.perform_link(action, window, cx);
                             }
                         }
-                        Ok(Err(error)) => app.profile_error = Some(error.to_string()),
-                        Err(error) => app.profile_error = Some(error.to_string()),
+                        Ok(Err(error)) => app.profile_switch_failed(error.to_string(), cx),
+                        Err(error) => app.profile_switch_failed(error.to_string(), cx),
                     }
                     cx.notify();
                 })

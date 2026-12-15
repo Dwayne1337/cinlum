@@ -839,7 +839,7 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             .spawn(async move { engine.plex_item_action(submitted, id, op).await })
             .await;
         let _ = weak.update(cx, |app, cx| {
-            if metadata_changed && !app.finish_plex_metadata(&item, &request) {
+            if metadata_changed && !app.finish_plex_metadata(&item, &owner, &request) {
                 return;
             }
             if app.profile_loading
