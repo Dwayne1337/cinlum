@@ -67,6 +67,7 @@ jobs:
       issues: read
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
+      failed: ${{ steps.targets.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -80,6 +81,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ITEM_NUMBER: ${{ inputs.number }}
         run: python3 scripts/github_triage.py --plan --number "$ITEM_NUMBER"
+
+  report:
+    name: Report incomplete triage reads
+    needs: select
+    if: needs.select.outputs.failed != ''
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          FAILED_NUMBERS: ${{ needs.select.outputs.failed }}
+        run: |
+          echo "::error::Could not evaluate PRs $FAILED_NUMBERS. Check their label history and retry each item."
+          exit 1
 
   triage:
     needs: [catalog, select]

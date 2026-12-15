@@ -395,6 +395,53 @@ class TriageTests(unittest.TestCase):
                     write.assert_called_once_with(api, 7)
                     self.assertEqual(select.call_count, 3)
 
+    def test_shared_head_read_and_history_failures_do_not_block_other_prs(self):
+        head = {"ref": "topic", "sha": "a" * 40, "repo": {"id": 2}}
+        run = {"path": ".github/workflows/pr-metadata-event.yml", "event": "pull_request",
+               "repository": {"id": 1}, "head_repository": head["repo"],
+               "head_branch": head["ref"], "head_sha": head["sha"]}
+        pulls = [dict(item([]), number=n, head=head) for n in range(7, 12)]
+        api = mock.Mock(spec=triage.GitHub)
+
+        def read(method, path):
+            self.assertEqual(method, "GET")
+            if path == "/issues/7":
+                raise RuntimeError("private API response")
+            if path == "/issues/9":
+                return item(["takeover:ready", "takeover:blocked"])
+            return item(["needs-dwayne"] if path == "/issues/8" else ["bug"])
+
+        def pages(path):
+            if path == "/pulls?state=open":
+                yield from pulls
+            if path == "/issues/10/events":
+                raise OSError("history read failed")
+
+        api.request.side_effect = read
+        api.pages.side_effect = pages
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps({"repository": {"id": 1}, "workflow_run": run}))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output)}
+            with mock.patch.dict(triage.os.environ, env, clear=True), \
+                    mock.patch.object(triage, "GitHub", return_value=api), \
+                    mock.patch.object(triage.sys, "argv", ["triage", "--plan"]), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                triage.main()
+            self.assertEqual(output.read_text().splitlines(), ["numbers=[8]", "failed=[7, 9, 10]"])
+            self.assertNotIn("private API response", errors.getvalue())
+            self.assertEqual(api.request.call_count, 5)
+        workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text()
+        self.assertIn("failed: ${{ steps.targets.outputs.failed }}", workflow)
+        report, writer = workflow.split("\n  report:\n")[1].split("\n  triage:\n")
+        self.assertIn("if: needs.select.outputs.failed != ''", report)
+        self.assertIn("permissions: {}", report)
+        self.assertIn("exit 1", report)
+        self.assertIn("needs: [catalog, select]", writer)
+        self.assertNotIn("needs.report", writer)
+
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}
         self.assertEqual(triage.event_targets("issues", payload), [])
