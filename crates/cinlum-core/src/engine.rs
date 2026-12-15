@@ -4,7 +4,7 @@ use crate::models::*;
 use crate::services::{
     dedup, deep_links,
     discord::DiscordRpc,
-    downloads::{DownloadManager, RetryMode},
+    downloads::{DownloadManager, DownloadRequest, RetryMode},
     remote::CompanionRemoteService,
     watch_together::{PublicationTarget, WatchTogetherService},
 };
@@ -234,7 +234,7 @@ impl Drop for StagedProgress {
 #[derive(uniffi::Object)]
 pub struct CinlumEngine {
     storage: Arc<Storage>,
-    plex: PlexClient,
+    plex: Arc<PlexClient>,
     jellyfin: JellyfinClient,
     explore: ExploreClient,
     downloads: DownloadManager,
@@ -249,8 +249,8 @@ pub struct CinlumEngine {
     profile_session: std::sync::Mutex<ProfileSession>,
 }
 
-fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> PlexClient {
-    client.with_storage(Arc::clone(storage))
+fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> Arc<PlexClient> {
+    Arc::new(client.with_storage(Arc::clone(storage)))
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -3099,8 +3099,10 @@ impl CinlumEngine {
         PlaybackSessionInfo,
         Option<crate::clients::plex::PlexPlaybackPart>,
     )> {
-        self.prepare_video_source(server_id, item_id, version_id, quality, true)
-            .await
+        let (detail, session, part, _) = self
+            .prepare_video_source(server_id, item_id, version_id, quality, true)
+            .await?;
+        Ok((detail, session, part))
     }
 
     fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> ResumeRead {
@@ -3124,6 +3126,7 @@ impl CinlumEngine {
         Option<MediaDetail>,
         PlaybackSessionInfo,
         Option<crate::clients::plex::PlexPlaybackPart>,
+        Option<ServerConnection>,
     )> {
         let profile = self.storage.active_profile()?;
         // A local copy is optional for streaming. Enqueue must confirm its
@@ -3182,6 +3185,7 @@ impl CinlumEngine {
                     next_item: None,
                     scrub_bif_url: None,
                 },
+                None,
                 None,
             ));
         }
@@ -3317,7 +3321,7 @@ impl CinlumEngine {
                 &session,
             )
         });
-        Ok((Some(detail), session, part))
+        Ok((Some(detail), session, part, Some(resolved)))
     }
 
     pub async fn get_media_playback_detail(
@@ -3631,6 +3635,9 @@ impl CinlumEngine {
             detail.item.duration_ms,
             self.download_directory(&context)?,
             mode,
+            resolved
+                .plex_linked
+                .then(|| (Arc::clone(&self.plex), resolved)),
         )
     }
 
@@ -3640,7 +3647,7 @@ impl CinlumEngine {
         item: MediaItem,
         version_id: Option<String>,
     ) -> Result<DownloadItem> {
-        let (detail, session, _) = self
+        let (detail, session, _, source) = self
             .prepare_video_source(
                 item.server_id.clone(),
                 item.id.clone(),
@@ -3692,10 +3699,16 @@ impl CinlumEngine {
             .into_iter()
             .map(|kv| (kv.key, kv.value))
             .collect();
+        let source = source.ok_or_else(|| CinlumError::InvalidInput {
+            message: "Download source is unavailable.".into(),
+        })?;
         self.downloads.enqueue(
             &item,
-            session.stream_url,
-            headers,
+            DownloadRequest {
+                url: session.stream_url,
+                headers,
+                linked_source: source.plex_linked.then(|| (Arc::clone(&self.plex), source)),
+            },
             dl_dir,
             owner,
             &session.version_id,
@@ -4044,8 +4057,11 @@ mod home_tests {
             .downloads
             .enqueue(
                 &item,
-                format!("{}/part", connection.base_url),
-                vec![],
+                DownloadRequest {
+                    url: format!("{}/part", connection.base_url),
+                    headers: vec![],
+                    linked_source: None,
+                },
                 dir.path().to_owned(),
                 ProgressOwner::from(&connection),
                 "edition",

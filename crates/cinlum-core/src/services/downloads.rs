@@ -422,6 +422,17 @@ pub(crate) enum RetryMode {
     Restart,
 }
 
+pub(crate) type LinkedSource = (
+    Arc<crate::clients::plex::PlexClient>,
+    crate::ServerConnection,
+);
+
+pub(crate) struct DownloadRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub linked_source: Option<LinkedSource>,
+}
+
 pub struct DownloadManager {
     http: Client,
     storage: Arc<Storage>,
@@ -485,11 +496,10 @@ impl DownloadManager {
             .is_some_and(|state| state.source_fingerprint == source_fingerprint(row, url, headers)))
     }
 
-    pub fn enqueue(
+    pub(crate) fn enqueue(
         &self,
         item: &MediaItem,
-        stream_url: String,
-        headers: Vec<(String, String)>,
+        request: DownloadRequest,
         download_dir: PathBuf,
         owner: ProgressOwner,
         version_id: &str,
@@ -511,7 +521,7 @@ impl DownloadManager {
                 Some(saved) => *saved == owner,
                 None => {
                     legacy.status != DownloadStatus::Completed
-                        && self.same_source(legacy, &stream_url, &headers)?
+                        && self.same_source(legacy, &request.url, &request.headers)?
                 }
             };
             if compatible {
@@ -548,7 +558,7 @@ impl DownloadManager {
             duration_ms: item.duration_ms,
             progress_owner: Some(owner),
         };
-        self.spawn_download(dl, stream_url, headers)
+        self.register_request(dl, request, None)
     }
 
     pub(crate) fn retry(
@@ -558,6 +568,7 @@ impl DownloadManager {
         duration_ms: i64,
         directory: PathBuf,
         mode: RetryMode,
+        linked_source: Option<LinkedSource>,
     ) -> Result<DownloadItem> {
         let path = match &row.local_path {
             Some(path) if !self.storage.shared_download_path(&row.id, path)? => PathBuf::from(path),
@@ -577,9 +588,18 @@ impl DownloadManager {
             .into_iter()
             .map(|kv| (kv.key, kv.value))
             .collect();
-        self.register_download(row, session.stream_url, headers, Some(mode))
+        self.register_request(
+            row,
+            DownloadRequest {
+                url: session.stream_url,
+                headers,
+                linked_source,
+            },
+            Some(mode),
+        )
     }
 
+    #[cfg(test)]
     fn spawn_download(
         &self,
         dl: DownloadItem,
@@ -644,13 +664,36 @@ impl DownloadManager {
         Ok(Some(completed))
     }
 
+    #[cfg(test)]
     fn register_download(
         &self,
-        mut dl: DownloadItem,
-        stream_url: String,
+        dl: DownloadItem,
+        url: String,
         headers: Vec<(String, String)>,
+        retry: Option<RetryMode>,
+    ) -> Result<DownloadItem> {
+        self.register_request(
+            dl,
+            DownloadRequest {
+                url,
+                headers,
+                linked_source: None,
+            },
+            retry,
+        )
+    }
+
+    fn register_request(
+        &self,
+        mut dl: DownloadItem,
+        request: DownloadRequest,
         mut retry: Option<RetryMode>,
     ) -> Result<DownloadItem> {
+        let DownloadRequest {
+            url: stream_url,
+            headers,
+            linked_source,
+        } = request;
         let (tx, mut rx) = watch::channel(DownloadControl::Running);
         let claim;
         {
@@ -892,7 +935,14 @@ impl DownloadManager {
                         save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
-                    response = req.send() => response,
+                    response = async {
+                        // Recheck after acquiring the slot, including every Range retry.
+                        let _guard = match &linked_source {
+                            Some((plex, server)) => Some(plex.recheck_mount(server).await?),
+                            None => None,
+                        };
+                        req.send().await.map_err(CinlumError::from)
+                    } => response,
                 };
                 let resp = match response {
                     Ok(r)
@@ -946,7 +996,7 @@ impl DownloadManager {
                     }
                     Err(e) => {
                         dl.status = DownloadStatus::Failed;
-                        dl.error_message = Some(e.without_url().to_string());
+                        dl.error_message = Some(e.to_string());
                         save_worker_status(&storage, &dl, &rx).await;
                         return;
                     }
@@ -1381,6 +1431,69 @@ mod lifecycle_tests {
         }
     }
 
+    #[tokio::test]
+    async fn queued_linked_download_rechecks_permission_after_acquiring_slot() {
+        let (dir, storage, manager) = setup();
+        let held = manager
+            .slots
+            .acquire_many(MAX_CONCURRENT_DOWNLOADS as u32)
+            .await
+            .unwrap();
+        let account = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let file = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", file.local_addr().unwrap());
+        let client = crate::clients::plex::PlexClient::with_fixture_proxy(&format!(
+            "http://{}",
+            account.local_addr().unwrap()
+        ))
+        .with_linked_member(|_| Ok(Some("member".into())));
+        let source = serde_json::from_value(serde_json::json!({
+            "id":"server","name":"Server","server_type":"Plex","base_url":base,
+            "alternate_urls":[],"access_token":"fixture","machine_id":"id","is_owned":true,
+            "is_online":true,"profile_id":"default","plex_linked":true
+        }))
+        .unwrap();
+        let row = item(dir.path(), &storage, "linked");
+        manager
+            .register_request(
+                row.clone(),
+                DownloadRequest {
+                    url: format!("{base}/media"),
+                    headers: vec![],
+                    linked_source: Some((Arc::new(client), source)),
+                },
+                None,
+            )
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), account.accept())
+                .await
+                .is_err()
+        );
+        drop(held);
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), account.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(request.starts_with("GET http://account.invalid/api/v2/resources?"));
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")
+            .await
+            .unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(
+            storage.list_downloads(&row.profile_id).unwrap()[0].status,
+            DownloadStatus::Failed
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), file.accept())
+                .await
+                .is_err()
+        );
+    }
+
     async fn wait_idle(manager: &DownloadManager) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while !manager.active_cancels.lock().unwrap().is_empty() {
@@ -1455,6 +1568,7 @@ mod lifecycle_tests {
                 0,
                 dir.path().into(),
                 RetryMode::Resume,
+                None,
             )
         };
         assert!(retry().is_err()); // A failed manual retry retains the verified result.
@@ -1468,7 +1582,8 @@ mod lifecycle_tests {
                     session.clone(),
                     0,
                     dir.path().into(),
-                    RetryMode::Resume
+                    RetryMode::Resume,
+                    None
                 )
                 .is_err()
         );
@@ -1852,8 +1967,11 @@ mod lifecycle_tests {
             let queued = manager
                 .enqueue(
                     &media,
-                    server.url.clone(),
-                    vec![],
+                    DownloadRequest {
+                        url: server.url.clone(),
+                        headers: vec![],
+                        linked_source: None,
+                    },
                     dir.path().into(),
                     (&provider).into(),
                     "A",
