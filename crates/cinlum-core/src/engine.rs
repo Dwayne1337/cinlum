@@ -3362,9 +3362,14 @@ impl CinlumEngine {
                 }
                 .into());
             }
+            if prepared.is_some_and(|part| part.changed(&detail.versions)) {
+                return Err(PlaybackRefreshError::PartChanged);
+            }
             let part = prepared
                 .filter(|part| part.matches(&item_id, session, &detail.versions))
-                .ok_or(PlaybackRefreshError::PartChanged)?;
+                .ok_or_else(|| CinlumError::Protocol {
+                    message: "Plex did not confirm the playing part. Retry refresh.".into(),
+                })?;
             let route = self
                 .plex
                 .session_part_route(&resolved, part, member.as_deref())
@@ -6326,6 +6331,10 @@ mod home_tests {
             assert!(part.matches("movie", &session, &changed));
             changed[1].part_id = "other".into();
             assert!(!part.matches("movie", &session, &changed));
+            assert!(part.changed(&changed));
+            assert!(!part.changed(&[]));
+            changed[1].part_id.clear();
+            assert!(!part.changed(&changed));
             assert!(!part.matches("other", &session, &versions));
             assert!(
                 session
@@ -6373,7 +6382,9 @@ mod home_tests {
                 engine
                     .refresh_playback_detail("plex".into(), "movie".into(), &session, None)
                     .await,
-                Err(crate::engine::PlaybackRefreshError::PartChanged)
+                Err(crate::engine::PlaybackRefreshError::Request(
+                    CinlumError::Protocol { .. }
+                ))
             ));
             let tracks = &refreshed.versions[1].streams;
             assert_eq!(

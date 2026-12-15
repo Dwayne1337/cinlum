@@ -1289,6 +1289,8 @@ pub struct DetailViewState {
     pub is_loading: bool,
     pub error: Option<String>,
     pub pending_watched: Option<bool>,
+    pub pending_watch_key: Option<(cinlum_core::ProgressOwner, String)>,
+    pub retry_pending_watch: bool,
     pub refresh_on_return: bool,
     pub refresh_season_on_return: bool,
     pub selected_season_id: Option<String>,
@@ -1364,12 +1366,30 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    pub fn read_pending_watch(
+        &mut self,
+        owner: Option<cinlum_core::ProgressOwner>,
+        read: impl FnOnce(&cinlum_core::ProgressOwner, &str) -> cinlum_core::error::Result<Option<bool>>,
+    ) {
+        let key = owner.map(|owner| (owner, self.item_id.clone()));
+        if key != self.pending_watch_key {
+            self.pending_watched = None;
+            self.pending_watch_key = key;
+        }
+        self.retry_pending_watch = false;
+        if let Some((owner, item)) = &self.pending_watch_key {
+            match read(owner, item) {
+                Ok(value) => self.pending_watched = value,
+                Err(_) => self.retry_pending_watch = true,
+            }
+        }
+    }
+
     pub fn defer_watched_refresh(&mut self, detail: bool, season: bool) {
         // Retire only affected reads. Multiple replays can accumulate while
         // the visit is hidden, without invalidating the parent for an episode.
         if detail {
             self.refresh_on_return = true;
-            self.detail = None;
         }
         if season {
             self.refresh_season_on_return = true;
@@ -3331,6 +3351,35 @@ mod tests {
     }
 
     #[test]
+    fn pending_watch_survives_failed_reads_only_for_the_same_owner_and_item() {
+        let mut view = DetailViewState {
+            item_id: "film".into(),
+            ..Default::default()
+        };
+        let owner = Some(cinlum_core::ProgressOwner {
+            profile_id: "p".into(),
+            server_id: "s".into(),
+            account: "a".into(),
+        });
+        let busy = || cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        };
+        view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
+        view.read_pending_watch(owner.clone(), |_, _| Err(busy()));
+        assert!(view.retry_pending_watch);
+        assert!(!view.watched_action(false).1);
+        view.read_pending_watch(owner.clone(), |_, _| Ok(None));
+        assert!(!view.retry_pending_watch && view.pending_watched.is_none());
+        view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
+        view.item_id = "other".into();
+        view.read_pending_watch(owner.clone(), |_, _| Err(busy()));
+        assert!(view.pending_watched.is_none());
+        view.read_pending_watch(owner, |_, _| Ok(Some(false)));
+        view.read_pending_watch(None, |_, _| unreachable!());
+        assert!(view.pending_watched.is_none());
+    }
+
+    #[test]
     fn hidden_replay_preserves_season_and_edition_and_retires_stale_rows() {
         let mut view = DetailViewState {
             server_id: "s".into(),
@@ -3365,7 +3414,7 @@ mod tests {
         assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
         view.defer_watched_refresh(true, false);
         assert!(view.refresh_on_return && view.refresh_season_on_return && view.same_visit(&visit));
-        assert!(view.detail.is_none());
+        assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
         assert!(view.episodes.is_empty() && !view.season_refresh.finish(request));
         assert_eq!(view.selected_season_id.as_deref(), Some("season-3"));
         assert!(view.playback_chosen_by_user);

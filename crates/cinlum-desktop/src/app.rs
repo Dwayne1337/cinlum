@@ -3307,12 +3307,11 @@ impl CinlumApp {
 
     fn reload_pending_watched(&mut self) {
         let view = &mut self.detail_view;
-        view.pending_watched = self.active_profile.as_ref().and_then(|profile| {
-            let owner = crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)?;
-            self.engine
-                .pending_watched_choice(&owner, &view.item_id)
-                .ok()
-                .flatten()
+        let owner = self.active_profile.as_ref().and_then(|profile| {
+            crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)
+        });
+        view.read_pending_watch(owner, |owner, item| {
+            self.engine.pending_watched_choice(owner, item)
         });
     }
 
@@ -3320,6 +3319,13 @@ impl CinlumApp {
         use tokio::sync::broadcast::error::TryRecvError;
         if self.profile_loading {
             return;
+        }
+        if self.detail_view.retry_pending_watch {
+            let previous = self.detail_view.pending_watched;
+            self.reload_pending_watched();
+            if previous != self.detail_view.pending_watched {
+                cx.notify();
+            }
         }
         if self.deferred_watch_result.is_some()
             && let Some(choice) = &self.queued_watch_notice

@@ -386,6 +386,18 @@ impl PlexPlaybackPart {
         })
     }
 
+    pub(crate) fn changed(&self, versions: &[MediaVersion]) -> bool {
+        let current = versions
+            .iter()
+            .find(|v| v.id == self.version_id)
+            .and_then(PartIdentity::from_version);
+        match (&self.part, current) {
+            (PartIdentity::Id(a), Some(PartIdentity::Id(b))) => a != &b,
+            (PartIdentity::Key(a), Some(PartIdentity::Key(b))) => a != &b,
+            _ => false,
+        }
+    }
+
     pub(crate) fn matches(
         &self,
         item_id: &str,
