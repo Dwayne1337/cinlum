@@ -1,4 +1,4 @@
-"""Limit PR checks only when the complete merge diff is Android-specific."""
+"""Scope PR checks using the complete merge diff, falling back to all platforms."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,15 @@ ANDROID_FILES = {
     "licenses/android-dependencies.json", "licenses/android-overrides.json",
     "licenses/android-source.json", "licenses/android-source-README.md",
 }
-COMPANIONS = {"CREDITS.md", "docs/BUILDING.md", "docs/CI.md"}
+METADATA = {
+    "README.md", "CONTRIBUTING.md", "SECURITY.md",
+    "scripts/github_triage.py", "scripts/pr_metadata.py",
+    "scripts/tests/test_github_triage.py", "scripts/tests/test_pr_metadata.py",
+    "scripts/tests/test_github_ci.py",
+    ".github/workflows/pr-metadata-event.yml", ".github/workflows/pr-size.yml",
+    ".github/workflows/pr-vouch.yml", ".github/workflows/triage.yml",
+    ".github/workflows/triage-item.yml",
+}
 WORKFLOWS = {".github/workflows/ci.yml", ".github/workflows/release.yml"}
 # These actions are used exclusively by Android jobs in these two workflows.
 PIN = re.compile(rb"^( +\- uses: (?:actions/setup-java|gradle/actions/setup-gradle)@)"
@@ -30,19 +38,39 @@ def select(base: str, head: str = "HEAD") -> list[str]:
 
     # Include both sides of renames and avoid Git's path quoting and API file limits.
     paths = git("diff", "--no-renames", "--name-only", "-z", base, head, "--")
-    android = False
+    scopes = set()
     for raw in paths.split(b"\0"):
         path = raw.decode("utf-8", "surrogateescape")
-        if not path or path in COMPANIONS:
+        if not path:
             continue
-        if path in WORKFLOWS:
+        if path in METADATA or (path.startswith("docs/") and path.endswith(".md")):
+            scopes.add("metadata")
+        elif path == "CREDITS.md":
+            scopes.add("credits")
+        elif path in WORKFLOWS:
             if not only_android_pins(git("show", f"{base}:{path}"), git("show", f"{head}:{path}")):
                 return list(ALL_OS)
-        elif path not in ANDROID_FILES and not path.startswith(
+            scopes.add("android")
+        elif path in ANDROID_FILES or path.startswith(
                 ("apps/android/", "licenses/android/", "licenses/android-upstream/")):
+            scopes.add("android")
+        elif path.startswith("apps/apple/"):
+            scopes.add("apple")
+        elif path.startswith(("crates/cinlum-desktop/src/", "crates/cinlum-desktop/tests/")):
+            scopes.add("desktop")
+        else:
             return list(ALL_OS)
-        android = True
-    return ["android"] if android else list(ALL_OS)
+
+    if scopes == {"metadata"}:
+        return ["metadata"]
+    scopes.discard("metadata")
+    if scopes == {"desktop"}:
+        return ["macos", "windows", "linux"]
+    if scopes == {"apple"}:
+        return ["apple"]
+    if scopes in ({"android"}, {"android", "credits"}):
+        return ["android"]
+    return list(ALL_OS)
 
 
 if __name__ == "__main__":

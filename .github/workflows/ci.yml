@@ -55,7 +55,7 @@ jobs:
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
       has_media: ${{ steps.scope.outputs.has_media }}
       has_android: ${{ steps.scope.outputs.has_android }}
-      full: ${{ steps.scope.outputs.full }}
+      has_apple: ${{ steps.scope.outputs.has_apple }}
     steps:
       # Plan using reviewed workflow tooling, even when promoting an older source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -213,7 +213,7 @@ jobs:
     needs: quality
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.full == 'true'
+    if: needs.quality.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -260,7 +260,7 @@ jobs:
     needs: quality
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.full == 'true'
+    if: needs.quality.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
       matrix:

@@ -2,7 +2,14 @@
 
 Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
 
-Pull requests run the full matrix by default. When the merge diff against the PR base contains only Android files or Java/Gradle action pin updates, CI runs the Android build, both emulators, source quality and security checks. Android dependency notices, credits and accompanying build or CI documentation can travel with these updates. Shared changes such as Cargo dependencies, Python setup, other workflow edits or unknown paths retain the full matrix. An empty or unavailable diff also keeps full coverage. The quality job logs the selected platforms, and the aggregate check verifies that selection.
+Pull requests always run source quality (including the Python automation tests and workflow lint) and security. The complete merge diff against the PR base selects additional jobs.
+
+- Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
+- Android changes, including Java/Gradle action pin updates and accompanying credits, run the Android build and both emulators.
+- Apple app changes run iOS and tvOS simulator and device jobs.
+- Desktop Rust source and tests run all five desktop builds and both media jobs.
+
+Documentation and metadata can accompany one platform. Mixed platforms, shared code, manifests outside the app scopes, unknown paths and empty or unavailable diffs retain the full matrix. Both sides of renames count. See [the selector](../scripts/pr_platforms.py) for exact paths. The quality job logs the plan and the aggregate check requires exactly the selected jobs to succeed.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
