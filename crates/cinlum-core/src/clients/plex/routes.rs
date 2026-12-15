@@ -219,17 +219,54 @@ fn advertised_numeric_routes(resource: &Value, stored: &HashSet<Url>) -> Vec<Str
         .collect()
 }
 
+fn playback_route_error() -> crate::CinlumError {
+    crate::CinlumError::Network {
+        message: "Plex no longer confirms the playback route. Refresh the server and try again."
+            .into(),
+    }
+}
+
+fn registered_urls(server: &ServerConnection) -> HashSet<Url> {
+    std::iter::once(&server.base_url)
+        .chain(&server.alternate_urls)
+        .filter_map(|route| server_url(route))
+        .collect()
+}
+
+// Keep the validated registration stable while the engine builds the
+// native session. No further network requests are needed during handoff.
+pub(crate) struct PlaybackRoute {
+    pub(crate) base: String,
+    ordinary_routes: Option<HashSet<Url>>,
+    _registration: Option<std::fs::File>,
+}
+
+impl PlaybackRoute {
+    pub(crate) fn can_keep_hls(&self, base: &str) -> bool {
+        self.ordinary_routes
+            .as_ref()
+            .is_none_or(|routes| server_url(base).is_some_and(|url| routes.contains(&url)))
+    }
+}
+
 fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String> {
+    registered_numeric_routes(resource, server, server)
+}
+
+// A route must have the same provenance in the captured and current
+// registration. A removed explicit address cannot become a generated one.
+fn registered_numeric_routes(
+    resource: &Value,
+    server: &ServerConnection,
+    current: &ServerConnection,
+) -> Vec<String> {
     if !permits_http(resource, server) {
         return vec![];
     }
-    let saved: HashSet<_> = std::iter::once(&server.base_url)
-        .chain(&server.alternate_urls)
-        .filter_map(|route| server_url(route))
-        .collect();
-    // Require an explicit fresh advertisement for any saved numeric
-    // address. Never regenerate a withdrawn one from a surviving alias.
+    let saved = registered_urls(server);
+    let registered = registered_urls(current);
     let mut routes = advertised_numeric_routes(resource, &saved_numeric_routes(server));
+    routes.retain(|route| server_url(route).is_some_and(|url| registered.contains(&url)));
     let generated = resource["connections"]
         .as_array()
         .into_iter()
@@ -237,12 +274,15 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String>
         .filter(|c| c["local"].as_bool() == Some(true) && c["relay"].as_bool() == Some(false))
         .filter_map(|c| {
             let uri = c["uri"].as_str()?;
-            if !saved.contains(&server_url(uri)?) {
+            let url = server_url(uri)?;
+            if !saved.contains(&url) || !registered.contains(&url) {
                 return None;
             }
             numeric_route(c, uri)
         })
-        .filter(|route| server_url(route).is_some_and(|url| !saved.contains(&url)));
+        .filter(|route| {
+            server_url(route).is_some_and(|url| !saved.contains(&url) && !registered.contains(&url))
+        });
     routes.extend(generated);
     routes
 }
@@ -400,28 +440,95 @@ impl PlexClient {
         .flatten()
     }
 
+    // Check credentials and route membership together under the same local
+    // profile lock. The caller retains the lock through an HTTP file probe.
+    fn playback_registration(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        route: &str,
+        resource: Option<&Value>,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let lock = if member.is_some()
+            && let Some(storage) = &self.storage
+        {
+            storage.plex_link_lock(&server.profile_id, false)?
+        } else {
+            None
+        };
+        if !self.route_link_current(server, member) {
+            return Err(playback_route_error());
+        }
+        let ordinary_routes = if member.is_some() {
+            let current = match &self.storage {
+                Some(storage) => storage.get_server_for_profile(&server.id, &server.profile_id)?,
+                None => server.clone(),
+            };
+            let mut ordinary = registered_urls(&current);
+            // An original numeric HLS route may not survive a switch even
+            // when a registration refresh has removed its companion alias.
+            for url in ambiguous_numeric_routes(server)
+                .into_iter()
+                .chain(ambiguous_numeric_routes(&current))
+            {
+                ordinary.remove(&url);
+            }
+            let allowed = match resource {
+                Some(listing) => registered_numeric_routes(listing, server, &current)
+                    .iter()
+                    .any(|candidate| same_route(candidate, route)),
+                None => server_url(route).is_some_and(|url| ordinary.contains(&url)),
+            };
+            if !allowed {
+                return Err(playback_route_error());
+            }
+            Some(ordinary)
+        } else {
+            None
+        };
+        Ok(PlaybackRoute {
+            base: route.to_owned(),
+            ordinary_routes,
+            _registration: lock,
+        })
+    }
+
+    pub(crate) async fn playback_handoff(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        route: &str,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let listing = if let Some(member) = member
+            && server_url(route).is_some_and(|url| ambiguous_numeric_routes(server).contains(&url))
+        {
+            if !self.route_link_current(server, Some(member)) {
+                return Err(playback_route_error());
+            }
+            Some(
+                self.current_resource(server, member)
+                    .await
+                    .ok_or_else(playback_route_error)?,
+            )
+        } else {
+            None
+        };
+        self.playback_registration(server, member, route, listing.as_ref())
+    }
+
     async fn serves_part(
         &self,
         url: &str,
         server: &ServerConnection,
         member: Option<&str>,
+        route: &str,
+        resource: Option<&Value>,
     ) -> bool {
-        // Acquire the shared lock before checking the captured link, and
-        // hold it through the authenticated HTTP exchange. Identity probes
-        // and fresh listing requests do not block account changes.
-        let _link = if member.is_some()
-            && url.starts_with("http://")
-            && let Some(storage) = &self.storage
-        {
-            let Ok(Some(lock)) = storage.plex_link_lock(&server.profile_id, false) else {
-                return false;
-            };
-            Some(lock)
-        } else {
-            None
-        };
-        if !self.route_link_current(server, member) {
+        let Ok(lock) = self.playback_registration(server, member, route, resource) else {
             return false;
+        };
+        if !url.starts_with("http://") {
+            drop(lock);
         }
         let mut headers = self.base_headers(Some(&server.access_token));
         headers.insert(header::ACCEPT, header::HeaderValue::from_static("*/*"));
@@ -541,7 +648,8 @@ impl PlexClient {
         version: &MediaVersion,
         routes: Vec<String>,
         member: Option<&str>,
-    ) -> Option<String> {
+        resource: Option<&Value>,
+    ) -> Option<PlaybackRoute> {
         // Only identity requests are speculative. Try each authenticated
         // part in preference order, with all HTTPS candidates before HTTP.
         let probes = stream::iter(routes)
@@ -562,8 +670,12 @@ impl PlexClient {
             let Ok(url) = version_part_url(&route, version, &server.access_token) else {
                 continue;
             };
-            if self.serves_part(&url, server, member).await {
-                return self.route_link_current(server, member).then_some(route);
+            if self
+                .serves_part(&url, server, member, &route, resource)
+                .await
+                && let Ok(verified) = self.playback_handoff(server, member, &route).await
+            {
+                return Some(verified);
             }
         }
         None
@@ -611,33 +723,36 @@ impl PlexClient {
         version: &MediaVersion,
         session: &PlaybackSessionInfo,
         member: Option<&str>,
-    ) -> crate::error::Result<Option<String>> {
-        let base = metadata_base.trim_end_matches('/');
+    ) -> crate::error::Result<PlaybackRoute> {
+        let base = metadata_base;
         let mut routes = connection_routes(server, member.is_some());
         routes.retain(|route| !same_route(route, base));
         let numeric = member.is_some() && !ambiguous_numeric_routes(server).is_empty();
-        if (routes.is_empty() && !numeric) || !self.route_link_current(server, member) {
-            return Ok(None);
+        if !self.route_link_current(server, member) {
+            return Err(playback_route_error());
         }
-        // Metadata approval does not cover a later file request. If the
-        // address is no longer authorized, do not hand it to the player
-        // even when all other file probes fail or time out.
-        let allowed = if let Some(member) = member
-            && server_url(base).is_some_and(|url| ambiguous_numeric_routes(server).contains(&url))
-        {
-            self.current_resource(server, member)
-                .await
-                .is_some_and(|resource| {
-                    advertised_numeric_routes(&resource, &saved_numeric_routes(server))
-                        .iter()
-                        .any(|url| same_route(url, base))
-                })
-                && self.probe_identity(base, &server.machine_id).await
-        } else {
-            true
+        if routes.is_empty() && !numeric {
+            return self.playback_registration(server, member, base, None);
+        }
+        let numeric_base = numeric
+            && server_url(base).is_some_and(|url| ambiguous_numeric_routes(server).contains(&url));
+        let listing = match member {
+            Some(member) if numeric_base => self.current_resource(server, member).await,
+            _ => None,
         };
-        if allowed && self.serves_part(&session.stream_url, server, member).await {
-            return Ok(None);
+        let allowed = !numeric_base
+            || (listing.as_ref().is_some_and(|resource| {
+                advertised_numeric_routes(resource, &saved_numeric_routes(server))
+                    .iter()
+                    .any(|url| same_route(url, base))
+            }) && self.probe_identity(base, &server.machine_id).await);
+        if allowed
+            && self
+                .serves_part(&session.stream_url, server, member, base, listing.as_ref())
+                .await
+            && let Ok(verified) = self.playback_handoff(server, member, base).await
+        {
+            return Ok(verified);
         }
         // Process all HTTPS candidates before even probing HTTP alternatives.
         // Each stream buffers at most eight identities under one deadline.
@@ -646,28 +761,42 @@ impl PlexClient {
                 .into_iter()
                 .partition(|route| server_url(route).is_some_and(|url| url.scheme() == "https"));
             for batch in [https, http] {
-                if let Some(route) = self.part_route(server, version, batch, member).await {
+                if let Some(route) = self.part_route(server, version, batch, member, None).await {
                     return Some(route);
                 }
             }
             if !numeric || !self.route_link_current(server, member) {
                 return None;
             }
-            let mut fallback = self.numeric_playback_routes(server, member).await;
+            let resource = self.current_resource(server, member?).await?;
+            let mut fallback = numeric_fallbacks(&resource, server);
+            let listed = fallback.iter().any(|route| same_route(route, base));
             fallback.retain(|route| !same_route(route, base));
-            self.part_route(server, version, fallback, member).await
+            if let Some(route) = self
+                .part_route(server, version, fallback, member, Some(&resource))
+                .await
+            {
+                return Some(route);
+            }
+            // Never reuse the initial approval after recovery. A timeout,
+            // withdrawal or failed identity check must also retire HLS.
+            if numeric_base
+                && allowed
+                && listed
+                && self.probe_identity(base, &server.machine_id).await
+            {
+                return self.playback_handoff(server, member, base).await.ok();
+            }
+            None
         })
         .await
         .ok()
         .flatten();
-        if !allowed && recovered.is_none() {
-            return Err(crate::CinlumError::Network {
-                message:
-                    "Plex no longer confirms the playback route. Refresh the server and try again."
-                        .into(),
-            });
+        match recovered {
+            Some(route) => Ok(route),
+            None if numeric_base => Err(playback_route_error()),
+            None => self.playback_registration(server, member, base, None),
         }
-        Ok(recovered)
     }
 }
 
@@ -1138,6 +1267,10 @@ mod tests {
             numeric_fallbacks(&allowed, &server),
             ["http://10.20.30.40:32400"]
         );
+        let replaced = fixture("https://10-20-30-40.other.plex.direct:32400", vec![]);
+        assert!(registered_numeric_routes(&allowed, &server, &replaced).is_empty());
+        let explicit = fixture(&server.base_url, vec!["http://10.20.30.40:32400".into()]);
+        assert!(registered_numeric_routes(&allowed, &explicit, &server).is_empty());
         let mut slash = allowed.clone();
         slash["connections"][0]["uri"] = json!(format!("{}/", server.base_url));
         assert_eq!(
@@ -1241,7 +1374,7 @@ mod tests {
             };
             let route = tokio::select! {
                 _ = provider => unreachable!(),
-                result = client.resolve_direct_play_route(&server, alias, &edition, &session, Some("member")) => result.unwrap(),
+                result = client.resolve_direct_play_route(&server, alias, &edition, &session, Some("member")) => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric recovery stalled at {change}"),
             };
             assert_eq!(current.load(Ordering::SeqCst), change == "unchanged");
@@ -1249,7 +1382,14 @@ mod tests {
                 parts.get(),
                 u32::from(matches!(change, "part" | "unchanged"))
             );
-            assert_eq!(route.as_deref(), (change == "unchanged").then_some(numeric));
+            if change == "unchanged" {
+                assert_eq!(route.unwrap().base, numeric);
+            } else {
+                assert!(
+                    route.is_err(),
+                    "retired link at {change} must stop playback"
+                );
+            }
         }
     }
 
@@ -1289,7 +1429,15 @@ mod tests {
         let numeric = "http://10.20.30.40:32400";
         let server = fixture(numeric, vec![alias.into()]);
         let (edition, session) = active_session(numeric);
-        for case in ["available", "withdrawn", "https_only", "wrong_machine"] {
+        for case in [
+            "available",
+            "withdrawn",
+            "https_only",
+            "wrong_machine",
+            "revoke_after_success",
+            "revoke_during_recovery",
+            "authorized_hls",
+        ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = PlexClient::with_fixture_proxy(&format!(
                 "http://{}",
@@ -1298,6 +1446,7 @@ mod tests {
             .with_linked_member(|_| Ok(Some("member".into())));
             let mut checked_listing = false;
             let mut checked_identity = false;
+            let mut probed = false;
             let provider = async {
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
@@ -1315,10 +1464,10 @@ mod tests {
                             connections.push(json!({"uri":numeric}));
                         }
                         json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
-                            "httpsRequired":case == "https_only","connections":connections}])
+                            "httpsRequired":case == "https_only" || (probed && case.starts_with("revoke_")),"connections":connections}])
                         .to_string()
                     } else if request.starts_with(&format!("GET {numeric}/identity ")) {
-                        assert!(checked_listing && matches!(case, "available" | "wrong_machine"));
+                        assert!(checked_listing && !matches!(case, "withdrawn" | "https_only"));
                         checked_identity = true;
                         let machine = if case == "wrong_machine" {
                             "other"
@@ -1327,7 +1476,12 @@ mod tests {
                         };
                         json!({"MediaContainer":{"machineIdentifier":machine}}).to_string()
                     } else {
-                        assert!(checked_identity && case == "available");
+                        assert!(checked_identity && !probed);
+                        probed = true;
+                        if matches!(case, "revoke_during_recovery" | "authorized_hls") {
+                            socket.write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                            continue;
+                        }
                         assert!(
                             request.starts_with(&format!("GET {numeric}/library/parts/2/file?"))
                         );
@@ -1342,7 +1496,16 @@ mod tests {
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("initial numeric probe stalled"),
             };
             assert!(checked_listing);
-            assert_eq!(result.is_ok(), case == "available");
+            assert_eq!(
+                probed,
+                !matches!(case, "withdrawn" | "https_only" | "wrong_machine"),
+                "{case}"
+            );
+            assert_eq!(
+                result.is_ok(),
+                matches!(case, "available" | "authorized_hls"),
+                "{case}"
+            );
         }
     }
 
@@ -1412,10 +1575,7 @@ mod tests {
                     .resolve_direct_play_route(&server, alias, &edition, &session, Some("member"))
                     .await
                     .unwrap();
-                assert_eq!(
-                    route.as_deref().is_some_and(|url| same_route(url, numeric)),
-                    case == "available"
-                );
+                assert_eq!(same_route(&route.base, numeric), case == "available");
                 assert_eq!(parts.get(), u32::from(case == "available"));
                 let metadata = client.resolve_working_url(&server).await;
                 assert_eq!(
@@ -1541,8 +1701,10 @@ mod tests {
         let https = "https://10-0-0-1.cert.plex.direct:32400";
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
-            PlexClient::new("fixture".into()).with_linked_member(|_| Ok(Some("member".into())));
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Ok(Some("member".into())));
         let key = super::super::plex_connection_key(&server);
         for (key, route) in [
             (format!("direct-write:{key}"), https),
@@ -1551,16 +1713,22 @@ mod tests {
             let slot = client.connections.get(key);
             *slot.lock().await = Some((std::time::Instant::now(), Some(route.into())));
         }
-        assert_eq!(client.verified_base(&server).await.unwrap(), http);
-        let write = client.server_write_base(&server).await.unwrap();
-        assert!(write.linked);
-        assert_eq!(write.base, https);
-        let unlinked = client.with_linked_member(|_| {
-            Err(crate::CinlumError::Network {
-                message: "retired".into(),
-            })
-        });
-        assert!(unlinked.server_write_base(&server).await.is_err());
+        let cached = async {
+            assert_eq!(client.verified_base(&server).await.unwrap(), http);
+            let write = client.server_write_base(&server).await.unwrap();
+            assert!(write.linked);
+            assert_eq!(write.base, https);
+            let unlinked = client.with_linked_member(|_| {
+                Err(crate::CinlumError::Network {
+                    message: "retired".into(),
+                })
+            });
+            assert!(unlinked.server_write_base(&server).await.is_err());
+        };
+        tokio::select! {
+            _ = listener.accept() => panic!("a cache hit must not contact Plex"),
+            _ = cached => {},
+        }
     }
 
     #[test]

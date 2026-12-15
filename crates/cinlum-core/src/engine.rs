@@ -3162,58 +3162,59 @@ impl CinlumEngine {
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
-        if for_playback
-            && server.server_type == ServerType::Plex
-            && session.is_direct_play
-            && let Some(version) = detail.versions.iter().find(|v| v.id == session.version_id)
-            && let Some(route) = self
-                .plex
-                .resolve_direct_play_route(
-                    &server,
-                    &resolved.base_url,
-                    version,
-                    &session,
-                    playback_member.as_deref(),
-                )
-                .await?
-        {
-            // Never hand the original numeric URL to the HLS player after
-            // recovery. A newly withdrawn base is no longer authoritative.
-            let keep_hls = !self
-                .plex
-                .requires_numeric_confirmation(&server, &resolved.base_url);
-            resolved.base_url = route;
-            resources.bind(&mut detail, &resolved);
-            let mut recovered =
-                self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
-            if keep_hls {
-                recovered.hls_stream_url = session.hls_stream_url;
-            }
-            session = recovered;
-        }
-
-        // Download preparation only needs the selected episode.
-        if for_playback
+        // Complete optional reads before final route authorization. They can
+        // take long enough for Plex or a local account refresh to remove it.
+        let next_item = if for_playback
             && detail.item.media_type == MediaType::Episode
             && let (Some(parent_id), Some(cur_idx)) =
                 (&detail.item.parent_id, detail.item.index_number)
             && let Ok(season) = self.playback_season(&server, parent_id).await
         {
-            session.next_item = next_episode(season.children, cur_idx);
-        }
+            next_episode(season.children, cur_idx)
+        } else {
+            None
+        };
 
-        // A relink during a part probe or next-episode lookup also retires
-        // the original session, including its transcode fallback.
-        if for_playback
-            && server.server_type == ServerType::Plex
-            && !self
-                .plex
-                .route_link_current(&server, playback_member.as_deref())
-        {
-            return Err(CinlumError::Auth {
-                message: "Your Plex connection changed. Please start playback again.".into(),
-            });
-        }
+        let _handoff = if for_playback && server.server_type == ServerType::Plex {
+            let member = playback_member.as_deref();
+            let route = if session.is_direct_play {
+                let version = detail
+                    .versions
+                    .iter()
+                    .find(|v| v.id == session.version_id)
+                    .ok_or_else(|| CinlumError::NotFound {
+                        message: "The playing edition is no longer available.".into(),
+                    })?;
+                self.plex
+                    .resolve_direct_play_route(
+                        &server,
+                        &resolved.base_url,
+                        version,
+                        &session,
+                        member,
+                    )
+                    .await?
+            } else {
+                self.plex
+                    .playback_handoff(&server, member, &resolved.base_url)
+                    .await?
+            };
+            if route.base != resolved.base_url {
+                let keep_hls = route.can_keep_hls(&resolved.base_url);
+                resolved.base_url = route.base.clone();
+                resources.bind(&mut detail, &resolved);
+                let mut recovered =
+                    self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
+                if keep_hls {
+                    recovered.hls_stream_url = session.hls_stream_url;
+                }
+                session = recovered;
+            }
+            Some(route)
+        } else {
+            None
+        };
+        session.next_item = next_item;
         // Keep the observation alive through parent/next-episode requests.
         if detail.item.id == resume.item
             && session.progress_owner.as_ref() == Some(&resume.owner)
@@ -4114,7 +4115,9 @@ mod home_tests {
             route = engine.plex.resolve_direct_play_route(&saved, alias, &edition, &session, Some("member")) => route.unwrap(),
             _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("file probe did not complete"),
         };
-        assert_eq!(route.as_deref(), Some(numeric));
+        assert_eq!(route.base, numeric);
+        assert!(matches!(relink(), Err(CinlumError::Network { .. })));
+        drop(route);
         relink().unwrap();
         assert!(engine.plex.route_member(&saved).is_err());
         other.remove_server(saved.id.clone()).unwrap();
@@ -4122,6 +4125,100 @@ mod home_tests {
         assert!(engine.plex.route_member(&saved).is_err());
         let manual = engine.storage.get_server(&saved.id).unwrap();
         assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn playback_rechecks_the_registration_after_up_next_and_before_handoff() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let alternate = "http://alternate.invalid:32400";
+        for case in ["withdraw", "recover", "after_probe", "unchanged"] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, numeric, alias);
+            if case == "recover" {
+                saved.alternate_urls.push(alternate.into());
+                saved = store_linked_server(&engine, &saved);
+            }
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let withdraw = || {
+                let mut replacement = saved.clone();
+                replacement.base_url = alias.into();
+                replacement.alternate_urls.retain(|url| url != alias);
+                store_linked_server(&other, &replacement);
+                assert!(engine.plex.route_link_current(&saved, Some("member")));
+            };
+            let season = Cell::new(false);
+            let probed = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        if case == "after_probe" && probed.get() {
+                            withdraw();
+                        }
+                        // Plex still lists the address. Only local registration changed.
+                        json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                        .to_string()
+                    } else if url.ends_with("/identity") {
+                        json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()
+                    } else if url.starts_with(&format!("{numeric}/library/metadata/episode?")) {
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
+                            "title":"Episode","parentRatingKey":"season","index":1,
+                            "Media":[{"id":1,"container":"mp4","Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[]}]}]}]}}).to_string()
+                    } else if url.starts_with(&format!("{numeric}/library/metadata/season?")) {
+                        assert!(!probed.get());
+                        season.set(true);
+                        if matches!(case, "withdraw" | "recover") {
+                            withdraw();
+                        }
+                        // The optional season read can fail without blocking the episode.
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    } else {
+                        assert!(season.get());
+                        assert_ne!(case, "withdraw");
+                        let expected = if case == "recover" {
+                            alternate
+                        } else {
+                            numeric
+                        };
+                        assert!(url.starts_with(&format!("{expected}/parts/7/file.mp4?")));
+                        probed.set(true);
+                        "x".to_owned()
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, TranscodeQuality::Original) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("playback stalled during {case}"),
+            };
+            assert!(season.get());
+            assert_eq!(probed.get(), case != "withdraw");
+            if matches!(case, "withdraw" | "after_probe") {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+            } else {
+                let (_, session) = result.unwrap();
+                let expected = if case == "recover" {
+                    alternate
+                } else {
+                    numeric
+                };
+                assert!(session.stream_url.starts_with(expected));
+                assert!(session.hls_stream_url.unwrap().starts_with(expected));
+            }
+        }
     }
 
     #[tokio::test]
