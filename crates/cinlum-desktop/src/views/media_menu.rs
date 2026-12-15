@@ -818,10 +818,7 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
     menu.show(vec![Row::note("Loading from Plex…")]);
     let request = menu.request.clone();
     let web = menu.web(app);
-    let metadata_changed = matches!(
-        command,
-        Plex::Match { .. } | Plex::Unmatch | Plex::Refresh | Plex::Analyze
-    );
+    let metadata_changed = command.changes_metadata();
     if metadata_changed {
         if app.plex_metadata_pending(&item) {
             return;

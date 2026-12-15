@@ -117,6 +117,69 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn unconfirmed_plex_rematch_expires_only_the_affected_library_after_restart() {
+        use crate::clients::plex::{
+            item_actions::Action, read_fixture_headers, serve_test_identity,
+        };
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut plex = server();
+        plex.base_url = format!("http://{}", listener.local_addr().unwrap());
+        plex.is_owned = true;
+        engine.add_manual_server(plex.clone()).unwrap();
+        let scope = LibraryCacheScope::new(&plex, &query(), false);
+        let other = LibraryCacheScope {
+            server_id: "other".into(),
+            ..scope.clone()
+        };
+        let now = now_seconds();
+        for key in [&scope, &other] {
+            engine.save_cached_library(key, &empty(), now).unwrap();
+        }
+        let revision = engine.library_cache_revision(&scope);
+        let ticket = engine
+            .reserve_library_refresh(&scope, revision)
+            .unwrap()
+            .unwrap();
+        let serve = async {
+            serve_test_identity(&listener, "machine").await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("PUT /library/metadata/42/match?"));
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        };
+        let action = Action::Match {
+            guid: "plex://movie/new".into(),
+            name: "Film".into(),
+        };
+        let update = engine.plex_item_action((&plex).into(), "42".into(), action);
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(serve, update)
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(crate::CinlumError::Network { message }) if message.contains("503"))
+        );
+        assert!(
+            engine
+                .save_cached_library_if_current(&scope, &empty(), now, revision, ticket)
+                .unwrap()
+                .is_none()
+        );
+        drop(engine);
+
+        let reopened = open();
+        let saved = |key| reopened.get_cached_library(key).unwrap().unwrap().saved_at;
+        assert!(!is_fresh(saved(&scope), now));
+        assert!(is_fresh(saved(&other), now));
+    }
+
+    #[tokio::test]
     async fn library_snapshot_tracks_the_promoted_plex_route() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
         let dir = tempfile::tempdir().unwrap();

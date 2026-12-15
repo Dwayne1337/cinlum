@@ -53,6 +53,13 @@ fn key(id: &str) -> Result<&str> {
 }
 
 impl Action {
+    pub fn changes_metadata(&self) -> bool {
+        matches!(
+            self,
+            Self::Match { .. } | Self::Unmatch | Self::Refresh | Self::Analyze
+        )
+    }
+
     fn check(&self, server: &ServerConnection) -> Result<()> {
         if server.server_type != ServerType::Plex
             || (!server.is_owned
