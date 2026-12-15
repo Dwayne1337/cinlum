@@ -92,6 +92,23 @@ fn migrate_plex_accounts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The server accepted a watched change. A recorded receipt prevents
+/// resending it even if the previous checkpoint still needs cleanup.
+#[derive(Debug)]
+pub(crate) enum WatchReceipt {
+    Complete,
+    CleanupPending(CinlumError),
+}
+
+impl WatchReceipt {
+    pub(crate) fn cleanup_result(self) -> Result<()> {
+        match self {
+            Self::Complete => Ok(()),
+            Self::CleanupPending(error) => Err(error),
+        }
+    }
+}
+
 pub struct PlexLinkUpdate<'a> {
     pub local: &'a str,
     pub owner: &'a UserProfile,
@@ -2334,7 +2351,7 @@ id: r.get(0)?,
         owner: &ProgressOwner,
         item: &str,
         pending: Option<i64>,
-    ) -> Result<()> {
+    ) -> Result<WatchReceipt> {
         let mut conn = self.conn.lock().unwrap();
         let mut finish = |defer: bool| -> Result<()> {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2373,9 +2390,13 @@ id: r.get(0)?,
         };
         // If even the receipt fails, the original durable record remains
         // available for idempotent retry after restart.
-        finish(false).inspect_err(|_| {
-            let _ = finish(true);
-        })
+        match finish(false) {
+            Ok(()) => Ok(WatchReceipt::Complete),
+            Err(error) => {
+                finish(true)?;
+                Ok(WatchReceipt::CleanupPending(error))
+            }
+        }
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {

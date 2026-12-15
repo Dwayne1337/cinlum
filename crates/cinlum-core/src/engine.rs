@@ -184,6 +184,8 @@ pub struct WatchedChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchedReplay {
     Accepted(WatchedChoice),
+    /// The provider accepted the change, but the journal is still pending.
+    ReceiptFailed(WatchedChoice),
     Rejected(WatchedChoice),
 }
 
@@ -2579,10 +2581,16 @@ impl CinlumEngine {
             }
             return Err(error);
         }
-        self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
-            CinlumError::WatchedChangeAccepted {
-                message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
-            })?;
+        let receipt = self
+            .storage
+            .acknowledge_watched_change(&owner, &item_id, pending);
+        if let Err(error) = receipt.and_then(crate::storage::WatchReceipt::cleanup_result) {
+            return Err(CinlumError::WatchedChangeAccepted {
+                message: format!(
+                    "The server saved your change. Local playback history still needs to sync. {error}"
+                ),
+            });
+        }
         Ok(WatchedDelivery::Accepted)
     }
 
@@ -2617,13 +2625,18 @@ impl CinlumEngine {
             // fails. Cleanup-only retries must not publish it a second time.
             // Publish after the receipt attempt so subscribers don't read
             // the old pending value while this writer is committing it.
-            let cleanup = self
+            let receipt = self
                 .storage
                 .acknowledge_watched_change(owner, item, pending);
             if !accepted {
-                let _ = self.watched_replays.send(WatchedReplay::Accepted(choice()));
+                let event = if receipt.is_ok() {
+                    WatchedReplay::Accepted(choice())
+                } else {
+                    WatchedReplay::ReceiptFailed(choice())
+                };
+                let _ = self.watched_replays.send(event);
             }
-            cleanup?;
+            receipt?.cleanup_result()?;
             return Ok(true);
         }
         Ok(false)

@@ -1326,7 +1326,30 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
     )
     .unwrap();
     let mut events = engine.subscribe_watched_replays();
+    db.execute_batch(
+        "CREATE TRIGGER reject_receipt BEFORE UPDATE OF accepted ON manual_watch_changes
+         BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END;",
+    )
+    .unwrap();
     let sync = async {
+        let (count, ()) = tokio::join!(
+            engine.sync_offline_watch_states(),
+            respond_to_manual_change(&listener, "POST", "204 No Content")
+        );
+        assert_eq!(count.unwrap(), 0);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            WatchedReplay::ReceiptFailed(WatchedChoice {
+                owner: owner.clone(),
+                item_id: "1".into(),
+                watched: true
+            })
+        );
+        assert_eq!(
+            engine.pending_watched_choice(&owner, "1").unwrap(),
+            Some(true)
+        );
+        db.execute_batch("DROP TRIGGER reject_receipt").unwrap();
         let (count, ()) = tokio::join!(
             engine.sync_offline_watch_states(),
             respond_to_manual_change(&listener, "POST", "204 No Content")

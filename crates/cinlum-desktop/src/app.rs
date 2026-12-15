@@ -421,6 +421,12 @@ impl Progress {
 
 const WATCH_QUEUED: &str = "Watched status saved locally. Cinlum will retry automatically.";
 
+const WATCH_RECEIPT_FAILED: &str = "The server saved your watched status. Cinlum will retry because it couldn't save the confirmation.";
+
+fn is_watch_notice(toast: Option<&str>) -> bool {
+    matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
+}
+
 fn settle_watch_notice(
     notice: &mut Option<WatchedChoice>,
     toast: &mut Option<String>,
@@ -431,7 +437,7 @@ fn settle_watch_notice(
         return;
     }
     *notice = None;
-    if toast.as_deref() == Some(WATCH_QUEUED) {
+    if is_watch_notice(toast.as_deref()) {
         *toast = Some(
             if accepted {
                 "Watched status synced."
@@ -473,6 +479,7 @@ fn replay_settles_only_the_matching_watch_notice() {
             settle_watch_notice(&mut notice, &mut toast, &unrelated, accepted);
             assert_eq!(toast.as_deref(), Some(WATCH_QUEUED));
         }
+        toast = Some(WATCH_RECEIPT_FAILED.to_owned());
         settle_watch_notice(&mut notice, &mut toast, &choice, accepted);
         assert!(notice.is_none());
         assert!(
@@ -2132,11 +2139,13 @@ impl CinlumApp {
             return;
         }
         self.selection = destination;
-        if matches!(self.selection, Destination::MediaDetail { .. })
-            && std::mem::take(&mut self.detail_view.refresh_on_return)
-        {
-            self.retry_full_detail(cx);
-            if let Some(season) = self.detail_view.selected_season_id.clone() {
+        if matches!(self.selection, Destination::MediaDetail { .. }) {
+            if std::mem::take(&mut self.detail_view.refresh_on_return) {
+                self.retry_full_detail(cx);
+            }
+            if std::mem::take(&mut self.detail_view.refresh_season_on_return)
+                && let Some(season) = self.detail_view.selected_season_id.clone()
+            {
                 self.select_season(self.detail_view.server_id.clone(), season, cx);
             }
         }
@@ -3284,8 +3293,11 @@ impl CinlumApp {
         loop {
             match self.watched_replays.try_recv() {
                 Ok(event) => {
+                    let receipt_failed = matches!(event, WatchedReplay::ReceiptFailed(_));
                     let (choice, accepted) = match event {
-                        WatchedReplay::Accepted(choice) => (choice, true),
+                        WatchedReplay::Accepted(choice) | WatchedReplay::ReceiptFailed(choice) => {
+                            (choice, true)
+                        }
                         WatchedReplay::Rejected(choice) => (choice, false),
                     };
                     if !self.owns_watch_change(&choice.owner) {
@@ -3293,11 +3305,17 @@ impl CinlumApp {
                     }
                     // Replay and a newer click may both finish before the next
                     // UI tick. Do not retire a newer notice or pending value.
-                    if self
+                    let pending = self
                         .engine
-                        .pending_watched_choice(&choice.owner, &choice.item_id)
-                        .is_ok_and(|pending| pending != Some(choice.watched))
-                    {
+                        .pending_watched_choice(&choice.owner, &choice.item_id);
+                    if receipt_failed {
+                        if self.queued_watch_notice.as_ref() == Some(&choice)
+                            && matches!(pending, Ok(Some(value)) if value == choice.watched)
+                            && is_watch_notice(self.toast.as_deref())
+                        {
+                            self.toast = Some(WATCH_RECEIPT_FAILED.into());
+                        }
+                    } else if pending.is_ok_and(|pending| pending != Some(choice.watched)) {
                         settle_watch_notice(
                             &mut self.queued_watch_notice,
                             &mut self.toast,
@@ -3353,8 +3371,11 @@ impl CinlumApp {
         if (refresh_detail || refresh_season)
             && !matches!(self.selection, Destination::MediaDetail { .. })
         {
-            self.detail_reads = Default::default();
-            self.detail_view.defer_watched_refresh();
+            if refresh_detail {
+                self.detail_reads = Default::default();
+            }
+            self.detail_view
+                .defer_watched_refresh(refresh_detail, refresh_season);
         } else {
             if refresh_detail {
                 self.retry_full_detail(cx);
@@ -3384,7 +3405,7 @@ impl CinlumApp {
 
     fn clear_watch_notice(&mut self) {
         self.queued_watch_notice = None;
-        if self.toast.as_deref() == Some(WATCH_QUEUED) {
+        if is_watch_notice(self.toast.as_deref()) {
             self.toast = None;
         }
     }

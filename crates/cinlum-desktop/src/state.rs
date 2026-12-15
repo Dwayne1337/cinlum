@@ -1276,6 +1276,7 @@ pub struct DetailViewState {
     pub error: Option<String>,
     pub pending_watched: Option<bool>,
     pub refresh_on_return: bool,
+    pub refresh_season_on_return: bool,
     pub selected_season_id: Option<String>,
     pub season_refresh: Refresh,
     pub season_replays: HashSet<String>,
@@ -1349,14 +1350,19 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
-    pub fn defer_watched_refresh(&mut self) {
-        // Keep this visit and its season and edition choices. A response
-        // started before replay must not repopulate the invalidated rows.
-        self.refresh_on_return = true;
-        self.detail = None;
-        self.episodes.clear();
-        self.season_refresh.start(0);
-        self.season_replays.clear();
+    pub fn defer_watched_refresh(&mut self, detail: bool, season: bool) {
+        // Retire only affected reads. Multiple replays can accumulate while
+        // the visit is hidden, without invalidating the parent for an episode.
+        if detail {
+            self.refresh_on_return = true;
+            self.detail = None;
+        }
+        if season {
+            self.refresh_season_on_return = true;
+            self.episodes.clear();
+            self.season_refresh.start(0);
+            self.season_replays.clear();
+        }
     }
 
     pub fn watched_action(&self, confirmed: bool) -> (&'static str, bool) {
@@ -3328,8 +3334,24 @@ mod tests {
         };
         let visit = view.visit.clone();
         let request = view.season_refresh.start(1);
-        view.defer_watched_refresh();
-        assert!(view.refresh_on_return && view.same_visit(&visit));
+        view.detail = Some(MediaDetail {
+            item: search_item("show"),
+            children: vec![],
+            versions: vec![],
+            chapters: vec![],
+            markers: vec![],
+            cast: vec![],
+            directors: vec![],
+            extras: vec![],
+            related: vec![],
+            tracker_scores: vec![],
+        });
+        view.defer_watched_refresh(false, true);
+        assert!(!view.refresh_on_return && view.refresh_season_on_return);
+        assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
+        view.defer_watched_refresh(true, false);
+        assert!(view.refresh_on_return && view.refresh_season_on_return && view.same_visit(&visit));
+        assert!(view.detail.is_none());
         assert!(view.episodes.is_empty() && !view.season_refresh.finish(request));
         assert_eq!(view.selected_season_id.as_deref(), Some("season-3"));
         assert!(view.playback_chosen_by_user);
