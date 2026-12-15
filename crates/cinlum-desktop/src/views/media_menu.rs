@@ -217,7 +217,7 @@ fn selected_index(selected: &Option<(usize, Action)>, rows: &[Row]) -> Option<us
     (rows.get(*index)?.action == *action).then_some(*index)
 }
 
-fn catalog_key(c: &CatalogItem) -> String {
+pub(crate) fn catalog_key(c: &CatalogItem) -> String {
     format!("{:?}:{:?}:{}", c.source, c.media_type, c.id)
 }
 impl Menu {
@@ -582,9 +582,9 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
             let view = app
                 .catalog_views
                 .entry(key.clone())
-                .or_insert_with(|| CatalogViewState::new(catalog));
+                .or_insert_with(|| CatalogViewState::new(catalog.clone()));
             if !view.watchlist_busy {
-                app.toggle_catalog_watchlist(key, profile, !add, menu.association, cx);
+                app.toggle_catalog_watchlist(catalog, profile, !add, menu.association, cx);
             }
         }
         Action::Copy(link) => {

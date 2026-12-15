@@ -1,4 +1,6 @@
-use crate::clients::plex::item_actions::{MetadataScope, WatchlistAssociation};
+use crate::clients::plex::item_actions::{
+    MetadataScope, WatchlistAssociation, matches_watchlist_target,
+};
 use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::PlexClient};
 use crate::error::{CinlumError, Result};
 use crate::models::*;
@@ -1329,7 +1331,14 @@ impl CinlumEngine {
         rating_key: String,
         add: bool,
     ) -> Result<()> {
-        self.toggle_resolved_watchlist(profile_id, rating_key, add, None)
+        self.require_active_profile(&profile_id)?;
+        let token =
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(|| CinlumError::Auth {
+                    message: "No Plex account connected for watchlist".into(),
+                })?;
+        self.explore
+            .toggle_plex_watchlist(&token, &rating_key, add)
             .await
     }
 
@@ -2729,10 +2738,19 @@ impl CinlumEngine {
             .collect())
     }
 
+    fn primary_watchlist_token(&self, profile_id: &str) -> Result<Option<String>> {
+        self.storage
+            .list_servers(profile_id)?
+            .iter()
+            .find(|server| server.server_type == ServerType::Plex)
+            .map(|server| self.watchlist_token(server))
+            .transpose()
+    }
+
     pub async fn toggle_resolved_watchlist(
         &self,
         profile_id: String,
-        rating_key: String,
+        target: &CatalogItem,
         add: bool,
         association: Option<WatchlistAssociation>,
     ) -> Result<()> {
@@ -2743,7 +2761,9 @@ impl CinlumEngine {
                 // Plex may apply an older request after a retry without
                 // changing the local journal. Never retarget the user's edit.
                 let current = self.plex.get_overview(&server, &expected.item_id).await?;
-                if !expected.allows_target(&current.item, &rating_key) {
+                if !expected.allows(&current.item)
+                    || !matches_watchlist_target(&current.item, target)
+                {
                     return Err(changed_plex_match());
                 }
                 // A local rematch or account switch can race that read.
@@ -2752,19 +2772,12 @@ impl CinlumEngine {
                 token
             }
         } else {
-            // Profile-wide Discover actions have no local library owner.
-            let server = self
-                .storage
-                .list_servers(&profile_id)?
-                .into_iter()
-                .find(|s| s.server_type == ServerType::Plex)
-                .ok_or_else(|| CinlumError::Auth {
-                    message: "No Plex account connected for watchlist".into(),
-                })?;
-            self.watchlist_token(&server)?
+            return self
+                .toggle_watchlist_for_profile(profile_id, target.id.clone(), add)
+                .await;
         };
         self.explore
-            .toggle_plex_watchlist(&token, &rating_key, add)
+            .toggle_plex_watchlist(&token, &target.id, add)
             .await
     }
 

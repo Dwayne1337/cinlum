@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cinlum_core::clients::plex::item_actions::{
-    MetadataScope as PlexMetadataScope, WatchlistAssociation,
+    MetadataScope as PlexMetadataScope, WatchlistAssociation, matches_watchlist_target,
 };
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
@@ -3110,10 +3110,14 @@ impl CinlumApp {
         // Overview and full metadata can disagree after Plex changes a match.
         // Reuse the same view (including pending edits) only for the same key.
         self.detail_view.catalog_key = None;
+        self.detail_view.watchlist_target = None;
         if let Some(item) =
             self.catalog_for_media(item, self.detail_view.watchlist_association.as_ref())
         {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
+            // The shared catalog view may have been seeded by a different
+            // Library copy. Retain the identifiers used by this resolution.
+            self.detail_view.watchlist_target = Some(item.clone());
             self.catalog_views
                 .entry(key.clone())
                 .or_insert_with(|| crate::state::CatalogViewState::new(item));
@@ -3319,29 +3323,7 @@ impl CinlumApp {
             .explore_rows
             .iter()
             .flat_map(|r| &r.items)
-            .find(|c| {
-                if c.source != cinlum_core::CatalogSource::PlexDiscover
-                    || c.media_type != item.media_type
-                {
-                    return false;
-                }
-                if let Some(id) = discover_id {
-                    return c.id == id;
-                }
-                // A title/year match alone is too weak to change someone's Watchlist.
-                let a = &c.external_ids;
-                let b = &item.external_ids;
-                [(&a.imdb, &b.imdb), (&a.tmdb, &b.tmdb), (&a.tvdb, &b.tvdb)]
-                    .iter()
-                    .any(|(x, y)| x.as_ref().is_some_and(|id| !id.is_empty()) && x == y)
-                    && cinlum_core::services::versions::matches_title(
-                        c.media_type,
-                        a,
-                        &c.title,
-                        c.year,
-                        item,
-                    )
-            })
+            .find(|c| matches_watchlist_target(item, c))
             .cloned();
         existing.or_else(|| {
             Some(cinlum_core::CatalogItem {
@@ -5264,7 +5246,7 @@ impl CinlumApp {
 
     pub fn toggle_catalog_watchlist(
         &mut self,
-        key: String,
+        mut item: cinlum_core::CatalogItem,
         profile: String,
         saved: bool,
         association: Option<WatchlistAssociation>,
@@ -5273,6 +5255,7 @@ impl CinlumApp {
         if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
             return;
         }
+        let key = views::media_menu::catalog_key(&item);
         let other = association
             .as_ref()
             .and_then(WatchlistAssociation::other_watchlist)
@@ -5290,8 +5273,7 @@ impl CinlumApp {
         }
         view.watchlist_busy = true;
         let add = !saved;
-        let id = view.detail.item.id.clone();
-        let mut item = view.detail.item.clone();
+        let target = item.clone();
         cx.notify();
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
@@ -5301,7 +5283,7 @@ impl CinlumApp {
             let response = tk
                 .spawn(async move {
                     engine
-                        .toggle_resolved_watchlist(submitted, id, add, association)
+                        .toggle_resolved_watchlist(submitted, &target, add, association)
                         .await
                 })
                 .await;

@@ -2,7 +2,9 @@
 //! the engine boundary. IDs from lists are validated again before a write.
 use super::{PlexClient, history_page, plex_container_rows, urlencoding};
 use crate::error::{CinlumError, Result};
-use crate::models::{ProgressOwner, ServerConnection, ServerType};
+use crate::models::{
+    CatalogItem, CatalogSource, MediaItem, MediaType, ProgressOwner, ServerConnection, ServerType,
+};
 use crate::storage::Storage;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -69,25 +71,6 @@ impl WatchlistAssociation {
         self.revision.is_some()
     }
 
-    pub(crate) fn allows_target(&self, item: &crate::models::MediaItem, rating_key: &str) -> bool {
-        if !self.allows(item) {
-            return false;
-        }
-        let prefix = match item.media_type {
-            crate::models::MediaType::Movie => "plex://movie/",
-            crate::models::MediaType::Show => "plex://show/",
-            _ => return false,
-        };
-        // Legacy agents can supply an external GUID instead of a Discover
-        // key. An unresolved match still requires that exact GUID above.
-        match item.external_ids.plex_guid.as_deref() {
-            Some(guid) if guid.starts_with("plex://") => {
-                guid.strip_prefix(prefix) == Some(rating_key)
-            }
-            _ => true,
-        }
-    }
-
     pub fn allows(&self, item: &crate::models::MediaItem) -> bool {
         item.server_id == self.owner.server_id
             && item.id == self.item_id
@@ -96,6 +79,47 @@ impl WatchlistAssociation {
                 .as_ref()
                 .is_none_or(|(_, check)| check.allows(item.external_ids.plex_guid.as_deref()))
     }
+}
+
+/// Use identical evidence when choosing a Discover title and when rechecking
+/// it against a fresh server overview at submission.
+pub fn matches_watchlist_target(item: &MediaItem, target: &CatalogItem) -> bool {
+    if target.source != CatalogSource::PlexDiscover
+        || target.media_type != item.media_type
+        || target.id.is_empty()
+    {
+        return false;
+    }
+    let prefix = match item.media_type {
+        MediaType::Movie => "plex://movie/",
+        MediaType::Show => "plex://show/",
+        _ => return false,
+    };
+    let ids = &item.external_ids;
+    if let Some(guid) = ids
+        .plex_guid
+        .as_deref()
+        .filter(|guid| guid.starts_with("plex://"))
+    {
+        return guid.strip_prefix(prefix) == Some(target.id.as_str());
+    }
+    // A legacy or missing GUID needs an explicit shared identifier and
+    // no conflicting ones. A title/year match alone is insufficient.
+    let other = &target.external_ids;
+    [
+        (&ids.imdb, &other.imdb),
+        (&ids.tmdb, &other.tmdb),
+        (&ids.tvdb, &other.tvdb),
+    ]
+    .iter()
+    .any(|(x, y)| x.as_ref().is_some_and(|id| !id.trim().is_empty()) && x == y)
+        && crate::services::versions::matches_title(
+            target.media_type,
+            other,
+            &target.title,
+            target.year,
+            item,
+        )
 }
 
 fn guid_digest(guid: &str) -> String {

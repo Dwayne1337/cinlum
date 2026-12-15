@@ -132,6 +132,14 @@ async fn fixture() -> Fixture {
                     json!({"MediaContainer":{"Hub":[{"hubIdentifier":"continueWatching","hubKey":"/hubs/continueWatching","title":"Continue Watching","Metadata":[{"ratingKey":"episode","type":"episode","title":format!("{token} episode"),"viewOffset":10000}]}]}})
                 } else if path.starts_with("/library/metadata/42?") {
                     json!({"MediaContainer":{"Metadata":[{"type":"movie","title":"Film","ratingKey":"42","guid":"plex://movie/current"}]}})
+                } else if path.starts_with("/library/metadata/43?")
+                    || path.starts_with("/library/metadata/44?")
+                {
+                    let legacy = path.starts_with("/library/metadata/43?");
+                    json!({"MediaContainer":{"Metadata":[{"type":"movie","title":"Film",
+                        "ratingKey":if legacy {"43"} else {"44"},
+                        "guid":if legacy {Some("com.plexapp.agents.imdb://tt100")} else {None},
+                        "Guid":[{"id":"imdb://tt100"},{"id":"tmdb://123"}]}]}})
                 } else if path.starts_with("/library/sections/watchlist/all?") {
                     json!({"MediaContainer":{"size":0,"totalSize":0}})
                 } else if path == "/library/sections" {
@@ -598,6 +606,14 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
     assert_eq!(count, expected);
 }
 
+fn discover_movie(id: &str) -> CatalogItem {
+    serde_json::from_value(json!({
+        "id":id, "source":"PlexDiscover", "media_type":"Movie", "title":"Film",
+        "external_ids":{}, "in_watchlist":false, "matched_local_items":[]
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_keep_the_first() {
     let fixture = fixture().await;
@@ -654,7 +670,7 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
         engine
             .toggle_resolved_watchlist(
                 profile.clone(),
-                "current".into(),
+                &discover_movie("current"),
                 add,
                 Some(association.clone()),
             )
@@ -668,7 +684,7 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
     engine.remove_server(servers[1].id.clone()).unwrap();
     assert!(
         engine
-            .toggle_resolved_watchlist(profile, "current".into(), true, Some(association))
+            .toggle_resolved_watchlist(profile, &discover_movie("current"), true, Some(association))
             .await
             .is_err()
     );
@@ -687,6 +703,76 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
             ("/actions/addToWatchlist?ratingKey=global".into(), primary),
         ]
     );
+}
+
+#[tokio::test]
+async fn fresh_watchlist_lookup_requires_matching_external_ids_without_a_discover_guid() {
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    let link = engine
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    engine
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = engine.list_servers().unwrap().remove(0);
+    for id in ["43", "44"] {
+        let key = MetadataScope::for_server(&server).item_key(id);
+        let attempt = engine
+            .storage
+            .begin_plex_match(&key, Some("confirmed"))
+            .unwrap();
+        engine.storage.finish_plex_match(attempt, true).unwrap();
+        let association = engine.plex_watchlist_association(&server, id).unwrap();
+        assert!(matches!(
+            association.revision,
+            Some((
+                _,
+                crate::clients::plex::item_actions::CatalogCheck::FreshLookup
+            ))
+        ));
+        for (imdb, tmdb, allowed) in [
+            (None, None, false),
+            (Some("tt999"), None, false),
+            (Some("tt100"), Some("456"), false),
+            (Some("tt100"), Some("123"), true),
+        ] {
+            let mut target = discover_movie("retained");
+            target.external_ids.imdb = imdb.map(str::to_owned);
+            target.external_ids.tmdb = tmdb.map(str::to_owned);
+            fixture.requests.lock().unwrap().clear();
+            for add in [true, false] {
+                let result = engine
+                    .toggle_resolved_watchlist(
+                        profile.clone(),
+                        &target,
+                        add,
+                        Some(association.clone()),
+                    )
+                    .await;
+                assert_eq!(result.is_ok(), allowed, "{id} {imdb:?} {tmdb:?}");
+            }
+            let requests = fixture.requests.lock().unwrap();
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(path, _)| path.starts_with("/library/metadata/"))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(path, _)| path.starts_with("/actions/"))
+                    .count(),
+                if allowed { 2 } else { 0 }
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -730,7 +816,7 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
             let result = engine
                 .toggle_resolved_watchlist(
                     profile.clone(),
-                    id.into(),
+                    &discover_movie(id),
                     add,
                     Some(association.clone()),
                 )

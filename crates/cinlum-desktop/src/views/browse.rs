@@ -500,6 +500,15 @@ pub fn catalog_actions(
         } else {
             this.detail_view.watchlist_association.clone()
         };
+        let target = if association.is_some() {
+            this.detail_view
+                .watchlist_target
+                .as_ref()
+                .filter(|t| t.id == item.id && t.media_type == item.media_type)
+        } else {
+            Some(item)
+        }
+        .cloned();
         let other = association.as_ref().and_then(|a| a.other_watchlist());
         let membership = this.secondary.watchlist_membership_for(item, other);
         actions = actions.child(secondary_icon_button(
@@ -522,8 +531,9 @@ pub fn catalog_actions(
                     return;
                 }
                 if let Some(saved) = membership {
+                    let Some(target) = target.clone() else { return };
                     app.toggle_catalog_watchlist(
-                        key.clone(),
+                        target,
                         profile.clone(),
                         saved,
                         association.clone(),
