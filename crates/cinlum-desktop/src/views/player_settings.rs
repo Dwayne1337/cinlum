@@ -102,6 +102,9 @@ pub fn render_panel(
                 ),
             ] {
                 if dest == PlayerPanel::SubtitleSearch && !v.supports_subtitle_search() {
+                    if v.online_plex_video() {
+                        rows.push(note(p, "Subtitle downloads are unavailable because Plex did not identify the playing file."));
+                    }
                     continue;
                 }
                 rows.push(navigation_row(
@@ -475,6 +478,9 @@ pub fn render_panel(
                     cx,
                 ));
             }
+        }
+        PlayerPanel::SubtitleSearch if v.video_requests.part_changed => {
+            rows.push(note(p, "Subtitle downloaded. The Plex file changed. Restart playback to load its subtitles."));
         }
         PlayerPanel::SubtitleSearch => {
             rows.push(this.subtitle_query_input.clone().into_any_element());

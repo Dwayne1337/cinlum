@@ -1,10 +1,13 @@
+use crate::clients::plex::item_actions::{
+    MetadataScope, WatchlistAssociation, matches_watchlist_target,
+};
 use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::PlexClient};
 use crate::error::{CinlumError, Result};
 use crate::models::*;
 use crate::services::{
     dedup, deep_links,
     discord::DiscordRpc,
-    downloads::{DownloadManager, RetryMode},
+    downloads::{DownloadManager, DownloadRequest, RetryMode},
     remote::CompanionRemoteService,
     watch_together::{PublicationTarget, WatchTogetherService},
 };
@@ -33,6 +36,17 @@ struct QuickAttempt {
     attempt: u64,
     base_url: String,
     secret: String,
+}
+
+fn watchlist_member_key(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::encoding::hex_lower(&Sha256::digest(token.as_bytes()))
+}
+
+fn changed_plex_match() -> CinlumError {
+    CinlumError::InvalidInput {
+        message: "The Plex match changed. Reopen the title before editing your Watchlist.".into(),
+    }
 }
 
 fn cancelled_room_request() -> CinlumError {
@@ -164,12 +178,52 @@ enum PendingReport {
     Watched(WatchedChange),
 }
 
+/// A replacement Plex part cannot be refreshed within the old player session.
+#[derive(Debug, thiserror::Error)]
+pub enum PlaybackRefreshError {
+    #[error(
+        "The playing Plex edition or part has changed. Restart playback to load its subtitles."
+    )]
+    PartChanged,
+    #[error(transparent)]
+    Request(#[from] CinlumError),
+}
+
 /// A manual change can supersede only the checkpoint present at the button press.
 pub struct WatchedChange {
+    pub request_id: String,
     owner: ProgressOwner,
     item_id: String,
     watched: bool,
     pending: Option<i64>,
+}
+
+/// An account-scoped manual choice, distinct from the provider's last
+/// confirmed state. A newer unsent choice may replace it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedChoice {
+    pub request_id: String,
+    pub owner: ProgressOwner,
+    pub item_id: String,
+    pub watched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchedReplay {
+    Accepted(WatchedChoice),
+    /// The provider accepted the change, but the journal is still pending.
+    ReceiptFailed(WatchedChoice),
+    Rejected(WatchedChoice),
+}
+
+/// Only the current request's durable journal entry can produce Queued.
+/// The original delivery error remains available to clients using Result<()>.
+#[derive(Debug)]
+pub enum WatchedDelivery {
+    Accepted,
+    // Provider confirmed, but a missing durable receipt permits a resend.
+    ReceiptFailed(CinlumError),
+    Queued(CinlumError),
 }
 
 /// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
@@ -198,7 +252,7 @@ impl Drop for StagedProgress {
 #[derive(uniffi::Object)]
 pub struct CinlumEngine {
     storage: Arc<Storage>,
-    plex: PlexClient,
+    plex: Arc<PlexClient>,
     jellyfin: JellyfinClient,
     explore: ExploreClient,
     downloads: DownloadManager,
@@ -208,8 +262,13 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
+    watched_replays: tokio::sync::broadcast::Sender<WatchedReplay>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
+}
+
+fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> Arc<PlexClient> {
+    Arc::new(client.with_storage(Arc::clone(storage)))
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -224,8 +283,8 @@ impl CinlumEngine {
 
         Ok(Arc::new(Self {
             downloads: DownloadManager::new(storage.clone()),
+            plex: linked_plex_client(PlexClient::new(client_id.clone()), &storage),
             storage,
-            plex: PlexClient::new(client_id.clone()),
             jellyfin: JellyfinClient::new(client_id),
             explore: ExploreClient::new(),
             watch_together: WatchTogetherService::new(),
@@ -234,6 +293,7 @@ impl CinlumEngine {
             data_dir: dir,
             home_refreshes: Default::default(),
             watch_writes: tokio::sync::Mutex::new(()),
+            watched_replays: tokio::sync::broadcast::channel(64).0,
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -460,7 +520,12 @@ impl CinlumEngine {
     async fn ensure_reachable_server(&self, mut server: ServerConnection) -> ServerConnection {
         if server.server_type == ServerType::Plex {
             if let Some(url) = self.plex.resolve_working_url(&server).await {
-                if url != server.base_url {
+                // A concurrent refresh may have added the working endpoint.
+                // Never promote it into the older registration's address list.
+                if url != server.base_url
+                    && server.alternate_urls.contains(&url)
+                    && !self.plex.requires_numeric_confirmation(&server, &url)
+                {
                     let old = std::mem::replace(&mut server.base_url, url.clone());
                     let old_alternates = server.alternate_urls.clone();
                     server.alternate_urls.retain(|u| *u != url && *u != old);
@@ -1110,6 +1175,9 @@ impl CinlumEngine {
         if state == "started" || (state == "stopped" && duration_ms <= 0) {
             if let Some(server) = self.playback_server(&owner)?
                 && (server.server_type != ServerType::Plex || state == "stopped")
+                && !self
+                    .storage
+                    .pending_in_other_plex_mode(&owner, &item_id, None)?
             {
                 self.send_progress(&server, &item_id, position_ms, duration_ms.max(0), &state)
                     .await?;
@@ -1230,15 +1298,14 @@ impl CinlumEngine {
         }
         let entries = self.offline_watch_replay(&profile_id)?;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
+            let owner = ProgressOwner::from(&server);
             if self
                 .storage
-                .manual_watch_change(&(&server).into(), &item_id)?
-                .is_some()
-            {
-                continue;
-            }
-            if server.server_type == ServerType::Plex
-                && self.plex.resolve_working_url(&server).await.is_none()
+                .pending_in_other_plex_mode(&owner, &item_id, Some(id))?
+                || self
+                    .storage
+                    .manual_watch_change(&owner, &item_id)?
+                    .is_some()
             {
                 continue;
             }
@@ -1259,7 +1326,7 @@ impl CinlumEngine {
                     )
                     .await
             } else if is_watched && duration_ms.is_none() {
-                self.send_watched(&server, &item_id, true).await
+                self.send_watched(&server, &item_id, true, None).await
             } else {
                 // A recovered position is a checkpoint, even above the
                 // watched threshold. It cannot end a newer live session.
@@ -1323,16 +1390,11 @@ impl CinlumEngine {
         add: bool,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
-        let servers = self.storage.list_servers(&profile_id)?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
+        let token =
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(|| CinlumError::Auth {
+                    message: "No Plex account connected for watchlist".into(),
+                })?;
         self.explore
             .toggle_plex_watchlist(&token, &rating_key, add)
             .await
@@ -1397,7 +1459,12 @@ impl CinlumEngine {
         item_id: String,
         download_key: String,
     ) -> Result<()> {
-        let server = self.media_server(&server_id).await?;
+        let server = self.storage.get_server(&server_id)?;
+        if server.server_type != ServerType::Plex {
+            return Err(CinlumError::InvalidInput {
+                message: "Online subtitle installation requires a Plex server.".into(),
+            });
+        }
         self.plex
             .download_subtitle(&server, &item_id, &download_key)
             .await
@@ -1431,7 +1498,7 @@ impl CinlumEngine {
         item_id: String,
         payload: MetadataEditFields,
     ) -> Result<()> {
-        let server = self.media_server(&server_id).await?;
+        let server = self.storage.get_server(&server_id)?;
         match server.server_type {
             ServerType::Plex => self.plex.edit_metadata(&server, &item_id, &payload).await,
             _ => Err(CinlumError::InvalidInput {
@@ -1577,20 +1644,10 @@ impl CinlumEngine {
     }
 
     pub async fn get_explore_result(&self) -> Result<ExploreResult> {
-        let (settings, servers) = self.discovery_sources()?;
-        let profile_token = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .map(|s| self.plex_session(s))
-            .transpose()?
-            .flatten();
-        let plex_token = profile_token.as_deref().or_else(|| {
-            servers
-                .iter()
-                .find(|s| s.server_type == ServerType::Plex)
-                .map(|s| s.access_token.as_str())
-        });
-        Ok(self.explore.get_explore_result(&settings, plex_token).await)
+        let profile = self.storage.active_profile()?.id;
+        self.explore_with_member(&profile)
+            .await
+            .map(|(_, result)| result)
     }
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
@@ -2265,13 +2322,18 @@ impl CinlumEngine {
 
     // ---- Plex Server Admin ----
 
-    async fn admin_server(&self, server_id: &str) -> Result<ServerConnection> {
+    fn owned_plex_server(&self, server_id: &str) -> Result<ServerConnection> {
         let server = self.storage.get_server(server_id)?;
         if server.server_type != ServerType::Plex || !server.is_owned {
             return Err(CinlumError::Auth {
                 message: "Server administration requires a Plex server owner account.".into(),
             });
         }
+        Ok(server)
+    }
+
+    async fn admin_server(&self, server_id: &str) -> Result<ServerConnection> {
+        let server = self.owned_plex_server(server_id)?;
         let server = self.ensure_reachable_server(server).await;
         if !server.is_online {
             return Err(CinlumError::Network {
@@ -2304,7 +2366,7 @@ impl CinlumEngine {
         session_id: String,
         reason: String,
     ) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex
             .terminate_session(&server, &session_id, &reason)
             .await
@@ -2407,19 +2469,19 @@ impl CinlumEngine {
         library_id: String,
         force_metadata: bool,
     ) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex
             .scan_library(&server, &library_id, force_metadata)
             .await
     }
 
     pub async fn admin_empty_trash(&self, server_id: String, library_id: String) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex.empty_trash(&server, &library_id).await
     }
 
     pub async fn admin_run_maintenance(&self, server_id: String, action: String) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex.run_server_maintenance(&server, &action).await
     }
 }
@@ -2459,6 +2521,7 @@ impl CinlumEngine {
         let server = self.mutation_server(&owner)?;
         let pending = self.storage.item_watch_update_id(&server, &item_id)?;
         Ok(WatchedChange {
+            request_id: uuid::Uuid::new_v4().to_string(),
             owner,
             item_id,
             watched,
@@ -2467,31 +2530,120 @@ impl CinlumEngine {
     }
 
     pub async fn deliver_watched_change(&self, change: WatchedChange) -> Result<()> {
+        match self.deliver_watched_change_outcome(change).await? {
+            WatchedDelivery::Accepted => Ok(()),
+            WatchedDelivery::Queued(error) | WatchedDelivery::ReceiptFailed(error) => Err(error),
+        }
+    }
+
+    /// Read the durable intent, including after restart. Once the provider
+    /// accepted a change, outstanding local cleanup is no longer a pending edit.
+    pub fn pending_watched_choice(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<bool>> {
+        Ok(self
+            .storage
+            .manual_watch_change(owner, item)?
+            .and_then(|(watched, _, accepted)| (!accepted).then_some(watched)))
+    }
+
+    pub fn pending_watched_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<WatchedChoice>> {
+        Ok(self
+            .storage
+            .watch_request(owner, item)?
+            .filter(|row| !row.accepted)
+            .map(|row| WatchedChoice {
+                request_id: row.request_id,
+                watched: row.watched,
+                owner: owner.clone(),
+                item_id: item.to_owned(),
+            }))
+    }
+
+    /// Replays may finish during periodic sync, a live checkpoint, or another
+    /// edit. Notify views to reread the item rather than applying a stale value.
+    pub fn subscribe_watched_replays(&self) -> tokio::sync::broadcast::Receiver<WatchedReplay> {
+        self.watched_replays.subscribe()
+    }
+
+    pub async fn deliver_watched_change_outcome(
+        &self,
+        change: WatchedChange,
+    ) -> Result<WatchedDelivery> {
         let WatchedChange {
+            request_id,
             owner,
             item_id,
             watched,
             pending,
         } = change;
         let _write = self.watch_writer().await?;
-        let server = self.mutation_server(&owner)?;
-        self.recover_watched_change(&server, &owner, &item_id)
-            .await?;
-        let server = self.mutation_server(&owner)?;
-        self.storage
-            .journal_watched_change(&owner, &item_id, watched, pending)?;
-        if let Err(error) = self.send_watched(&server, &item_id, watched).await {
+        let mut server = self.mutation_server(&owner)?;
+        let journal = || {
+            self.storage
+                .journal_watch_request(&owner, &item_id, watched, pending, &request_id)
+        };
+        if !journal()? {
+            // Recover uncertain delivery or finish accepted cleanup before
+            // replacing that boundary. Unsent edits were superseded above.
+            self.recover_watched_change(&server, &owner, &item_id)
+                .await?;
+            server = self.mutation_server(&owner)?;
+            if !journal()? {
+                return Err(CinlumError::Storage {
+                    message: "A previous watched change is still pending.".into(),
+                });
+            }
+        }
+        if let Err(error) = self
+            .send_watched(&server, &item_id, watched, Some(&owner))
+            .await
+        {
             // The provider may have committed the write before the reply
             // was lost. Keep the boundary until replay settles that request.
-            if !matches!(error, CinlumError::Network { .. }) {
+            if matches!(
+                error,
+                CinlumError::Network { .. } | CinlumError::Storage { .. }
+            ) {
+                if self.storage.manual_watch_change(&owner, &item_id)?
+                    == Some((watched, pending, false))
+                {
+                    return Ok(WatchedDelivery::Queued(error));
+                }
+            } else {
                 self.storage.reject_manual_request(&owner, &item_id)?;
             }
             return Err(error);
         }
-        self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
-            CinlumError::WatchedChangeAccepted {
-                message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
-            })
+        let receipt = self
+            .storage
+            .acknowledge_watched_change(&owner, &item_id, pending);
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Ok(WatchedDelivery::ReceiptFailed(
+                    CinlumError::WatchedChangeAccepted {
+                        message: format!(
+                            "The server saved your change. Cinlum may resend it because the confirmation could not be saved. {error}"
+                        ),
+                    },
+                ));
+            }
+        };
+        if let Err(error) = receipt.cleanup_result() {
+            return Err(CinlumError::WatchedChangeAccepted {
+                message: format!(
+                    "The server saved your change. Local playback history still needs to sync. {error}"
+                ),
+            });
+        }
+        Ok(WatchedDelivery::Accepted)
     }
 
     async fn recover_watched_change(
@@ -2500,18 +2652,50 @@ impl CinlumEngine {
         owner: &ProgressOwner,
         item: &str,
     ) -> Result<bool> {
-        if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
-            if !accepted && let Err(error) = self.send_watched(server, item, watched).await {
-                if matches!(error, CinlumError::Network { .. }) {
+        if let Some(row) = self.storage.watch_request(owner, item)? {
+            let crate::storage::WatchRequest {
+                request_id,
+                watched,
+                checkpoint: pending,
+                accepted,
+            } = row;
+            let choice = WatchedChoice {
+                request_id,
+                watched,
+                owner: owner.clone(),
+                item_id: item.to_owned(),
+            };
+            if !accepted
+                && let Err(error) = self.send_watched(server, item, watched, Some(owner)).await
+            {
+                if matches!(
+                    error,
+                    CinlumError::Network { .. } | CinlumError::Storage { .. }
+                ) {
                     return Err(error);
                 }
                 // A definite rejection retires only the manual request. Let
                 // the next action or checkpoint proceed without counting a sync.
                 self.storage.reject_manual_request(owner, item)?;
+                let _ = self.watched_replays.send(WatchedReplay::Rejected(choice));
                 return Ok(false);
             }
-            self.storage
-                .acknowledge_watched_change(owner, item, pending)?;
+            // The provider has accepted this edit even if SQLite cleanup
+            // fails. Cleanup-only retries must not publish it a second time.
+            // Publish after the receipt attempt so subscribers don't read
+            // the old pending value while this writer is committing it.
+            let receipt = self
+                .storage
+                .acknowledge_watched_change(owner, item, pending);
+            if !accepted {
+                let event = if receipt.is_ok() {
+                    WatchedReplay::Accepted(choice)
+                } else {
+                    WatchedReplay::ReceiptFailed(choice)
+                };
+                let _ = self.watched_replays.send(event);
+            }
+            receipt?.cleanup_result()?;
             return Ok(true);
         }
         Ok(false)
@@ -2610,6 +2794,12 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
+        if self
+            .storage
+            .pending_in_other_plex_mode(&owner, &item_id, Some(id))?
+        {
+            return Ok(()); // Leave the durable checkpoint queued.
+        }
         self.recover_watched_change(&server, &owner, &item_id)
             .await?;
         // Recovery can await a provider while a sign-in replaces the
@@ -2652,6 +2842,224 @@ impl CinlumEngine {
             });
         }
         Ok(())
+    }
+
+    pub fn plex_watchlist_association(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<WatchlistAssociation> {
+        self.watchlist_context(server, item_id)
+            .map(|(association, _)| association)
+    }
+
+    fn watchlist_context(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(WatchlistAssociation, String)> {
+        let key = MetadataScope::for_server(server).item_key(item_id);
+        let token = self.watchlist_token(server)?;
+        Ok((
+            WatchlistAssociation {
+                owner: server.into(),
+                item_id: item_id.into(),
+                revision: self.storage.plex_match_revision(&key)?,
+                key,
+                member: watchlist_member_key(&token),
+            },
+            token,
+        ))
+    }
+
+    fn watchlist_server(
+        &self,
+        profile_id: &str,
+        expected: &WatchlistAssociation,
+    ) -> Result<(ServerConnection, String)> {
+        let server = self.mutation_server(&expected.owner)?;
+        if server.server_type != ServerType::Plex || expected.owner.profile_id != profile_id {
+            return Err(changed_plex_match());
+        }
+        let (current, token) = self.watchlist_context(&server, &expected.item_id)?;
+        if current != *expected {
+            return Err(changed_plex_match());
+        }
+        Ok((server, token))
+    }
+
+    fn watchlist_token(&self, server: &ServerConnection) -> Result<String> {
+        Ok(self
+            .plex_session(server)?
+            .unwrap_or_else(|| server.access_token.clone()))
+    }
+
+    pub async fn watchlist_for_association(
+        &self,
+        association: &WatchlistAssociation,
+    ) -> Result<Vec<crate::CatalogItem>> {
+        let (_, token) = self.watchlist_server(&association.owner.profile_id, association)?;
+        self.explore.plex_discover_watchlist(&token).await
+    }
+
+    fn primary_watchlist_token(&self, profile_id: &str) -> Result<Option<String>> {
+        self.storage
+            .list_servers(profile_id)?
+            .iter()
+            .find(|server| server.server_type == ServerType::Plex)
+            .map(|server| self.watchlist_token(server))
+            .transpose()
+    }
+
+    pub fn explore_member(&self, profile_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .primary_watchlist_token(profile_id)?
+            .as_deref()
+            .map(watchlist_member_key))
+    }
+
+    /// Derive the cache owner from the same member token used by this request.
+    pub async fn explore_with_member(
+        &self,
+        profile_id: &str,
+    ) -> Result<(Option<String>, ExploreResult)> {
+        self.require_active_profile(profile_id)?;
+        let settings = self.storage.get_settings(profile_id)?;
+        let token = self.primary_watchlist_token(profile_id)?;
+        let member = token.as_deref().map(watchlist_member_key);
+        let result = self
+            .explore
+            .get_explore_result(&settings, token.as_deref())
+            .await;
+        Ok((member, result))
+    }
+
+    // Coordinate instances sharing this data directory without holding a
+    // SQLite transaction over the network. The key is the journal's digest
+    // of the metadata scope and rating key. Closing the file releases the
+    // lock on reply, cancellation or process exit.
+    fn lock_plex_match(&self, key: &str, exclusive: bool) -> Result<std::fs::File> {
+        let directory = self.data_dir.join("plex-match-locks");
+        std::fs::create_dir_all(&directory)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(key))?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match lock {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CinlumError::InvalidInput {
+                message: if exclusive {
+                    "Another edit is in progress for this title. Try again when it finishes."
+                } else {
+                    "The Plex match changed or is being updated. Reopen the title before editing your Watchlist."
+                }.into(),
+            }),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub async fn toggle_resolved_watchlist(
+        &self,
+        profile_id: String,
+        target: &CatalogItem,
+        add: bool,
+        association: Option<&WatchlistAssociation>,
+        member: &str,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        // Take the shared lock before checking the journal and retain it
+        // through Discover's response. A standalone Discover card has no
+        // dependency on a Library match.
+        let _match = association
+            .map(|a| self.lock_plex_match(&a.key, false))
+            .transpose()?;
+        let token = if let Some(expected) = association {
+            let (server, token) = self.watchlist_server(&profile_id, expected)?;
+            if expected.needs_lookup() {
+                // Plex may apply an older request after a retry without
+                // changing the local journal. Never retarget the user's edit.
+                let current = self.plex.get_overview(&server, &expected.item_id).await?;
+                if !expected.allows(&current.item)
+                    || !matches_watchlist_target(&current.item, target)
+                {
+                    return Err(changed_plex_match());
+                }
+                // A local rematch or account switch can race that read.
+                self.watchlist_server(&profile_id, expected)?.1
+            } else {
+                token
+            }
+        } else {
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(changed_plex_match)?
+        };
+        if watchlist_member_key(&token) != member {
+            return Err(CinlumError::Auth {
+                message: "The Plex member changed. Refresh Watchlist and try again.".into(),
+            });
+        }
+        self.explore
+            .toggle_plex_watchlist(&token, &target.id, add)
+            .await
+    }
+
+    pub fn plex_match_check(
+        &self,
+        scope: &crate::clients::plex::item_actions::MetadataScope,
+        item_id: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        self.storage.plex_match_check(&scope.item_key(item_id))
+    }
+
+    /// Desktop context actions use the account which produced the card.
+    pub async fn plex_item_action(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        action: crate::clients::plex::item_actions::Action,
+    ) -> Result<crate::clients::plex::item_actions::Outcome> {
+        use crate::clients::plex::item_actions::Action;
+        let server = self.mutation_server(&owner)?;
+        let _match = if matches!(action, Action::Match { .. } | Action::Unmatch) {
+            Some((
+                self.lock_plex_match(&MetadataScope::for_server(&server).item_key(&item_id), true)?,
+                self.lock_plex_match(&Self::library_match_key(&server), false)?,
+            ))
+        } else {
+            None
+        };
+        let metadata_write = action.changes_metadata();
+        let result = self
+            .plex
+            .item_action(&server, &item_id, action, &self.storage)
+            .await;
+        // Plex may have applied the match before the response failed. Keep the
+        // offline page, but retire its freshness and any pre-write refreshes.
+        let updated = matches!(
+            result,
+            Ok(crate::clients::plex::item_actions::Outcome::Updated)
+        );
+        if metadata_write
+            && (updated
+                || matches!(
+                    result,
+                    Err(CinlumError::Network { .. } | CinlumError::Protocol { .. })
+                ))
+        {
+            let _ = self.storage.expire_plex_metadata(&server);
+        } else if updated {
+            let _ = self
+                .storage
+                .expire_library_cache(&server.id, &server.profile_id);
+        }
+        result
     }
 
     fn mutation_server(&self, owner: &ProgressOwner) -> Result<ServerConnection> {
@@ -2819,6 +3227,20 @@ impl CinlumEngine {
         }
     }
 
+    fn library_match_key(server: &ServerConnection) -> String {
+        format!("library-{}", MetadataScope::for_server(server).item_key(""))
+    }
+
+    // Sample after capturing the durable revision. A later write invalidates
+    // that revision. A write already in flight makes this fetch stale even
+    // if its process exits before the second invalidation.
+    pub fn library_match_in_progress(&self, server: &ServerConnection) -> bool {
+        server.server_type == ServerType::Plex
+            && self
+                .lock_plex_match(&Self::library_match_key(server), true)
+                .is_err()
+    }
+
     pub fn library_cache_revision(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
@@ -2945,8 +3367,28 @@ impl CinlumEngine {
         version_id: Option<String>,
         quality: TranscodeQuality,
     ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
-        self.prepare_video_source(server_id, item_id, version_id, quality, true)
+        self.prepare_video_with_part(server_id, item_id, version_id, quality)
             .await
+            .map(|(detail, session, _)| (detail, session))
+    }
+
+    /// Keep the exact selected Plex mount alongside the native session for
+    /// subsequent subtitle refreshes, without exporting it through UniFFI.
+    pub async fn prepare_video_with_part(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+    ) -> Result<(
+        Option<MediaDetail>,
+        PlaybackSessionInfo,
+        Option<crate::clients::plex::PlexPlaybackPart>,
+    )> {
+        let (detail, session, part, _) = self
+            .prepare_video_source(server_id, item_id, version_id, quality, true)
+            .await?;
+        Ok((detail, session, part))
     }
 
     fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> ResumeRead {
@@ -2966,15 +3408,21 @@ impl CinlumEngine {
         version_id: Option<String>,
         quality: TranscodeQuality,
         for_playback: bool,
-    ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
+    ) -> Result<(
+        Option<MediaDetail>,
+        PlaybackSessionInfo,
+        Option<crate::clients::plex::PlexPlaybackPart>,
+        Option<ServerConnection>,
+    )> {
         let profile = self.storage.active_profile()?;
         // A local copy is optional for streaming. Enqueue must confirm its
         // absence before creating a transfer, even if a row is unreadable.
-        let local = match self.storage.find_completed_download(
+        let local = match self.storage.completed_copy(
             &profile.id,
             &server_id,
             &item_id,
             version_id.as_deref(),
+            for_playback,
         ) {
             Ok(row) => row,
             Err(_) if for_playback => {
@@ -2985,7 +3433,6 @@ impl CinlumEngine {
         };
         // Pre-upgrade files remain playable without attributing their history.
         if let Some(dl) = local
-            && (for_playback || dl.progress_owner.is_some())
             && let Some(local_path) = dl.local_path
         {
             return Ok((
@@ -3024,12 +3471,20 @@ impl CinlumEngine {
                     next_item: None,
                     scrub_bif_url: None,
                 },
+                None,
+                None,
             ));
         }
 
         let server = self.media_server(&server_id).await?;
+        let playback_member = if for_playback && server.server_type == ServerType::Plex {
+            self.plex.route_member(&server)?
+        } else {
+            None
+        };
         let mut resume = self.begin_resume_read(&server, &item_id);
-        let (mut detail, mut resolved) = self.playback_detail_for_server(&server, &item_id).await?;
+        let (mut detail, mut resolved, mut resources) =
+            self.playback_detail_for_server(&server, &item_id).await?;
 
         // A container is never a stream. Only the optional up-next lookup
         // below may fail without preventing playback of the selected episode.
@@ -3065,7 +3520,8 @@ impl CinlumEngine {
                 .min_by_key(|item| item.is_watched)
                 .ok_or_else(no_episode)?;
             resume = self.begin_resume_read(&server, &ep.id);
-            (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
+            (detail, resolved, resources) =
+                self.playback_detail_for_server(&server, &ep.id).await?;
             if detail.item.media_type != MediaType::Episode || detail.item.id != resume.item {
                 return Err(no_episode());
             }
@@ -3080,19 +3536,73 @@ impl CinlumEngine {
             })?),
             None => crate::services::versions::preferred_version(&detail.versions),
         };
+        if !for_playback && resolved.plex_linked {
+            self.plex.select_download_mount(&mut resolved).await?;
+        }
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
-        // Download preparation only needs the selected episode.
-        if for_playback
+        // Complete optional reads before final route authorization. They can
+        // take long enough for Plex or a local account refresh to remove it.
+        let next_item = if for_playback
             && detail.item.media_type == MediaType::Episode
             && let (Some(parent_id), Some(cur_idx)) =
                 (&detail.item.parent_id, detail.item.index_number)
             && let Ok(season) = self.playback_season(&server, parent_id).await
         {
-            session.next_item = next_episode(season.children, cur_idx);
-        }
+            next_episode(season.children, cur_idx)
+        } else {
+            None
+        };
 
+        let handoff = if for_playback && server.server_type == ServerType::Plex {
+            let member = playback_member.as_deref();
+            let route = if session.is_direct_play {
+                let version = detail
+                    .versions
+                    .iter()
+                    .find(|v| v.id == session.version_id)
+                    .ok_or_else(|| CinlumError::NotFound {
+                        message: "The playing edition is no longer available.".into(),
+                    })?;
+                self.plex
+                    .resolve_direct_play_route(
+                        &server,
+                        &resolved.base_url,
+                        version,
+                        &session,
+                        member,
+                    )
+                    .await?
+            } else {
+                self.plex
+                    .transcode_route(&server, member, &resolved.base_url)
+                    .await?
+            };
+            if route.use_hls {
+                session.stream_url =
+                    session
+                        .hls_stream_url
+                        .clone()
+                        .ok_or_else(|| CinlumError::NotFound {
+                            message: "No Plex transcode URL is available.".into(),
+                        })?;
+                session.is_direct_play = false;
+            } else if route.base != resolved.base_url {
+                resolved.base_url = route.base.clone();
+                resources.bind(&mut detail, &resolved);
+                let mut recovered =
+                    self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
+                if route.keep_hls {
+                    recovered.hls_stream_url = session.hls_stream_url;
+                }
+                session = recovered;
+            }
+            Some(route)
+        } else {
+            None
+        };
+        session.next_item = next_item;
         // Keep the observation alive through parent/next-episode requests.
         if detail.item.id == resume.item
             && session.progress_owner.as_ref() == Some(&resume.owner)
@@ -3101,7 +3611,15 @@ impl CinlumEngine {
             detail.item.view_offset_ms = position;
             session.resume_position_ms = position;
         }
-        Ok((Some(detail), session))
+        let part = handoff.as_ref().and_then(|route| {
+            crate::clients::plex::PlexPlaybackPart::capture(
+                &route.base,
+                &detail.item.id,
+                &detail.versions,
+                &session,
+            )
+        });
+        Ok((Some(detail), session, part, Some(resolved)))
     }
 
     pub async fn get_media_playback_detail(
@@ -3112,19 +3630,74 @@ impl CinlumEngine {
         let server = self.media_server(&server_id).await?;
         self.playback_detail_for_server(&server, &item_id)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
+    }
+
+    /// Prefer the playing route for tracks, with the fresh metadata route
+    /// as a fallback for the same account, title and edition.
+    pub async fn refresh_playback_detail(
+        &self,
+        server_id: String,
+        item_id: String,
+        session: &PlaybackSessionInfo,
+        prepared: Option<&crate::clients::plex::PlexPlaybackPart>,
+    ) -> std::result::Result<MediaDetail, PlaybackRefreshError> {
+        let server = self.media_server(&server_id).await?;
+        if session.progress_owner.as_ref() != Some(&ProgressOwner::from(&server)) {
+            return Err(CinlumError::Auth {
+                message: "Playback account changed.".into(),
+            }
+            .into());
+        }
+        let plex_session = server.server_type == ServerType::Plex && !session.is_offline;
+        let member = if plex_session {
+            self.plex.route_member(&server)?
+        } else {
+            None
+        };
+        let (mut detail, mut resolved, resources) =
+            self.playback_detail_for_server(&server, &item_id).await?;
+        if plex_session {
+            if detail.item.id != item_id {
+                return Err(CinlumError::Protocol {
+                    message: "Plex returned a different title during subtitle refresh.".into(),
+                }
+                .into());
+            }
+            if prepared.is_some_and(|part| part.changed(&detail.versions)) {
+                return Err(PlaybackRefreshError::PartChanged);
+            }
+            let part = prepared
+                .filter(|part| part.matches(&item_id, session, &detail.versions))
+                .ok_or_else(|| CinlumError::Protocol {
+                    message: "Plex did not confirm the playing part. Retry refresh.".into(),
+                })?;
+            let route = self
+                .plex
+                .session_part_route(&resolved, part, member.as_deref())
+                .await?;
+            // Keep the registration lock through relative URL construction.
+            resolved.base_url = route.base.clone();
+            resources.bind(&mut detail, &resolved);
+        }
+        Ok(detail)
     }
 
     async fn playback_detail_for_server(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(
+        MediaDetail,
+        ServerConnection,
+        crate::clients::plex::PlaybackResources,
+    )> {
         match server.server_type {
             ServerType::Plex => self.plex.resolved_playback_detail(server, item_id).await,
             _ => Ok((
                 self.jellyfin.get_playback_detail(server, item_id).await?,
                 server.clone(),
+                Default::default(),
             )),
         }
     }
@@ -3261,6 +3834,47 @@ impl CinlumEngine {
         })
     }
 
+    // Reconstruct candidates locally. Never contact an alternate to guess
+    // where a partial file came from or persist an authenticated source URL.
+    fn restore_download_mount(
+        &self,
+        row: &DownloadItem,
+        resolved: &mut ServerConnection,
+        detail: &MediaDetail,
+        version: &str,
+        fingerprint: &str,
+    ) -> Result<()> {
+        let registered = self
+            .storage
+            .get_server_for_profile(&row.server_id, &row.profile_id)?;
+        for base in std::iter::once(registered.base_url).chain(registered.alternate_urls) {
+            let mut candidate = resolved.clone();
+            candidate.base_url = base;
+            let Ok(session) = self.video_session(
+                &candidate,
+                detail,
+                Some(version),
+                TranscodeQuality::Original,
+            ) else {
+                continue;
+            };
+            let headers = session
+                .headers
+                .into_iter()
+                .map(|kv| (kv.key, kv.value))
+                .collect::<Vec<_>>();
+            if crate::services::downloads::source_fingerprint(row, &session.stream_url, &headers)
+                == fingerprint
+            {
+                *resolved = candidate;
+                return Ok(());
+            }
+        }
+        Err(CinlumError::InvalidInput {
+            message: crate::services::downloads::RESTART_REQUIRED.into(),
+        })
+    }
+
     async fn retry_download(&self, download_id: String, mode: RetryMode) -> Result<DownloadItem> {
         let context = self.profile_context()?;
         let missing = || CinlumError::NotFound {
@@ -3282,11 +3896,9 @@ impl CinlumEngine {
                 .storage
                 .get_server_for_profile(&row.server_id, &context.id)?;
             let owner = ProgressOwner::from(&server);
-            if row
-                .progress_owner
-                .as_ref()
-                .is_some_and(|saved| *saved != owner)
-            {
+            if row.progress_owner.as_ref().is_some_and(|saved| {
+                *saved != owner && !crate::storage::legacy_plex_download_owner(saved, &owner)
+            }) {
                 return Err(CinlumError::InvalidInput {
                     message: "Reconnect the original account to retry this download.".into(),
                 });
@@ -3294,7 +3906,7 @@ impl CinlumEngine {
             // Only a worker-verified completion for this account and exact
             // edition can finish locally. Restart always requests new bytes.
             if mode == RetryMode::Resume
-                && row.progress_owner.is_some()
+                && row.progress_owner.as_ref() == Some(&owner)
                 && let Some(version) = row.version_id.as_deref().filter(|v| !v.is_empty())
                 && crate::storage::matches_download_edition(
                     &row,
@@ -3312,7 +3924,7 @@ impl CinlumEngine {
             (server, owner)
         };
         let server = self.reachable_media_server(server).await?;
-        let (detail, resolved) = self
+        let (detail, mut resolved, _) = self
             .playback_detail_for_server(&server, &row.item_id)
             .await?;
         if detail.item.id != row.item_id {
@@ -3336,6 +3948,23 @@ impl CinlumEngine {
             .ok_or_else(|| CinlumError::NotFound {
                 message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
             })?;
+        if resolved.plex_linked {
+            if mode == RetryMode::Resume
+                && let Some(state) = self
+                    .storage
+                    .download_resume_state(&row.id, &row.profile_id)?
+            {
+                self.restore_download_mount(
+                    &row,
+                    &mut resolved,
+                    &detail,
+                    &version,
+                    &state.source_fingerprint,
+                )?;
+            } else {
+                self.plex.select_download_mount(&mut resolved).await?;
+            }
+        }
         let session = self.video_session(
             &resolved,
             &detail,
@@ -3360,6 +3989,9 @@ impl CinlumEngine {
             detail.item.duration_ms,
             self.download_directory(&context)?,
             mode,
+            resolved
+                .plex_linked
+                .then(|| (Arc::clone(&self.plex), resolved)),
         )
     }
 
@@ -3369,7 +4001,7 @@ impl CinlumEngine {
         item: MediaItem,
         version_id: Option<String>,
     ) -> Result<DownloadItem> {
-        let (detail, session) = self
+        let (detail, session, _, source) = self
             .prepare_video_source(
                 item.server_id.clone(),
                 item.id.clone(),
@@ -3383,11 +4015,12 @@ impl CinlumEngine {
         if session.is_offline {
             return self
                 .storage
-                .find_completed_download(
+                .completed_copy(
                     &profile.id,
                     &item.server_id,
                     &item.id,
                     version_id.as_deref(),
+                    false,
                 )?
                 .ok_or_else(|| CinlumError::NotFound {
                     message: "The downloaded file is no longer available.".into(),
@@ -3421,10 +4054,16 @@ impl CinlumEngine {
             .into_iter()
             .map(|kv| (kv.key, kv.value))
             .collect();
+        let source = source.ok_or_else(|| CinlumError::InvalidInput {
+            message: "Download source is unavailable.".into(),
+        })?;
         self.downloads.enqueue(
             &item,
-            session.stream_url,
-            headers,
+            DownloadRequest {
+                url: session.stream_url,
+                headers,
+                linked_source: source.plex_linked.then(|| (Arc::clone(&self.plex), source)),
+            },
             dl_dir,
             owner,
             &session.version_id,
@@ -3590,6 +4229,9 @@ impl CinlumEngine {
         Ok(replay)
     }
 
+    // Plex resolves the route once at the request boundary. For temporary
+    // addresses linked_plex_client rechecks the owner and current token after
+    // the identity probe, including during offline replay.
     async fn send_progress(
         &self,
         server: &ServerConnection,
@@ -3617,10 +4259,22 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
         watched: bool,
+        manual: Option<&ProgressOwner>,
     ) -> Result<()> {
+        let before_send = || {
+            if let Some(owner) = manual {
+                self.storage.mark_watch_attempt(owner, item_id)?;
+            }
+            Ok(())
+        };
         match server.server_type {
-            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
+            ServerType::Plex => {
+                self.plex
+                    .set_watched_after_route(server, item_id, watched, before_send)
+                    .await
+            }
             ServerType::Jellyfin | ServerType::Emby => {
+                before_send()?;
                 self.jellyfin.set_watched(server, item_id, watched).await
             }
         }?;
@@ -3717,8 +4371,50 @@ mod home_tests {
         });
         (url, handle)
     }
+    #[test]
+    fn watchlist_association_tracks_attempts_across_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let reader = open();
+        let writer = open();
+        let plex = server("http://fixture.invalid".into(), "fixture");
+        let capture = || reader.plex_watchlist_association(&plex, "42").unwrap();
+        let initial = capture();
+        let scope = MetadataScope::for_server(&plex);
+        let different = writer
+            .storage
+            .begin_plex_match(&scope, "unrelated", None)
+            .unwrap();
+        assert_eq!(capture(), initial);
+        writer.storage.reject_plex_match(different).unwrap();
+        let first = writer
+            .storage
+            .begin_plex_match(&scope, "42", Some("new"))
+            .unwrap();
+        assert_ne!(capture(), initial);
+        writer.storage.reject_plex_match(first).unwrap();
+        assert_eq!(capture(), initial);
+
+        let confirmed = || {
+            let attempt = writer
+                .storage
+                .begin_plex_match(&scope, "42", Some("selected"))
+                .unwrap();
+            writer.storage.finish_plex_match(attempt, true).unwrap();
+            capture()
+        };
+        let old = confirmed();
+        assert!(old.needs_lookup());
+        // Both are FreshLookup. The attempt number distinguishes them.
+        assert_ne!(old, confirmed());
+        let before_unmatch = capture();
+        writer.storage.begin_plex_match(&scope, "42", None).unwrap();
+        assert_ne!(capture(), before_unmatch);
+    }
+
     fn server(url: String, id: &str) -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: id.into(),
             name: id.into(),
             server_type: ServerType::Plex,
@@ -3757,8 +4453,11 @@ mod home_tests {
             .downloads
             .enqueue(
                 &item,
-                format!("{}/part", connection.base_url),
-                vec![],
+                DownloadRequest {
+                    url: format!("{}/part", connection.base_url),
+                    headers: vec![],
+                    linked_source: None,
+                },
                 dir.path().to_owned(),
                 ProgressOwner::from(&connection),
                 "edition",
@@ -3811,6 +4510,1656 @@ mod home_tests {
             engine.list_downloads().unwrap()[0].status,
             DownloadStatus::Completed
         );
+    }
+
+    fn linked_numeric_fixture(
+        dir: &tempfile::TempDir,
+        listener: &TcpListener,
+        alias: &str,
+        numeric: &str,
+    ) -> (Arc<CinlumEngine>, ServerConnection) {
+        let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap())),
+            &engine.storage,
+        );
+        // Even a legacy ID without the discovery prefix is account-linked.
+        let mut saved = server(alias.into(), "legacy-linked-test");
+        saved.alternate_urls = vec![numeric.into()];
+        let saved = store_linked_server(&engine, &saved);
+        (engine, saved)
+    }
+
+    fn store_linked_server(engine: &CinlumEngine, saved: &ServerConnection) -> ServerConnection {
+        let profile = engine.active_profile().unwrap();
+        engine
+            .storage
+            .commit_plex_link(crate::storage::PlexLinkUpdate {
+                local: &profile.id,
+                owner: &profile,
+                member: &profile,
+                account_token: "account",
+                member_token: "member",
+                servers: std::slice::from_ref(saved),
+                expected_revision: None,
+            })
+            .unwrap();
+        // Committing the link assigns the provider user ID used by history.
+        engine.storage.get_server(&saved.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn linked_file_probe_serializes_credential_changes_across_engines() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = other.active_profile().unwrap();
+        let mut replacement = saved.clone();
+        replacement.access_token = "replacement".into();
+        for user in [saved.user_id.clone(), Some("other".into())] {
+            let mut manual = replacement.clone();
+            manual.user_id = user;
+            assert!(matches!(
+                other.add_manual_server(manual),
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        let relink = || {
+            other
+                .storage
+                .commit_plex_link(crate::storage::PlexLinkUpdate {
+                    local: &profile.id,
+                    owner: &profile,
+                    member: &profile,
+                    account_token: "account",
+                    member_token: "renewed",
+                    servers: std::slice::from_ref(&replacement),
+                    expected_revision: None,
+                })
+        };
+        let edition =
+            serde_json::from_value(json!({"id":"1","part_id":"2","title":"Edition","streams":[]}))
+                .unwrap();
+        let session = serde_json::from_value(json!({
+            "stream_url":format!("{alias}/library/parts/2/file"),"version_id":"1","headers":[],
+            "audio_streams":[],"subtitle_streams":[],"chapters":[],"markers":[],
+            "resume_position_ms":0,"is_direct_play":true,"is_offline":false
+        }))
+        .unwrap();
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                if request.starts_with("CONNECT ") {
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
+                let body = if request.starts_with("GET http://account.invalid/api/v2/resources?") {
+                    json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                        "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                    .to_string()
+                } else if request.starts_with(&format!("GET {numeric}/identity ")) {
+                    json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()
+                } else {
+                    assert!(request.starts_with(&format!("GET {numeric}/library/parts/2/file?")));
+                    assert!(matches!(relink(), Err(CinlumError::Network { .. })));
+                    assert!(matches!(
+                        other.remove_server(saved.id.clone()),
+                        Err(CinlumError::Network { .. })
+                    ));
+                    assert_eq!(
+                        engine.plex.route_member(&saved).unwrap().as_deref(),
+                        Some("member")
+                    );
+                    "x".to_owned()
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let route = tokio::select! {
+            _ = provider => unreachable!(),
+            route = engine.plex.resolve_direct_play_route(&saved, alias, &edition, &session, Some("member")) => route.unwrap(),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("file probe did not complete"),
+        };
+        assert_eq!(route.base, numeric);
+        assert!(matches!(relink(), Err(CinlumError::Network { .. })));
+        drop(route);
+        relink().unwrap();
+        assert!(engine.plex.route_member(&saved).is_err());
+        other.remove_server(saved.id.clone()).unwrap();
+        other.add_manual_server(saved.clone()).unwrap();
+        assert!(engine.plex.route_member(&saved).is_err());
+        let manual = engine.storage.get_server(&saved.id).unwrap();
+        assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn subtitle_refresh_rechecks_registration_after_the_playing_route_probe() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let metadata = "http://metadata.invalid:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        for case in ["unchanged", "remove_playing", "remove_both"] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, metadata, numeric);
+            saved.alternate_urls.push(alias.into());
+            let saved = store_linked_server(&engine, &saved);
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let probed = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                    } else if url.ends_with("/identity") {
+                        if url.starts_with(numeric) {
+                            assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+                            probed.set(true);
+                            if case != "unchanged" {
+                                let mut replacement = saved.clone();
+                                replacement.alternate_urls.retain(|route| route != numeric);
+                                if case == "remove_both" {
+                                    replacement.base_url = alias.into();
+                                    replacement.alternate_urls.clear();
+                                }
+                                store_linked_server(&other, &replacement);
+                                assert!(engine.plex.route_link_current(&saved, Some("member")));
+                            }
+                        }
+                        json!({"MediaContainer":{"machineIdentifier":"test"}})
+                    } else {
+                        assert!(url.starts_with(&format!("{metadata}/library/metadata/42?")));
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"Film",
+                            "Media":[{"id":1,"Part":[{"id":2,"key":"/parts/movie","Stream":[
+                                {"streamType":3,"key":"/captions"}]}]}]}]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let refresh = async {
+                let detail = engine
+                    .get_media_playback_detail(saved.id.clone(), "42".into())
+                    .await
+                    .unwrap();
+                let mut playing = saved.clone();
+                playing.base_url = numeric.into();
+                let session = engine
+                    .video_session(&playing, &detail, None, TranscodeQuality::Original)
+                    .unwrap();
+                let part = crate::clients::plex::PlexPlaybackPart::capture(
+                    numeric,
+                    "42",
+                    &detail.versions,
+                    &session,
+                )
+                .unwrap();
+                engine
+                    .refresh_playback_detail(saved.id.clone(), "42".into(), &session, Some(&part))
+                    .await
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = refresh => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("subtitle refresh stalled during {case}"),
+            };
+            assert!(probed.get());
+            if case == "remove_both" {
+                assert!(matches!(
+                    result,
+                    Err(crate::engine::PlaybackRefreshError::Request(
+                        CinlumError::Network { .. }
+                    ))
+                ));
+            } else {
+                let expected = if case == "unchanged" {
+                    numeric
+                } else {
+                    metadata
+                };
+                assert_eq!(
+                    result.unwrap().versions[0].streams[0].external_url,
+                    Some(format!("{expected}/captions?X-Plex-Token=test"))
+                );
+            }
+        }
+    }
+
+    // Dispatch is protected through response headers. Pause the body so a
+    // second engine can refresh the registration during the Up Next read.
+    async fn begin_season_response(
+        socket: &mut tokio::net::TcpStream,
+        other: &CinlumEngine,
+        profile: &str,
+    ) {
+        assert!(other.storage.plex_link_lock(profile, true).is_err());
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        while other.storage.plex_link_lock(profile, true).is_err() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn playback_rechecks_the_registration_after_up_next_and_before_handoff() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let alternate = "http://alternate.invalid:32400";
+        for case in [
+            "withdraw",
+            "recover",
+            "new_alternate",
+            "reclassify_original",
+            "reclassify_transcode",
+            "reclassify_denied",
+            "new_alias",
+            "new_alias_withdraw_hls",
+            "new_alias_withdraw_file",
+            "new_alias_withdraw_both",
+            "after_probe",
+            "unchanged",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let new_alias = case.starts_with("new_alias");
+            let metadata = if new_alias { alternate } else { numeric };
+            let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, metadata, alias);
+            let reclassify = case.starts_with("reclassify");
+            if new_alias || reclassify {
+                saved.alternate_urls.clear();
+                saved = store_linked_server(&engine, &saved);
+            }
+            if case == "recover" {
+                saved.alternate_urls.push(alternate.into());
+                saved = store_linked_server(&engine, &saved);
+            }
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let withdraw = || {
+                let mut replacement = saved.clone();
+                replacement.base_url = alias.into();
+                replacement.alternate_urls.retain(|url| url != alias);
+                if case == "new_alternate" {
+                    replacement.alternate_urls.push(alternate.into());
+                }
+                store_linked_server(&other, &replacement);
+                assert!(engine.plex.route_link_current(&saved, Some("member")));
+            };
+            let season = Cell::new(false);
+            let probed = Cell::new(false);
+            let hls_identity = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        if case == "after_probe" && probed.get() {
+                            withdraw();
+                        }
+                        if new_alias {
+                            let mut connections = vec![
+                                json!({"uri":alias,"address":"10.20.30.40","port":32400,"local":true,"relay":false}),
+                            ];
+                            if case != "new_alias_withdraw_hls" || !probed.get() {
+                                connections.push(json!({"uri":alternate}));
+                            }
+                            if hls_identity.get() {
+                                match case {
+                                    "new_alias_withdraw_file" => {
+                                        connections.retain(|c| c["uri"] != alias)
+                                    }
+                                    "new_alias_withdraw_both" => connections.clear(),
+                                    _ => {}
+                                }
+                            }
+                            json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                                "httpsRequired":false,"connections":connections}]).to_string()
+                        } else {
+                            // Plex still lists the address. Only local registration changed.
+                            json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":case == "reclassify_denied","connections":[{"uri":alias},{"uri":numeric},{"uri":alternate}]}])
+                        .to_string()
+                        }
+                    } else if url.ends_with("/identity") {
+                        if probed.get() && url == format!("{alternate}/identity") {
+                            hls_identity.set(true);
+                        }
+                        json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()
+                    } else if url.starts_with(&format!("{metadata}/library/metadata/episode?")) {
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
+                            "title":"Episode","parentRatingKey":"season","index":1,
+                            "Media":[{"id":1,"container":"mp4","Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[]}]}]}]}}).to_string()
+                    } else if url.starts_with(&format!("{metadata}/library/metadata/season?")) {
+                        assert!(!probed.get());
+                        season.set(true);
+                        begin_season_response(&mut socket, &other, &saved.profile_id).await;
+                        if new_alias || reclassify {
+                            let mut replacement = saved.clone();
+                            replacement.alternate_urls.push(alias.into());
+                            store_linked_server(&other, &replacement);
+                        } else if matches!(case, "withdraw" | "recover" | "new_alternate") {
+                            withdraw();
+                        }
+                        socket.write_all(b"{}").await.unwrap();
+                        continue;
+                    } else if new_alias
+                        && url.starts_with(&format!("{alternate}/parts/7/file.mp4?"))
+                    {
+                        socket.write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    } else {
+                        assert!(season.get());
+                        assert_ne!(case, "withdraw");
+                        let expected = if matches!(case, "recover" | "new_alternate") {
+                            alternate
+                        } else {
+                            numeric
+                        };
+                        assert!(url.starts_with(&format!("{expected}/parts/7/file.mp4?")));
+                        probed.set(true);
+                        "x".to_owned()
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let quality = if case == "reclassify_transcode" {
+                TranscodeQuality::P720Mbps4
+            } else {
+                TranscodeQuality::Original
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, quality) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("playback stalled during {case}"),
+            };
+            assert!(season.get());
+            assert_eq!(
+                probed.get(),
+                !matches!(
+                    case,
+                    "withdraw" | "reclassify_denied" | "reclassify_transcode"
+                ),
+                "{case}"
+            );
+            if matches!(
+                case,
+                "withdraw" | "after_probe" | "new_alias_withdraw_both" | "reclassify_denied"
+            ) {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+            } else {
+                let (_, session) = result.unwrap();
+                assert_eq!(
+                    hls_identity.get(),
+                    matches!(case, "new_alias" | "new_alias_withdraw_file")
+                );
+                let expected = if matches!(
+                    case,
+                    "recover" | "new_alternate" | "new_alias_withdraw_file"
+                ) {
+                    alternate
+                } else {
+                    numeric
+                };
+                assert!(session.stream_url.starts_with(expected));
+                let hls = if case == "new_alias" {
+                    alternate
+                } else {
+                    expected
+                };
+                assert!(session.hls_stream_url.unwrap().starts_with(hls));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn linked_numeric_library_rechecks_each_page_before_metadata_delivery() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let query = LibraryQuery {
+            server_id: saved.id.clone(),
+            library_id: "1".into(),
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: false,
+            folder_id: None,
+            offset: 0,
+            limit: 2000,
+        };
+        let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        for change in [
+            "require_https",
+            "withdraw",
+            "identity",
+            "unchanged",
+            "deregister",
+            "replace",
+            "lose_alias",
+        ] {
+            let fallback = "http://replacement.invalid:32400";
+            let pages = Cell::new(0);
+            let rechecks = Cell::new(0);
+            let identities = Cell::new(0);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let later = pages.get() > 0;
+                    let response = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        if later {
+                            rechecks.set(rechecks.get() + 1);
+                            if change == "lose_alias" && rechecks.get() == 1 {
+                                let mut replacement = saved.clone();
+                                replacement.base_url = numeric.into();
+                                replacement.alternate_urls = vec![fallback.into()];
+                                store_linked_server(&other, &replacement);
+                            }
+                        }
+                        let mut connections = vec![serde_json::json!({"uri":alias})];
+                        if !later || change != "withdraw" {
+                            connections.push(
+                                serde_json::json!({"uri":numeric,"local":true,"relay":false}),
+                            );
+                        }
+                        serde_json::json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":later && matches!(change, "require_https" | "lose_alias"),"connections":connections}])
+                    } else if url == format!("{numeric}/identity") {
+                        if later {
+                            identities.set(identities.get() + 1);
+                            if matches!(change, "deregister" | "replace") && identities.get() == 1 {
+                                let mut replacement = saved.clone();
+                                replacement.alternate_urls.clear();
+                                if change == "replace" {
+                                    replacement.base_url = fallback.into();
+                                }
+                                store_linked_server(&other, &replacement);
+                            }
+                        }
+                        let machine = if later && change == "identity" {
+                            "different"
+                        } else {
+                            "test"
+                        };
+                        serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
+                    } else if url == format!("{fallback}/identity") {
+                        assert!(later && matches!(change, "replace" | "lose_alias"));
+                        serde_json::json!({"MediaContainer":{"machineIdentifier":"test"}})
+                    } else {
+                        let expected = if later && matches!(change, "replace" | "lose_alias") {
+                            fallback
+                        } else {
+                            numeric
+                        };
+                        assert!(url.starts_with(&format!("{expected}/library/sections/1/all?")));
+                        assert!(
+                            other
+                                .storage
+                                .plex_link_lock(&saved.profile_id, true)
+                                .is_err()
+                        );
+                        assert!(
+                            !later || matches!(change, "unchanged" | "replace" | "lose_alias"),
+                            "unauthorized second page after {change}"
+                        );
+                        let index = pages.get();
+                        pages.set(index + 1);
+                        let first =
+                            serde_json::json!({"type":"movie","ratingKey":"1","title":"One"});
+                        let second =
+                            serde_json::json!({"type":"movie","ratingKey":"2","title":"Two"});
+                        let rows = match index {
+                            0 => vec![first],
+                            1 => vec![second],
+                            2 => vec![first, second],
+                            _ => panic!("unexpected library page"),
+                        };
+                        serde_json::json!({"MediaContainer":{"totalSize":2,"Metadata":rows}})
+                    };
+                    let body = response.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = engine.get_complete_library(query.clone()) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric library fixture timed out"),
+            };
+            if matches!(change, "replace" | "lose_alias") {
+                assert_eq!(result.unwrap().items.len(), 2);
+                assert_eq!(pages.get(), 3);
+                store_linked_server(&other, &saved);
+            } else if change == "unchanged" {
+                assert_eq!(result.unwrap().items.len(), 2);
+                // Page two and the final page boundary check both revalidate.
+                assert_eq!((pages.get(), rechecks.get(), identities.get()), (3, 2, 2));
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+                assert_eq!((pages.get(), rechecks.get()), (1, 1));
+                assert_eq!(
+                    identities.get(),
+                    i32::from(matches!(change, "identity" | "deregister"))
+                );
+                if change == "deregister" {
+                    store_linked_server(&other, &saved);
+                }
+            }
+        }
+        let stored = engine.storage.get_server(&saved.id).unwrap();
+        assert_eq!(stored.base_url, saved.base_url);
+        assert_eq!(stored.alternate_urls, saved.alternate_urls);
+    }
+
+    #[tokio::test]
+    async fn manual_plex_prefix_does_not_change_configured_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let manual = server(url, "plex-manual");
+        engine.add_manual_server(manual.clone()).unwrap();
+        assert_eq!(engine.plex.route_member(&manual).unwrap(), None);
+        engine
+            .admin_run_maintenance(manual.id.clone(), "optimize".into())
+            .await
+            .unwrap();
+        engine
+            .set_watched(manual.id.clone(), "42".into(), true)
+            .await
+            .unwrap();
+        engine.remove_server(manual.id.clone()).unwrap();
+        assert!(engine.plex.route_member(&manual).is_err());
+        assert!(engine.plex.set_watched(&manual, "42", false).await.is_err());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn linked_owner_and_subtitle_writes_never_use_the_numeric_media_fallback() {
+        use crate::clients::plex::read_fixture_headers;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let provider = async {
+            // Only the HTTPS alias can be tried. Neither account discovery nor
+            // an HTTP server request belongs to these operations.
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("CONNECT 10-20-30-40.certificate.plex.direct:32400 "));
+                socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        };
+        let exercise = async {
+            let id = &saved.id;
+            let edit = serde_json::from_value(serde_json::json!({"title":"Film"})).unwrap();
+            for result in [
+                engine
+                    .admin_terminate_session(id.clone(), "a".into(), "test".into())
+                    .await,
+                engine
+                    .admin_scan_library(id.clone(), "1".into(), true)
+                    .await,
+                engine.admin_empty_trash(id.clone(), "1".into()).await,
+                engine
+                    .download_online_subtitle(id.clone(), "1".into(), "subtitle".into())
+                    .await,
+                engine
+                    .admin_run_maintenance(id.clone(), "optimize".into())
+                    .await,
+                engine
+                    .edit_metadata_fields(id.clone(), "1".into(), edit)
+                    .await,
+            ] {
+                assert!(
+                    matches!(result, Err(CinlumError::Network { message }) if message.contains("HTTPS"))
+                );
+            }
+            assert_eq!(engine.storage.get_server(id).unwrap().base_url, alias);
+        };
+        tokio::select! {
+            _ = exercise => {}
+            _ = provider => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("owner route fixture timed out"),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_download_https_recovery() {
+        use serde_json::json;
+        let port = std::env::var("CINLUM_TEST_TLS_PORT").unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let alternate = format!("https://127-0-0-1.fixture.plex.direct:{port}");
+        let original = "http://metadata.invalid";
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+            PlexClient::with_fixture_certificate(&cert, Some(&proxy)),
+            &engine.storage,
+        );
+        let mut saved = server(original.into(), "download");
+        saved.alternate_urls = vec![alternate.clone()];
+        let saved = store_linked_server(&engine, &saved);
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let url = request.split_whitespace().nth(1).unwrap();
+                let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                    json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                        "httpsRequired":true,"connections":[{"uri":original},{"uri":alternate}]}])
+                } else if url == format!("{original}/identity") {
+                    json!({"MediaContainer":{"machineIdentifier":"test"}})
+                } else {
+                    assert!(url.starts_with(&format!("{original}/library/metadata/movie?")));
+                    json!({"MediaContainer":{"Metadata":[{"ratingKey":"movie","type":"movie","title":"Fixture",
+                        "Media":[{"id":1,"Part":[{"id":1,"key":"/wrong"}]},
+                                 {"id":2,"Part":[{"id":7,"key":"/download/7","Stream":[]}]}]}]}})
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let (detail, session, _, source) = tokio::select! {
+            _ = provider => unreachable!(),
+            result = engine.prepare_video_source(saved.id.clone(), "movie".into(), Some("2".into()), TranscodeQuality::Original, false) => result.unwrap(),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("download selection stalled"),
+        };
+        assert_eq!(session.version_id, "2");
+        assert!(
+            session
+                .stream_url
+                .starts_with(&format!("{alternate}/download/7?"))
+        );
+        let detail = detail.unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,local_path,version_id)
+             VALUES('partial',?1,'movie','Fixture','"Movie"','paused',?2,'movie.mp4','2')"#,
+            rusqlite::params![saved.id, saved.profile_id],
+        ).unwrap();
+        let row = engine
+            .storage
+            .list_downloads(&saved.profile_id)
+            .unwrap()
+            .remove(0);
+        let headers = session
+            .headers
+            .iter()
+            .map(|h| (h.key.clone(), h.value.clone()))
+            .collect::<Vec<_>>();
+        let digest =
+            crate::services::downloads::source_fingerprint(&row, &session.stream_url, &headers);
+        let mut resolved = saved.clone();
+        let restore = |server: &mut ServerConnection, fingerprint: &str| {
+            engine.restore_download_mount(&row, server, &detail, "2", fingerprint)
+        };
+        assert!(restore(&mut resolved, "different").is_err());
+        restore(&mut resolved, &digest).unwrap();
+        assert_eq!(resolved.base_url, alternate);
+        let mut removed = saved.clone();
+        removed.alternate_urls.clear();
+        store_linked_server(&engine, &removed);
+        assert!(restore(&mut resolved, &digest).is_err());
+        assert_eq!(source.unwrap().base_url, alternate);
+        assert_eq!(
+            engine.storage.get_server(&saved.id).unwrap().base_url,
+            original
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_hls_https_recovery() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let port: u16 = std::env::var("CINLUM_TEST_TLS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let alternate = format!("https://127-0-0-1.fixture.plex.direct:{port}");
+        let numeric = "http://10.20.30.40:32400";
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        for case in ["available", "missing", "new_https", "relinked"] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://{}", listener.local_addr().unwrap());
+            let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+                PlexClient::with_fixture_certificate(&cert, Some(&proxy)),
+                &engine.storage,
+            );
+            let mut saved = server(numeric.into(), "fixture");
+            saved.alternate_urls = vec![alias.into(), "http://stale.invalid".into()];
+            if case == "available" {
+                saved.alternate_urls.push(alternate.clone());
+            }
+            let saved = store_linked_server(&engine, &saved);
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let season = Cell::new(false);
+            let reconfirmed = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        reconfirmed.set(reconfirmed.get() || season.get());
+                        let refreshed = matches!(case, "new_https" | "relinked");
+                        let mut connections = vec![json!({"uri":alias}),json!({"uri":"http://stale.invalid"})];
+                        if !refreshed || !season.get() {
+                            connections.push(json!({"uri":numeric}));
+                        }
+                        if !refreshed || season.get() {
+                            connections.push(json!({"uri":alternate}));
+                        }
+                        json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":season.get() && !refreshed,"connections":connections}])
+                    } else if url == format!("{numeric}/identity") {
+                        assert!(!season.get());
+                        json!({"MediaContainer":{"machineIdentifier":"test"}})
+                    } else if url.starts_with(&format!("{numeric}/library/metadata/episode?")) {
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
+                            "title":"Episode","parentRatingKey":"season","index":1,
+                            "Media":[{"id":1,"Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[
+                                {"streamType":3,"key":"/captions"}]}]}]}]}})
+                    } else {
+                        // A transcode must never issue a direct file probe.
+                        assert!(url.starts_with(&format!("{numeric}/library/metadata/season?")));
+                        season.set(true);
+                        if matches!(case, "new_https" | "relinked") {
+                            begin_season_response(&mut socket, &other, &saved.profile_id).await;
+                            // A second engine replaces the numeric registration
+                            // while this engine is still reading the season.
+                            let mut replacement = saved.clone();
+                            replacement.base_url = alternate.clone();
+                            replacement.alternate_urls = vec![alias.into()];
+                            if case == "relinked" {
+                                replacement.access_token = "replacement".into();
+                            }
+                            store_linked_server(&other, &replacement);
+                            socket.write_all(b"{}").await.unwrap();
+                            continue;
+                        }
+                        json!({"MediaContainer":{"Metadata":[]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = async {
+                    let result = engine.prepare_video_with_part(saved.id.clone(), "episode".into(), None, TranscodeQuality::P720Mbps4).await;
+                    if case == "available" {
+                        let (_, session, part) = result.as_ref().unwrap();
+                        season.set(false);
+                        let refreshed = engine.refresh_playback_detail(saved.id.clone(), "episode".into(), session, part.as_ref()).await.unwrap();
+                        assert_eq!(refreshed.versions[0].streams[0].external_url, session.subtitle_streams[0].external_url);
+                        season.set(true);
+                    }
+                    result
+                } => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("HLS recovery stalled"),
+            };
+            assert!(season.get());
+            assert_eq!(reconfirmed.get(), case != "relinked");
+            if matches!(case, "available" | "new_https") {
+                let (_, session, _) = result.unwrap();
+                assert!(!session.is_direct_play);
+                assert!(
+                    session
+                        .stream_url
+                        .starts_with(&format!("{alternate}/video/:/transcode/"))
+                );
+                assert!(session.stream_url.contains("maxVideoBitrate=4000&"));
+                assert_eq!(session.hls_stream_url.as_ref(), Some(&session.stream_url));
+                assert_eq!(
+                    session.subtitle_streams[0].external_url,
+                    Some(format!("{alternate}/captions?X-Plex-Token=test"))
+                );
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_history_https_proxy_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let port: u16 = std::env::var("CINLUM_TEST_TLS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let open = || {
+            let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+                PlexClient::with_fixture_certificate(&cert, None),
+                &engine.storage,
+            );
+            engine
+        };
+        let engine = open();
+        let mut saved =
+            store_linked_server(&engine, &server("http://127.0.0.1:1".into(), "fixture"));
+        let owner = ProgressOwner::from(&saved);
+        let old = engine
+            .storage
+            .stage_watch_timeline(&owner, "42", 22, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .set_watched(saved.id.clone(), "42".into(), false)
+                .await
+                .is_err()
+        );
+        let queued = engine
+            .pending_watched_request(&owner, "42")
+            .unwrap()
+            .unwrap();
+        assert!(!queued.request_id.is_empty() && !queued.watched);
+        drop(engine);
+        let engine = open();
+        let mut replays = engine.subscribe_watched_replays();
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), true)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Ok(WatchedDelivery::Queued(CinlumError::Network { .. }))
+        ));
+        let replacement = engine
+            .pending_watched_request(&owner, "42")
+            .unwrap()
+            .unwrap();
+        assert_ne!(queued.request_id, replacement.request_id);
+        assert!(replacement.watched);
+        saved.alternate_urls = vec![format!("https://127.0.0.1:{port}")];
+        store_linked_server(&engine, &saved);
+        let edit = |json| serde_json::from_value::<MetadataEditFields>(json).unwrap();
+        engine
+            .edit_metadata_fields(saved.id.clone(), "42".into(), edit(serde_json::json!({})))
+            .await
+            .unwrap();
+        // A read-only genre comparison can use the metadata proxy.
+        engine
+            .edit_metadata_fields(
+                saved.id.clone(),
+                "42".into(),
+                edit(serde_json::json!({"genres":[]})),
+            )
+            .await
+            .unwrap();
+        for result in [
+            engine
+                .edit_metadata_fields(
+                    saved.id.clone(),
+                    "42".into(),
+                    edit(serde_json::json!({"genres":[],"title":"Film"})),
+                )
+                .await,
+            engine
+                .edit_metadata_fields(
+                    saved.id.clone(),
+                    "42".into(),
+                    edit(serde_json::json!({"year":2024})),
+                )
+                .await,
+            engine
+                .download_online_subtitle(saved.id.clone(), "42".into(), "fixture".into())
+                .await,
+            engine.admin_empty_trash(saved.id.clone(), "1".into()).await,
+        ] {
+            assert!(
+                matches!(result, Err(CinlumError::Network { message }) if message.contains("Plex Direct HTTPS"))
+            );
+        }
+        // A custom proxy with a working /identity must not settle either
+        // kind of history, even with a success or a marked rejection.
+        let standalone = engine
+            .storage
+            .stage_watch_timeline(&owner, "standalone", 31, false, Some(100))
+            .unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            Some(standalone)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        let proxy_only = saved.clone();
+        saved
+            .alternate_urls
+            .push(format!("https://127-0-0-1.fixture.plex.direct:{port}"));
+        store_linked_server(&engine, &saved);
+        // A second engine withdraws only the endpoint while the first
+        // engine awaits /identity. Neither member nor credentials change.
+        let other = open();
+        {
+            let sync = engine.sync_offline_watch_states();
+            tokio::pin!(sync);
+            assert!(futures_util::poll!(&mut sync).is_pending());
+            store_linked_server(&other, &proxy_only);
+            assert_eq!(sync.await.unwrap(), 0);
+        }
+        // The verified route is cached, but no longer registered.
+        assert!(
+            engine
+                .plex
+                .report_timeline(&saved, "stale", 1, 100, "paused", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .plex
+                .download_subtitle(&saved, "42", "stale")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            Some(standalone)
+        );
+        // Reordering a still-registered endpoint does not invalidate it.
+        let mut reordered = saved.clone();
+        reordered.alternate_urls.reverse();
+        store_linked_server(&other, &reordered);
+        engine
+            .plex
+            .download_subtitle(&saved, "42", "fixture")
+            .await
+            .unwrap();
+        engine
+            .admin_empty_trash(saved.id.clone(), "1".into())
+            .await
+            .unwrap();
+        // Keep ordinary metadata on the proxy while directing only the
+        // validated legacy title update to the verified write endpoint.
+        let mut metadata_first = reordered.clone();
+        let proxy = format!("https://127.0.0.1:{port}");
+        metadata_first.alternate_urls.retain(|url| url != &proxy);
+        metadata_first.base_url = proxy;
+        store_linked_server(&other, &metadata_first);
+        engine
+            .edit_metadata_fields(
+                saved.id.clone(),
+                "42".into(),
+                edit(serde_json::json!({"genres":[],"title":"Film"})),
+            )
+            .await
+            .unwrap();
+        store_linked_server(&other, &reordered);
+        // The first actual delivery gets an unmarked 404. A generic
+        // protocol header on the next 404 cannot establish rejection either.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), true)
+            .unwrap();
+        let attempted = WatchedChoice {
+            request_id: change.request_id.clone(),
+            owner: owner.clone(),
+            item_id: "42".into(),
+            watched: true,
+        };
+        assert_ne!(replacement.request_id, attempted.request_id);
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Ok(WatchedDelivery::Queued(CinlumError::Network { .. }))
+        ));
+        // Only the unrelated standalone checkpoint succeeds.
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            None
+        );
+        // A later click blocked by the earlier attempt is not itself queued.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), false)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Err(CinlumError::Network { .. })
+        ));
+        assert!(replays.try_recv().is_err());
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(old)
+        );
+        drop(engine);
+        let engine = open();
+        let mut replays = engine.subscribe_watched_replays();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            replays.try_recv().unwrap(),
+            WatchedReplay::Accepted(attempted)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            None
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            None
+        );
+        // A direct rejection identified by the expected Plex machine
+        // does retire the request.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), false)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        assert!(replays.try_recv().is_err());
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            None
+        );
+    }
+
+    // Reproduce the merge-base reader independently of the new owner code.
+    fn legacy_plex_owner(server: &ServerConnection) -> ProgressOwner {
+        use sha2::{Digest, Sha256};
+        let identity = ("user", server.user_id.as_deref().unwrap());
+        let bytes = serde_json::to_vec(&(ServerType::Plex, &server.machine_id, identity)).unwrap();
+        ProgressOwner {
+            server_id: server.id.clone(),
+            profile_id: server.profile_id.clone(),
+            account: crate::encoding::hex_lower(&Sha256::digest(bytes)),
+        }
+    }
+
+    #[test]
+    fn rollback_cannot_stage_a_competing_bare_plex_history() {
+        for linked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let engine = open();
+            let mut saved = server("http://127.0.0.1:1".into(), "fixture");
+            if linked {
+                saved = store_linked_server(&engine, &saved);
+            } else {
+                saved.user_id = Some("viewer".into());
+                engine.add_manual_server(saved.clone()).unwrap();
+            }
+            let old = legacy_plex_owner(&saved);
+            let current = ProgressOwner::from(&saved);
+            let row = engine
+                .storage
+                .stage_watch_timeline(&current, "movie", 25, false, Some(100))
+                .unwrap();
+            engine
+                .storage
+                .journal_watched_change(&current, "show", true, None)
+                .unwrap();
+            drop(engine);
+
+            // Execute the previous build's statements on a separate connection.
+            let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+            for item in ["movie", "show"] {
+                for sql in [
+                    "INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,account,item_id,position_ms,is_watched,updated_at)
+                     VALUES(?1,?2,?3,?4,50,0,1)",
+                    "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id)
+                     VALUES(?1,?2,?3,?4,0,NULL)",
+                ] {
+                    let err = db.execute(sql, rusqlite::params![old.profile_id,old.server_id,old.account,item]).unwrap_err();
+                    assert!(err.to_string().contains("Pending Plex history"));
+                }
+            }
+            drop(db);
+            let engine = open();
+            assert_eq!(
+                engine
+                    .storage
+                    .item_watch_update_id(&saved, "movie")
+                    .unwrap(),
+                Some(row)
+            );
+            assert_eq!(
+                engine.pending_watched_choice(&current, "show").unwrap(),
+                Some(true)
+            );
+            assert_eq!(engine.pending_watched_choice(&old, "show").unwrap(), None);
+            assert!(
+                engine
+                    .storage
+                    .journal_watched_change(&current, "show", false, None)
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn linked_history_upgrade_preserves_checkpoint_boundary_and_download_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let saved = store_linked_server(&engine, &server("http://127.0.0.1:1".into(), "fixture"));
+        let old = legacy_plex_owner(&saved);
+        let current = ProgressOwner::from(&saved);
+        let row = engine
+            .storage
+            .stage_watch_timeline(&old, "42", 25, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&old, "42", true, Some(row))
+            .unwrap();
+        let download_id = crate::storage::account_download_id("edition", &old);
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,progress_account)
+             VALUES(?1,?2,'42','Fixture','"Movie"','paused',?3,?4)"#,
+            rusqlite::params![download_id, old.server_id, old.profile_id, old.account],
+        ).unwrap();
+        db.pragma_update(None, "user_version", 0).unwrap();
+        drop(engine);
+        let engine = open();
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(row)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&current, "42").unwrap(),
+            Some((true, Some(row), false))
+        );
+        assert_eq!(
+            engine
+                .storage
+                .pending_resume_position(&current, "42")
+                .unwrap(),
+            Some(25)
+        );
+        let downloads = engine.storage.list_downloads(&current.profile_id).unwrap();
+        assert_eq!(downloads[0].progress_owner.as_ref(), Some(&current));
+        assert_eq!(downloads[0].id, download_id);
+        assert!(crate::storage::matches_download_edition(
+            &downloads[0],
+            "edition"
+        ));
+        // A later old-reader write must not acquire linked authority on reopen.
+        engine
+            .storage
+            .stage_watch_timeline(&old, "43", 29, false, Some(100))
+            .unwrap();
+        drop(engine);
+        assert!(
+            open()
+                .storage
+                .item_watch_update_id(&saved, "43")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_plex_upgrade_preserves_history_and_offline_edition_without_claiming_other_users()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let mut saved = server("http://127.0.0.1:1".into(), "fixture");
+        saved.user_id = Some("viewer".into());
+        engine.add_manual_server(saved.clone()).unwrap();
+        let old = legacy_plex_owner(&saved);
+        let current = ProgressOwner::from(&saved);
+        let mut other = saved.clone();
+        other.user_id = Some("other".into());
+        let other_owner = legacy_plex_owner(&other);
+        engine
+            .storage
+            .stage_watch_timeline(&other_owner, "43", 20, false, Some(100))
+            .unwrap();
+        let row = engine
+            .storage
+            .stage_watch_timeline(&old, "42", 25, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&old, "42", true, Some(row))
+            .unwrap();
+        let edition = crate::storage::scoped_download_id("default", &saved.id, "42", "cut");
+        let download_id = crate::storage::account_download_id(&edition, &old);
+        let path = dir.path().join("offline.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        drop(engine);
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,progress_account,local_path,version_id)
+             VALUES(?1,?2,'42','Fixture','"Movie"','completed',?3,?4,?5,'cut')"#,
+            rusqlite::params![download_id, old.server_id, old.profile_id, old.account, path.to_str().unwrap()],
+        ).unwrap();
+        db.pragma_update(None, "user_version", 0).unwrap();
+        drop(db);
+        let engine = open();
+        assert_eq!(
+            engine.storage.manual_watch_change(&current, "42").unwrap(),
+            Some((true, Some(row), false))
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(row)
+        );
+        let (_, session) = engine
+            .prepare_video_playback(
+                saved.id.clone(),
+                "42".into(),
+                Some("cut".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(session.is_offline);
+        assert_eq!(session.resume_position_ms, 25);
+        assert_eq!(session.progress_owner.as_ref(), Some(&current));
+        // A still-running older worker writes its cached digest on completion.
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            "UPDATE downloads SET downloaded_bytes=7, progress_account=?1 WHERE id=?2",
+            rusqlite::params![old.account, download_id],
+        )
+        .unwrap();
+        let download = engine.storage.list_downloads("default").unwrap().remove(0);
+        assert_eq!(download.downloaded_bytes, 7);
+        assert_eq!(download.progress_owner.as_ref(), Some(&current));
+        assert_eq!(download.id, download_id);
+        let mut linked_user = saved.clone();
+        linked_user.plex_linked = true;
+        let peer = ProgressOwner::from(&linked_user);
+        db.execute(
+            "UPDATE downloads SET progress_account=?1 WHERE id=?2",
+            rusqlite::params![peer.account, download_id],
+        )
+        .unwrap();
+        let local = engine
+            .completed_download(saved.id.clone(), "42".into(), Some("cut".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.id, download_id);
+        assert!(local.progress_owner.is_none());
+        assert!(
+            engine
+                .storage
+                .completed_copy("default", &saved.id, "42", Some("cut"), false)
+                .unwrap()
+                .is_none()
+        );
+        // Simulate a file left unclassified by a disconnected upgrade.
+        db.execute(
+            "UPDATE downloads SET progress_account=NULL WHERE id=?1",
+            [&download_id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE downloads SET progress_account=?1 WHERE id=?2",
+            rusqlite::params![old.account, download_id],
+        )
+        .unwrap();
+        let local = engine
+            .completed_download(saved.id.clone(), "42".into(), Some("cut".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.id, download_id);
+        assert!(local.progress_owner.is_none());
+        let (_, offline) = engine
+            .prepare_video_playback(
+                saved.id.clone(),
+                "42".into(),
+                Some("cut".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(offline.is_offline && offline.progress_owner.is_none());
+        let item = crate::clients::plex::parse_plex_item(
+            &saved,
+            &serde_json::json!({"ratingKey":"42","title":"Fixture","type":"movie"}),
+        );
+        let existing = engine
+            .enqueue_download_version(item, Some("cut".into()))
+            .await
+            .unwrap();
+        assert_eq!(existing.id, download_id);
+        assert!(existing.progress_owner.is_none());
+        assert_eq!(engine.storage.list_downloads("default").unwrap().len(), 1);
+        assert!(!crate::storage::matches_download_edition(
+            &download,
+            "different"
+        ));
+        engine.add_manual_server(other.clone()).unwrap();
+        drop(engine);
+        let engine = open();
+        assert_eq!(
+            engine.storage.item_watch_update_id(&other, "43").unwrap(),
+            None
+        );
+        assert!(
+            engine
+                .storage
+                .find_completed_download("default", &saved.id, "42", Some("cut"))
+                .unwrap()
+                .is_none()
+        );
+        let mut linked = saved;
+        linked.plex_linked = true;
+        assert_ne!(
+            crate::storage::account_download_id(&edition, &current),
+            crate::storage::account_download_id(&edition, &ProgressOwner::from(&linked))
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_history_never_replays_to_a_manual_registration_with_the_same_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine = open();
+        let linked = store_linked_server(
+            &engine,
+            &server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "shared",
+            ),
+        );
+        let owner = ProgressOwner::from(&linked);
+        let id = engine
+            .storage
+            .stage_watch_timeline(&owner, "42", 22, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .set_watched(linked.id.clone(), "43".into(), true)
+                .await
+                .is_err()
+        );
+        engine.remove_server(linked.id.clone()).unwrap();
+        // Even a caller passing the entire previous record cannot carry
+        // over its registration mode or its history.
+        engine.add_manual_server(linked.clone()).unwrap();
+        drop(engine);
+        let engine = open();
+        let manual = engine.storage.get_server(&linked.id).unwrap();
+        assert!(!manual.plex_linked);
+        assert_ne!(ProgressOwner::from(&manual), owner);
+        assert!(matches!(
+            engine.set_watched(manual.id.clone(), "42".into(), true).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("previous Plex connection")
+        ));
+        // The manual registration cannot submit a competing edit before
+        // a relink would make the original pending choice eligible again.
+        assert!(matches!(
+            engine.set_watched(manual.id.clone(), "43".into(), false).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("previous Plex connection")
+        ));
+        assert_eq!(
+            engine
+                .pending_watched_choice(&(&manual).into(), "43")
+                .unwrap(),
+            None
+        );
+        assert!(
+            engine
+                .storage
+                .journal_watched_change(&(&manual).into(), "other", false, None)
+                .unwrap()
+        );
+        engine
+            .storage
+            .reject_manual_request(&(&manual).into(), "other")
+            .unwrap();
+        let manual_owner = ProgressOwner::from(&manual);
+        let receipt_id = engine
+            .storage
+            .stage_watch_timeline(&owner, "receipt", 15, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&owner, "receipt", true, Some(receipt_id))
+            .unwrap();
+        let receipt_db =
+            rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        receipt_db.execute_batch("CREATE TRIGGER defer_checkpoint BEFORE DELETE ON offline_watch_queue WHEN OLD.item_id='receipt' BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        assert!(matches!(
+            engine
+                .storage
+                .acknowledge_watched_change(&owner, "receipt", Some(receipt_id))
+                .unwrap(),
+            crate::storage::WatchReceipt::CleanupPending(_)
+        ));
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "receipt", None)
+                .unwrap()
+        );
+        receipt_db
+            .execute_batch("DROP TRIGGER defer_checkpoint")
+            .unwrap();
+        engine
+            .storage
+            .stage_watch_timeline(&owner, "receipt", 35, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "receipt", None)
+                .unwrap()
+        );
+        let later = engine
+            .storage
+            .stage_watch_timeline(&manual_owner, "ordered", 18, false, Some(100))
+            .unwrap();
+        let latest = engine
+            .storage
+            .stage_watch_timeline(&owner, "ordered", 38, false, Some(100))
+            .unwrap();
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "ordered", Some(later))
+                .unwrap()
+        );
+        assert!(
+            engine
+                .storage
+                .pending_in_other_plex_mode(&owner, "ordered", Some(latest))
+                .unwrap()
+        );
+        engine.storage.delete_offline_watch_entry(later).unwrap();
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&owner, "ordered", Some(latest))
+                .unwrap()
+        );
+        engine.storage.delete_offline_watch_entry(latest).unwrap();
+        tokio::select! {
+            _ = listener.accept() => panic!("a competing timeline was delivered"),
+            result = engine.report_playback_progress(manual_owner, "43".into(), 98, 100, "stopped".into()) => result.unwrap(),
+        }
+        assert!(
+            engine
+                .storage
+                .item_watch_update_id(&manual, "43")
+                .unwrap()
+                .is_some()
+        );
+        let legacy = legacy_plex_owner(&manual);
+        assert_ne!(legacy, owner);
+        assert_eq!(
+            engine.storage.manual_watch_change(&legacy, "43").unwrap(),
+            None
+        );
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        assert!(
+            !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE id=?1 AND account=?2)",
+                rusqlite::params![id, legacy.account],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        assert!(engine.plex.route_member(&linked).is_err());
+        tokio::select! {
+            _ = listener.accept() => panic!("a manual endpoint received linked history"),
+            result = engine.sync_offline_watch_states() => assert_eq!(result.unwrap(), 0),
+        }
+        assert_eq!(
+            engine.storage.item_watch_update_id(&manual, "42").unwrap(),
+            None
+        );
+        engine.remove_server(manual.id).unwrap();
+        let restored = store_linked_server(&engine, &linked);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&restored, "42")
+                .unwrap(),
+            Some(id)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "43").unwrap(),
+            Some((true, None, false))
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_history_stays_pending_without_https_even_if_http_is_advertised() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, numeric, alias);
+        let owner = ProgressOwner::from(&saved);
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                // The HTTP endpoint must never receive a history request, so
+                // neither success nor refusal there can consume a journal row.
+                assert!(request.starts_with("CONNECT 10-20-30-40.certificate.plex.direct:32400 "));
+                socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        };
+        let exercise = async {
+            engine
+                .report_progress(saved.id.clone(), "live".into(), 42, 100, "playing".into())
+                .await
+                .unwrap();
+            let live = engine
+                .storage
+                .item_watch_update_id(&saved, "live")
+                .unwrap()
+                .unwrap();
+            for (item, watched) in [("watched", true), ("unwatched", false)] {
+                let old = engine
+                    .storage
+                    .stage_watch_timeline(&owner, item, 22, false, Some(100))
+                    .unwrap();
+                let result = engine
+                    .set_watched(saved.id.clone(), item.into(), watched)
+                    .await;
+                assert!(
+                    matches!(result, Err(CinlumError::Network { message }) if message.contains("HTTPS"))
+                );
+                assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+                assert_eq!(
+                    engine.storage.manual_watch_change(&owner, item).unwrap(),
+                    Some((watched, Some(old), false))
+                );
+                assert_eq!(
+                    engine.storage.item_watch_update_id(&saved, item).unwrap(),
+                    Some(old)
+                );
+                // No authenticated request was sent. The second choice
+                // replaces both the earlier intent and its checkpoint ID.
+                let next = engine
+                    .storage
+                    .stage_watch_timeline(&owner, item, 44, false, Some(100))
+                    .unwrap();
+                assert!(
+                    engine
+                        .set_watched(saved.id.clone(), item.into(), !watched)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    engine.storage.manual_watch_change(&owner, item).unwrap(),
+                    Some((!watched, Some(next), false))
+                );
+            }
+            assert_eq!(
+                engine.storage.item_watch_update_id(&saved, "live").unwrap(),
+                Some(live)
+            );
+            assert_eq!(engine.download_resume_position(owner, "live".into()), 42);
+        };
+        tokio::select! {
+            _ = provider => unreachable!(),
+            _ = exercise => {},
+            _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("linked history fixture timed out"),
+        }
     }
 
     #[tokio::test]
@@ -3928,23 +6277,48 @@ mod home_tests {
 
     #[tokio::test]
     async fn home_and_discovery_reject_late_publication_across_engines() {
-        async fn respond(listener: &TcpListener, count: usize, section: &str) {
-            for _ in 0..count {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
-                let body = if req.contains("/Views ") {
-                    match section {
-                        "failed" => "{}".to_owned(),
-                        "partial" => {
-                            r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+        // Time each refresh independently while we control the order of completion
+        // so earlier loopback requests and SQLite commits cannot consume its budget.
+        async fn exchange<T>(
+            refresh: impl Future<Output = T>,
+            listener: &TcpListener,
+            count: usize,
+            section: &str,
+        ) -> T {
+            let mut served = 0;
+            let respond = async {
+                for _ in 0..count {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if req.contains("/Views ") {
+                        match section {
+                            "failed" => "{}".to_owned(),
+                            "partial" => {
+                                r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+                            }
+                            _ => format!(
+                                r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#
+                            ),
                         }
-                        _ => format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#),
-                    }
-                } else {
-                    r#"{"Items":[]}"#.to_owned()
-                };
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-            }
+                    } else {
+                        r#"{"Items":[]}"#.to_owned()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    served += 1;
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(refresh, respond)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("refresh {section} timed out after {served}/{count} responses")
+            });
+            result
         }
         let dir = tempfile::tempdir().unwrap();
         let first = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -3957,74 +6331,64 @@ mod home_tests {
         first.add_manual_server(source.clone()).unwrap();
         let mut newer = source.clone();
         newer.base_url = format!("http://{}", fast.local_addr().unwrap());
-        tokio::time::timeout(Duration::from_secs(5), async {
-            for home_first in [true, false] {
-                let older = async {
-                    if home_first {
-                        first
-                            .home_for_server(source.clone())
-                            .await
-                            .unwrap()
-                            .libraries
-                    } else {
-                        first.discover_sections(source.clone()).await.unwrap().0
-                    }
-                };
-                tokio::pin!(older);
-                assert!(futures_util::poll!(&mut older).is_pending());
-                let latest = if home_first { "discovery" } else { "home" };
+        for home_first in [true, false] {
+            let older = async {
                 if home_first {
-                    let (live, ()) = tokio::join!(
-                        second.discover_sections(newer.clone()),
-                        respond(&fast, 1, latest)
-                    );
-                    assert!(live.unwrap().1);
+                    first
+                        .home_for_server(source.clone())
+                        .await
+                        .unwrap()
+                        .libraries
                 } else {
-                    let (live, ()) = tokio::join!(
-                        second.home_for_server(newer.clone()),
-                        respond(&fast, 4, latest)
-                    );
-                    assert_eq!(live.unwrap().libraries[0].id, latest);
+                    first.discover_sections(source.clone()).await.unwrap().0
                 }
-                let (live, ()) =
-                    tokio::join!(older, respond(&slow, if home_first { 4 } else { 1 }, "old"));
-                assert_eq!(live[0].id, "old");
+            };
+            tokio::pin!(older);
+            assert!(futures_util::poll!(&mut older).is_pending());
+            let latest = if home_first { "discovery" } else { "home" };
+            if home_first {
+                let live =
+                    exchange(second.discover_sections(newer.clone()), &fast, 1, latest).await;
+                assert!(live.unwrap().1);
+            } else {
+                let live = exchange(second.home_for_server(newer.clone()), &fast, 4, latest).await;
+                assert_eq!(live.unwrap().libraries[0].id, latest);
+            }
+            let live = exchange(older, &slow, if home_first { 4 } else { 1 }, "old").await;
+            assert_eq!(live[0].id, "old");
+            assert_eq!(
+                first.home_snapshot(&source).unwrap().libraries[0].id,
+                latest
+            );
+        }
+        // Home starts later, but its missing rows are not newer evidence.
+        // Discovery commits while the Home feeds are still outstanding.
+        for (status, count, ids) in [
+            ("failed", 3, vec!["fresh"]),
+            ("partial", 4, vec!["extra", "next"]),
+        ] {
+            let fresh = *ids.last().unwrap();
+            let discovery = first.discover_sections(source.clone());
+            tokio::pin!(discovery);
+            assert!(futures_util::poll!(&mut discovery).is_pending());
+            let home = second.home_for_server(newer.clone());
+            tokio::pin!(home);
+            assert!(futures_util::poll!(&mut home).is_pending());
+            let live = exchange(discovery, &slow, 1, fresh).await;
+            assert!(live.unwrap().1);
+            let result = exchange(home, &fast, count, status).await;
+            for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
+                assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
                 assert_eq!(
-                    first.home_snapshot(&source).unwrap().libraries[0].id,
-                    latest
+                    snapshot
+                        .libraries
+                        .iter()
+                        .map(|s| s.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ids
                 );
             }
-            // Home starts later, but its missing rows are not newer evidence.
-            // Discovery commits while the Home feeds are still outstanding.
-            for (status, count, ids) in [
-                ("failed", 3, vec!["fresh"]),
-                ("partial", 4, vec!["extra", "next"]),
-            ] {
-                let fresh = *ids.last().unwrap();
-                let discovery = first.discover_sections(source.clone());
-                tokio::pin!(discovery);
-                assert!(futures_util::poll!(&mut discovery).is_pending());
-                let home = second.home_for_server(newer.clone());
-                tokio::pin!(home);
-                assert!(futures_util::poll!(&mut home).is_pending());
-                let (live, ()) = tokio::join!(discovery, respond(&slow, 1, fresh));
-                assert!(live.unwrap().1);
-                let (result, ()) = tokio::join!(home, respond(&fast, count, status));
-                for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
-                    assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
-                    assert_eq!(
-                        snapshot
-                            .libraries
-                            .iter()
-                            .map(|s| s.id.as_str())
-                            .collect::<Vec<_>>(),
-                        ids
-                    );
-                }
-            }
-        })
-        .await
-        .expect("Home and discovery must complete independently across engines");
+        }
     }
 
     #[tokio::test]
@@ -4527,6 +6891,335 @@ mod home_tests {
             results.movies[0].badges.resolution,
             results.movies[0].alternate_copies[0].resolution
         );
+    }
+
+    #[tokio::test]
+    async fn direct_play_checks_the_selected_part_and_keeps_failover_session_local() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Both routes can serve metadata. Vary what they return for edition 2.
+        #[derive(Clone, Copy)]
+        enum Part {
+            Error,
+            Byte,
+            WrongRange,
+            MissingRange,
+            Full,
+            Empty,
+            Html,
+        }
+        use Part::*;
+        async fn endpoint(
+            prefix: &'static str,
+            machine: &'static str,
+            part: Part,
+        ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}{prefix}", listener.local_addr().unwrap());
+            let signed = format!("{base}/external.vtt?signature=independent&X-Plex-Token=test");
+            let parts = Arc::new(AtomicUsize::new(0));
+            let count = parts.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    let path = request
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .strip_prefix(prefix)
+                        .unwrap();
+                    let (code, body, content_type) = if path == "/identity" {
+                        (
+                            "200 OK",
+                            serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
+                                .to_string(),
+                            "application/json",
+                        )
+                    } else if path.starts_with("/library/metadata/movie?") {
+                        let key = if request
+                            .to_ascii_lowercase()
+                            .contains("x-plex-token: new-session")
+                        {
+                            "/new/locator?signature=renewed"
+                        } else {
+                            "/parts/second?edition=2"
+                        };
+                        ("200 OK", serde_json::json!({"MediaContainer":{"Metadata":[{
+                            "ratingKey":"movie","type":"movie","title":"Film","viewOffset":42000,
+                            "Chapter":[{"thumb":"/chapter"},{"thumb":signed}],
+                            "Media":[{"id":1,"Part":[{"id":1,"key":"/parts/first"}]},
+                                {"id":2,"Part":[{"id":2,"key":key,"Stream":[
+                                    {"streamType":3,"key":"/captions"},
+                                    {"streamType":3,"key":"https://cdn.example/captions.vtt"},
+                                    {"streamType":3,"key":signed}
+                                ]}]}]
+                        }]}}).to_string(), "application/json")
+                    } else {
+                        assert!(path.starts_with("/parts/second?edition=2&"));
+                        assert!(
+                            request
+                                .to_ascii_lowercase()
+                                .contains("\r\nrange: bytes=0-0\r\n")
+                        );
+                        count.fetch_add(1, Ordering::SeqCst);
+                        match part {
+                            Error => ("500 Internal Server Error", "failed".into(), "text/plain"),
+                            Byte | WrongRange | MissingRange => {
+                                ("206 Partial Content", "x".into(), "video/mp4")
+                            }
+                            Full => ("200 OK", "movie".into(), "application/octet-stream"),
+                            Empty => ("200 OK", String::new(), "video/mp4"),
+                            Html => (
+                                "200 OK",
+                                "<html>Login</html>".into(),
+                                "text/html; charset=UTF-8",
+                            ),
+                        }
+                    };
+                    let range = if code == "206 Partial Content" {
+                        match part {
+                            WrongRange => "Content-Range: bytes 1-1/1234\r\n",
+                            MissingRange => "",
+                            _ => "Content-Range: bytes 0-0/1234\r\n",
+                        }
+                    } else {
+                        ""
+                    };
+                    let _ = socket.write_all(format!(
+                        "HTTP/1.1 {code}\r\n{range}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+                    ).as_bytes()).await;
+                }
+            });
+            (base, parts, task)
+        }
+
+        for (original, machine, alternate, switch, expected_probes) in [
+            (Error, "test", Byte, true, 1),
+            (Error, "test", Full, true, 1),
+            (Byte, "test", Byte, false, 0),
+            (WrongRange, "test", Byte, true, 1),
+            (MissingRange, "test", Byte, true, 1),
+            (Error, "test", WrongRange, false, 1),
+            (Error, "test", MissingRange, false, 1),
+            (Error, "other", Byte, false, 0),
+            (Error, "test", Empty, false, 1),
+            (Error, "test", Html, false, 1),
+        ] {
+            let (base, first_count, first) = endpoint("/proxy", "test", original).await;
+            let (other, second_count, second) = endpoint("/local", machine, alternate).await;
+            let (later, unused_count, unused) = endpoint("/later", "test", Byte).await;
+            let dir = tempfile::tempdir().unwrap();
+            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let mut connection = server(base.clone(), "plex");
+            connection.user_id = Some("viewer".into());
+            connection.alternate_urls = vec![other.clone()];
+            if switch {
+                connection.alternate_urls.push(later);
+            }
+            engine.add_manual_server(connection.clone()).unwrap();
+            for (playback, quality) in [
+                (false, TranscodeQuality::Original),
+                (true, TranscodeQuality::P720Mbps4),
+            ] {
+                engine
+                    .prepare_video_source(
+                        "plex".into(),
+                        "movie".into(),
+                        Some("2".into()),
+                        quality,
+                        playback,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(first_count.load(Ordering::SeqCst), 0);
+            let (prepared, session, part) = engine
+                .prepare_video_with_part(
+                    "plex".into(),
+                    "movie".into(),
+                    Some("2".into()),
+                    TranscodeQuality::Original,
+                )
+                .await
+                .unwrap();
+            let versions = prepared.unwrap().versions;
+            let expected = if switch { &other } else { &base };
+            let capture = |session: &PlaybackSessionInfo| {
+                crate::clients::plex::PlexPlaybackPart::capture(
+                    expected, "movie", &versions, session,
+                )
+            };
+            let part = part.unwrap();
+            let mut changed = versions.clone();
+            changed[1].part_key = Some("/new/path?signature=rotated".into());
+            assert!(part.matches("movie", &session, &changed));
+            changed[1].part_id = "other".into();
+            assert!(!part.matches("movie", &session, &changed));
+            assert!(part.changed(&changed));
+            assert!(!part.changed(&[]));
+            assert!(part.changed(&changed[..1]));
+            changed[1].part_id.clear();
+            assert!(part.changed(&changed));
+            changed[1].part_key = None;
+            assert!(!part.changed(&changed));
+            assert!(!part.matches("other", &session, &versions));
+            assert!(
+                session
+                    .stream_url
+                    .starts_with(&format!("{expected}/parts/second?edition=2&"))
+            );
+            assert!(
+                session
+                    .hls_stream_url
+                    .as_ref()
+                    .unwrap()
+                    .contains("mediaIndex=1&")
+            );
+            assert!(
+                session
+                    .hls_stream_url
+                    .as_ref()
+                    .unwrap()
+                    .starts_with(&format!("{base}/video/"))
+            );
+            for resource in [
+                session.scrub_bif_url.as_ref().unwrap(),
+                session.subtitle_streams[0].external_url.as_ref().unwrap(),
+                session.chapters[0].thumb_url.as_ref().unwrap(),
+            ] {
+                assert!(resource.starts_with(&format!("{expected}/")));
+            }
+            assert_eq!(
+                session.subtitle_streams[1].external_url.as_deref(),
+                Some("https://cdn.example/captions.vtt")
+            );
+            assert_eq!(
+                session.subtitle_streams[2].external_url.as_ref().unwrap(),
+                &format!("{base}/external.vtt?signature=independent&X-Plex-Token=test")
+            );
+            assert_eq!(
+                session.chapters[1].thumb_url,
+                session.subtitle_streams[2].external_url
+            );
+            let refreshed = engine
+                .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
+                .await
+                .unwrap();
+            assert!(matches!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, None)
+                    .await,
+                Err(crate::engine::PlaybackRefreshError::Request(
+                    CinlumError::Protocol { .. }
+                ))
+            ));
+            let tracks = &refreshed.versions[1].streams;
+            assert_eq!(
+                tracks[0].external_url,
+                session.subtitle_streams[0].external_url
+            );
+            assert_eq!(
+                tracks[2].external_url,
+                session.subtitle_streams[2].external_url
+            );
+            let mut rotated = connection.clone();
+            rotated.access_token = "new-session".into();
+            engine.add_manual_server(rotated.clone()).unwrap();
+            let updated = engine
+                .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
+                .await
+                .unwrap();
+            let updated_tracks = &updated.versions[1].streams;
+            assert_eq!(
+                updated_tracks[0].external_url,
+                Some(format!("{expected}/captions?X-Plex-Token=new-session"))
+            );
+            assert_eq!(updated_tracks[2].external_url, tracks[2].external_url);
+            second.abort();
+            if switch {
+                let _ = second.await;
+                let fallback = engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
+                    .await
+                    .unwrap();
+                let fallback_tracks = &fallback.versions[1].streams;
+                assert_eq!(
+                    fallback_tracks[0].external_url,
+                    Some(format!("{base}/captions?X-Plex-Token=new-session"))
+                );
+                assert_eq!(fallback_tracks[1].external_url, tracks[1].external_url);
+                assert_eq!(fallback_tracks[2].external_url, tracks[2].external_url);
+                // A later resource refresh removes the original playback
+                // address altogether, while retaining this edition.
+                rotated.alternate_urls.clear();
+                engine.add_manual_server(rotated.clone()).unwrap();
+                let removed = engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    removed.versions[1].streams[0].external_url,
+                    fallback_tracks[0].external_url
+                );
+            }
+            let mut unrelated = session.clone();
+            unrelated.stream_url = session.stream_url.replace("edition=2", "edition=3");
+            assert!(
+                engine
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
+                    .await
+                    .is_err()
+            );
+            unrelated.stream_url = format!("{}&extra=1", session.stream_url);
+            assert!(
+                engine
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
+                    .await
+                    .is_err()
+            );
+            unrelated.stream_url = "https://unknown.example/parts/second".into();
+            assert!(
+                engine
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
+                    .await
+                    .is_err()
+            );
+            rotated.user_id = Some("different-viewer".into());
+            engine.add_manual_server(rotated).unwrap();
+            assert!(matches!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
+                    .await,
+                Err(crate::engine::PlaybackRefreshError::Request(
+                    CinlumError::Auth { .. }
+                ))
+            ));
+            assert_eq!(session.resume_position_ms, 42000);
+            assert_eq!(session.progress_owner, Some((&connection).into()));
+            assert_eq!(engine.storage.get_server("plex").unwrap().base_url, base);
+            assert_eq!(first_count.load(Ordering::SeqCst), 1);
+            assert_eq!(second_count.load(Ordering::SeqCst), expected_probes);
+            assert_eq!(unused_count.load(Ordering::SeqCst), 0);
+            unused.abort();
+            first.abort();
+        }
     }
 
     #[tokio::test]

@@ -30,17 +30,24 @@ mkdir -p "$out" "$build_root"
   git rev-parse HEAD
 } > "$out/toolchain.txt"
 
-xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
+# Only the second family in this job can reuse the exact same SDK and target.
+reuse_ios=false
+if [[ "$platform:$mode:$family" == iOS:simulator:iPad && "${CINLUM_REUSE_IOS_SIM:-}" == true ]]; then
+  reuse_ios=true
+else
+  xcodegen_bin="$(bash scripts/ci/github-xcodegen.sh)"
 
-rustup target add "$rust_target"
-cargo build --locked -p cinlum-core --release
-mkdir -p apps/apple/Shared/Generated
-cargo run --locked -p uniffi-bindgen -- generate \
-  --library target/release/libcinlum_core.dylib --language swift \
-  --out-dir apps/apple/Shared/Generated
-if [[ "$platform:$mode:$family" == iOS:simulator:iPhone ]]; then
-  bash scripts/check-home-loading.sh
+  rustup target add "$rust_target"
+  cargo build --locked -p cinlum-core --release
+  mkdir -p apps/apple/Shared/Generated
+  cargo run --locked -p uniffi-bindgen -- generate \
+    --library target/release/libcinlum_core.dylib --language swift \
+    --out-dir apps/apple/Shared/Generated
+  if [[ "$platform:$mode:$family" == iOS:simulator:iPhone ]]; then
+    bash scripts/check-home-loading.sh
+  fi
 fi
+
 # Clang rejects multiple Apple deployment-target variables in one environment.
 unset MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET
 if [[ "$platform" == iOS ]]; then
@@ -48,8 +55,13 @@ if [[ "$platform" == iOS ]]; then
 else
   export TVOS_DEPLOYMENT_TARGET=17.0
 fi
-cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
-(cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
+if [[ "$reuse_ios" != true ]]; then
+  cargo rustc --locked --lib --crate-type staticlib -p cinlum-core --release --target "$rust_target"
+  (cd apps/apple && "$xcodegen_bin" generate --spec project.yml)
+  if [[ "$platform:$mode:$family" == iOS:simulator:iPhone && -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
+  fi
+fi
 
 args=(
   -project apps/apple/Cinlum.xcodeproj -scheme "Cinlum-$platform"

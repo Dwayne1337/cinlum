@@ -395,10 +395,8 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
         .map(|it| poster_card(this, it, "pl", 160.0, p, cx))
         .collect();
 
-    div()
-        .id("playlists-scroll")
-        .size_full()
-        .overflow_y_scroll()
+    let page = div()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -418,6 +416,95 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     cx,
                 )),
         )
+        .when(!this.video_queue.entries().is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .gap_2()
+                    .bg(p.surface)
+                    .rounded_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                                    "Up Next · {}",
+                                    this.video_queue.entries().len()
+                                )),
+                            )
+                            .child(secondary_icon_button(
+                                "clear-queue",
+                                Some("icons/x.svg"),
+                                "Clear",
+                                p,
+                                |app, _, cx| {
+                                    app.video_queue.clear();
+                                    cx.notify()
+                                },
+                                cx,
+                            )),
+                    )
+                    .children(this.video_queue.entries().iter().map(|entry| {
+                        let id = entry.id;
+                        let item = &entry.item;
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("queued-{id}")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .rounded_md()
+                                    .p_2()
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(p.surface_hover))
+                                    .child(icon_svg("icons/play.svg", 16., p.accent))
+                                    .when(entry.failed, |el| {
+                                        el.child(
+                                            div().text_sm().text_color(p.warning).child("Retry"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(SharedString::from(item.title.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(p.text_muted)
+                                            .child(SharedString::from(item.server_name.clone())),
+                                    )
+                                    .on_activate(p, cx, move |app, window, cx| {
+                                        app.play_queued(id, false, window, cx);
+                                    }),
+                            )
+                            .child(icon_only_button(
+                                SharedString::from(format!("unqueue-{id}")),
+                                "icons/x.svg",
+                                p,
+                                move |app, _, cx| {
+                                    app.video_queue.remove(id);
+                                    cx.notify()
+                                },
+                                cx,
+                            ))
+                    })),
+            )
+        })
         .when_some(this.secondary.playlist_refresh.error.clone(), |el, err| {
             el.child(div().text_color(p.warning).child(format!(
                 "Could not refresh playlists. Try Refresh again. {err}"
@@ -456,11 +543,11 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     .children(cards)
                     .into_any_element()
             },
-        )
-        .into_any_element()
+        );
+    super::scroll_page(this, "playlists-scroll", page, p, cx)
 }
 
-fn toggle_chip(
+pub(super) fn toggle_chip(
     id: &'static str,
     label: &'static str,
     active: bool,

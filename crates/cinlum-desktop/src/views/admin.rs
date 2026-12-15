@@ -124,10 +124,7 @@ pub fn render_admin(
         );
 
     let mut body = div()
-        .id("admin-scroll")
-        .flex_1()
         .w_full()
-        .overflow_y_scroll()
         .p(px(super::PAGE_INSET))
         .flex()
         .flex_col()
@@ -210,7 +207,14 @@ pub fn render_admin(
         };
     }
 
-    page = page.child(body);
+    page = page.child(velorra::scroll_area(
+        "admin-scroll",
+        &this.page_scroll,
+        &this.page_scrollbar,
+        body.into_any_element(),
+        p,
+        cx,
+    ));
     page.into_any_element()
 }
 

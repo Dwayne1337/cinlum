@@ -350,5 +350,39 @@ class SimulatorSelection(unittest.TestCase):
         self.assertEqual(SIMULATOR.select_device_type(devices, runtime, "iPad")["identifier"], "pad")
 
 
+class AppleBuildReuse(unittest.TestCase):
+    def test_only_second_ios_family_reuses_native_build(self):
+        # Exercise the build portion without starting a simulator or installing tools.
+        script = (ROOT / "scripts/ci/github-apple.sh").read_text().split("args=(", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ci = root / "scripts/ci"
+            ci.mkdir(parents=True)
+            (root / "apps/apple").mkdir(parents=True)
+            (ci / "github-apple.sh").write_text(script)
+            (ci / "github-xcodegen.sh").write_text("echo xcodegen")
+            (root / "scripts/check-home-loading.sh").write_text("echo home")
+            for tool in ("git", "xcrun", "rustc", "rustup", "cargo", "uname", "xcodegen", "xcodebuild"):
+                stub = root / tool
+                stub.write_text("#!/bin/sh\n" + ("echo arm64" if tool == "uname" else 'echo "$0 $@"') + "\n")
+                stub.chmod(0o755)
+            output = root / "outputs"
+
+            def run(platform, mode, family, ready=""):
+                env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output),
+                       "CINLUM_REUSE_IOS_SIM": ready}
+                return subprocess.check_output(["bash", ci / "github-apple.sh", platform, mode, family],
+                                               text=True, env=env)
+
+            first = run("iOS", "simulator", "iPhone")
+            self.assertIn("home", first)
+            self.assertIn("cargo rustc", first)
+            self.assertEqual(output.read_text(), "ios_sim_ready=true\n")
+            self.assertNotIn("cargo ", run("iOS", "simulator", "iPad", "true"))
+            self.assertIn("cargo rustc", run("iOS", "simulator", "iPad"))
+            self.assertIn("cargo rustc", run("tvOS", "simulator", "AppleTV", "true"))
+            self.assertIn("cargo rustc", run("iOS", "device", "device", "true"))
+
+
 if __name__ == "__main__":
     unittest.main()

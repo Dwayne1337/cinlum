@@ -8,6 +8,26 @@ Stable versions use names such as 1.0.0. Nightlies use names such as 1.0.0-night
 
 The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
+## Switching desktop versions after a Plex match change
+
+After using **Fix Match** or **Unmatch**, stay on a version that checks pending Plex matches. Older versions can open the same database but ignore these checks. A Watchlist edit from Library details in an older version can add or remove the previous title.
+
+Cinlum instances sharing a data directory prevent **Fix Match** and **Unmatch** from overlapping a Library Watchlist edit for the same title. Plex accepts the Watchlist request by Discover ID without checking the Library match. Another device or a delayed change on Plex can still change the match after Cinlum checks it.
+
+If Plex did not confirm a change, check the movie or series in Plex Web. A delayed request can still take effect after a retry. While the result is uncertain, use Plex Web to edit your Watchlist directly from the intended title. Avoid running older desktop versions against the same data directory.
+
+Restoring local data cannot cancel a request Plex received. If you already switched versions, review the affected titles in your Plex Watchlist and correct any unintended edits there. Reinstalling a newer Cinlum version cannot reverse those edits.
+
+## Plex history and older builds
+
+Quit other instances using the same data directory before upgrading. Before the first upgrade, reconnect your original Plex account and let pending watched edits and playback positions sync. If the account was disconnected during that upgrade, Cinlum keeps those older records but cannot tell whether they came from a linked or manual connection. Signing in again will not send them. Check the original account on Plex, reapply missing watched choices and resume playback at the desired position.
+
+After upgrading to a build that separates linked and manual Plex history, keep using a compatible build with that data directory. An older build can open the database but cannot see migrated history. It may report a storage error for a title with pending changes. Other edits made by the older build can remain unavailable after upgrading again.
+
+Before downgrading or changing how you connect to Plex, stop playback and let both watched edits and playback positions sync. Verify the watched status and resume position on Plex before using a separate data directory. If either is still pending, avoid playing or editing that title in another build or directory. Separate directories cannot order their updates, so an older position can reach Plex after newer playback. If you already used both directories, let the original queue finish syncing, then restore the desired watched status and resume position.
+
+For a desktop downgrade, quit Cinlum and launch the older executable with `CINLUM_DATA_DIR` set to a separate, empty private directory. Use the original directory again only with a compatible build. There is no automatic merge between directories. If you already opened the original directory with an older build, quit it, reopen with a compatible build and check your watched choices against Plex before making further changes.
+
 ## macOS
 
 Download the archive for Apple silicon (arm64) or Intel (x64), unzip it, and move Cinlum.app into Applications. Install the playback runtime:

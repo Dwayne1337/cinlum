@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import pr_platforms as pr
+import release_platforms as platforms
 
 
 class PullRequestScopeTests(unittest.TestCase):
@@ -50,6 +51,43 @@ class PullRequestScopeTests(unittest.TestCase):
             (app / "renamed").rename(root / "Cargo.lock")
             (root / "unexpected\npath").write_text("other")
             check(full)
+
+    def test_scoped_jobs_and_mixed_changes(self):
+        shared = {"quality", "dependency-audit"}
+        cases = [
+            (["docs/BUILDING.md", "README.md"], ["metadata"], set()),
+            ([".github/workflows/triage.yml", "scripts/tests/test_github_ci.py"], ["metadata"], set()),
+            (["apps/apple/Shared/Player.swift", "docs/CI.md"], ["apple"], {"apple-device", "apple-simulator"}),
+            (["crates/cinlum-desktop/src/main.rs"], ["macos", "windows", "linux"], {"desktop", "media-integration"}),
+            (["apps/android/settings.gradle.kts", "CREDITS.md"], ["android"], {"android", "android-emulator"}),
+        ]
+        for paths, selection, extra in cases:
+            with self.subTest(paths=paths), patch.object(pr.subprocess, "check_output",
+                                                        return_value="\0".join(paths).encode()):
+                self.assertEqual(pr.select("base"), selection)
+                required = shared | extra
+                self.assertEqual(platforms.required_ci_jobs(selection), required)
+                jobs = {name: {"result": "success" if name in required else "skipped"}
+                        for name in platforms.CI_JOBS}
+                platforms.verify_ci_results(selection, jobs)
+                for name in required:
+                    with self.assertRaises(ValueError):
+                        platforms.verify_ci_results(selection, {**jobs, name: {"result": "skipped"}})
+        for paths in (["apps/apple/a", "apps/android/b"], ["docs/CI.md", "Cargo.lock"],
+                      ["crates/cinlum-desktop/Cargo.toml"], ["apps/apple/a", "CREDITS.md"],
+                      ["crates/cinlum-core/src/lib.rs"], [".github/workflows/security.yml"]):
+            with self.subTest(paths=paths), patch.object(pr.subprocess, "check_output",
+                                                        return_value="\0".join(paths).encode()):
+                self.assertEqual(pr.select("base"), list(pr.ALL_OS))
+
+    def test_pr_only_scopes_cannot_be_requested_by_release(self):
+        for scope in ("metadata", "apple"):
+            command = [sys.executable, str(ROOT / "scripts/release_platforms.py"), "plan",
+                       "--platforms", f'["{scope}"]']
+            for event in ("pull_request", "workflow_dispatch", "push", "schedule"):
+                result = subprocess.run(command, env={**os.environ, "GITHUB_EVENT_NAME": event},
+                                        capture_output=True)
+                self.assertEqual(result.returncode == 0, event == "pull_request", result.stderr)
 
     def test_only_android_action_versions_may_change(self):
         for action in (b"actions/setup-java", b"gradle/actions/setup-gradle", b"actions/setup-python"):
