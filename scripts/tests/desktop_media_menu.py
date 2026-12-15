@@ -53,6 +53,8 @@ class PlexFixture(BaseHTTPRequestHandler):
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
+        if url.path == "/library/sections/1/all":
+            self.server.library_requested.set()
         if url.path == "/library/metadata/42":
             self.server.overview_token = self.headers.get("X-Plex-Token")
         detail_title, detail_guid = self.server.detail_title, self.server.detail_guid
@@ -450,8 +452,8 @@ def exercise(launch, server):
     assert open_menu()["catalog_id"] == "retry"
     dismiss()
 
-    # Keep a fresh Library page on disk, then return to it while Plex is
-    # still processing Fix Match. Switching profiles drops the memory cache.
+    # Seed a fresh page on disk. Fix Match must expire it before dispatch,
+    # even if we return to this profile before Plex sends its response.
     before = server.detail_title
     client.command("library", server_id="menu", library_id="1")
     client.wait(lambda s: s["library"]["first_title"] == before, "initial Library page")
@@ -488,10 +490,12 @@ def exercise(launch, server):
             client.command("fixture_watchlist", items=[saved])
             pending_menu()
             dismiss()
+            server.library_requested.clear()
             client.command("library", server_id=current["id"], library_id="1")
+            assert server.library_requested.wait(5), f"No Library refresh during {target}"
             page = client.wait(lambda s: s["library"]["first_title"] == before
                                and not s["library"]["refreshing"], f"Library during {target}")
-            assert page["library"]["from_cache"] == (target == "returned")
+            assert not page["library"]["from_cache"], target
             assert page["library"]["first_metadata_pending"]
         finally:
             server.allow_match.set()
@@ -659,6 +663,7 @@ def main():
         server.detail_guid = "plex://movie/testfixture"
         server.match_title = "Matched Film"
         server.match_guid = "plex://movie/movie"
+        server.library_requested = threading.Event()
         server.detail_requested = threading.Event()
         server.blocked_detail = "/library/metadata/42"
         server.allow_detail = threading.Event()
