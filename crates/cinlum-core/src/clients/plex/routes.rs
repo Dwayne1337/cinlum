@@ -275,8 +275,27 @@ fn starts_at_zero(value: &str) -> bool {
 pub struct PlexPlaybackPart {
     route: Url,
     version_id: String,
-    part_id: String,
+    part: PartIdentity,
     item_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PartIdentity {
+    Id(String),
+    Key([u8; 32]),
+}
+
+impl PartIdentity {
+    fn from_version(version: &MediaVersion) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        if !version.part_id.trim().is_empty() {
+            return Some(Self::Id(version.part_id.clone()));
+        }
+        // Capture validates the original key against the playing URL. Keep
+        // only its digest because a provider query can contain credentials.
+        let key = version.part_key.as_deref().filter(|key| !key.is_empty())?;
+        Some(Self::Key(Sha256::digest(key.as_bytes()).into()))
+    }
 }
 
 impl PlexPlaybackPart {
@@ -286,7 +305,7 @@ impl PlexPlaybackPart {
         session: &PlaybackSessionInfo,
     ) -> Option<Self> {
         let version = versions.iter().find(|v| v.id == session.version_id)?;
-        if !session.is_direct_play || session.is_offline || version.part_id.trim().is_empty() {
+        if !session.is_direct_play || session.is_offline {
             return None;
         }
         let origin = Url::parse(&session.stream_url)
@@ -307,7 +326,7 @@ impl PlexPlaybackPart {
         Some(Self {
             route: server_url(base)?,
             version_id: version.id.clone(),
-            part_id: version.part_id.clone(),
+            part: PartIdentity::from_version(version)?,
             item_id: item_id.to_owned(),
         })
     }
@@ -323,7 +342,9 @@ impl PlexPlaybackPart {
             && versions
                 .iter()
                 .find(|v| v.id == self.version_id)
-                .is_some_and(|v| v.part_id == self.part_id)
+                .and_then(PartIdentity::from_version)
+                .as_ref()
+                == Some(&self.part)
     }
 }
 
@@ -914,6 +935,32 @@ mod tests {
         (edition, session)
     }
 
+    #[test]
+    fn subtitle_refresh_without_part_id_requires_the_exact_validated_key() {
+        let base = "https://media.invalid/plex";
+        let (mut version, mut session) = active_session(base);
+        version.part_id.clear();
+        let capture = |version: &MediaVersion, session: &PlaybackSessionInfo| {
+            PlexPlaybackPart::capture("movie", std::slice::from_ref(version), session)
+        };
+        session.stream_url = version_part_url(base, &version, "fixture").unwrap();
+        assert!(capture(&version, &session).is_none());
+        version.part_key = Some("//invalid.example/file".into());
+        assert!(capture(&version, &session).is_none());
+        version.part_key = Some("/parts/movie?edition=one".into());
+        session.stream_url = version_part_url(base, &version, "fixture").unwrap();
+        let part = capture(&version, &session).unwrap();
+        let matches = |v: &MediaVersion| part.matches("movie", &session, std::slice::from_ref(v));
+        assert!(matches(&version));
+        version.part_id = "2".into();
+        assert!(!matches(&version));
+        version.part_id.clear();
+        version.part_key = Some("/parts/movie?edition=two".into());
+        assert!(!matches(&version));
+        version.part_key = None;
+        assert!(!matches(&version));
+    }
+
     #[tokio::test]
     async fn subtitle_refresh_recognizes_the_ninth_saved_route_and_checks_only_its_identity() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
@@ -1490,7 +1537,7 @@ mod tests {
 
     #[tokio::test]
     async fn linked_history_uses_only_the_https_cache_and_rechecks_the_current_link() {
-        let http = "http://10.0.0.1:32400";
+        let http = "http://metadata.invalid:32400";
         let https = "https://10-0-0-1.cert.plex.direct:32400";
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
