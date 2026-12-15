@@ -34,7 +34,7 @@ pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
         .size_full()
         .flex()
         .flex_col()
-        .child(velorra::scroll_area(
+        .child(super::axis_scroll_area(
             "home-scroll",
             &this.home_scroll,
             &this.home_scrollbar,

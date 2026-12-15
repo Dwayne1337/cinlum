@@ -65,7 +65,11 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/": dict(machineIdentifier="menu-fixture"),
             "/identity": dict(machineIdentifier="menu-fixture"),
             "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
-                                    title="Continue Watching", Metadata=[movie])]),
+                                    title="Continue Watching", Metadata=[movie])] + [
+                dict(hubIdentifier=f"recent:{n}", hubKey=f"fixture:{n}",
+                     title=f"Recently Added {n}", Metadata=[dict(movie, ratingKey=str(100+n), title=f"Movie {n}",
+                                                               guid=f"plex://movie/fixture{n}", viewOffset=0)])
+                for n in range(self.server.extra_rows)]),
             "/library/metadata/42": dict(Metadata=[dict(movie, title=detail_title, guid=detail_guid)]),
             "/library/metadata/43": dict(Metadata=[movie]),
             "/library/metadata/44": dict(Metadata=[movie]),
@@ -122,12 +126,35 @@ class PlexFixture(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def exercise(launch, server):
-    client = launch("desktop")
-    connection = dict(
+def exercise_scroll(client, server):
+    server.extra_rows = 4
+    client.command("fixture_server", server=fixture_connection(server))
+    client.wait(lambda s: s["continue_watching"] and s["home_scroll"]["max_y"] > 80,
+                "scrollable Home viewport")
+
+    # Aim at the page header, outside the nested horizontal carousels.
+    def wheel(dx, dy):
+        client.command("scroll", x=440, y=84, delta_x=dx, delta_y=dy, phase="started")
+        client.command("scroll", x=440, y=84, delta_x=0, delta_y=0, phase="ended")
+
+    wheel(-60, 0)
+    assert client.state()["home_scroll"]["y"] == 0, "Horizontal wheel scrolled Home vertically"
+    wheel(0, -60)
+    client.wait(lambda s: s["home_scroll"]["y"] < 0, "vertical Home scroll")
+    wheel(0, 120)
+    client.wait(lambda s: s["home_scroll"]["y"] == 0, "restore Home scroll")
+
+
+def fixture_connection(server):
+    return dict(
         id="menu", name="Menu Fixture", server_type="Plex", machine_id="menu-fixture",
         base_url=f"http://127.0.0.1:{server.server_port}", alternate_urls=[],
         access_token="fixture", user_id="viewer", is_owned=True, is_online=True, profile_id="default")
+
+
+def exercise(launch, server):
+    client = launch("desktop")
+    connection = fixture_connection(server)
     client.command("fixture_server", server=connection)
     saved = dict(id="testfixture", source="PlexDiscover", media_type="Movie", title="Menu Fixture",
                  external_ids={}, in_watchlist=True, matched_local_items=[])
@@ -652,6 +679,7 @@ def main():
     os.environ.update(VELORRA_WINDOW_SIZE="1150x760", VELORRA_BACKGROUND="1",
                       HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
     with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
+        server.extra_rows = 0
         server.stream = None
         server.stream_requested = threading.Event()
         server.allow_stream = threading.Event()
@@ -688,6 +716,12 @@ def main():
                     cleanup.callback(client.close)
                     return client
 
+                scroll = Client(binary, Path(root), "scroll")
+                try:
+                    exercise_scroll(scroll, server)
+                finally:
+                    scroll.close()
+                    server.extra_rows = 0
                 client = exercise(launch, server)
                 if "--native" in sys.argv[2:]:
                     exercise_native_open(client, server, Path(root))

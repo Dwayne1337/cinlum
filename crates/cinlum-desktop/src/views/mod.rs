@@ -87,6 +87,44 @@ impl ActionControl for gpui::Stateful<gpui::Div> {}
 pub const PAGE_TOP_PADDING: f32 = 6.0;
 pub const PAGE_INSET: f32 = 28.0;
 
+/// Keep horizontal wheel input available to nested rows. GPUI otherwise
+/// maps pure horizontal gestures to vertical movement on a Y-only viewport.
+/// Velorra's scroll_area hides the viewport, so compose its scrollbar here.
+fn axis_scroll_area(
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    state: &velorra::ScrollbarState,
+    content: AnyElement,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(scroll)
+                .child(div().w_full().flex_none().child(content)),
+        )
+        .child(velorra::vertical_scrollbar(
+            format!("{id}-bar"),
+            scroll,
+            state,
+            p,
+            cx,
+        ))
+        .into_any_element()
+}
+
 /// Give the scroll area a bounded viewport while letting wrapped content grow vertically.
 fn scroll_page(
     this: &CinlumApp,
@@ -95,18 +133,18 @@ fn scroll_page(
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
+    let content = content.into_any_element();
+    let area = match id {
+        "person-scroll" | "detail-scroll" => {
+            axis_scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx)
+        }
+        _ => velorra::scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx),
+    };
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(velorra::scroll_area(
-            id,
-            &this.page_scroll,
-            &this.page_scrollbar,
-            content.into_any_element(),
-            p,
-            cx,
-        ))
+        .child(area)
         .into_any_element()
 }
 
