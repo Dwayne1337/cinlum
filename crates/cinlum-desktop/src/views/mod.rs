@@ -169,6 +169,26 @@ pub fn profile_avatar(
         .into_any_element()
 }
 
+fn media_card(
+    this: &CinlumApp,
+    elem_id: SharedString,
+    cx: &mut Context<CinlumApp>,
+) -> (gpui::Stateful<gpui::Div>, bool) {
+    let hover_id = elem_id.to_string();
+    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
+    let card = div()
+        .id(elem_id)
+        .on_hover(cx.listener(move |app, over, _, cx| {
+            if *over {
+                app.hovered_media_card = Some(hover_id.clone());
+            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
+                app.hovered_media_card = None;
+            }
+            cx.notify();
+        }));
+    (card, hovered)
+}
+
 /// Keep hover feedback on the artwork: accent outline and one white play control.
 fn media_hover_overlay(item: &MediaItem, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let item = item.clone();
@@ -257,19 +277,8 @@ fn poster_card_inner(
 
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
-        .w(px(width))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.w(px(width))
         .flex_none()
         .flex()
         .flex_col()
@@ -422,19 +431,8 @@ pub fn landscape_card(
     let item_clone = item.clone();
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
-        .w(px(width))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.w(px(width))
         .flex_none()
         .flex()
         .flex_col()

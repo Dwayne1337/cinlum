@@ -154,6 +154,32 @@ pub fn person_card(
         .into_any_element()
 }
 
+// Catalog titles open details and may not be playable on a connected server.
+fn catalog_hover_overlay(p: Palette) -> impl IntoElement {
+    velorra::HoverOverlay::new(
+        "catalog-hover-fade",
+        div()
+            .size_full()
+            .rounded(px(8.0))
+            .bg(gpui::rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .text_size(px(14.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(gpui::rgb(0xFFFFFF))
+            .child("Details")
+            .child(icon_svg(
+                "icons/chevron-right.svg",
+                16.0,
+                gpui::rgb(0xFFFFFF),
+            )),
+    )
+    .radius(10.0)
+    .border_color(p.accent)
+}
+
 pub fn catalog_card(
     this: &CinlumApp,
     item: &CatalogItem,
@@ -166,9 +192,8 @@ pub fn catalog_card(
         .as_deref()
         .and_then(|u| this.image_for_url(u, cx));
     let target = item.clone();
-    div()
-        .id(SharedString::from(id))
-        .w(px(156.0))
+    let (card, hovered) = super::media_card(this, format!("{id}::{}", item.id).into(), cx);
+    card.w(px(156.0))
         .flex_none()
         .flex()
         .flex_col()
@@ -179,14 +204,12 @@ pub fn catalog_card(
         })
         .child(
             div()
+                .relative()
                 .w(px(156.0))
                 .h(px(234.0))
                 .rounded(px(10.0))
                 .overflow_hidden()
                 .bg(p.surface)
-                .border_1()
-                .border_color(gpui::rgba(0x00000000))
-                .hover(|s| s.border_color(p.accent))
                 .child(match poster {
                     Some(image) => img(image)
                         .size_full()
@@ -200,7 +223,8 @@ pub fn catalog_card(
                         .justify_center()
                         .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
                         .into_any_element(),
-                }),
+                })
+                .when(hovered, |el| el.child(catalog_hover_overlay(p))),
         )
         .child(
             div()
