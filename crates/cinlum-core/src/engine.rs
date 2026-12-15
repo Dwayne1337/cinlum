@@ -2654,6 +2654,23 @@ impl CinlumEngine {
         Ok(())
     }
 
+    /// Desktop context actions use the account which produced the card.
+    pub async fn plex_item_action(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        action: crate::clients::plex::item_actions::Action,
+    ) -> Result<crate::clients::plex::item_actions::Outcome> {
+        let server = self.mutation_server(&owner)?;
+        let result = self.plex.item_action(&server, &item_id, action).await?;
+        if matches!(result, crate::clients::plex::item_actions::Outcome::Updated) {
+            let _ = self
+                .storage
+                .expire_library_cache(&server.id, &server.profile_id);
+        }
+        Ok(result)
+    }
+
     fn mutation_server(&self, owner: &ProgressOwner) -> Result<ServerConnection> {
         let _session = self.profile_session.lock().unwrap();
         self.require_active_profile(&owner.profile_id)?;

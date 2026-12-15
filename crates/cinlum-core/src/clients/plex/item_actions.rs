@@ -1,0 +1,277 @@
+//! Item-scoped operations for the desktop card menu. Only typed actions cross
+//! the engine boundary. IDs from lists are validated again before a write.
+use super::{PlexClient, history_page, plex_container_rows, urlencoding};
+use crate::error::{CinlumError, Result};
+use crate::models::{ServerConnection, ServerType};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Dismiss,
+    Refresh,
+    Analyze,
+    Matches,
+    Match { guid: String, name: String },
+    Unmatch,
+    History,
+    Lists,
+    AddToPlaylist(String),
+    AddToCollection(String),
+}
+
+pub enum Outcome {
+    Updated,
+    Choices(Vec<(String, Action)>),
+    History(Vec<(i64, String)>),
+}
+
+fn invalid() -> CinlumError {
+    CinlumError::InvalidInput {
+        message: "Invalid Plex item or destination.".into(),
+    }
+}
+
+fn key(id: &str) -> Result<&str> {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    Ok(id)
+}
+
+impl Action {
+    fn check(&self, server: &ServerConnection) -> Result<()> {
+        if server.server_type != ServerType::Plex
+            || (!server.is_owned
+                && !matches!(self, Self::Dismiss | Self::Lists | Self::AddToPlaylist(_)))
+        {
+            return Err(CinlumError::Auth {
+                message: "This action requires the Plex server owner.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn write_path(&self, machine: &str, id: &str) -> Result<String> {
+        let base = format!("/library/metadata/{}", key(id)?);
+        Ok(match self {
+            Self::Dismiss => format!("/actions/removeFromContinueWatching?ratingKey={id}"),
+            Self::Refresh => format!("{base}/refresh"),
+            Self::Analyze => format!("{base}/analyze"),
+            Self::Unmatch => format!("{base}/unmatch"),
+            Self::Match { guid, name } if !guid.is_empty() && !name.is_empty() => format!(
+                "{base}/match?guid={}&name={}",
+                urlencoding(guid),
+                urlencoding(name)
+            ),
+            Self::AddToPlaylist(list) | Self::AddToCollection(list) => {
+                if machine.is_empty()
+                    || !machine
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                {
+                    return Err(invalid());
+                }
+                let path = if matches!(self, Self::AddToPlaylist(_)) {
+                    "playlists"
+                } else {
+                    "library/collections"
+                };
+                let uri = format!("server://{machine}/com.plexapp.plugins.library{base}");
+                format!("/{path}/{}/items?uri={}", key(list)?, urlencoding(&uri))
+            }
+            _ => return Err(invalid()),
+        })
+    }
+}
+
+fn choices(rows: Vec<Value>, collection: bool) -> Vec<(String, Action)> {
+    rows.into_iter()
+        .filter_map(|row| {
+            if matches!(row["smart"].as_bool(), Some(true))
+                || row["smart"].as_i64() == Some(1)
+                || (!collection && row["playlistType"] != "video")
+            {
+                return None;
+            }
+            let id = key(row["ratingKey"].as_str()?).ok()?.to_string();
+            let name = row["title"].as_str()?;
+            Some(if collection {
+                (format!("Collection · {name}"), Action::AddToCollection(id))
+            } else {
+                (format!("Playlist · {name}"), Action::AddToPlaylist(id))
+            })
+        })
+        .collect()
+}
+
+impl PlexClient {
+    pub(crate) async fn item_action(
+        &self,
+        server: &ServerConnection,
+        id: &str,
+        action: Action,
+    ) -> Result<Outcome> {
+        action.check(server)?;
+        let path = format!("/library/metadata/{}", key(id)?);
+        match action {
+            Action::History => {
+                let history = format!(
+                    "/status/sessions/history/all?metadataItemID={id}&sort=viewedAt:desc&X-Plex-Container-Size=100"
+                );
+                let json = self.get_json(server, &history).await?;
+                let (rows, _) = history_page(json)?;
+                let entries = rows
+                    .iter()
+                    .filter(|row| row["ratingKey"] == id)
+                    .filter_map(|row| {
+                        let account = row["accountID"].as_i64()?;
+                        Some((row["viewedAt"].as_i64()?, format!("User #{account}")))
+                    })
+                    .collect();
+                Ok(Outcome::History(entries))
+            }
+            Action::Matches => {
+                let json = self
+                    .get_json(server, &format!("{path}/matches?manual=1"))
+                    .await?;
+                let rows = plex_container_rows(json, "SearchResult")?;
+                Ok(Outcome::Choices(
+                    rows.into_iter()
+                        .filter_map(|row| {
+                            let name = row["name"].as_str()?.to_string();
+                            let guid = row["guid"].as_str()?.to_string();
+                            let label = match row["year"].as_i64() {
+                                Some(y) => format!("{name} ({y})"),
+                                None => name.clone(),
+                            };
+                            Some((label, Action::Match { guid, name }))
+                        })
+                        .collect(),
+                ))
+            }
+            Action::Lists => {
+                let rows = plex_container_rows(
+                    self.get_json(server, "/playlists?playlistType=video&smart=0")
+                        .await?,
+                    "Metadata",
+                )?;
+                let mut lists = choices(rows, false);
+                if server.is_owned {
+                    let detail = self.get_json(server, &path).await?;
+                    let info = &detail["MediaContainer"];
+                    let item = &info["Metadata"][0];
+                    if item["ratingKey"] != id {
+                        return Err(invalid());
+                    }
+                    if let Some(section) = item["librarySectionID"]
+                        .as_u64()
+                        .or_else(|| info["librarySectionID"].as_u64())
+                    {
+                        let json = self
+                            .get_json(server, &format!("/library/sections/{section}/collections"))
+                            .await?;
+                        let mut rows = plex_container_rows(json, "Metadata")?;
+                        rows.retain(|row| row["subtype"] == item["type"]);
+                        lists.extend(choices(rows, true));
+                    }
+                }
+                Ok(Outcome::Choices(lists))
+            }
+            action => {
+                let suffix = action.write_path(&server.machine_id, id)?;
+                let route = self.verified_base(server).await?;
+                let response = self
+                    .write_http
+                    .put(format!("{}{suffix}", route.trim_end_matches('/')))
+                    .body("")
+                    .headers(self.base_headers(Some(&server.access_token)))
+                    .send()
+                    .await?;
+                Self::require_success(response)?;
+                Ok(Outcome::Updated)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_users_can_edit_their_own_lists_but_not_the_library() {
+        let mut server: ServerConnection = serde_json::from_value(serde_json::json!({
+            "server_type":"Plex","id":"p","machine_id":"host","name":"Server",
+            "access_token":"","base_url":"","alternate_urls":[], "is_online":true,
+            "profile_id":"guest","is_owned":false
+        }))
+        .unwrap();
+        for action in [
+            Action::Refresh,
+            Action::Analyze,
+            Action::Unmatch,
+            Action::History,
+            Action::Matches,
+            Action::AddToCollection("4".into()),
+        ] {
+            assert!(action.check(&server).is_err());
+        }
+        assert!(Action::Dismiss.check(&server).is_ok());
+        assert!(Action::AddToPlaylist("2".into()).check(&server).is_ok());
+        server.is_owned = true;
+        assert!(Action::Analyze.check(&server).is_ok());
+        server.server_type = ServerType::Jellyfin;
+        assert!(Action::Dismiss.check(&server).is_err());
+    }
+
+    #[test]
+    fn plex_item_operations_are_scoped_to_library_ids_and_encoded() {
+        assert_eq!(
+            Action::Dismiss.write_path("a", "57").unwrap(),
+            "/actions/removeFromContinueWatching?ratingKey=57"
+        );
+        for (op, verb) in [
+            (Action::Refresh, "refresh"),
+            (Action::Analyze, "analyze"),
+            (Action::Unmatch, "unmatch"),
+        ] {
+            assert_eq!(
+                op.write_path("a", "1").unwrap(),
+                format!("/library/metadata/1/{verb}")
+            );
+            assert!(op.write_path("a", "1/2").is_err());
+        }
+        let path = Action::Match {
+            guid: "plex://movie/42".into(),
+            name: "A & B".into(),
+        }
+        .write_path("a", "1")
+        .unwrap();
+        assert_eq!(
+            path,
+            "/library/metadata/1/match?guid=plex%3A%2F%2Fmovie%2F42&name=A+%26+B"
+        );
+        assert!(
+            Action::AddToPlaylist("1?".into())
+                .write_path("a", "2")
+                .is_err()
+        );
+        assert_eq!(
+            Action::AddToCollection("4".into())
+                .write_path("abc", "1")
+                .unwrap(),
+            "/library/collections/4/items?uri=server%3A%2F%2Fabc%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F1"
+        );
+    }
+    #[test]
+    fn only_editable_video_playlists_are_offered() {
+        let rows = serde_json::json!([
+            {"ratingKey":"1","title":"Music","playlistType":"audio"},
+            {"ratingKey":"2","title":"Dynamic","playlistType":"video","smart":true},
+            {"ratingKey":"3","title":"Films","playlistType":"video","smart":false}
+        ]);
+        assert_eq!(
+            choices(rows.as_array().unwrap().clone(), false),
+            vec![("Playlist · Films".into(), Action::AddToPlaylist("3".into()))]
+        );
+    }
+}

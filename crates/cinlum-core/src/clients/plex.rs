@@ -9,6 +9,7 @@ const PLEX_PRODUCT: &str = "Cinlum";
 const PLEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
+pub mod item_actions;
 mod live;
 
 pub struct PlexClient {
