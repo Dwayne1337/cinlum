@@ -192,6 +192,7 @@ impl JellyfinClient {
             _ => "jf",
         };
         Ok(ServerConnection {
+            plex_linked: false,
             id: format!("{}-{}", prefix, server_id),
             name,
             server_type,
@@ -310,6 +311,7 @@ impl JellyfinClient {
         let server_id = authentication_server_id(&resp, base, ServerType::Jellyfin)?;
 
         Ok(Some(ServerConnection {
+            plex_linked: false,
             id: format!("jf-{}", server_id),
             name: self.server_name(base, ServerType::Jellyfin).await,
             server_type: ServerType::Jellyfin,

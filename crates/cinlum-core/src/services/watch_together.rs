@@ -2342,6 +2342,7 @@ mod lifecycle_tests {
         let (tx, mut rx) = mpsc::channel(1);
         service.session.lock().unwrap().as_mut().unwrap().outbound = tx;
         let provider = crate::models::ServerConnection {
+            plex_linked: false,
             id: "fixture".into(),
             name: "fixture".into(),
             server_type: crate::models::ServerType::Plex,

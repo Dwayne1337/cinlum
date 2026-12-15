@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cinlum_core::engine::{WatchedChoice, WatchedDelivery, WatchedReplay};
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
     LibrarySection, MediaItem, MediaStream, MediaType, SeerrRequestPayload, ServerConnection,
@@ -50,6 +51,57 @@ fn uncertain_creation_refreshes_but_rejection_keeps_the_form() {
     assert!(!creation_needs_refresh(&CinlumError::InvalidInput {
         message: "invalid".into()
     }));
+}
+
+fn update_profile_servers(
+    servers: &mut Vec<ServerConnection>,
+    profile: Option<&str>,
+    loaded: cinlum_core::error::Result<Vec<ServerConnection>>,
+) -> bool {
+    let belongs = |server: &ServerConnection| Some(server.profile_id.as_str()) == profile;
+    if let Ok(rows) = loaded
+        && rows.iter().all(belongs)
+    {
+        *servers = rows;
+        true
+    } else {
+        servers.retain(belongs);
+        false
+    }
+}
+
+#[test]
+fn failed_server_refresh_keeps_only_the_current_profiles_records() {
+    let server = ServerConnection {
+        plex_linked: false,
+        server_type: ServerType::Plex,
+        id: "shared".into(),
+        name: "Private library".into(),
+        profile_id: "A".into(),
+        machine_id: "fixture".into(),
+        user_id: None,
+        access_token: String::new(),
+        alternate_urls: vec![],
+        base_url: String::new(),
+        is_owned: false,
+        is_online: false,
+    };
+    let failed = || {
+        Err(cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        })
+    };
+    let mut servers = vec![server.clone()];
+    assert!(!update_profile_servers(&mut servers, Some("A"), failed()));
+    assert_eq!(servers.len(), 1);
+    assert!(!update_profile_servers(&mut servers, Some("B"), failed()));
+    assert!(servers.is_empty());
+    assert!(!update_profile_servers(
+        &mut servers,
+        Some("B"),
+        Ok(vec![server])
+    ));
+    assert!(servers.is_empty());
 }
 
 fn validate_profile_libraries(
@@ -418,19 +470,428 @@ impl Progress {
     }
 }
 
+const WATCH_QUEUED: &str = "Watched status saved locally. Cinlum will retry automatically.";
+
+const WATCH_RECEIPT_FAILED: &str = "The server saved your watched status. Cinlum will retry because it couldn't save the confirmation.";
+
+fn is_watch_notice(toast: Option<&str>) -> bool {
+    matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WatchNoticeCheck {
+    ReceiptFailed,
+    Queued,
+    Lagged,
+    Terminal(bool),
+}
+
+// Callbacks can arrive out of order. A newer journal entry supersedes
+// pending feedback, but only a provider confirmation replaces a confirmation.
+#[derive(Default)]
+struct WatchSubmissions(Vec<WatchSubmission>);
+
+struct WatchSubmission {
+    choice: WatchedChoice,
+    check: WatchNoticeCheck,
+    replaced_by: Option<String>,
+}
+
+impl WatchSubmissions {
+    fn start(&mut self, choice: WatchedChoice) {
+        self.0.push(WatchSubmission {
+            choice,
+            check: WatchNoticeCheck::Queued,
+            replaced_by: None,
+        });
+    }
+
+    fn replay(&mut self, choice: &WatchedChoice, check: WatchNoticeCheck) {
+        let confirmed = matches!(
+            check,
+            WatchNoticeCheck::ReceiptFailed | WatchNoticeCheck::Terminal(true)
+        );
+        if confirmed {
+            self.0
+                .retain(|entry| entry.replaced_by.as_ref() != Some(&choice.request_id));
+        }
+        if let Some(index) = self.0.iter().position(|entry| entry.choice == *choice) {
+            self.0[index].check = check;
+            self.supersede_before(index, choice, confirmed);
+        }
+    }
+
+    fn supersede_before(&mut self, index: usize, choice: &WatchedChoice, confirmed: bool) {
+        for i in (0..index).rev() {
+            let other = &mut self.0[i];
+            if other.choice.owner == choice.owner && other.choice.item_id == choice.item_id {
+                if confirmed {
+                    self.0.remove(i);
+                } else {
+                    other.replaced_by = Some(choice.request_id.clone());
+                }
+            }
+        }
+    }
+
+    fn replaced(&self, choice: &WatchedChoice) -> bool {
+        self.0
+            .iter()
+            .any(|entry| entry.choice == *choice && entry.replaced_by.is_some())
+    }
+
+    fn finish(&mut self, choice: &WatchedChoice, confirmed: bool) -> Option<WatchNoticeCheck> {
+        let index = self.0.iter().position(|entry| entry.choice == *choice)?;
+        let entry = self.0.remove(index);
+        if confirmed {
+            self.supersede_before(index, choice, true);
+        } else if entry.replaced_by.is_some() {
+            return None;
+        }
+        Some(entry.check)
+    }
+
+    fn queued(&mut self, choice: &WatchedChoice) -> Option<WatchNoticeCheck> {
+        let index = self.0.iter().position(|entry| entry.choice == *choice)?;
+        if self.0[index].replaced_by.is_none() {
+            self.supersede_before(index, choice, false);
+        }
+        self.finish(choice, false)
+    }
+}
+
+#[derive(Default)]
+struct WatchNotices {
+    entries: Vec<WatchNotice>,
+    // A journal read may retire the notice before the resend result arrives.
+    accepted: Vec<WatchedChoice>,
+}
+
+struct WatchNotice {
+    choice: WatchedChoice,
+    check: Option<WatchNoticeCheck>,
+    receipt_failed: bool,
+    deferred: bool,
+}
+
+impl WatchNotices {
+    fn queue(&mut self, choice: WatchedChoice, check: WatchNoticeCheck) {
+        if check == WatchNoticeCheck::ReceiptFailed && !self.accepted.contains(&choice) {
+            self.accepted.push(choice.clone());
+        }
+        self.entries
+            .retain(|n| n.choice.owner != choice.owner || n.choice.item_id != choice.item_id);
+        self.entries.push(WatchNotice {
+            choice,
+            check: Some(check),
+            receipt_failed: false,
+            deferred: false,
+        });
+    }
+
+    fn replay(
+        &mut self,
+        choice: &WatchedChoice,
+        check: WatchNoticeCheck,
+        submissions: &mut WatchSubmissions,
+        error: &mut Option<String>,
+    ) {
+        // Rejection is published after the journal removal. A background
+        // read may already have retired the notice before this event arrives.
+        let accepted = self.accepted.contains(choice);
+        if check == WatchNoticeCheck::ReceiptFailed && !accepted {
+            self.accepted.push(choice.clone());
+        }
+        if let WatchNoticeCheck::Terminal(success) = check {
+            self.accepted.retain(|known| known != choice);
+            if !success {
+                *error = Some(if accepted {
+                    "The server accepted the watched change earlier but rejected the retry. Check the current watched status on the server."
+                } else {
+                    "The server rejected a watched change. Cinlum stopped retrying it."
+                }.into());
+            }
+        }
+        submissions.replay(choice, check.clone());
+        if let Some(notice) = self.entries.iter_mut().find(|n| n.choice == *choice) {
+            notice.check = Some(check);
+        }
+    }
+
+    fn recheck(&mut self) {
+        for notice in &mut self.entries {
+            notice.check.get_or_insert(WatchNoticeCheck::Lagged);
+        }
+    }
+
+    fn periodic_recheck(&mut self, now: Instant, next: &mut Instant, detail_pending: bool) -> bool {
+        if now < *next || (self.entries.is_empty() && !detail_pending) {
+            return false;
+        }
+        *next = now + Duration::from_secs(5);
+        self.recheck();
+        detail_pending
+    }
+
+    fn pending(&self) -> Vec<(WatchedChoice, WatchNoticeCheck)> {
+        self.entries
+            .iter()
+            .filter_map(|n| Some((n.choice.clone(), n.check.clone()?)))
+            .collect()
+    }
+
+    fn reconcile(
+        &mut self,
+        expected: (WatchedChoice, WatchNoticeCheck),
+        pending: cinlum_core::error::Result<bool>,
+        toast: &mut Option<String>,
+    ) {
+        // Ignore failed reads and responses overtaken by a newer replay.
+        let Ok(pending) = pending else { return };
+        let (choice, check) = expected;
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|n| n.choice == choice && n.check.as_ref() == Some(&check))
+        else {
+            return;
+        };
+        if pending {
+            let notice = &mut self.entries[index];
+            notice.check = None;
+            if check == WatchNoticeCheck::ReceiptFailed {
+                notice.receipt_failed = true;
+            }
+            if matches!(
+                check,
+                WatchNoticeCheck::Queued | WatchNoticeCheck::ReceiptFailed
+            ) {
+                notice.deferred = true;
+                self.show_deferred(toast);
+            }
+            return;
+        }
+        self.entries.remove(index);
+        if is_watch_notice(toast.as_deref()) || toast.is_none() {
+            *toast = if !self.entries.is_empty() {
+                Some(self.pending_message().into())
+            } else if check == WatchNoticeCheck::Terminal(true) {
+                Some("Watched status synced.".into())
+            } else {
+                None
+            };
+        }
+    }
+
+    fn show_deferred(&mut self, toast: &mut Option<String>) {
+        if (toast.is_none() || is_watch_notice(toast.as_deref()))
+            && self.entries.iter().any(|n| n.deferred)
+        {
+            *toast = Some(self.pending_message().into());
+            for notice in &mut self.entries {
+                notice.deferred = false;
+            }
+        }
+    }
+
+    fn pending_message(&self) -> &'static str {
+        if self.entries.iter().any(|n| n.receipt_failed) {
+            WATCH_RECEIPT_FAILED
+        } else {
+            WATCH_QUEUED
+        }
+    }
+}
+
+#[test]
+fn replay_settles_only_the_matching_watch_notice() {
+    let choice = WatchedChoice {
+        request_id: "first".into(),
+        owner: cinlum_core::ProgressOwner {
+            profile_id: "viewer".into(),
+            server_id: "server".into(),
+            account: "member".into(),
+        },
+        item_id: "movie".into(),
+        watched: true,
+    };
+    let replacement = WatchedChoice {
+        request_id: "replacement".into(),
+        watched: false,
+        ..choice.clone()
+    };
+    let mut submissions = WatchSubmissions::default();
+    submissions.start(choice.clone());
+    submissions.start(replacement.clone());
+    submissions.replay(&choice, WatchNoticeCheck::Terminal(false));
+    submissions.finish(&replacement, false);
+    assert_eq!(
+        submissions.finish(&choice, true),
+        Some(WatchNoticeCheck::Terminal(false))
+    );
+    submissions.start(choice.clone());
+    submissions.start(replacement.clone());
+    assert_eq!(
+        submissions.finish(&replacement, true),
+        Some(WatchNoticeCheck::Queued)
+    );
+    assert_eq!(submissions.finish(&choice, true), None);
+    submissions.start(choice.clone());
+    submissions.start(replacement.clone());
+    submissions.replay(&replacement, WatchNoticeCheck::Terminal(true));
+    assert_eq!(submissions.finish(&choice, true), None);
+    assert_eq!(
+        submissions.finish(&replacement, true),
+        Some(WatchNoticeCheck::Terminal(true))
+    );
+
+    for accepted in [false, true] {
+        submissions.start(choice.clone());
+        submissions.start(replacement.clone());
+        assert_eq!(
+            submissions.queued(&replacement),
+            Some(WatchNoticeCheck::Queued)
+        );
+        submissions.replay(&replacement, WatchNoticeCheck::Terminal(accepted));
+        assert_eq!(submissions.finish(&choice, true).is_some(), !accepted);
+    }
+    submissions.start(choice.clone());
+    submissions.start(replacement.clone());
+    submissions.queued(&replacement);
+    assert!(submissions.replaced(&choice));
+    assert!(submissions.queued(&choice).is_none());
+    let mut notices = WatchNotices::default();
+    let mut toast = None;
+    let mut error = None;
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    let queued = notices.pending().pop().unwrap();
+    notices.reconcile(
+        queued.clone(),
+        Err(cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        }),
+        &mut toast,
+    );
+    assert_eq!(notices.pending(), vec![queued.clone()]);
+    notices.reconcile(queued.clone(), Ok(true), &mut toast);
+    assert_eq!(toast.as_deref(), Some(WATCH_QUEUED));
+    // A second process can retire the journal entry without sending us
+    // a local event. Recheck on a timer, never on every frame.
+    let now = Instant::now();
+    let mut next = now + Duration::from_secs(5);
+    notices.periodic_recheck(now, &mut next, false);
+    assert!(notices.pending().is_empty());
+    let due = next;
+    assert!(notices.periodic_recheck(due, &mut next, true));
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::Lagged),
+        Ok(false),
+        &mut toast,
+    );
+    assert!(notices.entries.is_empty() && toast.is_none());
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    notices.reconcile(queued.clone(), Ok(true), &mut toast);
+    let second = WatchedChoice {
+        request_id: "second".into(),
+        item_id: "episode".into(),
+        ..choice.clone()
+    };
+    notices.queue(second.clone(), WatchNoticeCheck::ReceiptFailed);
+    notices.reconcile(
+        (second.clone(), WatchNoticeCheck::ReceiptFailed),
+        Ok(true),
+        &mut toast,
+    );
+    assert_eq!(toast.as_deref(), Some(WATCH_RECEIPT_FAILED));
+    assert_eq!(notices.entries.len(), 2);
+    toast = Some("Screenshot saved".into());
+    notices.replay(
+        &choice,
+        WatchNoticeCheck::Terminal(false),
+        &mut submissions,
+        &mut error,
+    );
+    notices.recheck();
+    notices.reconcile(queued, Ok(false), &mut toast);
+    assert_eq!(notices.entries.len(), 2);
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::Terminal(false)),
+        Ok(false),
+        &mut toast,
+    );
+    assert!(error.unwrap().contains("rejected"));
+    assert_eq!(toast.as_deref(), Some("Screenshot saved"));
+    assert_eq!(notices.entries.len(), 1);
+    assert_eq!(notices.entries[0].choice, second);
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    notices.queue(replacement.clone(), WatchNoticeCheck::Terminal(true));
+    assert_eq!(notices.entries.len(), 2);
+    assert_eq!(notices.entries[1].choice, replacement);
+    notices.reconcile(
+        (replacement, WatchNoticeCheck::Terminal(true)),
+        Ok(false),
+        &mut toast,
+    );
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::Queued),
+        Ok(true),
+        &mut toast,
+    );
+    assert_eq!(toast.as_deref(), Some("Screenshot saved"));
+    toast = None;
+    notices.show_deferred(&mut toast);
+    assert_eq!(toast.as_deref(), Some(WATCH_RECEIPT_FAILED));
+    let mut error = None;
+    notices.replay(
+        &second,
+        WatchNoticeCheck::Terminal(false),
+        &mut submissions,
+        &mut error,
+    );
+    assert!(error.unwrap().contains("rejected the retry"));
+    toast = Some("Screenshot saved".into());
+    notices.replay(
+        &choice,
+        WatchNoticeCheck::ReceiptFailed,
+        &mut submissions,
+        &mut None,
+    );
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::ReceiptFailed),
+        Ok(true),
+        &mut toast,
+    );
+    let mut error = None;
+    notices.replay(
+        &choice,
+        WatchNoticeCheck::Terminal(false),
+        &mut submissions,
+        &mut error,
+    );
+    assert!(error.unwrap().contains("rejected the retry"));
+    assert_eq!(toast.as_deref(), Some("Screenshot saved"));
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum WatchedOutcome {
     Accepted(Option<String>),
+    ReceiptFailed,
+    Queued,
+    InvalidInput(String),
     Rejected,
 }
 
-impl From<Result<(), cinlum_core::CinlumError>> for WatchedOutcome {
-    fn from(result: Result<(), cinlum_core::CinlumError>) -> Self {
+impl From<Result<WatchedDelivery, cinlum_core::CinlumError>> for WatchedOutcome {
+    fn from(result: Result<WatchedDelivery, cinlum_core::CinlumError>) -> Self {
         match result {
-            Ok(()) => Self::Accepted(None),
+            Ok(WatchedDelivery::Accepted) => Self::Accepted(None),
+            Ok(WatchedDelivery::Queued(_)) => Self::Queued,
+            Ok(WatchedDelivery::ReceiptFailed(_)) => Self::ReceiptFailed,
             Err(cinlum_core::CinlumError::WatchedChangeAccepted { message }) => {
                 Self::Accepted(Some(message))
             }
+            Err(cinlum_core::CinlumError::InvalidInput { message }) => Self::InvalidInput(message),
             Err(_) => Self::Rejected,
         }
     }
@@ -439,13 +900,30 @@ impl From<Result<(), cinlum_core::CinlumError>> for WatchedOutcome {
 #[test]
 fn watched_cleanup_failure_still_confirms_the_provider_change() {
     use cinlum_core::CinlumError;
-    assert_eq!(WatchedOutcome::from(Ok(())), WatchedOutcome::Accepted(None));
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::Accepted)),
+        WatchedOutcome::Accepted(None)
+    );
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::ReceiptFailed(
+            CinlumError::WatchedChangeAccepted {
+                message: "missing receipt".into()
+            }
+        ))),
+        WatchedOutcome::ReceiptFailed
+    );
     let message = "Could not acknowledge local history".to_owned();
     assert_eq!(
         WatchedOutcome::from(Err(CinlumError::WatchedChangeAccepted {
             message: message.clone()
         })),
         WatchedOutcome::Accepted(Some(message.clone()))
+    );
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::Queued(CinlumError::Network {
+            message: message.clone()
+        }))),
+        WatchedOutcome::Queued
     );
     assert_eq!(
         WatchedOutcome::from(Err(CinlumError::Network { message })),
@@ -484,7 +962,8 @@ impl ProgressQueue {
                 match work {
                     ProgressWork::Report(id, report) => deliver(id, report).await,
                     ProgressWork::Watched(engine, change, result) => {
-                        let _ = result.send(engine.deliver_watched_change(change).await.into());
+                        let _ =
+                            result.send(engine.deliver_watched_change_outcome(change).await.into());
                     }
                 }
             }
@@ -554,8 +1033,10 @@ impl WatchReplay {
         self.next = Some(now + Duration::from_secs(60));
         self.worker = Some(runtime.spawn(async move {
             // Core also matches every queued row to its original provider account.
-            if engine.active_profile().is_ok_and(|p| p.id == profile_id)
-                && engine.sync_offline_watch_states().await.is_err()
+            if engine
+                .sync_offline_watch_states_for_profile(profile_id)
+                .await
+                .is_err()
             {
                 tracing::warn!("Could not replay saved watch progress. Will retry.");
             }
@@ -851,6 +1332,12 @@ pub struct CinlumApp {
     pub tokio: tokio::runtime::Handle,
     progress_queue: Option<ProgressQueue>,
     watch_replay: WatchReplay,
+    watched_replays: tokio::sync::broadcast::Receiver<WatchedReplay>,
+    watch_submissions: WatchSubmissions,
+    watch_notices: WatchNotices,
+    watch_read_busy: bool,
+    next_watch_check: Instant,
+    watch_read_generation: u64,
     pub focus_handle: FocusHandle,
     pub version_picker_focus: FocusHandle,
     pub first_version_focus: FocusHandle,
@@ -1152,6 +1639,12 @@ impl CinlumApp {
             report.deliver(progress_engine.clone(), id)
         });
         let mut app = Self {
+            watched_replays: engine.subscribe_watched_replays(),
+            watch_submissions: WatchSubmissions::default(),
+            watch_notices: WatchNotices::default(),
+            watch_read_busy: false,
+            next_watch_check: Instant::now(),
+            watch_read_generation: 0,
             engine,
             images,
             tokio,
@@ -1338,6 +1831,11 @@ impl CinlumApp {
         self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
         self.poll_remote(cx);
+        // Suspend periodic polling during a switch. A direct completion still
+        // drains older deliveries for its verified owner before confirmation.
+        if !self.profile_loading {
+            self.refresh_watched_replays(cx);
+        }
         let now = Instant::now();
         if !self.profile_loading
             && !self.servers.is_empty()
@@ -1823,7 +2321,9 @@ impl CinlumApp {
         let mut statuses = Vec::new();
 
         for srv in &self.servers {
-            if let Some(snap) = self.server_home_snapshots.get(&srv.id) {
+            if let Some(snap) = self.server_home_snapshots.get(&srv.id)
+                && snap.server.profile_id == srv.profile_id
+            {
                 let source = self.source_name(srv);
                 for mut lib in snap.libraries.clone() {
                     lib.server_name = source.clone();
@@ -1853,15 +2353,46 @@ impl CinlumApp {
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
-        self.servers = self.engine.list_servers().unwrap_or_default();
-        self.profiles = self.engine.list_profiles().unwrap_or_default();
         // Keep ownership of any playing timeline until the successful profile
         // switch callback has submitted its final progress.
-        if !self.profile_loading {
-            self.active_profile = self.engine.active_profile().ok();
+        if !self.profile_loading
+            && let Ok(profile) = self.engine.active_profile()
+        {
+            self.active_profile = Some(profile);
         }
+        let loaded = update_profile_servers(
+            &mut self.servers,
+            self.active_profile.as_ref().map(|p| p.id.as_str()),
+            self.engine.list_servers(),
+        );
+        if loaded {
+            let mut notices = std::mem::take(&mut self.watch_notices);
+            notices
+                .entries
+                .retain(|n| self.owns_watch_change(&n.choice.owner));
+            if is_watch_notice(self.toast.as_deref()) {
+                self.toast =
+                    (!notices.entries.is_empty()).then(|| notices.pending_message().into());
+            }
+            notices
+                .accepted
+                .retain(|choice| self.owns_watch_change(&choice.owner));
+            self.watch_notices = notices;
+            let view = &self.detail_view;
+            let owner = self.active_profile.as_ref().and_then(|profile| {
+                crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)
+            });
+            if view.pending_watch_key.as_ref().map(|key| &key.0) != owner.as_ref() {
+                self.reload_pending_watched();
+            }
+        }
+        self.profiles = self.engine.list_profiles().unwrap_or_default();
 
         let refresh = self.home_refresh.start(self.servers.len());
+        if !loaded {
+            self.home_refresh.error =
+                Some("Could not load servers for this profile. Please retry.".into());
+        }
         if self.servers.is_empty() {
             self.libraries.clear();
             self.all_hubs.clear();
@@ -2038,6 +2569,16 @@ impl CinlumApp {
             return;
         }
         self.selection = destination;
+        if matches!(self.selection, Destination::MediaDetail { .. }) {
+            if std::mem::take(&mut self.detail_view.refresh_on_return) {
+                self.retry_full_detail(cx);
+            }
+            if std::mem::take(&mut self.detail_view.refresh_season_on_return)
+                && let Some(season) = self.detail_view.selected_season_id.clone()
+            {
+                self.select_season(self.detail_view.server_id.clone(), season, cx);
+            }
+        }
         self.refresh_visible_explore(cx);
         if let Destination::CatalogDetail { key } = &self.selection
             && self
@@ -2051,8 +2592,6 @@ impl CinlumApp {
             server_id,
             library_id,
         } = &self.selection
-            && (self.library_view.server_id != *server_id
-                || self.library_view.library_id != *library_id)
         {
             self.open_library(server_id.clone(), library_id.clone(), cx);
         }
@@ -2074,6 +2613,9 @@ impl CinlumApp {
 
     pub fn open_library(&mut self, server_id: String, library_id: String, cx: &mut Context<Self>) {
         if self.library_view.matches_library(&server_id, &library_id) {
+            if self.library_view.refresh_on_return {
+                self.refresh_library(cx);
+            }
             return;
         }
         let title = self
@@ -2221,6 +2763,7 @@ impl CinlumApp {
         use cinlum_core::services::library_cache::{LibraryCacheScope, is_fresh, now_seconds};
         self.remember_library_position();
         self.cancel_library_load();
+        self.library_view.refresh_on_return = false;
         let generation = self.library_generation;
         let lv = &self.library_view;
         let collections_mode = lv.collections_mode;
@@ -2865,6 +3408,7 @@ impl CinlumApp {
                 })
                 .cloned();
         }
+        self.reload_pending_watched();
         self.attach_detail_watchlist(&detail.item, cx);
         if !self.detail_view.copies_loading_started
             && matches!(detail.item.media_type, MediaType::Movie | MediaType::Show)
@@ -3104,8 +3648,7 @@ impl CinlumApp {
     }
 
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
-        self.detail_view.selected_season_id = Some(season_id.clone());
-        self.detail_view.episodes.clear();
+        self.detail_view.select_season(&server_id, &season_id);
         let visit = self.detail_view.visit.clone();
         let request = self.detail_view.season_refresh.start(1);
         cx.notify();
@@ -3130,7 +3673,21 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok(season_detail)) => app.detail_view.episodes = season_detail.children,
+                    Ok(Ok(season_detail)) => {
+                        if app.detail_view.season_needs_retry(&season_detail.children) {
+                            app.detail_cache
+                                .remove(&(server_id.clone(), app.detail_view.item_id.clone()));
+                            if !matches!(app.selection, Destination::MediaDetail { .. }) {
+                                app.detail_reads = Default::default();
+                                app.detail_view.defer_watched_refresh(true, true);
+                                return;
+                            }
+                            app.retry_full_detail(cx);
+                            app.select_season(server_id, season_id, cx);
+                            return;
+                        }
+                        app.detail_view.episodes = season_detail.children;
+                    }
                     Ok(Err(e)) => app.detail_view.season_refresh.error = Some(e.to_string()),
                     Err(e) => app.detail_view.season_refresh.error = Some(e.to_string()),
                 }
@@ -3140,8 +3697,233 @@ impl CinlumApp {
         .detach();
     }
 
-    pub fn toggle_watched(&mut self, item: MediaItem, cx: &mut Context<Self>) {
-        let next = !item.is_watched;
+    fn owns_watch_change(&self, owner: &cinlum_core::ProgressOwner) -> bool {
+        self.active_profile
+            .as_ref()
+            .and_then(|profile| {
+                crate::state::mutation_owner(&self.servers, &profile.id, &owner.server_id)
+            })
+            .as_ref()
+            == Some(owner)
+    }
+
+    fn reload_pending_watched(&mut self) {
+        let view = &mut self.detail_view;
+        let owner = self.active_profile.as_ref().and_then(|profile| {
+            crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)
+        });
+        view.request_pending_watch(owner);
+        self.watch_read_generation = self.watch_read_generation.wrapping_add(1);
+    }
+
+    // One background job at a time, even while the database is busy. A new
+    // visit, owner, submission or replay invalidates the corresponding result.
+    fn reconcile_watch_journal(&mut self, cx: &mut Context<Self>) {
+        self.watch_notices.show_deferred(&mut self.toast);
+        if self.watch_read_busy || self.profile_loading {
+            return;
+        }
+        // Another process using this directory has its own replay channel.
+        let periodic = self.watch_notices.periodic_recheck(
+            Instant::now(),
+            &mut self.next_watch_check,
+            self.detail_view.pending_watched.is_some(),
+        );
+        let detail = self
+            .detail_view
+            .pending_watch_key
+            .clone()
+            .filter(|_| periodic || self.detail_view.retry_pending_watch);
+        let notice = self.watch_notices.pending();
+        if detail.is_none() && notice.is_empty() {
+            return;
+        }
+        self.watch_read_busy = true;
+        let generation = self.watch_read_generation;
+        let profile = self.profile_generation;
+        let engine = self.engine.clone();
+        let job = self.tokio.spawn_blocking(move || {
+            let view_result = detail.map(|(owner, item)| {
+                let value = engine.pending_watched_request(&owner, &item);
+                ((owner, item), value)
+            });
+            let notice_result = notice
+                .into_iter()
+                .map(|(choice, check)| {
+                    let result = engine
+                        .pending_watched_request(&choice.owner, &choice.item_id)
+                        .map(|saved| saved.as_ref() == Some(&choice));
+                    ((choice, check), result)
+                })
+                .collect::<Vec<_>>();
+            (view_result, notice_result)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |app, cx| {
+                app.watch_read_busy = false;
+                if app.profile_generation != profile || app.profile_loading {
+                    return;
+                }
+                let Ok((view, notice)) = result else { return };
+                if let Some((key, value)) = view
+                    && app.watch_read_generation == generation
+                    && app.detail_view.pending_watch_key.as_ref() == Some(&key)
+                    && app.owns_watch_change(&key.0)
+                    && app.detail_view.finish_pending_watch(value)
+                {
+                    app.detail_cache.remove(&(key.0.server_id, key.1));
+                    if matches!(app.selection, Destination::MediaDetail { .. }) {
+                        app.retry_full_detail(cx);
+                    } else {
+                        app.detail_reads = Default::default();
+                        app.detail_view.defer_watched_refresh(true, false);
+                    }
+                }
+                for (expected, result) in notice {
+                    if app.owns_watch_change(&expected.0.owner) {
+                        app.watch_notices
+                            .reconcile(expected, result, &mut app.toast);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_watched_replays(&mut self, cx: &mut Context<Self>) {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let mut servers = HashSet::new();
+        let mut refresh_detail = false;
+        let mut refresh_season = false;
+        loop {
+            match self.watched_replays.try_recv() {
+                Ok(event) => {
+                    let receipt_failed = matches!(event, WatchedReplay::ReceiptFailed(_));
+                    let (choice, accepted) = match event {
+                        WatchedReplay::Accepted(choice) | WatchedReplay::ReceiptFailed(choice) => {
+                            (choice, true)
+                        }
+                        WatchedReplay::Rejected(choice) => (choice, false),
+                    };
+                    if !self.owns_watch_change(&choice.owner) {
+                        continue;
+                    }
+                    let check = if receipt_failed {
+                        WatchNoticeCheck::ReceiptFailed
+                    } else {
+                        WatchNoticeCheck::Terminal(accepted)
+                    };
+                    self.watch_notices.replay(
+                        &choice,
+                        check,
+                        &mut self.watch_submissions,
+                        &mut self.error_banner,
+                    );
+                    if accepted && self.detail_view.server_id == choice.owner.server_id {
+                        for episode in &mut self.detail_view.episodes {
+                            if episode.server_id == choice.owner.server_id
+                                && episode.id == choice.item_id
+                            {
+                                episode.is_watched = choice.watched;
+                            }
+                        }
+                    }
+                    if accepted && let Some(detail) = &mut self.detail_view.detail {
+                        self.detail_reads.confirm_watched(
+                            &mut detail.item,
+                            &choice.owner.server_id,
+                            &choice.item_id,
+                            choice.watched,
+                        );
+                    }
+                    if self.detail_view.server_id == choice.owner.server_id
+                        && self.detail_view.item_id == choice.item_id
+                    {
+                        self.reload_pending_watched();
+                        if !receipt_failed {
+                            self.detail_view.settle_pending_watch(&choice, false);
+                        }
+                    }
+                    let WatchedChoice {
+                        owner,
+                        item_id: item,
+                        ..
+                    } = choice;
+                    cx.notify();
+                    if !accepted {
+                        continue;
+                    }
+                    let affects_season = self
+                        .detail_view
+                        .replay_affects_season(&owner.server_id, &item);
+                    refresh_season |= affects_season;
+                    refresh_detail |= affects_season
+                        || (self.detail_view.server_id == owner.server_id
+                            && self.detail_view.item_id == item);
+                    self.detail_cache.remove(&(owner.server_id.clone(), item));
+                    servers.insert(owner.server_id);
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    // A long suspension can overflow the notification buffer.
+                    // Re-read current data without applying cross-profile values.
+                    self.detail_cache.clear();
+                    self.reload_pending_watched();
+                    self.watch_notices.recheck();
+                    servers.extend(self.servers.iter().map(|server| server.id.clone()));
+                    refresh_detail = true;
+                    refresh_season = true;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        self.reconcile_watch_journal(cx);
+        if servers.is_empty() {
+            return;
+        }
+        if refresh_detail {
+            self.detail_cache.remove(&(
+                self.detail_view.server_id.clone(),
+                self.detail_view.item_id.clone(),
+            ));
+        }
+        if (refresh_detail || refresh_season)
+            && !matches!(self.selection, Destination::MediaDetail { .. })
+        {
+            if refresh_detail {
+                self.detail_reads = Default::default();
+            }
+            self.detail_view
+                .defer_watched_refresh(refresh_detail, refresh_season);
+        } else {
+            if refresh_detail {
+                self.retry_full_detail(cx);
+            }
+            if refresh_season && let Some(season) = self.detail_view.selected_season_id.clone() {
+                self.select_season(self.detail_view.server_id.clone(), season, cx);
+            }
+        }
+        for server in &servers {
+            self.library_cache.expire_after_change(
+                server,
+                &self.library_view.server_id,
+                self.library_snapshot.as_mut(),
+                &mut self.pending_library_snapshot,
+            );
+        }
+        if servers.contains(&self.library_view.server_id) {
+            if matches!(self.selection, Destination::Library { .. }) {
+                self.refresh_library(cx);
+            } else {
+                self.cancel_library_load();
+                self.library_view.defer_refresh();
+            }
+        }
+        self.refresh_all(cx);
+    }
+
+    pub fn set_watched(&mut self, item: MediaItem, next: bool, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let Some(owner) = self.active_profile.as_ref().and_then(|profile| {
             crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
@@ -3154,24 +3936,88 @@ impl CinlumApp {
         let Some(queue) = &self.progress_queue else {
             return;
         };
-        let Ok(change) = engine.prepare_watched_change(owner, item.id.clone(), next) else {
+        let Ok(change) = engine.prepare_watched_change(owner.clone(), item.id.clone(), next) else {
             self.error_banner = Some("Could not update watched status. Please try again.".into());
             cx.notify();
             return;
         };
+        // A replay can finish before the queued callback runs. Register its
+        // durable request ID before submitting anything to the worker.
+        let choice = WatchedChoice {
+            request_id: change.request_id.clone(),
+            owner: owner.clone(),
+            item_id: item.id.clone(),
+            watched: next,
+        };
+        // The previous request may still be queued if recovery fails before
+        // this submission reaches the journal.
+        self.watch_submissions.start(choice.clone());
         let pending = queue.watched(engine, change);
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
             let result = pending.await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation || !app.owns_watch_change(&owner) {
+                    app.watch_submissions.finish(&choice, false);
                     return;
                 }
-                let Ok(WatchedOutcome::Accepted(warning)) = result else {
-                    app.error_banner =
-                        Some("Could not update watched status. Please try again.".into());
-                    cx.notify();
-                    return;
+                // The serialized writer publishes recovery events before
+                // completing the new edit. Apply them first so the newer
+                // direct confirmation wins even between two UI ticks.
+                app.refresh_watched_replays(cx);
+                app.reload_pending_watched();
+                let confirmed = matches!(
+                    result,
+                    Ok(WatchedOutcome::Accepted(_) | WatchedOutcome::ReceiptFailed)
+                );
+                let queued = matches!(result, Ok(WatchedOutcome::Queued));
+                let replaced = app.watch_submissions.replaced(&choice);
+                let check = if queued {
+                    app.watch_submissions.queued(&choice)
+                } else {
+                    app.watch_submissions.finish(&choice, confirmed)
+                };
+                let Some(check) = check else { return };
+                app.watch_notices.recheck();
+                if !replaced
+                    && (matches!(result, Ok(WatchedOutcome::Accepted(_)))
+                        || ((queued || confirmed)
+                            && matches!(check, WatchNoticeCheck::Terminal(_))))
+                {
+                    app.detail_view.settle_pending_watch(&choice, true);
+                }
+                let warning = match result {
+                    Ok(WatchedOutcome::Accepted(warning)) => warning,
+                    // A late confirmation still updates the provider state,
+                    // but its receipt cannot displace a newer pending choice.
+                    Ok(WatchedOutcome::ReceiptFailed) if replaced => None,
+                    Ok(WatchedOutcome::ReceiptFailed) | Ok(WatchedOutcome::Queued) => {
+                        let check = if confirmed && check == WatchNoticeCheck::Queued {
+                            WatchNoticeCheck::ReceiptFailed
+                        } else {
+                            check
+                        };
+                        if !matches!(check, WatchNoticeCheck::Terminal(_)) {
+                            app.detail_view.install_pending_choice(&choice);
+                        }
+                        app.watch_notices.queue(choice, check);
+                        if queued {
+                            cx.notify();
+                            return;
+                        }
+                        None
+                    }
+                    Ok(WatchedOutcome::InvalidInput(message)) => {
+                        app.error_banner = Some(message);
+                        cx.notify();
+                        return;
+                    }
+                    Ok(WatchedOutcome::Rejected) | Err(_) => {
+                        app.error_banner =
+                            Some("Could not update watched status. Please try again.".into());
+                        cx.notify();
+                        return;
+                    }
                 };
                 if let Some(message) = warning {
                     app.error_banner = Some(format!("Watched status updated. {message}"));
@@ -3465,11 +4311,11 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let (detail, mut session) = match prepared {
-                        Some(session) => (None, session),
+                    let (detail, mut session, plex_part) = match prepared {
+                        Some(session) => (None, session, None),
                         None => {
                             engine
-                                .prepare_video_playback(sid, iid, version_id, quality)
+                                .prepare_video_with_part(sid, iid, version_id, quality)
                                 .await?
                         }
                     };
@@ -3477,7 +4323,13 @@ impl CinlumApp {
                     if let Some(position) = restore.as_ref().and_then(|r| r.position_ms) {
                         session.resume_position_ms = position;
                     }
-                    Ok::<_, cinlum_core::CinlumError>((resolved_item, detail, session, restore))
+                    Ok::<_, cinlum_core::CinlumError>((
+                        resolved_item,
+                        detail,
+                        session,
+                        restore,
+                        plex_part,
+                    ))
                 })
                 .await;
 
@@ -3492,7 +4344,7 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok((resolved_item, detail, mut session, restore))) => {
+                    Ok(Ok((resolved_item, detail, mut session, restore, plex_part))) => {
                         if let Err(error) = crate::state::RoomPublication::validate_replacement(
                             current.as_ref(),
                             room_media.as_ref(),
@@ -3623,6 +4475,7 @@ impl CinlumApp {
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let video = ActiveVideoState {
+                            plex_part,
                             reopening: false,
                             pending_publication: None,
                             room_media,
@@ -6350,6 +7203,12 @@ impl CinlumApp {
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
         self.profile_generation = self.profile_generation.wrapping_add(1);
         self.watch_replay.next = None;
+        self.watch_submissions = WatchSubmissions::default();
+        self.watch_notices = WatchNotices::default();
+        if is_watch_notice(self.toast.as_deref()) {
+            self.toast = None;
+        }
+        self.servers.clear();
         self.server_home_snapshots.clear();
         self.detail_cache.clear();
         self.detail_reads = Default::default();
@@ -7622,112 +8481,245 @@ mod progress_tests {
         );
     }
 
+    async fn progress_step<T>(step: &str, work: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), work)
+            .await
+            .unwrap_or_else(|_| panic!("progress fixture timed out waiting for {step}"))
+    }
+
+    #[tokio::test]
+    async fn desktop_reports_only_the_current_persisted_watch_choice_as_queued() {
+        use cinlum_core::storage::{PlexLinkUpdate, Storage, database_path};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = engine.active_profile().unwrap();
+        let storage = Storage::open(database_path(dir.path())).unwrap();
+        let server = serde_json::from_value(serde_json::json!({
+            "profile_id": profile.id, "id": "library", "name": "Library",
+            "machine_id": "fixture", "server_type": "Plex", "access_token": "fixture",
+            "base_url": "http://127.0.0.1:1", "alternate_urls": [],
+            "is_owned": false, "is_online": true
+        }))
+        .unwrap();
+        storage
+            .commit_plex_link(PlexLinkUpdate {
+                local: &profile.id,
+                owner: &profile,
+                member: &profile,
+                account_token: "account",
+                member_token: "member",
+                servers: &[server],
+                expected_revision: None,
+            })
+            .unwrap();
+        let owner = ProgressOwner::from(&engine.list_servers().unwrap()[0]);
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), |_, _| async {});
+        let mut replays = engine.subscribe_watched_replays();
+        let prepare = |watched| {
+            engine
+                .prepare_watched_change(owner.clone(), "film".into(), watched)
+                .unwrap()
+        };
+        let initial = prepare(true);
+        let first_id = initial.request_id.clone();
+        let result = queue.watched(engine.clone(), initial);
+        assert_eq!(
+            progress_step("queued watched change", result)
+                .await
+                .unwrap(),
+            super::WatchedOutcome::Queued
+        );
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert!(replays.try_recv().is_err());
+
+        assert_eq!(
+            engine
+                .pending_watched_request(&owner, "film")
+                .unwrap()
+                .unwrap()
+                .request_id,
+            first_id
+        );
+        let mut detail = crate::state::DetailViewState::default();
+        assert_eq!(detail.watched_action(false), ("Mark Watched", true));
+        detail.pending_watched = engine.pending_watched_choice(&owner, "film").unwrap();
+        let (label, next) = detail.watched_action(false);
+        assert_eq!((label, next), ("Watched · Pending", false));
+        let reversal = prepare(next);
+        assert_ne!(reversal.request_id, first_id);
+        let result = queue.watched(engine.clone(), reversal);
+        assert_eq!(
+            progress_step("reversed watched change", result)
+                .await
+                .unwrap(),
+            super::WatchedOutcome::Queued
+        );
+        detail.pending_watched = engine.pending_watched_choice(&owner, "film").unwrap();
+        assert_eq!(detail.watched_action(false), ("Unwatched · Pending", true));
+        assert!(replays.try_recv().is_err());
+
+        let stale = prepare(false);
+        engine.remove_server(owner.server_id).unwrap();
+        let result = queue.watched(engine, stale);
+        assert_eq!(
+            progress_step("retired watch owner", result).await.unwrap(),
+            super::WatchedOutcome::Rejected
+        );
+    }
+
     #[tokio::test]
     async fn manual_watch_follows_queued_stop_and_preserves_a_later_stop() {
         use cinlum_core::{ServerConnection, ServerType};
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio::net::{TcpListener, TcpStream};
 
-        async fn request(listener: &TcpListener, expected: &str) -> TcpStream {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with(expected), "{line}");
-            let mut length = 0;
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
+        async fn request(
+            listener: &TcpListener,
+            expected: &str,
+            position_ms: Option<i64>,
+        ) -> TcpStream {
+            progress_step(expected, async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(expected), "{line}");
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse::<usize>().unwrap();
+                    }
                 }
-                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = size.trim().parse::<usize>().unwrap();
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                if let Some(position) = position_ms {
+                    let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(event["ItemId"], "film");
+                    assert_eq!(event["PositionTicks"], position * 10_000);
                 }
-            }
-            reader.read_exact(&mut vec![0; length]).await.unwrap();
-            reader.into_inner()
+                reader.into_inner()
+            })
+            .await
         }
 
         async fn acknowledge(mut stream: TcpStream) {
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
+            progress_step(
+                "provider acknowledgement",
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
+            )
+            .await
+            .unwrap();
         }
 
         for (kind, later) in [(ServerType::Jellyfin, false), (ServerType::Emby, true)] {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                let dir = tempfile::tempdir().unwrap();
-                let engine =
-                    cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let server = ServerConnection {
-                    server_type: kind,
-                    id: "library".into(),
-                    name: "Library".into(),
-                    profile_id: engine.active_profile().unwrap().id,
-                    machine_id: "fixture".into(),
-                    user_id: Some("user".into()),
-                    access_token: "fixture".into(),
-                    alternate_urls: vec![],
-                    base_url: format!("http://{}", listener.local_addr().unwrap()),
-                    is_owned: false,
-                    is_online: true,
-                };
-                let owner = ProgressOwner::from(&server);
-                engine.add_manual_server(server).unwrap();
-                let writer = engine.clone();
-                let queue =
-                    ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
-                        report.deliver(writer.clone(), id)
-                    });
-                let report = |position, state| {
-                    queue.enqueue(
-                        &engine,
-                        Progress {
-                            owner: owner.clone(),
-                            item: "film".into(),
-                            position,
-                            duration: 100,
-                            state,
-                        },
-                    )
-                };
-                let resume = || engine.download_resume_position(owner.clone(), "film".into());
-                report(0, "started");
-                let blocked = request(&listener, "POST /Sessions/Playing ").await;
-                report(35, "stopped");
-                let change = engine
-                    .prepare_watched_change(owner.clone(), "film".into(), !later)
-                    .unwrap();
-                let result = queue.watched(engine.clone(), change);
-                if later {
-                    report(60, "stopped");
-                }
-                assert_eq!(resume(), if later { 60 } else { 35 });
-                acknowledge(blocked).await;
-                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
-                let method = if later { "DELETE" } else { "POST" };
-                acknowledge(
-                    request(
-                        &listener,
-                        &format!("{method} /Users/user/PlayedItems/film "),
-                    )
-                    .await,
-                )
-                .await;
-                assert_eq!(result.await.unwrap(), super::WatchedOutcome::Accepted(None));
-                assert_eq!(resume(), if later { 60 } else { 0 });
-                if later {
-                    acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
-                    while resume() != 0 {
-                        tokio::task::yield_now().await;
+            // Engine startup and synchronous SQLite commits are independent
+            // of each individual loopback exchange.
+            let dir = tempfile::tempdir().unwrap();
+            let engine =
+                cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = ServerConnection {
+                plex_linked: false,
+                server_type: kind,
+                id: "library".into(),
+                name: "Library".into(),
+                profile_id: engine.active_profile().unwrap().id,
+                machine_id: "fixture".into(),
+                user_id: Some("user".into()),
+                access_token: "fixture".into(),
+                alternate_urls: vec![],
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                is_owned: false,
+                is_online: true,
+            };
+            let owner = ProgressOwner::from(&server);
+            engine.add_manual_server(server).unwrap();
+            let writer = engine.clone();
+            let (completed, mut deliveries) = mpsc::unbounded_channel();
+            let queue =
+                ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
+                    let completed = completed.clone();
+                    let position = report.position;
+                    let delivery = report.deliver(writer.clone(), id);
+                    async move {
+                        delivery.await;
+                        completed.send(position).unwrap();
                     }
-                }
-            })
-            .await
-            .expect("manual watch and live callbacks must drain in order");
+                });
+            let report = |position, state| {
+                queue.enqueue(
+                    &engine,
+                    Progress {
+                        owner: owner.clone(),
+                        item: "film".into(),
+                        position,
+                        duration: 100,
+                        state,
+                    },
+                )
+            };
+            let resume = || engine.download_resume_position(owner.clone(), "film".into());
+            report(0, "started");
+            let blocked = request(&listener, "POST /Sessions/Playing ", Some(0)).await;
+            report(35, "stopped");
+            let change = engine
+                .prepare_watched_change(owner.clone(), "film".into(), !later)
+                .unwrap();
+            let result = queue.watched(engine.clone(), change);
+            if later {
+                report(60, "stopped");
+            }
+            drop(queue);
+            assert_eq!(resume(), if later { 60 } else { 35 });
+            acknowledge(blocked).await;
+            acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ", Some(35)).await)
+                .await;
+            let method = if later { "DELETE" } else { "POST" };
+            acknowledge(
+                request(
+                    &listener,
+                    &format!("{method} /Users/user/PlayedItems/film "),
+                    None,
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(
+                progress_step("manual watched result", result)
+                    .await
+                    .unwrap(),
+                super::WatchedOutcome::Accepted(None)
+            );
+            assert_eq!(resume(), if later { 60 } else { 0 });
+            if later {
+                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ", Some(60)).await)
+                    .await;
+            }
+            // Wait for delivery and cleanup before reading SQLite again.
+            let expected: &[i64] = if later { &[0, 35, 60] } else { &[0, 35] };
+            for &position in expected {
+                assert_eq!(
+                    progress_step("progress delivery", deliveries.recv()).await,
+                    Some(position)
+                );
+            }
+            assert_eq!(progress_step("queue close", deliveries.recv()).await, None);
+            assert_eq!(resume(), 0);
+            let storage = cinlum_core::storage::Storage::open(cinlum_core::storage::database_path(
+                dir.path(),
+            ))
+            .unwrap();
+            assert!(
+                storage
+                    .take_offline_watch_queue(&owner.profile_id)
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
@@ -7844,44 +8836,45 @@ mod progress_tests {
             started.send((id, report, release)).unwrap();
             async move { wait.await.unwrap() }
         });
-        let mut first = None;
-        for (index, &(account, item, position, state)) in callbacks.iter().enumerate() {
-            let start = std::time::Instant::now();
-            queue.enqueue(
-                &engine,
-                Progress {
-                    owner: ProgressOwner {
-                        profile_id: profile_id.clone(),
-                        server_id: "server".into(),
-                        account: account.into(),
-                    },
-                    item: item.into(),
-                    position,
-                    duration: 60_000,
-                    state,
+        let mut reports = callbacks
+            .iter()
+            .map(|&(account, item, position, state)| Progress {
+                owner: ProgressOwner {
+                    profile_id: profile_id.clone(),
+                    server_id: "server".into(),
+                    account: account.into(),
                 },
-            );
-            if index == 0 {
-                // Hold the first delivery open until after the final stop and quit.
-                first = Some(
-                    tokio::time::timeout(Duration::from_secs(2), calls.recv())
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                );
-            } else if index == callbacks.len() - 1 {
-                assert!(start.elapsed() < gpui::SHUTDOWN_TIMEOUT);
-            }
-        }
-        drop(queue);
-        drop(engine);
+                item: item.into(),
+                position,
+                duration: 60_000,
+                state,
+            });
+        queue.enqueue(&engine, reports.next().unwrap());
+        let mut first = Some(progress_step("first delivery", calls.recv()).await.unwrap());
+
+        // GPUI starts its shutdown timer after the synchronous quit callback.
+        // Prove the final write and queue close can finish while the first
+        // delivery is still blocked, independent of the runner's disk speed.
+        let remaining = reports.collect::<Vec<_>>();
+        progress_step(
+            "local writes and queue close",
+            tokio::task::spawn_blocking(move || {
+                for report in remaining {
+                    queue.enqueue(&engine, report);
+                }
+                drop(queue);
+                drop(engine);
+            }),
+        )
+        .await
+        .unwrap();
         let storage = Storage::open(database_path(dir.path())).unwrap();
         let saved = storage.take_offline_watch_queue(&profile_id).unwrap();
         assert_eq!(saved.len(), 2);
         let last = callbacks.last().unwrap();
         assert_eq!((saved[1].2.as_str(), saved[1].3), (last.1, last.2));
         assert_eq!(saved[0].3, callbacks[1].2);
-        tokio::time::timeout(Duration::from_secs(2), async {
+        progress_step("progress queue drain", async {
             let mut previous = 0;
             for &expected in callbacks {
                 let (id, report, release) = match first.take() {
@@ -7910,8 +8903,7 @@ mod progress_tests {
             }
             assert!(calls.recv().await.is_none());
         })
-        .await
-        .expect("progress queue did not drain");
+        .await;
     }
 
     #[tokio::test]
