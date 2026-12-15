@@ -1340,6 +1340,7 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
         assert_eq!(
             events.try_recv().unwrap(),
             WatchedReplay::ReceiptFailed(WatchedChoice {
+                request_id: String::new(),
                 owner: owner.clone(),
                 item_id: "1".into(),
                 watched: true
@@ -1358,6 +1359,7 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
         assert_eq!(
             events.try_recv().unwrap(),
             WatchedReplay::Accepted(WatchedChoice {
+                request_id: String::new(),
                 owner: owner.clone(),
                 item_id: "1".into(),
                 watched: true
@@ -1429,12 +1431,12 @@ async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_it
                 reopened.pending_watched_choice(&owner, "1").unwrap(),
                 Some(true)
             );
+            let choice = reopened
+                .pending_watched_request(&owner, "1")
+                .unwrap()
+                .unwrap();
+            assert!(choice.watched && !choice.request_id.is_empty());
             let (count, ()) = tokio::join!(reopened.sync_offline_watch_states(), serve);
-            let choice = WatchedChoice {
-                owner: owner.clone(),
-                item_id: "1".into(),
-                watched: true,
-            };
             assert_eq!(
                 events.try_recv().unwrap(),
                 if rejected {

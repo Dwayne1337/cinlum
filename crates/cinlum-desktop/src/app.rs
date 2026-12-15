@@ -427,8 +427,9 @@ fn is_watch_notice(toast: Option<&str>) -> bool {
     matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum WatchNoticeCheck {
+    ReceiptFailed,
     Queued,
     Lagged,
     Terminal(bool),
@@ -450,8 +451,10 @@ fn reconcile_watch_notice(
         return;
     }
     if pending == Some(choice.watched) {
-        if check == WatchNoticeCheck::Queued {
-            *toast = Some(WATCH_QUEUED.into());
+        match check {
+            WatchNoticeCheck::Queued => *toast = Some(WATCH_QUEUED.into()),
+            WatchNoticeCheck::ReceiptFailed => *toast = Some(WATCH_RECEIPT_FAILED.into()),
+            _ => {}
         }
     } else if let WatchNoticeCheck::Terminal(accepted) = check {
         settle_watch_notice(notice, toast, &choice, accepted);
@@ -474,7 +477,7 @@ fn settle_watch_notice(
         return;
     }
     *notice = None;
-    if is_watch_notice(toast.as_deref()) {
+    if toast.is_none() || is_watch_notice(toast.as_deref()) {
         *toast = Some(
             if accepted {
                 "Watched status synced."
@@ -489,6 +492,7 @@ fn settle_watch_notice(
 #[test]
 fn replay_settles_only_the_matching_watch_notice() {
     let choice = WatchedChoice {
+        request_id: "first".into(),
         owner: cinlum_core::ProgressOwner {
             profile_id: "viewer".into(),
             server_id: "server".into(),
@@ -521,6 +525,24 @@ fn replay_settles_only_the_matching_watch_notice() {
         assert_eq!(notice.is_some(), queued);
         assert!(deferred.is_none());
     }
+    let mut notice = Some(choice.clone());
+    let mut deferred = Some((choice.clone(), WatchNoticeCheck::ReceiptFailed));
+    reconcile_watch_notice(
+        &mut notice,
+        &mut toast,
+        &mut deferred,
+        Err(cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        }),
+    );
+    assert!(deferred.is_some());
+    reconcile_watch_notice(&mut notice, &mut toast, &mut deferred, Ok(Some(true)));
+    assert_eq!(toast.as_deref(), Some(WATCH_RECEIPT_FAILED));
+    // Rejection may precede the direct Queued completion.
+    let mut toast = None;
+    let mut rejection = Some((choice.clone(), WatchNoticeCheck::Terminal(false)));
+    reconcile_watch_notice(&mut notice, &mut toast, &mut rejection, Ok(None));
+    assert!(toast.unwrap().contains("rejected") && notice.is_none());
     for accepted in [true, false] {
         let mut notice = Some(choice.clone());
         let mut toast = Some(WATCH_QUEUED.to_owned());
@@ -545,6 +567,10 @@ fn replay_settles_only_the_matching_watch_notice() {
         another.owner.account = "other".into();
         for unrelated in [
             another,
+            WatchedChoice {
+                request_id: "newer".into(),
+                ..choice.clone()
+            },
             WatchedChoice {
                 item_id: "other".into(),
                 ..choice.clone()
@@ -1025,6 +1051,8 @@ pub struct CinlumApp {
     watched_replays: tokio::sync::broadcast::Receiver<WatchedReplay>,
     queued_watch_notice: Option<WatchedChoice>,
     deferred_watch_result: Option<(WatchedChoice, WatchNoticeCheck)>,
+    watch_read_busy: bool,
+    watch_read_generation: u64,
     pub focus_handle: FocusHandle,
     pub version_picker_focus: FocusHandle,
     pub first_version_focus: FocusHandle,
@@ -1329,6 +1357,8 @@ impl CinlumApp {
             watched_replays: engine.subscribe_watched_replays(),
             queued_watch_notice: None,
             deferred_watch_result: None,
+            watch_read_busy: false,
+            watch_read_generation: 0,
             engine,
             images,
             tokio,
@@ -2035,19 +2065,23 @@ impl CinlumApp {
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
-        self.servers = self.engine.list_servers().unwrap_or_default();
-        if self
-            .queued_watch_notice
-            .as_ref()
-            .is_some_and(|choice| !self.owns_watch_change(&choice.owner))
-        {
-            self.clear_watch_notice();
+        if let Ok(servers) = self.engine.list_servers() {
+            self.servers = servers;
+            if self
+                .queued_watch_notice
+                .as_ref()
+                .is_some_and(|choice| !self.owns_watch_change(&choice.owner))
+            {
+                self.clear_watch_notice();
+            }
         }
         self.profiles = self.engine.list_profiles().unwrap_or_default();
         // Keep ownership of any playing timeline until the successful profile
         // switch callback has submitted its final progress.
-        if !self.profile_loading {
-            self.active_profile = self.engine.active_profile().ok();
+        if !self.profile_loading
+            && let Ok(profile) = self.engine.active_profile()
+        {
+            self.active_profile = Some(profile);
         }
 
         let refresh = self.home_refresh.start(self.servers.len());
@@ -3306,8 +3340,12 @@ impl CinlumApp {
     }
 
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
+        if self.detail_view.server_id != server_id
+            || self.detail_view.selected_season_id.as_ref() != Some(&season_id)
+        {
+            self.detail_view.episodes.clear();
+        }
         self.detail_view.selected_season_id = Some(season_id.clone());
-        self.detail_view.episodes.clear();
         self.detail_view.season_replays.clear();
         let visit = self.detail_view.visit.clone();
         let request = self.detail_view.season_refresh.start(1);
@@ -3372,46 +3410,81 @@ impl CinlumApp {
         let owner = self.active_profile.as_ref().and_then(|profile| {
             crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)
         });
-        view.read_pending_watch(owner, |owner, item| {
-            self.engine.pending_watched_choice(owner, item)
+        view.request_pending_watch(owner);
+        self.watch_read_generation = self.watch_read_generation.wrapping_add(1);
+    }
+
+    // One background job at a time, even while the database is busy. A new
+    // visit, owner, submission or replay invalidates the corresponding result.
+    fn reconcile_watch_journal(&mut self, cx: &mut Context<Self>) {
+        if self.watch_read_busy || self.profile_loading {
+            return;
+        }
+        let detail = self
+            .detail_view
+            .pending_watch_key
+            .clone()
+            .filter(|_| self.detail_view.retry_pending_watch);
+        let notice = self.deferred_watch_result.clone();
+        if detail.is_none() && notice.is_none() {
+            return;
+        }
+        self.watch_read_busy = true;
+        let generation = self.watch_read_generation;
+        let profile = self.profile_generation;
+        let engine = self.engine.clone();
+        let job = self.tokio.spawn_blocking(move || {
+            let view_result = detail.map(|(owner, item)| {
+                let value = engine.pending_watched_choice(&owner, &item);
+                ((owner, item), value)
+            });
+            let notice_result = notice.map(|(choice, check)| {
+                let result = engine
+                    .pending_watched_request(&choice.owner, &choice.item_id)
+                    .map(|saved| {
+                        saved
+                            .filter(|current| current == &choice)
+                            .map(|current| current.watched)
+                    });
+                ((choice, check), result)
+            });
+            (view_result, notice_result)
         });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |app, cx| {
+                app.watch_read_busy = false;
+                if app.profile_generation != profile || app.profile_loading {
+                    return;
+                }
+                let Ok((view, notice)) = result else { return };
+                if let Some((key, value)) = view
+                    && app.watch_read_generation == generation
+                    && app.detail_view.pending_watch_key.as_ref() == Some(&key)
+                    && app.owns_watch_change(&key.0)
+                {
+                    app.detail_view.finish_pending_watch(value);
+                }
+                if let Some((expected, result)) = notice
+                    && app.deferred_watch_result.as_ref() == Some(&expected)
+                    && app.queued_watch_notice.as_ref() == Some(&expected.0)
+                    && app.owns_watch_change(&expected.0.owner)
+                {
+                    reconcile_watch_notice(
+                        &mut app.queued_watch_notice,
+                        &mut app.toast,
+                        &mut app.deferred_watch_result,
+                        result,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_watched_replays(&mut self, cx: &mut Context<Self>) {
         use tokio::sync::broadcast::error::TryRecvError;
-        if self.detail_view.retry_pending_watch {
-            let previous = self.detail_view.pending_watched;
-            self.reload_pending_watched();
-            if previous != self.detail_view.pending_watched {
-                cx.notify();
-            }
-        }
-        if self.deferred_watch_result.is_some()
-            && let Some(choice) = &self.queued_watch_notice
-        {
-            if self.owns_watch_change(&choice.owner) {
-                let pending = self
-                    .engine
-                    .pending_watched_choice(&choice.owner, &choice.item_id);
-                if let Ok(value) = &pending
-                    && self.detail_view.server_id == choice.owner.server_id
-                    && self.detail_view.item_id == choice.item_id
-                {
-                    self.detail_view.pending_watched = *value;
-                }
-                reconcile_watch_notice(
-                    &mut self.queued_watch_notice,
-                    &mut self.toast,
-                    &mut self.deferred_watch_result,
-                    pending,
-                );
-            } else {
-                self.clear_watch_notice();
-            }
-            if self.deferred_watch_result.is_none() {
-                cx.notify();
-            }
-        }
         let mut servers = HashSet::new();
         let mut refresh_detail = false;
         let mut refresh_season = false;
@@ -3428,27 +3501,22 @@ impl CinlumApp {
                     if !self.owns_watch_change(&choice.owner) {
                         continue;
                     }
-                    // Replay and a newer click may both finish before the next
-                    // UI tick. Do not retire a newer notice or pending value.
-                    let pending = self
-                        .engine
-                        .pending_watched_choice(&choice.owner, &choice.item_id);
-                    if receipt_failed {
-                        if self.queued_watch_notice.as_ref() == Some(&choice)
-                            && matches!(pending, Ok(Some(value)) if value == choice.watched)
-                            && is_watch_notice(self.toast.as_deref())
-                        {
-                            self.toast = Some(WATCH_RECEIPT_FAILED.into());
+                    if self.queued_watch_notice.as_ref() == Some(&choice) {
+                        let check = if receipt_failed {
+                            WatchNoticeCheck::ReceiptFailed
+                        } else {
+                            WatchNoticeCheck::Terminal(accepted)
+                        };
+                        self.deferred_watch_result = Some((choice.clone(), check));
+                    }
+                    if accepted && self.detail_view.server_id == choice.owner.server_id {
+                        for episode in &mut self.detail_view.episodes {
+                            if episode.server_id == choice.owner.server_id
+                                && episode.id == choice.item_id
+                            {
+                                episode.is_watched = choice.watched;
+                            }
                         }
-                    } else if self.queued_watch_notice.as_ref() == Some(&choice) {
-                        self.deferred_watch_result =
-                            Some((choice.clone(), WatchNoticeCheck::Terminal(accepted)));
-                        reconcile_watch_notice(
-                            &mut self.queued_watch_notice,
-                            &mut self.toast,
-                            &mut self.deferred_watch_result,
-                            pending,
-                        );
                     }
                     if accepted && let Some(detail) = &mut self.detail_view.detail {
                         self.detail_reads.confirm_watched(
@@ -3488,17 +3556,8 @@ impl CinlumApp {
                     self.detail_cache.clear();
                     self.reload_pending_watched();
                     if let Some(choice) = &self.queued_watch_notice {
-                        let pending = self
-                            .engine
-                            .pending_watched_choice(&choice.owner, &choice.item_id);
                         self.deferred_watch_result =
                             Some((choice.clone(), WatchNoticeCheck::Lagged));
-                        reconcile_watch_notice(
-                            &mut self.queued_watch_notice,
-                            &mut self.toast,
-                            &mut self.deferred_watch_result,
-                            pending,
-                        );
                     }
                     servers.extend(self.servers.iter().map(|server| server.id.clone()));
                     refresh_detail = true;
@@ -3507,6 +3566,7 @@ impl CinlumApp {
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
+        self.reconcile_watch_journal(cx);
         if servers.is_empty() {
             return;
         }
@@ -3577,6 +3637,19 @@ impl CinlumApp {
             cx.notify();
             return;
         };
+        // A replay can finish before the queued callback runs. Register its
+        // durable request ID before submitting anything to the worker.
+        let choice = WatchedChoice {
+            request_id: change.request_id.clone(),
+            owner: owner.clone(),
+            item_id: item.id.clone(),
+            watched: next,
+        };
+        self.deferred_watch_result = None;
+        self.queued_watch_notice = Some(choice.clone());
+        if is_watch_notice(self.toast.as_deref()) {
+            self.toast = None;
+        }
         let pending = queue.watched(engine, change);
         let profile_generation = self.profile_generation;
         cx.spawn(async move |weak, cx| {
@@ -3590,33 +3663,18 @@ impl CinlumApp {
                 // direct confirmation wins even between two UI ticks.
                 app.refresh_watched_replays(cx);
                 app.reload_pending_watched();
-                let saved = app.engine.pending_watched_choice(&owner, &item.id);
-                if matches!(saved, Ok(None))
-                    && app
-                        .queued_watch_notice
-                        .as_ref()
-                        .is_some_and(|choice| choice.owner == owner && choice.item_id == item.id)
-                {
+                let current = app.queued_watch_notice.as_ref() == Some(&choice);
+                if current && !matches!(result, Ok(WatchedOutcome::Queued)) {
                     app.clear_watch_notice();
                 }
                 let warning = match result {
                     Ok(WatchedOutcome::Accepted(warning)) => warning,
                     Ok(WatchedOutcome::Queued) => {
-                        if saved.is_err() || matches!(saved, Ok(Some(value)) if value == next) {
-                            let choice = WatchedChoice {
-                                owner,
-                                item_id: item.id,
-                                watched: next,
-                            };
-                            app.clear_watch_notice();
-                            app.queued_watch_notice = Some(choice.clone());
+                        if current
+                            && app.deferred_watch_result.is_none()
+                            && app.toast.as_deref() != Some(WATCH_RECEIPT_FAILED)
+                        {
                             app.deferred_watch_result = Some((choice, WatchNoticeCheck::Queued));
-                            reconcile_watch_notice(
-                                &mut app.queued_watch_notice,
-                                &mut app.toast,
-                                &mut app.deferred_watch_result,
-                                saved,
-                            );
                         }
                         cx.notify();
                         return;
@@ -8129,7 +8187,9 @@ mod progress_tests {
                 .prepare_watched_change(owner.clone(), "film".into(), watched)
                 .unwrap()
         };
-        let result = queue.watched(engine.clone(), prepare(true));
+        let initial = prepare(true);
+        let first_id = initial.request_id.clone();
+        let result = queue.watched(engine.clone(), initial);
         assert_eq!(
             progress_step("queued watched change", result)
                 .await
@@ -8139,12 +8199,22 @@ mod progress_tests {
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
         assert!(replays.try_recv().is_err());
 
+        assert_eq!(
+            engine
+                .pending_watched_request(&owner, "film")
+                .unwrap()
+                .unwrap()
+                .request_id,
+            first_id
+        );
         let mut detail = crate::state::DetailViewState::default();
         assert_eq!(detail.watched_action(false), ("Mark Watched", true));
         detail.pending_watched = engine.pending_watched_choice(&owner, "film").unwrap();
         let (label, next) = detail.watched_action(false);
         assert_eq!((label, next), ("Watched · Pending", false));
-        let result = queue.watched(engine.clone(), prepare(next));
+        let reversal = prepare(next);
+        assert_ne!(reversal.request_id, first_id);
+        let result = queue.watched(engine.clone(), reversal);
         assert_eq!(
             progress_step("reversed watched change", result)
                 .await

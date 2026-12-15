@@ -119,6 +119,13 @@ fn guard_plex_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct WatchRequest {
+    pub request_id: String,
+    pub watched: bool,
+    pub checkpoint: Option<i64>,
+    pub accepted: bool,
+}
+
 /// The server accepted a watched change. A recorded receipt prevents
 /// resending it even if the previous checkpoint still needs cleanup.
 #[derive(Debug)]
@@ -498,6 +505,12 @@ impl Storage {
             [], |row| row.get::<_, bool>(0),
         )? {
             conn.execute("ALTER TABLE manual_watch_changes ADD COLUMN attempted INTEGER NOT NULL DEFAULT 1", [])?;
+        }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manual_watch_changes') WHERE name='request_id')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE manual_watch_changes ADD COLUMN request_id TEXT NOT NULL DEFAULT ''", [])?;
         }
         // A server and its Home cache belong to an authenticated profile.
         let server_pk_columns: i64 = conn.query_row(
@@ -2338,12 +2351,24 @@ impl Storage {
 
     // The delivery lock serializes manual requests across processes. Checkpoints
     // are still free to replace one another while the provider request is in flight.
+    #[cfg(test)]
     pub(crate) fn journal_watched_change(
         &self,
         owner: &ProgressOwner,
         item: &str,
         watched: bool,
         pending: Option<i64>,
+    ) -> Result<bool> {
+        self.journal_watch_request(owner, item, watched, pending, "")
+    }
+
+    pub(crate) fn journal_watch_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        watched: bool,
+        pending: Option<i64>,
+        request_id: &str,
     ) -> Result<bool> {
         if self.pending_in_other_plex_mode(owner, item)? {
             return Err(CinlumError::InvalidInput {
@@ -2353,12 +2378,12 @@ impl Storage {
         // Only a request known never to have left this client can be
         // replaced. Move its checkpoint boundary to the latest button press.
         Ok(self.conn.lock().unwrap().execute(
-            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id,attempted)
-             VALUES(?1,?2,?3,?4,?5,?6,0)
+            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id,attempted,request_id)
+             VALUES(?1,?2,?3,?4,?5,?6,0,?7)
              ON CONFLICT(profile_id,server_id,account,item_id) DO UPDATE SET
-                 watched=excluded.watched,checkpoint_id=excluded.checkpoint_id
+                 watched=excluded.watched,checkpoint_id=excluded.checkpoint_id,request_id=excluded.request_id
              WHERE attempted=0 AND accepted=0",
-            params![owner.profile_id,owner.server_id,owner.account,item,watched,pending],
+            params![owner.profile_id,owner.server_id,owner.account,item,watched,pending,request_id],
         )? == 1)
     }
 
@@ -2395,22 +2420,39 @@ impl Storage {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(crate) fn watch_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<WatchRequest>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT request_id,watched,checkpoint_id,accepted FROM manual_watch_changes
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                params![owner.profile_id, owner.server_id, owner.account, item],
+                |row| {
+                    Ok(WatchRequest {
+                        request_id: row.get(0)?,
+                        watched: row.get(1)?,
+                        checkpoint: row.get(2)?,
+                        accepted: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub(crate) fn manual_watch_change(
         &self,
         owner: &ProgressOwner,
         item: &str,
     ) -> Result<Option<(bool, Option<i64>, bool)>> {
         Ok(self
-            .conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT watched,checkpoint_id,accepted FROM manual_watch_changes
-             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
-                params![owner.profile_id, owner.server_id, owner.account, item],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?)
+            .watch_request(owner, item)?
+            .map(|row| (row.watched, row.checkpoint, row.accepted)))
     }
 
     pub(crate) fn reject_manual_request(&self, owner: &ProgressOwner, item: &str) -> Result<()> {

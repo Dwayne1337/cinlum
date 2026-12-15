@@ -1366,22 +1366,31 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
-    pub fn read_pending_watch(
-        &mut self,
-        owner: Option<cinlum_core::ProgressOwner>,
-        read: impl FnOnce(&cinlum_core::ProgressOwner, &str) -> cinlum_core::error::Result<Option<bool>>,
-    ) {
+    pub fn request_pending_watch(&mut self, owner: Option<cinlum_core::ProgressOwner>) {
         let key = owner.map(|owner| (owner, self.item_id.clone()));
         if key != self.pending_watch_key {
             self.pending_watched = None;
             self.pending_watch_key = key;
         }
-        self.retry_pending_watch = false;
+        self.retry_pending_watch = self.pending_watch_key.is_some();
+    }
+
+    pub fn finish_pending_watch(&mut self, value: cinlum_core::error::Result<Option<bool>>) {
+        if let Ok(value) = value {
+            self.retry_pending_watch = false;
+            self.pending_watched = value;
+        }
+    }
+
+    #[cfg(test)]
+    fn read_pending_watch(
+        &mut self,
+        owner: Option<cinlum_core::ProgressOwner>,
+        read: impl FnOnce(&cinlum_core::ProgressOwner, &str) -> cinlum_core::error::Result<Option<bool>>,
+    ) {
+        self.request_pending_watch(owner);
         if let Some((owner, item)) = &self.pending_watch_key {
-            match read(owner, item) {
-                Ok(value) => self.pending_watched = value,
-                Err(_) => self.retry_pending_watch = true,
-            }
+            self.finish_pending_watch(read(owner, item));
         }
     }
 
@@ -1393,7 +1402,6 @@ impl DetailViewState {
         }
         if season {
             self.refresh_season_on_return = true;
-            self.episodes.clear();
             self.season_refresh.start(0);
             self.season_replays.clear();
         }
@@ -3380,7 +3388,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_replay_preserves_season_and_edition_and_retires_stale_rows() {
+    fn hidden_replay_preserves_season_edition_and_rows_until_replacement() {
         let mut view = DetailViewState {
             server_id: "s".into(),
             item_id: "show".into(),
@@ -3415,7 +3423,8 @@ mod tests {
         view.defer_watched_refresh(true, false);
         assert!(view.refresh_on_return && view.refresh_season_on_return && view.same_visit(&visit));
         assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
-        assert!(view.episodes.is_empty() && !view.season_refresh.finish(request));
+        assert_eq!(view.episodes[0].id, "episode");
+        assert!(!view.season_refresh.finish(request));
         assert_eq!(view.selected_season_id.as_deref(), Some("season-3"));
         assert!(view.playback_chosen_by_user);
         assert_eq!(
