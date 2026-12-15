@@ -1284,6 +1284,12 @@ pub fn order_episode_queue(
 }
 
 impl ActiveVideoState {
+    pub fn hide_controls(&mut self) {
+        self.show_controls = false;
+        // The timeline can disappear without a final hover-out event.
+        self.seek_preview_ms = None;
+    }
+
     pub fn timeline_position_ms(&self, x: Pixels) -> Option<i64> {
         let bounds = (*self.scrub_bounds.lock().unwrap())?;
         let width = f32::from(bounds.size.width);

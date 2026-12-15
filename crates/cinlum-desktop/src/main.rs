@@ -480,7 +480,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         if visible {
                             app.video_touch_hud(cx);
                         } else if let Some(v) = &mut app.active_video {
-                            v.show_controls = false;
+                            v.hide_controls();
                             v.last_interaction =
                                 std::time::Instant::now() - std::time::Duration::from_secs(10);
                         }

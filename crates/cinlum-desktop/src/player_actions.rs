@@ -803,7 +803,7 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(v) = &mut self.active_video else {
+        let Some(v) = self.active_video.as_mut().filter(|v| v.show_controls) else {
             return;
         };
         let Some(position) = v.timeline_position_ms(x) else {
