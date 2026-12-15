@@ -933,7 +933,7 @@ Their original repositories provide their source, license, and attribution.
 | `actions/dependency-review-action` | [bbc44d14a204](https://github.com/actions/dependency-review-action/tree/bbc44d14a204704ccc493733616cd1e93a0321ec) |
 | `actions/download-artifact` | [9000827ccba6](https://github.com/actions/download-artifact/tree/9000827ccba6bdab643e8b6fd33ac0654aef8333) |
 | `actions/setup-java` | [b6effb05e454](https://github.com/actions/setup-java/tree/b6effb05e454b25005698d916606bdc6ffcbf961) |
-| `actions/setup-python` | [ece7cb06caef](https://github.com/actions/setup-python/tree/ece7cb06caefa5fff74198d8649806c4678c61a1) |
+| `actions/setup-python` | [6d4fd22b2046](https://github.com/actions/setup-python/tree/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0) |
 | `actions/upload-artifact` | [cf430e030ddb](https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9) |
 | `gradle/actions/setup-gradle` | [072319585640](https://github.com/gradle/actions/tree/0723195856401067f7a2779048b490ace7a47d7c/setup-gradle) |
 | `reactivecircus/android-emulator-runner` | [a421e4385516](https://github.com/reactivecircus/android-emulator-runner/tree/a421e43855164a8197daf9d8d40fe71c6996bb0d) |
