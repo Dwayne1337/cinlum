@@ -118,11 +118,19 @@ impl PlexClient {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_fixture_certificate(cert: &[u8]) -> Self {
-        let mut client = Self::new("loopback-test".into());
+    pub(crate) fn with_fixture_certificate(cert: &[u8], proxy: Option<&str>) -> Self {
+        let mut client = Self::with_account_base("http://account.invalid".into());
         (client.http, client.write_http) = super::http_policy::provider_clients(|| {
-            Client::builder()
-                .no_proxy()
+            let mut builder = Client::builder().no_proxy();
+            if let Some(proxy) = proxy {
+                // Only the TLS fixture connects directly. All other hosts,
+                // including synthetic LAN addresses, use the loopback proxy.
+                let proxy = proxy.to_owned();
+                builder = builder.proxy(reqwest::Proxy::custom(move |url| {
+                    (url.host_str() != Some("127-0-0-1.fixture.plex.direct")).then(|| proxy.clone())
+                }));
+            }
+            builder
                 .timeout(Duration::from_secs(3))
                 .resolve(
                     "127-0-0-1.fixture.plex.direct",

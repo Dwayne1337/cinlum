@@ -669,10 +669,10 @@ impl PlexClient {
             .is_ok_and(|current| current.as_deref() == member)
     }
 
-    async fn part_route(
+    async fn probe_playback_routes(
         &self,
         server: &ServerConnection,
-        version: &MediaVersion,
+        version: Option<&MediaVersion>,
         routes: Vec<RouteCandidate>,
         member: Option<&str>,
         resource: Option<&Value>,
@@ -694,18 +694,57 @@ impl PlexClient {
             if !self.route_link_current(server, member) {
                 return None;
             }
-            let Ok(url) = version_part_url(&route.base, version, &server.access_token) else {
-                continue;
-            };
-            if self
-                .serves_part(&url, server, member, &route, resource)
-                .await
-                && let Ok(verified) = self.playback_handoff(server, member, &route).await
-            {
+            // Transcoding needs the machine identity and registration only.
+            if let Some(version) = version {
+                let Ok(url) = version_part_url(&route.base, version, &server.access_token) else {
+                    continue;
+                };
+                if !self
+                    .serves_part(&url, server, member, &route, resource)
+                    .await
+                {
+                    continue;
+                }
+            }
+            if let Ok(verified) = self.playback_handoff(server, member, &route).await {
                 return Some(verified);
             }
         }
         None
+    }
+
+    async fn saved_playback_alternate(
+        &self,
+        server: &ServerConnection,
+        routes: Vec<String>,
+        member: Option<&str>,
+        version: Option<&MediaVersion>,
+    ) -> Option<PlaybackRoute> {
+        // Finish the HTTPS candidates before even probing HTTP alternatives.
+        let (https, mut http): (Vec<_>, Vec<_>) = routes
+            .into_iter()
+            .map(RouteCandidate::saved)
+            .partition(|route| server_url(&route.base).is_some_and(|url| url.scheme() == "https"));
+        if let Some(route) = self
+            .probe_playback_routes(server, version, https, member, None)
+            .await
+        {
+            return Some(route);
+        }
+        if http.is_empty() || !self.route_link_current(server, member) {
+            return None;
+        }
+        // If HLS lost its original route, an HTTPS-only listing also rules
+        // out other saved HTTP addresses. Never generate an HLS alternate.
+        if version.is_none()
+            && let Some(member) = member
+        {
+            let listing = self.current_resource(server, member).await?;
+            let advertised = advertised_routes(&listing);
+            http.retain(|route| advertised.iter().any(|url| same_route(url, &route.base)));
+        }
+        self.probe_playback_routes(server, version, http, member, None)
+            .await
     }
 
     /// The base must be the route that just served the refreshed edition.
@@ -754,8 +793,25 @@ impl PlexClient {
         member: Option<&str>,
         base: &str,
     ) -> crate::error::Result<PlaybackRoute> {
-        self.playback_handoff(server, member, &RouteCandidate::saved(base.to_owned()))
-            .await
+        let original = RouteCandidate::saved(base.to_owned());
+        if let Ok(route) = self.playback_handoff(server, member, &original).await {
+            return Ok(route);
+        }
+        if !self.route_link_current(server, member) {
+            return Err(playback_route_error());
+        }
+        tokio::time::timeout(Duration::from_secs(12), async {
+            // Include separately saved numeric routes here. The alternate
+            // selector checks the listing before probing any HTTP candidate.
+            let mut routes = connection_routes(server, false);
+            routes.retain(|route| !same_route(route, base));
+            self.saved_playback_alternate(server, routes, member, None)
+                .await
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(playback_route_error)
     }
 
     pub(crate) async fn resolve_direct_play_route(
@@ -803,19 +859,12 @@ impl PlexClient {
         {
             return Ok(verified);
         }
-        // Process all HTTPS candidates before even probing HTTP alternatives.
-        // Each stream buffers at most eight identities under one deadline.
         let recovered = tokio::time::timeout(Duration::from_secs(12), async {
-            let (https, http) = routes
-                .into_iter()
-                .map(RouteCandidate::saved)
-                .partition(|route| {
-                    server_url(&route.base).is_some_and(|url| url.scheme() == "https")
-                });
-            for batch in [https, http] {
-                if let Some(route) = self.part_route(server, version, batch, member, None).await {
-                    return Some(route);
-                }
+            if let Some(route) = self
+                .saved_playback_alternate(server, routes, member, Some(version))
+                .await
+            {
+                return Some(route);
             }
             if !numeric || !self.route_link_current(server, member) {
                 return None;
@@ -825,7 +874,7 @@ impl PlexClient {
             let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| !same_route(&route.base, base));
             if let Some(route) = self
-                .part_route(server, version, fallback, member, Some(&resource))
+                .probe_playback_routes(server, Some(version), fallback, member, Some(&resource))
                 .await
             {
                 return Some(route);

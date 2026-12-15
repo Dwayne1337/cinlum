@@ -3200,7 +3200,7 @@ impl CinlumEngine {
                     .await?
             };
             if route.base != resolved.base_url {
-                let keep_hls = route.can_keep_hls(&resolved.base_url);
+                let keep_hls = session.is_direct_play && route.can_keep_hls(&resolved.base_url);
                 resolved.base_url = route.base.clone();
                 resources.bind(&mut detail, &resolved);
                 let mut recovered =
@@ -4495,6 +4495,93 @@ mod home_tests {
 
     #[tokio::test]
     #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_hls_https_recovery() {
+        use serde_json::json;
+        use std::cell::Cell;
+        let port: u16 = std::env::var("CINLUM_TEST_TLS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let alternate = format!("https://127-0-0-1.fixture.plex.direct:{port}");
+        let numeric = "http://10.20.30.40:32400";
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        for available in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://{}", listener.local_addr().unwrap());
+            let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+                PlexClient::with_fixture_certificate(&cert, Some(&proxy)),
+                &engine.storage,
+            );
+            let mut saved = server(numeric.into(), "fixture");
+            saved.alternate_urls = vec![alias.into(), "http://stale.invalid".into()];
+            if available {
+                saved.alternate_urls.push(alternate.clone());
+            }
+            let saved = store_linked_server(&engine, &saved);
+            let season = Cell::new(false);
+            let reconfirmed = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        // Only the HTTP policy changes during Up Next.
+                        reconfirmed.set(season.get());
+                        json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":season.get(),"connections":[{"uri":alias},{"uri":numeric},{"uri":alternate},{"uri":"http://stale.invalid"}]}])
+                    } else if url == format!("{numeric}/identity") {
+                        assert!(!season.get());
+                        json!({"MediaContainer":{"machineIdentifier":"test"}})
+                    } else if url.starts_with(&format!("{numeric}/library/metadata/episode?")) {
+                        json!({"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
+                            "title":"Episode","parentRatingKey":"season","index":1,
+                            "Media":[{"id":1,"Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[
+                                {"streamType":3,"key":"/captions"}]}]}]}]}})
+                    } else {
+                        // A transcode must never issue a direct file probe.
+                        assert!(url.starts_with(&format!("{numeric}/library/metadata/season?")));
+                        season.set(true);
+                        json!({"MediaContainer":{"Metadata":[]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, TranscodeQuality::P720Mbps4) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("HLS recovery stalled"),
+            };
+            assert!(reconfirmed.get());
+            if available {
+                let (_, session) = result.unwrap();
+                assert!(!session.is_direct_play);
+                assert!(
+                    session
+                        .stream_url
+                        .starts_with(&format!("{alternate}/video/:/transcode/"))
+                );
+                assert!(session.stream_url.contains("maxVideoBitrate=4000&"));
+                assert_eq!(session.hls_stream_url.as_ref(), Some(&session.stream_url));
+                assert_eq!(
+                    session.subtitle_streams[0].external_url,
+                    Some(format!("{alternate}/captions?X-Plex-Token=test"))
+                );
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
     async fn linked_history_https_proxy_replay() {
         let dir = tempfile::tempdir().unwrap();
         let port: u16 = std::env::var("CINLUM_TEST_TLS_PORT")
@@ -4504,8 +4591,10 @@ mod home_tests {
         let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
         let open = || {
             let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
-            Arc::get_mut(&mut engine).unwrap().plex =
-                linked_plex_client(PlexClient::with_fixture_certificate(&cert), &engine.storage);
+            Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+                PlexClient::with_fixture_certificate(&cert, None),
+                &engine.storage,
+            );
             engine
         };
         let engine = open();

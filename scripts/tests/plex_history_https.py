@@ -1,4 +1,4 @@
-"""Exercise linked Plex history replay through an isolated loopback TLS proxy."""
+"""Exercise linked Plex history and HLS recovery through an isolated TLS fixture."""
 
 import os
 from pathlib import Path
@@ -70,7 +70,8 @@ def main():
             try:
                 subprocess.run([
                     "cargo", "test", "--locked", "--profile", "ci", "-p", "cinlum-core",
-                    "--lib", "linked_history_https_proxy_replay", "--", "--ignored",
+                    "--lib", "--", "--ignored", "linked_history_https_proxy_replay",
+                    "linked_hls_https_recovery",
                 ], cwd=Path(__file__).resolve().parents[2], check=True,
                     env=dict(os.environ, CINLUM_TEST_TLS_CERT=str(cert),
                              CINLUM_TEST_TLS_PORT=str(server.server_port)))
