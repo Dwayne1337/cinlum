@@ -114,8 +114,10 @@ are independent, so resolving one does not erase another outstanding question.
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
 changes to the catalog. Reopening an item reconciles its current labels and
-assignees. Catalog synchronization has a separate queue. Once the job holds
-the lock, it reads and validates the current default branch’s label definitions.
+assignees. Catalog synchronization keeps the original `cinlum-maintainer-triage`
+queue so an older job can finish its writes before the updated workflow
+applies new definitions. Once the job holds the lock, it reads and validates
+the current default branch’s label definitions.
 This also applies to reruns that include this helper. If the read or
 validation fails, the job stops before changing any definitions. Each issue or PR
 has its own reconciliation job, so pending PR refreshes cannot replace an

@@ -191,12 +191,18 @@ class WorkflowQueues(unittest.TestCase):
         release = (workflows / "release.yml").read_text(encoding="utf-8")
         finalizer = (workflows / "finalize-release.yml").read_text(encoding="utf-8")
         triage = (workflows / "triage.yml").read_text(encoding="utf-8")
+        # A previous-version writer may already hold this group and have read
+        # its definitions before the new catalog job reaches the queue.
+        catalog_lock = "cinlum-maintainer-triage"
+        catalog = triage.split("\n  catalog:\n", 1)[1].split("\n  select:\n", 1)[0]
+        self.assertIn(f"    concurrency:\n      group: {catalog_lock}\n", catalog)
+        self.assertIn("run: python3 scripts/github_triage.py --sync-labels", catalog)
         item_lock = "cinlum-maintainer-triage-${{ matrix.number }}"
         channel = "release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}"
         publication = "cinlum-release-publication"
         for text, job, groups in ((release, "publish", [channel, publication]),
                                   (finalizer, "finalize", [publication]),
-                                  (triage, "triage", ["cinlum-maintainer-triage-catalog", item_lock])):
+                                  (triage, "triage", [catalog_lock, item_lock])):
             with self.subTest(job=job):
                 # Match the entire mapping, including indentation, so an extra
                 # key or a changed cancellation policy also fails the gate.
