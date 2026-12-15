@@ -10,8 +10,52 @@ const PLEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
 mod live;
+mod routes;
+pub use routes::PlexPlaybackPart;
+
+/// Keep provider keys alongside parsed tracks until direct play chooses
+/// a route. Absolute keys are opaque even if they contain Plex parameters.
+#[derive(Default)]
+pub(crate) struct PlaybackResources {
+    tracks: Vec<Vec<Option<String>>>,
+    chapters: Vec<Option<String>>,
+}
+
+impl PlaybackResources {
+    pub(crate) fn bind(&self, detail: &mut MediaDetail, server: &ServerConnection) {
+        for (edition, keys) in detail.versions.iter_mut().zip(&self.tracks) {
+            for (stream, key) in edition.streams.iter_mut().zip(keys) {
+                stream.external_url = PlexClient::resource_url(server, key.as_deref());
+            }
+        }
+        for (chapter, key) in detail.chapters.iter_mut().zip(&self.chapters) {
+            chapter.thumb_url = PlexClient::image_url(server, key.as_deref());
+        }
+    }
+}
+
+#[cfg(test)]
+type LinkedMember = dyn Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync;
+
+#[derive(Clone, Copy)]
+enum RouteScope {
+    Manual,
+    LinkedMetadata,
+    LinkedWrite,
+}
+
+// Keep the linked registration stable from the final eligibility check
+// through the request. Never hold a SQLite transaction over the network.
+struct ServerWriteRoute {
+    base: String,
+    linked: bool,
+    _registration: Option<std::fs::File>,
+}
 
 pub struct PlexClient {
+    storage: Option<std::sync::Arc<crate::storage::Storage>>,
+    #[cfg(test)]
+    linked_member: Option<Box<LinkedMember>>,
     http: Client,
     write_http: Client,
     external_http: Client,
@@ -40,6 +84,9 @@ impl PlexClient {
             .build()
             .expect("external resource HTTP client");
         Self {
+            storage: None,
+            #[cfg(test)]
+            linked_member: None,
             http,
             write_http,
             external_http,
@@ -49,10 +96,61 @@ impl PlexClient {
         }
     }
 
+    pub(crate) fn with_storage(mut self, storage: std::sync::Arc<crate::storage::Storage>) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_linked_member(
+        mut self,
+        lookup: impl Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync + 'static,
+    ) -> Self {
+        self.linked_member = Some(Box::new(lookup));
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn with_account_base(base: String) -> Self {
         let mut client = Self::new("profile-tests".into());
         client.account_base = base;
+        client
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fixture_certificate(cert: &[u8], proxy: Option<&str>) -> Self {
+        let mut client = Self::with_account_base("http://account.invalid".into());
+        (client.http, client.write_http) = super::http_policy::provider_clients(|| {
+            let mut builder = Client::builder().no_proxy();
+            if let Some(proxy) = proxy {
+                // Only the TLS fixture connects directly. All other hosts,
+                // including synthetic LAN addresses, use the loopback proxy.
+                let proxy = proxy.to_owned();
+                builder = builder.proxy(reqwest::Proxy::custom(move |url| {
+                    (url.host_str() != Some("127-0-0-1.fixture.plex.direct")).then(|| proxy.clone())
+                }));
+            }
+            builder
+                .timeout(Duration::from_secs(3))
+                .resolve(
+                    "127-0-0-1.fixture.plex.direct",
+                    "127.0.0.1:0".parse().unwrap(),
+                )
+                .tls_certs_only([reqwest::Certificate::from_pem(cert).unwrap()])
+        });
+        client
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fixture_proxy(proxy: &str) -> Self {
+        // Keep both advertised numeric addresses and Plex Direct aliases
+        // inside the loopback fixture, without DNS or LAN connections.
+        let mut client = Self::with_account_base("http://account.invalid".into());
+        (client.http, client.write_http) = super::http_policy::provider_clients(|| {
+            Client::builder()
+                .proxy(reqwest::Proxy::all(proxy).unwrap())
+                .timeout(Duration::from_secs(3))
+        });
         client
     }
 
@@ -139,13 +237,8 @@ impl PlexClient {
             .map(|s| s.to_string()))
     }
 
-    pub async fn discover_servers(
-        &self,
-        auth_token: &str,
-        profile_id: &str,
-    ) -> Result<Vec<ServerConnection>> {
-        let resp: Value = self
-            .http
+    async fn account_resources(&self, auth_token: &str) -> Result<Value> {
+        self.http
             .get(format!(
                 "{}/api/v2/resources?includeHttps=1&includeRelay=1",
                 self.account_base
@@ -155,8 +248,16 @@ impl PlexClient {
             .await?
             .error_for_status()?
             .json()
-            .await?;
+            .await
+            .map_err(Into::into)
+    }
 
+    pub async fn discover_servers(
+        &self,
+        auth_token: &str,
+        profile_id: &str,
+    ) -> Result<Vec<ServerConnection>> {
+        let resp = self.account_resources(auth_token).await?;
         let mut servers = Vec::new();
         if let Some(arr) = resp.as_array() {
             for res in arr {
@@ -172,37 +273,16 @@ impl PlexClient {
                     .to_string();
                 let is_owned = plex_flag(&res["owned"]);
 
-                let mut urls = Vec::new();
-                if let Some(conns) = res["connections"].as_array() {
-                    // Prefer local non-relay, then remote non-relay, then relay
-                    let mut scored: Vec<(i32, String)> = conns
-                        .iter()
-                        .filter_map(|c| {
-                            let uri = c["uri"].as_str()?.to_string();
-                            let local = c["local"].as_bool().unwrap_or(false);
-                            let relay = c["relay"].as_bool().unwrap_or(false);
-                            let score = if local && !relay {
-                                0
-                            } else if !relay {
-                                1
-                            } else {
-                                2
-                            };
-                            Some((score, uri))
-                        })
-                        .collect();
-                    scored.sort_by_key(|(s, _)| *s);
-                    urls = scored.into_iter().map(|(_, u)| u).collect();
-                }
-
+                let urls = routes::advertised_routes(res);
                 if !urls.is_empty() {
-                    let verified_url = self.probe_urls(&urls, &machine_id).await;
+                    let verified_url = self.probe_discovery(&urls, &machine_id).await;
                     let is_online = verified_url.is_some();
                     // Retain unreachable advertised servers for offline display and
                     // later reconnection, without treating that address as verified.
                     let best_url = verified_url.unwrap_or_else(|| urls[0].clone());
                     let alternate_urls = urls.into_iter().filter(|u| u != &best_url).collect();
                     servers.push(ServerConnection {
+                        plex_linked: false,
                         id: format!("plex-{}", machine_id),
                         name,
                         server_type: ServerType::Plex,
@@ -219,53 +299,6 @@ impl PlexClient {
             }
         }
         Ok(servers)
-    }
-
-    async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
-        use futures_util::{StreamExt, stream};
-        if machine_id.trim().is_empty() {
-            return None;
-        }
-        // Poll probes within the calling future. Detached Tokio tasks can stall
-        // when this future is driven through UniFFI's foreign-runtime adapter.
-        let candidates: Vec<_> = urls
-            .iter()
-            .filter(|url| {
-                url::Url::parse(url).is_ok_and(|base| {
-                    matches!(base.scheme(), "http" | "https")
-                        && base.has_host()
-                        && base.username().is_empty()
-                        && base.password().is_none()
-                        && base.query().is_none()
-                        && base.fragment().is_none()
-                })
-            })
-            .take(8)
-            .map(|url| (url.clone(), self.http.clone(), self.base_headers(None)))
-            .collect();
-        let probes = stream::iter(candidates)
-            .map(|(url, http, headers)| async move {
-                let response = http
-                    .get(format!("{}/identity", url.trim_end_matches('/')))
-                    .headers(headers)
-                    .timeout(Duration::from_secs(3))
-                    .send()
-                    .await;
-                let response = response
-                    .ok()
-                    .filter(|response| response.status().is_success())?;
-                let identity = response.json::<Value>().await.ok()?;
-                plex_identity_matches(&identity, machine_id).then_some(url)
-            })
-            // Run all candidates concurrently, yield them in discovery preference order.
-            .buffered(8);
-        futures_util::pin_mut!(probes);
-        while let Some(result) = probes.next().await {
-            if result.is_some() {
-                return result;
-            }
-        }
-        None
     }
 
     pub async fn get_home_users(&self, auth_token: &str) -> Result<Vec<UserProfile>> {
@@ -492,10 +525,33 @@ impl PlexClient {
         Ok(())
     }
 
+    pub(crate) fn route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
+        #[cfg(test)]
+        if let Some(lookup) = &self.linked_member {
+            return lookup(server);
+        }
+        match &self.storage {
+            Some(storage) => storage.plex_route_member(server),
+            None if server.plex_linked => Err(CinlumError::InvalidInput {
+                message: "Linked Plex requests require access to the saved registration.".into(),
+            }),
+            None => Ok(None),
+        }
+    }
+
     pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
-        // Share connection checks between concurrent home/admin requests. A negative result
-        // is cached briefly so an offline server cannot trigger dozens of timeout chains.
-        let key = plex_connection_key(server);
+        self.metadata_route(server).await.map(|route| route.base)
+    }
+
+    async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
+        // Keep manual routes and linked metadata separate from HTTPS writes,
+        // even if the same server ID and credentials are reused.
+        let mut key = plex_connection_key(server);
+        match scope {
+            RouteScope::Manual => {}
+            RouteScope::LinkedMetadata => key.insert_str(0, "linked:"),
+            RouteScope::LinkedWrite => key.insert_str(0, "direct-write:"),
+        }
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
         if let Some((checked, url)) = connection.as_ref()
@@ -503,25 +559,74 @@ impl PlexClient {
         {
             return url.clone();
         }
-        let mut urls = vec![server.base_url.clone()];
-        urls.extend(
-            server
-                .alternate_urls
-                .iter()
-                .filter(|u| **u != server.base_url)
-                .cloned(),
-        );
+        let urls = match scope {
+            RouteScope::Manual => routes::metadata_routes(server, false),
+            RouteScope::LinkedMetadata => routes::metadata_routes(server, true),
+            RouteScope::LinkedWrite => routes::linked_write_routes(server),
+        };
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
         result
     }
 
-    async fn verified_base(&self, server: &ServerConnection) -> Result<String> {
-        self.resolve_working_url(server)
+    async fn verified_base(&self, server: &ServerConnection) -> Result<routes::PlaybackRoute> {
+        self.metadata_route(server)
             .await
             .ok_or_else(|| CinlumError::Network {
                 message: format!("Could not verify a route to {}.", server.name),
             })
+    }
+
+    async fn server_write_base(&self, server: &ServerConnection) -> Result<ServerWriteRoute> {
+        let member = self.route_member(server)?;
+        let linked = member.is_some();
+        let unavailable = || CinlumError::Network {
+            message: if linked {
+                format!(
+                    "Plex changes require a verified Plex Direct HTTPS connection to {}.",
+                    server.name
+                )
+            } else {
+                format!("Could not verify a route to {}.", server.name)
+            },
+        };
+        let scope = if linked {
+            RouteScope::LinkedWrite
+        } else {
+            RouteScope::Manual
+        };
+        let base = self
+            .cached_route(server, scope)
+            .await
+            .ok_or_else(unavailable)?;
+        // Discovery can replace the address list without changing either
+        // credential. Check the selected endpoint after the anonymous probe,
+        // including cache hits. Reordering the same routes is harmless.
+        let registration = if linked && let Some(storage) = &self.storage {
+            let lock = storage
+                .plex_link_lock(&server.profile_id, false)
+                .map_err(|_| unavailable())?;
+            let current = storage
+                .get_server_for_profile(&server.id, &server.profile_id)
+                .map_err(|_| unavailable())?;
+            if !routes::linked_write_routes(&current)
+                .iter()
+                .any(|url| routes::same_route(url, &base))
+            {
+                return Err(unavailable());
+            }
+            lock
+        } else {
+            None
+        };
+        if !self.route_link_current(server, member.as_deref()) {
+            return Err(unavailable());
+        }
+        Ok(ServerWriteRoute {
+            base,
+            linked,
+            _registration: registration,
+        })
     }
 
     async fn get_json(&self, server: &ServerConnection, path: &str) -> Result<Value> {
@@ -538,13 +643,15 @@ impl PlexClient {
         path: &str,
     ) -> Result<(Value, ServerConnection)> {
         let (json, base_url) = self.get_json_with_route(server, path).await?;
-        Ok((
-            json,
-            ServerConnection {
-                base_url,
-                ..server.clone()
-            },
-        ))
+        let mut resolved = server.clone();
+        if resolved.base_url != base_url {
+            // Keep the original alias for any subsequent request on this copy.
+            resolved.alternate_urls.retain(|url| url != &base_url);
+            resolved
+                .alternate_urls
+                .push(std::mem::replace(&mut resolved.base_url, base_url));
+        }
+        Ok((json, resolved))
     }
 
     async fn get_json_with_route(
@@ -552,7 +659,20 @@ impl PlexClient {
         server: &ServerConnection,
         path: &str,
     ) -> Result<(Value, String)> {
-        let base = self.verified_base(server).await?;
+        let route = self.verified_base(server).await?;
+        let response = self.request_json_at(server, &route.base, path).await?;
+        // Release the profile lock once the server has received the request.
+        let base = route.base.clone();
+        drop(route);
+        Ok((response.json().await?, base))
+    }
+
+    async fn request_json_at(
+        &self,
+        server: &ServerConnection,
+        base: &str,
+        path: &str,
+    ) -> Result<reqwest::Response> {
         if !path.starts_with('/') {
             return Err(CinlumError::Protocol {
                 message: "Expected a Plex server path.".into(),
@@ -575,7 +695,7 @@ impl PlexClient {
                 ),
             });
         }
-        Ok((response.error_for_status()?.json().await?, base))
+        Ok(response.error_for_status()?)
     }
 
     pub fn resource_url(server: &ServerConnection, path: Option<&str>) -> Option<String> {
@@ -976,7 +1096,9 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<(MediaDetail, ServerConnection)> {
-        self.get_detail_with_options(server, item_id, 2, true).await
+        self.get_detail_with_options(server, item_id, 2, true)
+            .await
+            .map(|(detail, server, _)| (detail, server))
     }
 
     /// First paint must not wait for Plex to build related hubs and extras.
@@ -987,7 +1109,7 @@ impl PlexClient {
     ) -> Result<MediaDetail> {
         self.get_detail_with_options(server, item_id, 0, false)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
     }
 
     pub async fn get_playback_detail(
@@ -997,14 +1119,14 @@ impl PlexClient {
     ) -> Result<MediaDetail> {
         self.resolved_playback_detail(server, item_id)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
     }
 
     pub(crate) async fn resolved_playback_detail(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(MediaDetail, ServerConnection, PlaybackResources)> {
         // Some servers time out or return invalid JSON while expanding
         // markers. The basic metadata still includes the playable parts.
         match self.get_detail_with_options(server, item_id, 1, true).await {
@@ -1021,7 +1143,7 @@ impl PlexClient {
         item_id: &str,
         expanded: u8,
         require_children: bool,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(MediaDetail, ServerConnection, PlaybackResources)> {
         let flags = if expanded == 2 {
             "includeChapters=1&includeMarkers=1&includeExtras=1&includeRelated=1&includeGuids=1"
         } else if expanded == 1 {
@@ -1055,7 +1177,8 @@ impl PlexClient {
                 .as_str()
                 .map(str::to_string)
         });
-        let versions = parse_plex_versions(server, meta);
+        let mut resources = PlaybackResources::default();
+        let versions = parse_plex_versions_with_keys(server, meta, &mut resources);
         let chapters = meta["Chapter"]
             .as_array()
             .map(|arr| {
@@ -1073,7 +1196,11 @@ impl PlexClient {
                             .unwrap_or_else(|| format!("Chapter {}", i + 1)),
                         start_ms: c["startTimeOffset"].as_i64().unwrap_or(0),
                         end_ms: c["endTimeOffset"].as_i64().unwrap_or(0),
-                        thumb_url: Self::image_url(server, c["thumb"].as_str()),
+                        thumb_url: {
+                            let key = c["thumb"].as_str();
+                            resources.chapters.push(key.map(str::to_owned));
+                            Self::image_url(server, key)
+                        },
                     })
                     .collect()
             })
@@ -1177,6 +1304,7 @@ impl PlexClient {
                 tracker_scores: Vec::new(),
             },
             resolved,
+            resources,
         ))
     }
 
@@ -1398,12 +1526,7 @@ impl PlexClient {
         };
 
         let (stream_url, is_direct_play) = if quality == TranscodeQuality::Original {
-            let part_key = version
-                .part_key
-                .clone()
-                .filter(|k| !k.is_empty())
-                .unwrap_or_else(|| format!("/library/parts/{}/file", version.part_id));
-            (plex_part_url(base, &part_key, &server.access_token)?, true)
+            (version_part_url(base, version, &server.access_token)?, true)
         } else {
             (hls_url.clone(), false)
         };
@@ -1473,8 +1596,8 @@ impl PlexClient {
         state: &str,
         updated: Option<i64>,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let item = urlencoding(item_id);
         let state = urlencoding(state);
         let mut url = format!(
@@ -1498,19 +1621,47 @@ impl PlexClient {
         item_id: &str,
         watched: bool,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        self.set_watched_after_route(server, item_id, watched, || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn set_watched_after_route(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        watched: bool,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let endpoint = if watched { "scrobble" } else { "unscrobble" };
         let url = format!(
             "{}/:/{}?identifier=com.plexapp.plugins.library&key={}",
             base, endpoint, item_id
         );
+        before_send()?;
         let response = self
             .write_http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
+        // A reverse proxy may serve /identity but refuse the history path.
+        // An unmarked refusal cannot release an older checkpoint.
+        let status = response.status();
+        if route.linked && (status.is_client_error() || status.is_redirection()) {
+            let from_plex = response
+                .headers()
+                .get("x-plex-machine-identifier")
+                .is_some_and(|id| id.as_bytes() == server.machine_id.as_bytes());
+            if status.is_redirection() || !from_plex {
+                return Err(CinlumError::Network {
+                    message: format!(
+                        "Plex did not confirm the watched change ({status}). It remains queued for sync."
+                    ),
+                });
+            }
+        }
         super::http_policy::confirmed_watch_write(response)
     }
 
@@ -1555,8 +1706,8 @@ impl PlexClient {
         item_id: &str,
         download_key: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}/subtitles?key={}",
             base,
@@ -1579,31 +1730,6 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditFields,
     ) -> Result<()> {
-        // Legacy clients submit the entire list. Sparse edits omit untouched genres.
-        if let Some(proposed) = &payload.genres {
-            let current = self
-                .get_json(
-                    server,
-                    &format!("/library/metadata/{}", urlencoding(item_id)),
-                )
-                .await?;
-            let metadata = current["MediaContainer"]["Metadata"]
-                .as_array()
-                .and_then(|items| items.first())
-                .ok_or_else(|| CinlumError::NotFound {
-                    message: "The Plex item is no longer available.".into(),
-                })?;
-            let genres = metadata["Genre"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|g| g["tag"].as_str());
-            if !genres.eq(proposed.iter().map(String::as_str)) {
-                return Err(CinlumError::InvalidInput {
-                message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
-            });
-            }
-        }
         let mut qs = vec![format!("id={}", urlencoding(item_id))];
         if let Some(title) = &payload.title {
             qs.push(format!("title.value={}", urlencoding(title)));
@@ -1624,11 +1750,33 @@ impl PlexClient {
         if let Some(cr) = &payload.content_rating {
             qs.push(format!("contentRating.value={}", urlencoding(cr)));
         }
+        // Legacy clients submit the entire list. Sparse edits omit untouched genres.
+        if let Some(proposed) = &payload.genres {
+            let path = format!("/library/metadata/{}", urlencoding(item_id));
+            // A linked write endpoint may support PUT without serving metadata.
+            let current = self.get_json(server, &path).await?;
+            let metadata = current["MediaContainer"]["Metadata"]
+                .as_array()
+                .and_then(|items| items.first())
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The Plex item is no longer available.".into(),
+                })?;
+            let genres = metadata["Genre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g["tag"].as_str());
+            if !genres.eq(proposed.iter().map(String::as_str)) {
+                return Err(CinlumError::InvalidInput {
+                message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
+            });
+            }
+        }
         if qs.len() == 1 {
             return Ok(());
         }
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}?{}",
             base,
@@ -1675,9 +1823,9 @@ impl PlexClient {
         detail: &MediaDetail,
     ) -> Result<Vec<LyricsLine>> {
         if let Some((stream, url)) = Self::lyric_stream(&detail.versions) {
-            let request = if super::http_policy::same_http_origin(&server.base_url, url) {
+            let response = if super::http_policy::same_http_origin(&server.base_url, url) {
                 let route = self.verified_base(server).await?;
-                if !super::http_policy::same_http_origin(&route, url) {
+                if !routes::same_route(&route.base, &server.base_url) {
                     return Err(CinlumError::Network {
                         message: "Plex route changed. Reload this track.".into(),
                     });
@@ -1685,10 +1833,12 @@ impl PlexClient {
                 self.http
                     .get(url)
                     .headers(self.base_headers(Some(&server.access_token)))
+                    .send()
+                    .await?
             } else {
-                self.external_http.get(url)
-            };
-            let response = request.send().await?.error_for_status()?;
+                self.external_http.get(url).send().await?
+            }
+            .error_for_status()?;
             let bytes = read_lyric_body(response, MAX_LYRIC_BYTES).await?;
             return Ok(crate::services::lyrics::parse_for_codec(
                 &String::from_utf8_lossy(&bytes),
@@ -2126,8 +2276,8 @@ impl PlexClient {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/status/sessions/terminate?sessionId={}&reason={}",
             base,
@@ -2279,8 +2429,8 @@ impl PlexClient {
         library_id: &str,
         force_metadata: bool,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let url = if force_metadata {
             format!("{}/library/sections/{}/refresh?force=1", base, library_id)
         } else {
@@ -2296,8 +2446,8 @@ impl PlexClient {
     }
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         let response = self
             .write_http
@@ -2314,8 +2464,8 @@ impl PlexClient {
         server: &ServerConnection,
         action: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let path = match action {
             "optimize" => "/butler/OptimizeDatabase",
             "clean_bundles" => "/butler/CleanOldBundles",
@@ -2990,6 +3140,17 @@ fn plex_library_page(
     })
 }
 
+fn version_part_url(base: &str, version: &MediaVersion, token: &str) -> Result<String> {
+    match version.part_key.as_deref().filter(|key| !key.is_empty()) {
+        Some(key) => plex_part_url(base, key, token),
+        None => plex_part_url(
+            base,
+            &format!("/library/parts/{}/file", version.part_id),
+            token,
+        ),
+    }
+}
+
 fn plex_part_url(base: &str, part_key: &str, token: &str) -> Result<String> {
     let invalid = || CinlumError::Protocol {
         message: "Plex returned an invalid media part path or server address.".into(),
@@ -3045,7 +3206,16 @@ fn plex_flag(value: &Value) -> bool {
         .unwrap_or_else(|| value.as_i64() == Some(1) || value.as_str() == Some("1"))
 }
 
+#[cfg(test)]
 fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVersion> {
+    parse_plex_versions_with_keys(server, meta, &mut PlaybackResources::default())
+}
+
+fn parse_plex_versions_with_keys(
+    server: &ServerConnection,
+    meta: &Value,
+    resources: &mut PlaybackResources,
+) -> Vec<MediaVersion> {
     let mut versions = Vec::new();
     if let Some(medias) = meta["Media"].as_array() {
         for (provider_index, m) in medias.iter().enumerate() {
@@ -3053,6 +3223,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                 Some(p) => p,
                 None => continue,
             };
+            let mut keys = Vec::new();
             let streams = part["Stream"]
                 .as_array()
                 .map(|arr| {
@@ -3066,6 +3237,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                                 _ => return None,
                             };
                             let key = s["key"].as_str();
+                            keys.push(key.map(str::to_owned));
                             Some(MediaStream {
                                 id: s["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                 index: s["index"].as_i64().unwrap_or(0) as i32,
@@ -3093,6 +3265,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                 })
                 .unwrap_or_default();
 
+            resources.tracks.push(keys);
             let res = m["videoResolution"].as_str().map(|s| s.to_uppercase());
             let vcodec = m["videoCodec"].as_str().map(|s| s.to_uppercase());
             let title = format!(
@@ -3324,7 +3497,10 @@ pub(crate) async fn read_fixture_headers(
 #[cfg(test)]
 pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: &str) {
     use tokio::io::AsyncWriteExt;
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("expected a Plex identity probe")
+        .unwrap();
     let request = read_fixture_headers(&mut socket).await;
     assert!(request.starts_with("GET /identity "));
     let body = serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();
@@ -3347,6 +3523,7 @@ mod detail_loading_tests {
 
     fn fixture_server(base_url: String) -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,
@@ -3628,6 +3805,35 @@ mod detail_loading_tests {
         assert_eq!(resolved.base_url, route);
         let (_, url) = PlexClient::lyric_stream(&detail.versions).unwrap();
         assert!(url.starts_with(&format!("{}/lyrics?", resolved.base_url)));
+        // A replacement mount on the same origin cannot serve the old URL.
+        let mut changed = resolved.clone();
+        changed.alternate_urls = vec![format!("{route}/replacement")];
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()));
+        let provider = async {
+            for _ in 0..2 {
+                let (mut socket, _) = proxy.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                let id = if request.starts_with(&format!("GET {route}/replacement/identity ")) {
+                    "m"
+                } else {
+                    assert!(request.starts_with(&format!("GET {route}/identity ")));
+                    "retired"
+                };
+                let body =
+                    serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(client.get_lyrics(&changed, &detail), provider)
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(CinlumError::Network { message }) if message.contains("Reload this track"))
+        );
         task.await.unwrap();
     }
 
@@ -3664,7 +3870,7 @@ mod detail_loading_tests {
         let route = std::mem::replace(&mut original.base_url, "http://127.0.0.1:1".into());
         original.alternate_urls = vec![route.clone()];
         let client = PlexClient::new("test".into());
-        let (detail, resolved) = client
+        let (detail, resolved, _) = client
             .resolved_playback_detail(&original, "episode")
             .await
             .unwrap();
@@ -3786,6 +3992,88 @@ mod detail_loading_tests {
         fixture.await.unwrap();
     }
 
+    fn fixture_channel(server: &ServerConnection) -> LiveTvChannel {
+        LiveTvChannel {
+            id: "guide".into(),
+            server_id: server.id.clone(),
+            server_name: server.name.clone(),
+            number: "7".into(),
+            call_sign: "TEST".into(),
+            name: "News".into(),
+            thumb_url: None,
+            is_favorite: false,
+            current_program: None,
+            dvr_key: Some(3),
+            lineup_id: Some("A".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn tune_rechecks_http_permission_before_post_and_playlist_handoff() {
+        use serde_json::json;
+        use std::cell::Cell;
+        for case in [
+            "missing",
+            "https_before_post",
+            "https_after_post",
+            "allowed",
+        ] {
+            let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let numeric = "http://10.20.30.40:32400";
+            let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+            let mut server = fixture_server(numeric.into());
+            server.alternate_urls.push(alias.into());
+            let client =
+                PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()))
+                    .with_linked_member(|_| Ok(Some("member".into())));
+            let mapped = Cell::new(false);
+            let posted = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = proxy.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    let body = if request.starts_with("GET http://account.invalid/api/v2/resources?") {
+                        if case == "missing" && mapped.get() {
+                            json!([])
+                        } else {
+                            let required = (case == "https_before_post" && mapped.get())
+                                || (case == "https_after_post" && posted.get());
+                            json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                                "httpsRequired":required,"connections":[{"uri":numeric},{"uri":alias}]}])
+                        }
+                    } else if request.starts_with(&format!("GET {numeric}/identity ")) {
+                        json!({"MediaContainer":{"machineIdentifier":"m"}})
+                    } else if request.starts_with(&format!("GET {numeric}/livetv/dvrs/3 ")) {
+                        mapped.set(true);
+                        json!({"MediaContainer":{"ChannelMapping":[{"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}})
+                    } else {
+                        assert!(request.starts_with(&format!("POST {numeric}/livetv/dvrs/3/channels/2.1/tune?")));
+                        assert!(!posted.replace(true));
+                        json!({"MediaContainer":{"Metadata":[{"tuneStatus":"tuned","Media":[{"Part":[{"key":"/livetv/sessions/new/index.m3u8"}]}]}]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let channel = fixture_channel(&server);
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = client.tune_channel(server, channel) => result,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("tune stalled: {case}"),
+            };
+            assert!(mapped.get());
+            assert_eq!(
+                posted.get(),
+                matches!(case, "https_after_post" | "allowed"),
+                "{case}"
+            );
+            if case == "allowed" {
+                assert!(result.unwrap().session.stream_url.starts_with(numeric));
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })), "{case}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn first_tune_waits_for_the_mapped_channel_and_rejects_unready_playlists() {
         let mapping = (
@@ -3802,19 +4090,7 @@ mod detail_loading_tests {
             mapping,
             (tune, "200 OK", r#"{"MediaContainer":{"tuneStatus":"failed","Metadata":[{"Media":[{"Part":[{"key":"/livetv/sessions/old/index.m3u8"}]}]}]}}"#),
         ]).await;
-        let channel = LiveTvChannel {
-            id: "guide".into(),
-            server_id: server.id.clone(),
-            server_name: server.name.clone(),
-            number: "7".into(),
-            call_sign: "TEST".into(),
-            name: "News".into(),
-            thumb_url: None,
-            is_favorite: false,
-            current_program: None,
-            dvr_key: Some(3),
-            lineup_id: Some("A".into()),
-        };
+        let channel = fixture_channel(&server);
         let client = PlexClient::new("test".into());
         let play = || client.tune_channel(server.clone(), channel.clone());
         let first = play().await.unwrap();
@@ -4726,6 +5002,17 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn standalone_client_requires_storage_for_linked_servers() {
+        let client = PlexClient::new("test".into());
+        let mut server = fixture_server("http://127.0.0.1:1".into());
+        assert_eq!(client.route_member(&server).unwrap(), None);
+        server.plex_linked = true;
+        assert!(client.route_member(&server).is_err());
+        assert!(client.server_write_base(&server).await.is_err());
+        assert!(client.metadata_route(&server).await.is_none());
+    }
+
+    #[tokio::test]
     async fn genre_changes_fail_before_title_write_but_unchanged_genres_allow_edits() {
         let metadata = (
             "GET /library/metadata/1 ",
@@ -4763,6 +5050,22 @@ mod detail_loading_tests {
             Err(CinlumError::InvalidInput { .. })
         ));
         edit.genres = Some(vec!["Comedy".into()]);
+        edit.title = None;
+        let linked =
+            PlexClient::new("test".into()).with_linked_member(|_| Ok(Some("member".into())));
+        let (read_server, read_fixture) = plex_responses(vec![metadata, metadata]).await;
+        linked
+            .edit_metadata(&read_server, "1", &edit)
+            .await
+            .unwrap();
+        edit.genres = Some(vec![]);
+        assert!(matches!(
+            linked.edit_metadata(&read_server, "1", &edit).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        read_fixture.await.unwrap();
+        edit.genres = Some(vec!["Comedy".into()]);
+        edit.title = Some("Film".into());
         client.edit_metadata(&server, "1", &edit).await.unwrap();
         fixture.await.unwrap();
     }
@@ -5047,6 +5350,7 @@ mod detail_loading_tests {
     async fn playback_recovers_when_marker_metadata_is_invalid() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,
@@ -5115,6 +5419,7 @@ mod detail_loading_tests {
             paths
         });
         let server = ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,

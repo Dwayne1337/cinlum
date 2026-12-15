@@ -27,6 +27,7 @@ fn query() -> LibraryQuery {
 
 fn server(base_url: String, server_type: ServerType) -> ServerConnection {
     ServerConnection {
+        plex_linked: false,
         id: "test".into(),
         name: "Test".into(),
         server_type,
