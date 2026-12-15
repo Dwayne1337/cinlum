@@ -243,9 +243,11 @@ pub(crate) struct PlaybackRoute {
 
 impl PlaybackRoute {
     pub(crate) fn can_keep_hls(&self, base: &str) -> bool {
-        self.ordinary_routes
-            .as_ref()
-            .is_none_or(|routes| server_url(base).is_some_and(|url| routes.contains(&url)))
+        // The recovered route's HTTP approval cannot authorize the old
+        // transcoder. Manual registrations keep their configured transport.
+        self.ordinary_routes.as_ref().is_none_or(|routes| {
+            server_url(base).is_some_and(|url| url.scheme() == "https" && routes.contains(&url))
+        })
     }
 }
 
@@ -463,15 +465,13 @@ impl PlexClient {
         .flatten()
     }
 
-    // Check credentials and route membership together under the same local
-    // profile lock. The caller retains the lock through an HTTP file probe.
-    fn playback_registration(
+    // Read the captured account and its current addresses under one lock.
+    // Recovery releases it before probing. Final handoff retains it.
+    fn playback_server(
         &self,
         server: &ServerConnection,
         member: Option<&str>,
-        route: &RouteCandidate,
-        resource: Option<&Value>,
-    ) -> crate::error::Result<PlaybackRoute> {
+    ) -> crate::error::Result<(ServerConnection, Option<std::fs::File>)> {
         let lock = if member.is_some()
             && let Some(storage) = &self.storage
         {
@@ -482,14 +482,29 @@ impl PlexClient {
         if !self.route_link_current(server, member) {
             return Err(playback_route_error());
         }
+        let current = match (&self.storage, member) {
+            (Some(storage), Some(_)) => {
+                storage.get_server_for_profile(&server.id, &server.profile_id)?
+            }
+            _ => server.clone(),
+        };
+        Ok((current, lock))
+    }
+
+    // Check credentials and route membership together under the same local
+    // profile lock. The caller retains the lock through an HTTP file probe.
+    fn playback_registration(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        route: &RouteCandidate,
+        resource: Option<&Value>,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let (current, lock) = self.playback_server(server, member)?;
         let ordinary_routes = if member.is_some() {
-            let current = match &self.storage {
-                Some(storage) => storage.get_server_for_profile(&server.id, &server.profile_id)?,
-                None => server.clone(),
-            };
             let mut ordinary = registered_urls(&current);
-            // An original numeric HLS route may not survive a switch even
-            // when a registration refresh has removed its companion alias.
+            // A companion alias in either registration requires explicit
+            // numeric authorization, even if a refresh removed that alias.
             for url in ambiguous_numeric_routes(server)
                 .into_iter()
                 .chain(ambiguous_numeric_routes(&current))
@@ -731,10 +746,19 @@ impl PlexClient {
     async fn saved_playback_alternate(
         &self,
         server: &ServerConnection,
-        routes: Vec<String>,
+        base: &str,
         member: Option<&str>,
         version: Option<&MediaVersion>,
     ) -> Option<PlaybackRoute> {
+        // A refresh during Up Next or the original file probe may have
+        // replaced every address without changing either credential.
+        let (current, lock) = self.playback_server(server, member).ok()?;
+        drop(lock);
+        let server = &current;
+        // Direct play handles ambiguous numeric candidates separately, after
+        // all saved routes. HLS only considers explicitly saved addresses.
+        let mut routes = connection_routes(server, version.is_some() && member.is_some());
+        routes.retain(|route| !same_route(route, base));
         // Finish the HTTPS candidates before even probing HTTP alternatives.
         let (https, mut http): (Vec<_>, Vec<_>) = routes
             .into_iter()
@@ -810,17 +834,10 @@ impl PlexClient {
         if let Ok(route) = self.playback_handoff(server, member, &original).await {
             return Ok(route);
         }
-        if !self.route_link_current(server, member) {
-            return Err(playback_route_error());
-        }
-        tokio::time::timeout(Duration::from_secs(12), async {
-            // Include separately saved numeric routes here. The alternate
-            // selector checks the listing before probing any HTTP candidate.
-            let mut routes = connection_routes(server, false);
-            routes.retain(|route| !same_route(route, base));
-            self.saved_playback_alternate(server, routes, member, None)
-                .await
-        })
+        tokio::time::timeout(
+            Duration::from_secs(12),
+            self.saved_playback_alternate(server, base, member, None),
+        )
         .await
         .ok()
         .flatten()
@@ -837,14 +854,18 @@ impl PlexClient {
     ) -> crate::error::Result<PlaybackRoute> {
         let base = metadata_base;
         let original = RouteCandidate::saved(base.to_owned());
-        let mut routes = connection_routes(server, member.is_some());
-        routes.retain(|route| !same_route(route, base));
         let numeric = member.is_some() && !ambiguous_numeric_routes(server).is_empty();
         if !self.route_link_current(server, member) {
             return Err(playback_route_error());
         }
-        if routes.is_empty() && !numeric {
-            return self.playback_registration(server, member, &original, None);
+        let single_route = !numeric
+            && connection_routes(server, member.is_some())
+                .iter()
+                .all(|route| same_route(route, base));
+        if single_route
+            && let Ok(verified) = self.playback_registration(server, member, &original, None)
+        {
+            return Ok(verified);
         }
         let numeric_base = numeric
             && server_url(base).is_some_and(|url| ambiguous_numeric_routes(server).contains(&url));
@@ -858,7 +879,8 @@ impl PlexClient {
                     .iter()
                     .any(|url| same_route(url, base))
             }) && self.probe_identity(base, &server.machine_id).await);
-        if allowed
+        if !single_route
+            && allowed
             && let Ok(verified) = self.playback_handoff(server, member, &original).await
             && self
                 .serves_part(&session.stream_url, server, verified)
@@ -869,7 +891,7 @@ impl PlexClient {
         }
         let recovered = tokio::time::timeout(Duration::from_secs(12), async {
             if let Some(route) = self
-                .saved_playback_alternate(server, routes, member, Some(version))
+                .saved_playback_alternate(server, base, member, Some(version))
                 .await
             {
                 return Some(route);

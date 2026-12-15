@@ -4227,7 +4227,13 @@ mod home_tests {
         let alias = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let alternate = "http://alternate.invalid:32400";
-        for case in ["withdraw", "recover", "after_probe", "unchanged"] {
+        for case in [
+            "withdraw",
+            "recover",
+            "new_alternate",
+            "after_probe",
+            "unchanged",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (engine, mut saved) = linked_numeric_fixture(&dir, &listener, numeric, alias);
@@ -4240,6 +4246,9 @@ mod home_tests {
                 let mut replacement = saved.clone();
                 replacement.base_url = alias.into();
                 replacement.alternate_urls.retain(|url| url != alias);
+                if case == "new_alternate" {
+                    replacement.alternate_urls.push(alternate.into());
+                }
                 store_linked_server(&other, &replacement);
                 assert!(engine.plex.route_link_current(&saved, Some("member")));
             };
@@ -4271,7 +4280,7 @@ mod home_tests {
                     } else if url.starts_with(&format!("{numeric}/library/metadata/season?")) {
                         assert!(!probed.get());
                         season.set(true);
-                        if matches!(case, "withdraw" | "recover") {
+                        if matches!(case, "withdraw" | "recover" | "new_alternate") {
                             withdraw();
                         }
                         // The optional season read can fail without blocking the episode.
@@ -4280,7 +4289,7 @@ mod home_tests {
                     } else {
                         assert!(season.get());
                         assert_ne!(case, "withdraw");
-                        let expected = if case == "recover" {
+                        let expected = if matches!(case, "recover" | "new_alternate") {
                             alternate
                         } else {
                             numeric
@@ -4303,7 +4312,7 @@ mod home_tests {
                 assert!(matches!(result, Err(CinlumError::Network { .. })));
             } else {
                 let (_, session) = result.unwrap();
-                let expected = if case == "recover" {
+                let expected = if matches!(case, "recover" | "new_alternate") {
                     alternate
                 } else {
                     numeric
@@ -4506,7 +4515,7 @@ mod home_tests {
         let alternate = format!("https://127-0-0-1.fixture.plex.direct:{port}");
         let numeric = "http://10.20.30.40:32400";
         let alias = "https://10-20-30-40.certificate.plex.direct:32400";
-        for available in [true, false] {
+        for case in ["available", "missing", "new_https", "relinked"] {
             let dir = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -4517,10 +4526,11 @@ mod home_tests {
             );
             let mut saved = server(numeric.into(), "fixture");
             saved.alternate_urls = vec![alias.into(), "http://stale.invalid".into()];
-            if available {
+            if case == "available" {
                 saved.alternate_urls.push(alternate.clone());
             }
             let saved = store_linked_server(&engine, &saved);
+            let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
             let season = Cell::new(false);
             let reconfirmed = Cell::new(false);
             let provider = async {
@@ -4533,10 +4543,17 @@ mod home_tests {
                     }
                     let url = request.split_whitespace().nth(1).unwrap();
                     let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
-                        // Only the HTTP policy changes during Up Next.
                         reconfirmed.set(season.get());
+                        let refreshed = matches!(case, "new_https" | "relinked");
+                        let mut connections = vec![json!({"uri":alias}),json!({"uri":"http://stale.invalid"})];
+                        if !refreshed || !season.get() {
+                            connections.push(json!({"uri":numeric}));
+                        }
+                        if !refreshed || season.get() {
+                            connections.push(json!({"uri":alternate}));
+                        }
                         json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
-                            "httpsRequired":season.get(),"connections":[{"uri":alias},{"uri":numeric},{"uri":alternate},{"uri":"http://stale.invalid"}]}])
+                            "httpsRequired":season.get() && !refreshed,"connections":connections}])
                     } else if url == format!("{numeric}/identity") {
                         assert!(!season.get());
                         json!({"MediaContainer":{"machineIdentifier":"test"}})
@@ -4549,6 +4566,17 @@ mod home_tests {
                         // A transcode must never issue a direct file probe.
                         assert!(url.starts_with(&format!("{numeric}/library/metadata/season?")));
                         season.set(true);
+                        if matches!(case, "new_https" | "relinked") {
+                            // A second engine replaces the numeric registration
+                            // while this engine is still reading the season.
+                            let mut replacement = saved.clone();
+                            replacement.base_url = alternate.clone();
+                            replacement.alternate_urls = vec![alias.into()];
+                            if case == "relinked" {
+                                replacement.access_token = "replacement".into();
+                            }
+                            store_linked_server(&other, &replacement);
+                        }
                         json!({"MediaContainer":{"Metadata":[]}})
                     }.to_string();
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
@@ -4559,8 +4587,9 @@ mod home_tests {
                 result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, TranscodeQuality::P720Mbps4) => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("HLS recovery stalled"),
             };
-            assert!(reconfirmed.get());
-            if available {
+            assert!(season.get());
+            assert_eq!(reconfirmed.get(), case != "relinked");
+            if matches!(case, "available" | "new_https") {
                 let (_, session) = result.unwrap();
                 assert!(!session.is_direct_play);
                 assert!(
