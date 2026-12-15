@@ -3674,6 +3674,11 @@ impl CinlumApp {
                 if app.playback_generation != generation {
                     return;
                 }
+                if launch.was_removed(&app.video_queue) {
+                    app.resume_previous_video();
+                    cx.notify();
+                    return;
+                }
                 let current = app.engine.wt_state();
                 if !launch.permits(current.as_ref()) {
                     app.resume_after_failed_transition();
@@ -3687,9 +3692,7 @@ impl CinlumApp {
                             room_media.as_ref(),
                             &resolved_item,
                         ) {
-                            app.resume_after_failed_transition();
-                            app.report_room_switch_error(error);
-                            cx.notify();
+                            app.reject_room_item(&launch, error, window, cx);
                             return;
                         }
                         if let Some(room) = current.as_ref().filter(|_| room_media.is_some()) {
@@ -3933,6 +3936,12 @@ impl CinlumApp {
         let Some(opening) = &self.opening_video else {
             return;
         };
+        if opening.launch.was_removed(&self.video_queue) {
+            self.opening_video = None;
+            self.resume_previous_video();
+            cx.notify();
+            return;
+        }
         let current = self.engine.wt_state();
         if !opening.launch.permits(current.as_ref()) {
             self.cancel_opening_video();
@@ -3944,9 +3953,8 @@ impl CinlumApp {
             opening.video.room_media.as_ref(),
             &opening.video.item,
         ) {
-            self.cancel_opening_video();
-            self.report_room_switch_error(error);
-            cx.notify();
+            let launch = opening.launch.clone();
+            self.reject_room_item(&launch, error, window, cx);
             return;
         }
         let Some(player) = &opening.video.player else {
@@ -4045,6 +4053,16 @@ impl CinlumApp {
             self.opening_video = Some(opening);
             self.cancel_opening_video();
             cx.notify();
+            return;
+        }
+        if let Err(error) = crate::state::RoomPublication::validate_replacement(
+            current.as_ref(),
+            opening.video.room_media.as_ref(),
+            &opening.video.item,
+        ) {
+            let launch = opening.launch.clone();
+            self.opening_video = Some(opening);
+            self.reject_room_item(&launch, error, window, cx);
             return;
         }
         self.stop_audio(cx);
@@ -4168,23 +4186,40 @@ impl CinlumApp {
         cx.notify();
     }
 
-    fn report_room_switch_error(&mut self, error: cinlum_core::CinlumError) {
+    fn reject_room_item(
+        &mut self,
+        launch: &VideoLaunch,
+        error: cinlum_core::CinlumError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Permission loss cancels separately. Only an item-specific refusal
+        // marks a queued title for retry and allows Next to try the successor.
+        self.video_open_failed(launch, error.to_string(), window, cx);
         if let Some(video) = &mut self.active_video {
             Self::set_video_toast(video, error.to_string());
         }
-        self.error_banner = Some(error.to_string());
     }
 
     fn resume_after_failed_transition(&mut self) {
         if let Some(v) = &mut self.active_video {
+            let message = if v.ended_notified {
+                "Could not start the next video."
+            } else {
+                "Could not switch media. Continuing the previous video."
+            };
+            Self::set_video_toast(v, message);
+        }
+        self.resume_previous_video();
+    }
+
+    fn resume_previous_video(&mut self) {
+        if let Some(v) = &mut self.active_video {
             v.transitioning = false;
             v.is_buffering = false;
-            if v.ended_notified {
-                Self::set_video_toast(v, "Could not start the next video.");
-                return;
-            }
-            Self::set_video_toast(v, "Could not switch media. Continuing the previous video.");
-            if let Some(player) = &v.player {
+            if !v.ended_notified
+                && let Some(player) = &v.player
+            {
                 v.is_playing = v.transition_transport.playing(v.is_playing, false);
                 player.set_flag("pause", !v.is_playing);
             }

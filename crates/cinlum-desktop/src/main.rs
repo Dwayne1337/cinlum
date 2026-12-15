@@ -543,6 +543,10 @@ fn attach_debug_bridge(cx: &mut App) {
                         video.session.next_item = cmd["successor"].as_str().map(copy);
                         app.settings.auto_play_next = true;
                     }
+                    "remove_queued" => {
+                        let id = app.video_queue.entries().front().ok_or("Empty queue")?.id;
+                        app.video_queue.remove(id);
+                    }
                     "play_queued" => {
                         let entry = app.video_queue.entries().front().ok_or("Empty queue")?;
                         app.play_queued(entry.id, false, window, cx);

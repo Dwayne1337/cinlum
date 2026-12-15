@@ -386,6 +386,13 @@ pub enum VideoLaunch {
 }
 
 impl VideoLaunch {
+    /// Only the exact entry that started this open can authorize activation.
+    /// Moving it behind a new queue head is fine. Removing and re-adding it
+    /// creates a different entry, even for the same title.
+    pub fn was_removed(&self, queue: &VideoQueue) -> bool {
+        matches!(self, Self::Queued { id, .. } if !queue.entries.iter().any(|entry| entry.id == *id))
+    }
+
     pub fn session_fallback<'a>(&self, next: Option<&'a MediaItem>) -> Option<&'a MediaItem> {
         next.filter(|_| matches!(self, Self::Queued { advance: true, .. }))
     }
@@ -3281,6 +3288,7 @@ mod tests {
             advance: true,
         };
         queue.enqueue(search_item("b"), true);
+        assert!(!launch.was_removed(&queue));
         queue.activated(&launch);
         assert_eq!(queue.entries().len(), 1);
         assert_eq!(queue.next().unwrap().item.id, "b");
@@ -3294,6 +3302,28 @@ mod tests {
         queue.activated(&VideoLaunch::Direct);
         assert_eq!(queue.entries().len(), 1);
         assert_ne!(queue.next().unwrap().id, dispatched);
+    }
+
+    #[test]
+    fn removing_or_clearing_during_an_open_cancels_only_the_dispatched_entry() {
+        for clear in [true, false] {
+            let mut queue = VideoQueue::default();
+            queue.enqueue(search_item("a"), false);
+            let id = queue.entries()[0].id;
+            let launch = VideoLaunch::Queued { id, advance: false };
+            queue.enqueue(search_item("a"), true);
+            queue.remove(queue.entries()[0].id);
+            assert!(!launch.was_removed(&queue));
+            if clear {
+                queue.clear();
+            } else {
+                queue.remove(id);
+            }
+            queue.enqueue(search_item("a"), false);
+            assert!(launch.was_removed(&queue));
+            assert!(!VideoLaunch::Direct.was_removed(&queue));
+            assert_ne!(queue.next().unwrap().id, id);
+        }
     }
 
     #[test]
@@ -3665,14 +3695,53 @@ mod tests {
         }
     }
 
-    #[test]
-    fn play_together_does_not_follow_the_host_into_a_new_room_during_open() {
-        let mut room: WatchTogetherRoomState = serde_json::from_value(serde_json::json!({
+    fn host_room() -> WatchTogetherRoomState {
+        serde_json::from_value(serde_json::json!({
             "room_code":"ABCDEF","formatted_code":"ABC-DEF","relay_name":"test","relay_url":"ws://test",
             "self_peer_id":"host","is_connected":true,"is_host":true,"can_control":true,
             "shared_control":false,"is_locked":false,"phase":"playing","playback_rate":1.0,
             "local_offset_ms":0,"current_duration_ms":0,"participants":[],"is_playing":true,"position_ms":0
-        })).unwrap();
+        })).unwrap()
+    }
+
+    #[test]
+    fn host_can_advance_past_an_unshareable_queued_episode_only_on_next() {
+        let mut episode = search_item("missing series");
+        episode.media_type = cinlum_core::MediaType::Episode;
+        let mut successor = episode.clone();
+        successor.id = "next".into();
+        successor.grandparent_title = Some("Series".into());
+        for advance in [true, false] {
+            let mut queue = VideoQueue::default();
+            queue.enqueue(episode.clone(), false);
+            let id = queue.next().unwrap().id;
+            let launch = VideoLaunch::Queued { id, advance };
+            let mut room = host_room();
+            assert!(launch.permits(Some(&room)));
+            let error =
+                RoomPublication::validate_replacement(Some(&room), None, &episode).unwrap_err();
+            queue.failed(id, error.to_string());
+            assert!(queue.next().is_none());
+            assert!(queue.entries()[0].failed);
+            let fallback = launch.session_fallback(Some(&successor));
+            assert_eq!(fallback.is_some(), advance);
+            if let Some(next) = fallback {
+                assert!(RoomPublication::validate_replacement(Some(&room), None, next).is_ok());
+                assert!(VideoLaunch::Direct.session_fallback(Some(next)).is_none());
+            }
+            room.is_host = false;
+            assert!(!launch.permits(Some(&room)));
+            assert!(!VideoLaunch::Direct.permits(Some(&room)));
+            room.is_host = true;
+            room.can_control = false;
+            assert!(!launch.permits(Some(&room)));
+            assert!(!VideoLaunch::Direct.permits(Some(&room)));
+        }
+    }
+
+    #[test]
+    fn play_together_does_not_follow_the_host_into_a_new_room_during_open() {
+        let mut room = host_room();
         let launch = VideoLaunch::Together(RoomMedia::from_room(&room));
         room.position_ms += 1000;
         assert!(launch.permits(Some(&room)));

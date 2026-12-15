@@ -24,6 +24,7 @@ class PlexFixture(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in ("/queue.mp4", "/invalid.mp4"):
             self.server.stream_requested.set()
+            assert self.server.allow_stream.wait(10)
             if url.path == "/invalid.mp4":
                 self.server.invalid_requested.set()
                 data = b"invalid media"
@@ -33,8 +34,12 @@ class PlexFixture(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # Removing the pending entry can close the staged player first.
+                pass
             return
         if self.server.stream:
             movie.update(viewOffset=0, duration=6000, Media=[dict(
@@ -280,8 +285,23 @@ def exercise_native_open(client, server, root):
     before = playing["playback"]["position_ms"]
     after = resumed["playback"]["confirmed_position_ms"]
     assert after >= before - 200, (before, after)
+
+    # Remove a valid title while its paused player is waiting for media bytes.
+    client.command("fixture_queue_next", queued="44")
+    server.stream_requested.clear()
+    server.allow_stream.clear()
+    try:
+        client.command("play_queued")
+        assert server.stream_requested.wait(10), "Queued open never reached libmpv"
+        client.command("remove_queued")
+    finally:
+        server.allow_stream.set()
+    cancelled = client.wait(lambda s: not s["playback"]["transitioning"]
+                            and s["playback"]["is_playing"], "cancelled queued open")
+    assert cancelled["playback"]["item_id"] == "42" and cancelled["queued_videos"] == 2
+    assert cancelled["playback"]["renderer"] == playing["playback"]["renderer"]
     client.command("close_video")
-    print("Native retry, EOF continuation, completed and mid-video rollback passed")
+    print("Native retry, EOF continuation, rollback and queue cancellation passed")
 
 
 def main():
@@ -291,6 +311,8 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
         server.stream = None
         server.stream_requested = threading.Event()
+        server.allow_stream = threading.Event()
+        server.allow_stream.set()
         server.invalid_requested = threading.Event()
         server.unavailable = None
         server.writes = []
