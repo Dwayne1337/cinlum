@@ -1332,7 +1332,15 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
             respond_to_manual_change(&listener, "POST", "204 No Content")
         );
         assert_eq!(count.unwrap(), 0);
-        assert_eq!(events.try_recv().unwrap(), (owner.clone(), "1".into()));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            WatchedReplay::Accepted(WatchedChoice {
+                owner: owner.clone(),
+                item_id: "1".into(),
+                watched: true
+            })
+        );
+        assert_eq!(engine.pending_watched_choice(&owner, "1").unwrap(), None);
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "1").unwrap(),
             Some((true, Some(row), true))
@@ -1393,7 +1401,27 @@ async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_it
                     respond_to_manual_change(&listener, "POST", "204 No Content").await;
                 }
             };
+            let mut events = reopened.subscribe_watched_replays();
+            assert_eq!(
+                reopened.pending_watched_choice(&owner, "1").unwrap(),
+                Some(true)
+            );
             let (count, ()) = tokio::join!(reopened.sync_offline_watch_states(), serve);
+            let choice = WatchedChoice {
+                owner: owner.clone(),
+                item_id: "1".into(),
+                watched: true,
+            };
+            assert_eq!(
+                events.try_recv().unwrap(),
+                if rejected {
+                    WatchedReplay::Rejected(choice)
+                } else {
+                    WatchedReplay::Accepted(choice)
+                }
+            );
+            assert!(events.try_recv().is_err());
+            assert_eq!(reopened.pending_watched_choice(&owner, "1").unwrap(), None);
             // Either the manual write or the old progress was accepted, never both.
             assert_eq!(count.unwrap(), 1);
             assert_eq!(

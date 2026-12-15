@@ -1274,6 +1274,8 @@ pub struct DetailViewState {
     pub detail: Option<MediaDetail>,
     pub is_loading: bool,
     pub error: Option<String>,
+    pub pending_watched: Option<bool>,
+    pub refresh_on_return: bool,
     pub selected_season_id: Option<String>,
     pub season_refresh: Refresh,
     pub season_replays: HashSet<String>,
@@ -1347,6 +1349,26 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    pub fn defer_watched_refresh(&mut self) {
+        // Keep this visit and its season and edition choices. A response
+        // started before replay must not repopulate the invalidated rows.
+        self.refresh_on_return = true;
+        self.detail = None;
+        self.episodes.clear();
+        self.season_refresh.start(0);
+        self.season_replays.clear();
+    }
+
+    pub fn watched_action(&self, confirmed: bool) -> (&'static str, bool) {
+        let label = match self.pending_watched {
+            Some(true) => "Watched · Pending",
+            Some(false) => "Unwatched · Pending",
+            None if confirmed => "Watched",
+            None => "Mark Watched",
+        };
+        (label, !self.pending_watched.unwrap_or(confirmed))
+    }
+
     // When the season is still loading we cannot yet tell if the changed
     // episode belongs to it. Check the returned rows before displaying them.
     pub fn replay_affects_season(&mut self, server: &str, item: &str) -> bool {
@@ -3286,6 +3308,35 @@ mod tests {
         let current = next.season_refresh.start(1);
         assert!(!next.season_refresh.finish(token));
         assert!(next.season_refresh.finish(current));
+    }
+
+    #[test]
+    fn hidden_replay_preserves_season_and_edition_and_retires_stale_rows() {
+        let mut view = DetailViewState {
+            server_id: "s".into(),
+            item_id: "show".into(),
+            selected_season_id: Some("season-3".into()),
+            episodes: vec![search_item("episode")],
+            playback_chosen_by_user: true,
+            selected_playback: Some(DetailPlaybackChoice {
+                copy: media_copy_ref(&search_item("show")),
+                version_id: Some("cut".into()),
+                resolution: None,
+                format: String::new(),
+            }),
+            ..Default::default()
+        };
+        let visit = view.visit.clone();
+        let request = view.season_refresh.start(1);
+        view.defer_watched_refresh();
+        assert!(view.refresh_on_return && view.same_visit(&visit));
+        assert!(view.episodes.is_empty() && !view.season_refresh.finish(request));
+        assert_eq!(view.selected_season_id.as_deref(), Some("season-3"));
+        assert!(view.playback_chosen_by_user);
+        assert_eq!(
+            view.selected_playback.unwrap().version_id.as_deref(),
+            Some("cut")
+        );
     }
 
     #[test]

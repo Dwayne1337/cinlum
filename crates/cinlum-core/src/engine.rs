@@ -172,6 +172,21 @@ pub struct WatchedChange {
     pending: Option<i64>,
 }
 
+/// An account-scoped manual choice, distinct from the provider's last
+/// confirmed state. A newer unsent choice may replace it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedChoice {
+    pub owner: ProgressOwner,
+    pub item_id: String,
+    pub watched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchedReplay {
+    Accepted(WatchedChoice),
+    Rejected(WatchedChoice),
+}
+
 /// Only the current request's durable journal entry can produce Queued.
 /// The original delivery error remains available to clients using Result<()>.
 #[derive(Debug)]
@@ -216,7 +231,7 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
-    watched_replays: tokio::sync::broadcast::Sender<(ProgressOwner, String)>,
+    watched_replays: tokio::sync::broadcast::Sender<WatchedReplay>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -2493,11 +2508,22 @@ impl CinlumEngine {
         }
     }
 
+    /// Read the durable intent, including after restart. Once the provider
+    /// accepted a change, outstanding local cleanup is no longer a pending edit.
+    pub fn pending_watched_choice(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<bool>> {
+        Ok(self
+            .storage
+            .manual_watch_change(owner, item)?
+            .and_then(|(watched, _, accepted)| (!accepted).then_some(watched)))
+    }
+
     /// Replays may finish during periodic sync, a live checkpoint, or another
     /// edit. Notify views to reread the item rather than applying a stale value.
-    pub fn subscribe_watched_replays(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<(ProgressOwner, String)> {
+    pub fn subscribe_watched_replays(&self) -> tokio::sync::broadcast::Receiver<WatchedReplay> {
         self.watched_replays.subscribe()
     }
 
@@ -2563,6 +2589,11 @@ impl CinlumEngine {
         item: &str,
     ) -> Result<bool> {
         if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
+            let choice = || WatchedChoice {
+                owner: owner.clone(),
+                item_id: item.to_owned(),
+                watched,
+            };
             if !accepted
                 && let Err(error) = self.send_watched(server, item, watched, Some(owner)).await
             {
@@ -2575,15 +2606,20 @@ impl CinlumEngine {
                 // A definite rejection retires only the manual request. Let
                 // the next action or checkpoint proceed without counting a sync.
                 self.storage.reject_manual_request(owner, item)?;
+                let _ = self.watched_replays.send(WatchedReplay::Rejected(choice()));
                 return Ok(false);
             }
             // The provider has accepted this edit even if SQLite cleanup
             // fails. Cleanup-only retries must not publish it a second time.
+            // Publish after the receipt attempt so subscribers don't read
+            // the old pending value while this writer is committing it.
+            let cleanup = self
+                .storage
+                .acknowledge_watched_change(owner, item, pending);
             if !accepted {
-                let _ = self.watched_replays.send((owner.clone(), item.to_owned()));
+                let _ = self.watched_replays.send(WatchedReplay::Accepted(choice()));
             }
-            self.storage
-                .acknowledge_watched_change(owner, item, pending)?;
+            cleanup?;
             return Ok(true);
         }
         Ok(false)
@@ -4907,7 +4943,11 @@ mod home_tests {
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
         assert_eq!(
             replays.try_recv().unwrap(),
-            (owner.clone(), "42".to_owned())
+            WatchedReplay::Accepted(WatchedChoice {
+                owner: owner.clone(),
+                item_id: "42".into(),
+                watched: true
+            })
         );
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
