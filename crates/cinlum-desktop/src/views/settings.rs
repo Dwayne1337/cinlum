@@ -136,19 +136,20 @@ pub fn render_settings(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>
                 .pb(px(18.0))
                 .child(settings_tabs),
         )
-        .child(
+        .child(velorra::scroll_area(
+            "settings-detail-scroll",
+            &this.settings_scroll,
+            &this.settings_scrollbar,
             div()
-                .id("settings-detail-scroll")
-                .flex_1()
-                .min_h(px(0.0))
                 .w_full()
-                .overflow_y_scroll()
-                .track_scroll(&this.settings_scroll)
                 .px(px(super::PAGE_INSET))
                 .pt(px(6.0))
                 .pb(px(40.0))
-                .child(div().w_full().max_w(px(900.0)).child(detail)),
-        )
+                .child(div().w_full().max_w(px(900.0)).child(detail))
+                .into_any_element(),
+            p,
+            cx,
+        ))
         .into_any_element()
 }
 

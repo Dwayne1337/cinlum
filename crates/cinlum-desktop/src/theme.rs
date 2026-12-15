@@ -56,6 +56,19 @@ fn luminance(color: gpui::Rgba) -> f32 {
     0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
+/// Pick the higher-contrast edge on a solid accent, including custom colors.
+pub fn focus_ring(p: Palette, accent_fill: bool) -> gpui::Rgba {
+    if !accent_fill {
+        return p.text;
+    }
+    let lightness = luminance(p.accent) + 0.05;
+    if lightness / 0.05 >= 1.05 / lightness {
+        gpui::rgb(0x000000)
+    } else {
+        gpui::rgb(0xffffff)
+    }
+}
+
 /// Keep the chosen accent for fills. Small text and icons also have to
 /// contrast against the tinted background of a selected tab or sidebar row.
 pub fn accent_ink(p: Palette) -> gpui::Rgba {
@@ -232,6 +245,25 @@ pub fn screenshot_file_name(now: &jiff::ZonedDateTime) -> String {
 mod tests {
     use super::*;
     use cinlum_core::{ExternalIds, MediaBadges, ServerType};
+
+    #[test]
+    fn focus_ring_contrasts_with_selected_and_unselected_controls() {
+        for palette in [Palette::light(), Palette::dark(), Palette::oled()] {
+            for accent in [0xe5a00d, 0x6366f1, 0xffffff, 0x000000, 0x757575] {
+                let p = palette.with_accent(gpui::rgb(accent));
+                for (active, fill) in [
+                    (true, p.accent),
+                    (false, p.surface),
+                    (false, p.bg),
+                    (false, p.surface_hover),
+                ] {
+                    let a = luminance(focus_ring(p, active)) + 0.05;
+                    let b = luminance(fill) + 0.05;
+                    assert!(a.max(b) / a.min(b) >= 3.0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn selected_labels_contrast_with_light_and_dark_surfaces() {

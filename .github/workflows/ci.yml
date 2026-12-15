@@ -26,8 +26,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Manual runs, reruns and release calls have a private group, including while pending.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
+      (inputs.ref || github.run_attempt != 1) && github.run_id ||
+      github.event.pull_request.number ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) ||
+      github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -55,7 +61,7 @@ jobs:
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
       has_media: ${{ steps.scope.outputs.has_media }}
       has_android: ${{ steps.scope.outputs.has_android }}
-      full: ${{ steps.scope.outputs.full }}
+      has_apple: ${{ steps.scope.outputs.has_apple }}
     steps:
       # Plan using reviewed workflow tooling, even when promoting an older source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -144,7 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: desktop-${{ matrix.runner }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
@@ -153,6 +159,9 @@ jobs:
         run: |
           cargo test --workspace --locked --profile ci
           cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+      - name: Test Plex history replay through a local HTTPS proxy
+        if: runner.os == 'Linux'
+        run: python3 scripts/tests/plex_history_https.py
       - name: Build and verify Unix release bundle
         if: runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh
@@ -197,7 +206,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: media-${{ matrix.runner }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test generated media fixtures with real libmpv
         run: bash scripts/ci/github-media.sh
       - name: Preserve playback test results and runtime versions
@@ -209,21 +218,21 @@ jobs:
           retention-days: 7
 
   apple-simulator:
-    name: ${{ matrix.platform }} (${{ matrix.family }} Simulator)
+    name: ${{ matrix.platform }} (${{ matrix.devices }} Simulator)
     needs: quality
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.full == 'true'
+    if: needs.quality.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: iOS
             family: iPhone
-          - platform: iOS
-            family: iPad
+            devices: iPhone and iPad
           - platform: tvOS
             family: AppleTV
+            devices: AppleTV
     runs-on: macos-26
     timeout-minutes: 150
     steps:
@@ -236,17 +245,28 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Build native libraries and execute XCTest
+        id: first
         env:
+          CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
           CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
           CINLUM_TEST_FAMILY: ${{ matrix.family }}
         run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" simulator "$CINLUM_TEST_FAMILY"
-      - name: Preserve XCTest result bundle and build log
+      # Older release sources omit the output and build normally on the second invocation.
+      - name: Execute iPad XCTest with the same iOS native libraries
+        if: >-
+          !cancelled() && matrix.platform == 'iOS' &&
+          (steps.first.outcome == 'success' || steps.first.outcome == 'failure')
+        env:
+          CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
+          CINLUM_REUSE_IOS_SIM: ${{ steps.first.outputs.ios_sim_ready }}
+        run: bash scripts/ci/github-apple.sh iOS simulator iPad
+      - name: Preserve XCTest result bundles and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apple-tests-${{ matrix.platform }}-${{ matrix.family }}
+          name: apple-tests-${{ matrix.platform }}
           path: |
             target/apple-ci/**/*.xcresult
             target/apple-ci/**/*.log
@@ -260,7 +280,7 @@ jobs:
     needs: quality
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.quality.outputs.rust_toolchain }}
-    if: needs.quality.outputs.full == 'true'
+    if: needs.quality.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +297,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-device-${{ matrix.platform }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test tvOS icon generation with AppKit
         if: matrix.platform == 'tvOS'
         run: |
@@ -318,7 +338,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-all-abis
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test JNI host bindings, lint and build release
         working-directory: apps/android
         run: ./gradlew --no-daemon --info --stacktrace :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
@@ -362,8 +382,8 @@ jobs:
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: android-emulator-${{ matrix.api }}
-          cache-on-failure: true
+          key: android-emulator-x86_64
+          save-if: ${{ matrix.api == 36 && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Enable hardware acceleration
         run: |
           sudo chmod a+rw /dev/kvm

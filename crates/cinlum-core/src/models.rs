@@ -20,6 +20,10 @@ pub struct ServerConnection {
     pub is_owned: bool,
     pub is_online: bool,
     pub profile_id: String,
+    /// Derived from the stored link. Ignored when adding a manual server.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub plex_linked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
@@ -399,7 +403,7 @@ pub struct PreparedPlayback {
 
 /// Immutable history destination captured with the provider session. The
 /// account digest distinguishes replacement users without storing credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
 pub struct ProgressOwner {
     pub profile_id: String,
     pub server_id: String,

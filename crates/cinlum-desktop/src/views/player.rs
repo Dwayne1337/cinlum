@@ -76,29 +76,9 @@ pub fn render_video_player(
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, event: &gpui::MouseUpEvent, _, cx| {
-                let target = app
-                    .active_video
-                    .as_ref()
-                    .filter(|v| v.seek_dragging)
-                    .and_then(|v| v.seek_preview_ms);
+            cx.listener(|app, _, _, _| {
                 if let Some(v) = &mut app.active_video {
-                    if v.seek_dragging
-                        && !v
-                            .scrub_bounds
-                            .lock()
-                            .unwrap()
-                            .is_some_and(|bounds| bounds.contains(&event.position))
-                    {
-                        v.seek_preview_ms = None;
-                        cx.notify();
-                    }
-                    v.seek_dragging = false;
                     v.volume_dragging = false;
-                }
-                if let Some(target) = target {
-                    cx.stop_propagation();
-                    app.video_seek_to_ms(target, cx);
                 }
             }),
         )
@@ -236,10 +216,16 @@ pub fn render_video_player(
                 && !v.sleep_at_end
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms))
-                && v.session.next_item.is_some()
+                && (this.video_queue.next().is_some() || v.session.next_item.is_some())
                 && this.can_advance_video(),
             |el| {
-                let next = v.session.next_item.as_ref().unwrap().clone();
+                let queued = this.video_queue.next();
+                let queued_id = queued.map(|entry| entry.id);
+                let next = queued
+                    .map(|entry| &entry.item)
+                    .or(v.session.next_item.as_ref())
+                    .unwrap()
+                    .clone();
                 el.child(
                     div()
                         .absolute()
@@ -277,7 +263,11 @@ pub fn render_video_player(
                                     p,
                                     move |app, window, cx| {
                                         if app.can_advance_video() {
-                                            app.play_item(next.clone(), None, window, cx)
+                                            if let Some(id) = queued_id {
+                                                app.play_queued(id, true, window, cx)
+                                            } else {
+                                                app.play_item(next.clone(), None, window, cx)
+                                            }
                                         }
                                     },
                                     cx,
@@ -927,6 +917,24 @@ pub fn render_video_player(
                 .items_center()
                 .child(transport)
                 .child(volume);
+            // The bottom HUD occludes the player root, so it cannot receive
+            // releases over the timeline. Finish both clicks and drags here.
+            let finish_seek = |outside: bool| {
+                cx.listener(move |app, event: &gpui::MouseUpEvent, _, cx| {
+                    let Some(v) = app.active_video.as_mut().filter(|v| v.seek_dragging) else {
+                        return;
+                    };
+                    v.seek_dragging = false;
+                    cx.stop_propagation();
+                    if outside {
+                        v.seek_preview_ms = None;
+                        cx.notify();
+                    }
+                    if let Some(target) = v.timeline_position_ms(event.position.x) {
+                        app.video_seek_to_ms(target, cx);
+                    }
+                })
+            };
             let timeline = div()
                 .id("player-scrub-hit")
                 .relative()
@@ -946,6 +954,8 @@ pub fn render_video_player(
                         app.video_hover_seek(ev.position.x, window, cx);
                     }),
                 )
+                .on_mouse_up(MouseButton::Left, finish_seek(false))
+                .on_mouse_up_out(MouseButton::Left, finish_seek(true))
                 .on_mouse_move(cx.listener(|app, ev: &gpui::MouseMoveEvent, window, cx| {
                     app.video_hover_seek(ev.position.x, window, cx)
                 }))
@@ -1056,18 +1066,21 @@ pub fn render_video_player(
                                     ))
                                 },
                             )
-                            .when(v.session.next_item.is_some(), |el| {
-                                el.child(hud_icon_button(
-                                    this,
-                                    "hud-next-episode",
-                                    "icons/skip-forward.svg",
-                                    None,
-                                    false,
-                                    p,
-                                    |app, window, cx| app.video_step_episode(1, window, cx),
-                                    cx,
-                                ))
-                            })
+                            .when(
+                                this.video_queue.next().is_some() || v.session.next_item.is_some(),
+                                |el| {
+                                    el.child(hud_icon_button(
+                                        this,
+                                        "hud-next-episode",
+                                        "icons/skip-forward.svg",
+                                        None,
+                                        false,
+                                        p,
+                                        |app, window, cx| app.video_step_episode(1, window, cx),
+                                        cx,
+                                    ))
+                                },
+                            )
                             .child(
                                 div()
                                     .flex_none()

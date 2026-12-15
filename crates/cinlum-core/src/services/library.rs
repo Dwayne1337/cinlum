@@ -480,6 +480,7 @@ mod tests {
 
     fn page(start: usize, end: usize, total_count: Option<i32>) -> LibraryPage {
         let server = ServerConnection {
+            plex_linked: false,
             id: "test".into(),
             name: "Test".into(),
             server_type: ServerType::Plex,

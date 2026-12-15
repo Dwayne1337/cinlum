@@ -100,6 +100,7 @@ fn render_detail_view(
     let local = !item.server_id.is_empty();
     let target = dv.playback_target(item);
     let item_for_watched = item.clone();
+    let (watched_label, next_watched) = dv.watched_action(item.is_watched);
     let item_for_fav = item.clone();
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
@@ -140,18 +141,22 @@ fn render_detail_view(
                     cx,
                 ))
             })
-            .child(secondary_icon_button(
-                "detail-watched",
-                Some("icons/check.svg"),
-                if item.is_watched {
-                    "Watched"
-                } else {
-                    "Mark Watched"
-                },
-                p,
-                move |app, _, cx| app.toggle_watched(item_for_watched.clone(), cx),
-                cx,
-            ))
+            .child(if dv.waiting_for_watch_choice() {
+                div()
+                    .text_color(p.text_muted)
+                    .child("Checking watched status…")
+                    .into_any_element()
+            } else {
+                secondary_icon_button(
+                    "detail-watched",
+                    Some("icons/check.svg"),
+                    watched_label,
+                    p,
+                    move |app, _, cx| app.set_watched(item_for_watched.clone(), next_watched, cx),
+                    cx,
+                )
+                .into_any_element()
+            })
             .child(secondary_icon_button(
                 "detail-fav",
                 Some("icons/heart.svg"),
@@ -189,15 +194,7 @@ fn render_detail_view(
         actions = actions.child(super::browse::catalog_actions(this, key, !local, p, cx));
     }
 
-    let mut page = div()
-        .id("detail-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
-        .flex()
-        .flex_col()
-        .gap(px(24.0))
-        .pb(px(40.0));
+    let mut page = div().w_full().flex().flex_col().gap(px(24.0)).pb(px(40.0));
 
     // Hero backdrop with cinematic gradient
     page = page.child(
@@ -458,9 +455,13 @@ fn render_detail_view(
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if active { p.accent_text } else { p.text })
                         .child(SharedString::from(season.title.clone()))
-                        .on_activate(p, cx, move |app, _, cx| {
-                            app.select_season(sid.clone(), season_id.clone(), cx);
-                        })
+                        .on_activate(
+                            crate::theme::focus_ring(p, active),
+                            cx,
+                            move |app, _, cx| {
+                                app.select_season(sid.clone(), season_id.clone(), cx);
+                            },
+                        )
                         .into_any_element()
                 })
                 .collect();
@@ -607,7 +608,7 @@ fn render_detail_view(
         )));
     }
 
-    page.into_any_element()
+    super::scroll_page(this, "detail-scroll", page, p, cx)
 }
 
 pub(crate) const RELATED_ROW_PREFIX: &str = "detail-related-";
@@ -665,7 +666,7 @@ fn render_version_picker(
                 .child(icon_svg("icons/layers.svg", 14.0, p.text_muted))
                 .child(SharedString::from(selected.label()))
                 .child(icon_svg("icons/chevron-down.svg", 13.0, p.text_muted))
-                .on_activate(p, cx, |app, window, cx| {
+                .on_activate(p.text, cx, |app, window, cx| {
                     app.detail_view.version_menu_open = !app.detail_view.version_menu_open;
                     if app.detail_view.version_menu_open
                         && !app.detail_view.playback_choices.is_empty()
@@ -768,7 +769,7 @@ fn render_version_picker(
                                         .when(active, |el| {
                                             el.child(icon_svg("icons/check.svg", 14.0, p.accent))
                                         })
-                                        .on_activate(p, cx, move |app, window, cx| {
+                                        .on_activate(p.text, cx, move |app, window, cx| {
                                             cx.stop_propagation();
                                             window.focus(&app.version_picker_focus, cx);
                                             if app.detail_view.detail.as_ref().is_some_and(|d| {
@@ -916,6 +917,10 @@ fn render_episode_row(
 
     div()
         .id(detail_row_id(index, &ep.server_id, &ep.id))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            super::media_menu::for_item(ep, cx),
+        )
         .w_full()
         .flex_none()
         .p(px(12.0))
@@ -928,7 +933,7 @@ fn render_episode_row(
         .flex()
         .items_center()
         .gap(px(14.0))
-        .on_activate(p, cx, move |app, window, cx| {
+        .on_activate(p.text, cx, move |app, window, cx| {
             if matches!(
                 ep_clone.media_type,
                 MediaType::Album | MediaType::Artist | MediaType::Season
@@ -958,16 +963,7 @@ fn render_episode_row(
                         .into_any_element(),
                 })
                 .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(3.5))
-                            .bg(rgba(0x000000AA))
-                            .child(div().h_full().w(px(152.0 * ratio)).bg(p.accent)),
-                    )
+                    el.child(super::card_progress(ratio, 9., p))
                 }),
         )
         .child(
