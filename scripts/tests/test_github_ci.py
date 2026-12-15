@@ -196,6 +196,9 @@ class WorkflowQueues(unittest.TestCase):
         # catalog write and an in-flight label deletion by the old workflow.
         legacy_lock = "cinlum-maintainer-triage"
         catalog = workflow_job(triage, "catalog")
+        self.assertIn("    needs: select\n", catalog)
+        self.assertNotIn("always()", catalog)
+        self.assertNotIn("!cancelled()", catalog)
         self.assertIn(f"    concurrency:\n      group: {legacy_lock}\n", catalog)
         self.assertIn("run: python3 scripts/github_triage.py --sync-labels", catalog)
         item_lock = "cinlum-maintainer-triage-${{ matrix.number }}"

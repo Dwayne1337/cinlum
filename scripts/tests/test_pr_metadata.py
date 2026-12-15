@@ -385,7 +385,7 @@ class LabelOperations(unittest.TestCase):
         self.assertIn("types: [opened, reopened, synchronize, edited, ready_for_review, "
                       "converted_to_draft, labeled, unlabeled]", signal)
         self.assertNotIn("uses:", signal)
-        self.assertNotIn("${{", signal)
+        self.assertNotIn("${{", signal.split("jobs:", 1)[1])
         for name in ("pr-size", "pr-vouch", "triage"):
             workflow = (workflows / f"{name}.yml").read_text()
             if name == "triage":
@@ -414,6 +414,23 @@ class LabelOperations(unittest.TestCase):
             self.assertIn("group: " + group + "-${{ matrix.number }}\n      cancel-in-progress: false", workflow)
             self.assertIn("fail-fast: false", workflow)
             self.assertIn('--item "$ITEM_NUMBER"' if name == "triage" else '--number "$PR_NUMBER"', workflow)
+
+    def test_only_triage_uses_the_notification_scheduling_hint(self):
+        workflows = ROOT / ".github/workflows"
+        signal = (workflows / "pr-metadata-event.yml").read_text()
+        title = signal.split("run-name: >-", 1)[1].split("\non:", 1)[0]
+        self.assertEqual(" ".join(title.split()), (
+            "${{ (github.event.action == 'reopened' || github.event.label.name == 'takeover' || "
+            "github.event.label.name == 'needs-dwayne' || startsWith(github.event.label.name, 'takeover:')) "
+            "&& 'PR metadata and triage' || 'PR metadata only' }}"
+        ))
+        triage = (workflows / "triage.yml").read_text()
+        selector = triage.split("\n  select:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn("(github.event_name != 'workflow_run' || "
+                      "github.event.workflow_run.display_title != 'PR metadata only') &&", selector)
+        self.assertEqual(triage.count("display_title"), 1)
+        for name in ("pr-size", "pr-vouch", "triage-item"):
+            self.assertNotIn("display_title", (workflows / f"{name}.yml").read_text())
 
     def test_notify_matches_live_fork_heads_without_relying_on_pr_associations(self):
         api = FakeGitHub()

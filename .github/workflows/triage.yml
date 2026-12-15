@@ -30,6 +30,8 @@ permissions:
 
 jobs:
   catalog:
+    # Reject oversized sweeps before changing repository-wide definitions.
+    needs: select
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -60,7 +62,10 @@ jobs:
         run: python3 scripts/github_triage.py --sync-labels
 
   select:
+    # A missing or unfamiliar hint still gets the full live-head check.
+    # The hint cannot select an item or decide how to reconcile it.
     if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.display_title != 'PR metadata only') &&
       (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
       (github.event_name != 'issues' ||
        github.event.action == 'reopened' ||

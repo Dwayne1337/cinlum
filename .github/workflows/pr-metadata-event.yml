@@ -1,4 +1,11 @@
 name: PR metadata event
+# workflow_run does not carry the original PR action. Use fixed titles as a
+# scheduling hint only. Never include a PR title, number or label value.
+run-name: >-
+  ${{ (github.event.action == 'reopened' ||
+       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
+       startsWith(github.event.label.name, 'takeover:')) &&
+      'PR metadata and triage' || 'PR metadata only' }}
 
 on:
   pull_request:

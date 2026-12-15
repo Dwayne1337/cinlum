@@ -65,6 +65,25 @@ class MemoryAPI:
 
 
 class TriageTests(unittest.TestCase):
+    def test_sweep_admission_precedes_catalog_and_item_writes(self):
+        api = mock.Mock(spec=triage.GitHub)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            for count in (257, 256):
+                api.pages.return_value = [dict(item([]), number=n) for n in range(1, count + 1)]
+                with mock.patch.dict(triage.os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True), \
+                        mock.patch.object(triage, "GitHub", return_value=api), \
+                        mock.patch.object(triage.sys, "argv", ["triage", "--plan"]):
+                    if count == 257:
+                        with self.assertRaisesRegex(ValueError, "matrix limit"):
+                            triage.main()
+                        self.assertFalse(output.exists())
+                    else:
+                        triage.main()
+                        self.assertEqual(json.loads(output.read_text().removeprefix("numbers=")),
+                                         list(range(1, 257)))
+                api.request.assert_not_called()
+
     def test_bulk_retry_recovers_pr_with_no_remaining_triage_labels(self):
         status = "takeover:blocked"
         api = MemoryAPI(item(["bug"]), [event(1, "labeled", status),
