@@ -25,8 +25,8 @@ unknown, changed or missing file fails collection.
   match the original resolved JNA AAR for both Cinlum ABIs; Gradle strips debug
   symbols while packaging Cinlum. JNA offers Apache-2.0 OR LGPL-2.1-or-later;
   Cinlum uses the Apache-2.0 option and retains both original license texts.
-- `upstream/graphics-path-1.0.1/` contains the AndroidX module source at the
-  release revision linked by Google's graphics-path 1.0.1 release notes. This
+- `upstream/graphics-path-1.1.0/` contains the AndroidX module source at the
+  release revision linked by Google's graphics-path 1.1.0 release notes. This
   includes the C++ implementation, headers, symbol map, CMakeLists.txt, module
   build.gradle and Kotlin sources. Every published Kotlin source file matches
   that revision byte-for-byte. The native source uses AOSP Apache-2.0 headers.

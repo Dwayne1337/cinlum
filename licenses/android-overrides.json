@@ -72,13 +72,13 @@
       }
     ]
   },
-  "androidx.graphics:graphics-path:1.0.1": {
+  "androidx.graphics:graphics-path:1.1.0": {
     "notices": [
       {
         "description": "Unmodified native source copyright/license headers, with file mapping.",
-        "path": "licenses/android-upstream/graphics-path-1.0.1/NOTICE.txt",
-        "sha256": "b80c512d5c44274db3deb50519b584b73f20fdf87477d2e07877f5c7ef18b0af",
-        "source": "https://android.googlesource.com/platform/frameworks/support/+archive/8a05a22af450d589ef911d772a001a49dcb05b71/graphics/graphics-path.tar.gz"
+        "path": "licenses/android-upstream/graphics-path-1.1.0/NOTICE.txt",
+        "sha256": "fe0ec815e76075b3e3f80eb6834489338513d5a2f43e0b41891191b2b91431f3",
+        "source": "https://android.googlesource.com/platform/frameworks/support/+archive/1c44f0be720ff16cd30357ad2375239bf97a1da8/graphics/graphics-path.tar.gz"
       }
     ]
   }
