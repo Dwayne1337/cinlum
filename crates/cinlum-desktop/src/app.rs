@@ -155,16 +155,23 @@ struct OpeningVideo {
     restore: Option<crate::player_actions::PlaybackRestore>,
 }
 
-fn stage_video_open(video_active: bool, audio_active: bool, room_launch: bool) -> bool {
-    video_active || audio_active || room_launch
+fn stage_video_open(video_active: bool, audio_active: bool, launch: &VideoLaunch) -> bool {
+    video_active || audio_active || !matches!(launch, VideoLaunch::Direct)
 }
 
 #[test]
-fn replacing_audio_waits_for_the_same_open_confirmation_as_room_and_video_replacements() {
-    assert!(stage_video_open(false, true, false));
-    assert!(stage_video_open(true, false, false));
-    assert!(stage_video_open(false, false, true));
-    assert!(!stage_video_open(false, false, false));
+fn queued_first_open_waits_for_the_same_confirmation_as_audio_and_video_replacements() {
+    assert!(stage_video_open(false, true, &VideoLaunch::Direct));
+    assert!(stage_video_open(true, false, &VideoLaunch::Direct));
+    assert!(stage_video_open(
+        false,
+        false,
+        &VideoLaunch::Queued {
+            id: 1,
+            advance: false
+        }
+    ));
+    assert!(!stage_video_open(false, false, &VideoLaunch::Direct));
 }
 
 // A queued rollback still owns the previous error until FILE_LOADED.
@@ -860,7 +867,7 @@ pub struct CinlumApp {
     pub selection: Destination,
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
-    pub video_queue: std::collections::VecDeque<MediaItem>,
+    pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
     pub watchlist_filter: Option<MediaType>,
     pub nav_history: crate::state::NavigationHistory,
@@ -1493,7 +1500,7 @@ impl CinlumApp {
         let mut remember_subtitle = false;
         let mut video_start = None;
         let mut report_payload = None;
-        let mut play_next: Option<MediaItem> = None;
+        let mut play_next = false;
 
         let (can_control, can_advance) = self.video_permissions();
         if let Some(v) = &mut self.active_video
@@ -1681,11 +1688,7 @@ impl CinlumApp {
                     && !v.sleep_at_end
                     && !v.next_up_cancelled
                 {
-                    play_next = self
-                        .video_queue
-                        .front()
-                        .cloned()
-                        .or_else(|| v.session.next_item.clone());
+                    play_next = true;
                 }
             }
 
@@ -1730,8 +1733,8 @@ impl CinlumApp {
         }
         self.submit_progress(video_start);
         self.submit_progress(report_payload);
-        if let Some(next_item) = play_next {
-            self.play_item(next_item, None, window, cx);
+        if play_next {
+            self.video_step_episode(1, window, cx);
         }
 
         // Audio / Audiobook stats
@@ -3442,6 +3445,52 @@ impl CinlumApp {
         .detach();
     }
 
+    pub(crate) fn play_queued(
+        &mut self,
+        id: u64,
+        advance: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self
+            .video_queue
+            .entries()
+            .iter()
+            .find(|entry| entry.id == id)
+        {
+            self.play_video(
+                entry.item.clone(),
+                None,
+                None,
+                VideoLaunch::Queued { id, advance },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn preparation_failed(
+        &mut self,
+        launch: &VideoLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.video_queue.failed(launch);
+        self.resume_after_failed_transition();
+        // An explicit choice in Up Next should never start a different title.
+        // Automatic and manual Next can continue the current series once.
+        let successor = self
+            .active_video
+            .as_ref()
+            .and_then(|v| v.session.next_item.as_ref());
+        if let Some(next) = launch.session_fallback(successor)
+            && self.can_advance_video()
+        {
+            self.play_item(next.clone(), None, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn play_together(
         &mut self,
         item: MediaItem,
@@ -3679,7 +3728,7 @@ impl CinlumApp {
                         let staged = stage_video_open(
                             app.active_video.is_some(),
                             app.active_audio.is_some(),
-                            !matches!(launch, VideoLaunch::Direct),
+                            &launch,
                         );
                         let loaded =
                             if let Some(player) = previous_player.filter(|p| !p.is_loading()) {
@@ -3697,6 +3746,7 @@ impl CinlumApp {
                             if let Some(media) = &room_media {
                                 media.report(&app.engine, "idle", Some("unmatched"));
                             }
+                            app.video_queue.failed(&launch);
                             app.resume_after_failed_transition();
                             app.error_banner = Some(format!("Playback failed: {error}"));
                             cx.notify();
@@ -3794,17 +3844,15 @@ impl CinlumApp {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.resume_after_failed_transition();
                         app.error_banner = Some(format!("Playback failed: {e}"));
-                        cx.notify();
+                        app.preparation_failed(&launch, window, cx);
                     }
                     Err(e) => {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.resume_after_failed_transition();
                         app.error_banner = Some(format!("Playback task error: {e}"));
-                        cx.notify();
+                        app.preparation_failed(&launch, window, cx);
                     }
                 }
             });
@@ -3843,6 +3891,7 @@ impl CinlumApp {
             if let Some(media) = &opening.video.room_media {
                 media.report(&self.engine, "idle", Some("unmatched"));
             }
+            self.video_queue.failed(&opening.launch);
             self.error_banner = Some(format!("Playback failed: {error}"));
             self.cancel_opening_video();
             cx.notify();
@@ -3933,7 +3982,7 @@ impl CinlumApp {
         }
         self.stop_audio(cx);
         let OpeningVideo {
-            launch: _,
+            launch,
             mut video,
             mut restore,
         } = opening;
@@ -4008,14 +4057,8 @@ impl CinlumApp {
             self.engine.clear_discord_presence();
         }
 
-        // Consume an explicit queue entry only after a successful activation.
-        if self
-            .video_queue
-            .front()
-            .is_some_and(|next| crate::state::same_video_item(next, &video.item))
-        {
-            self.video_queue.pop_front();
-        }
+        // Queued opens always stage until libmpv confirms FILE_LOADED.
+        self.video_queue.activated(&launch);
         self.media_menu = None;
         video.current_frame = previous_frame;
         self.active_video = Some(video);
@@ -6451,7 +6494,7 @@ impl CinlumApp {
             cx.notify();
             return;
         }
-        self.video_queue.retain(|i| i.server_id != server_id);
+        self.video_queue.remove_server(&server_id);
         if self
             .party_selection
             .as_ref()

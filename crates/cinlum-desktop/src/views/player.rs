@@ -236,12 +236,13 @@ pub fn render_video_player(
                 && !v.sleep_at_end
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms))
-                && (this.video_queue.front().is_some() || v.session.next_item.is_some())
+                && (this.video_queue.next().is_some() || v.session.next_item.is_some())
                 && this.can_advance_video(),
             |el| {
-                let next = this
-                    .video_queue
-                    .front()
+                let queued = this.video_queue.next();
+                let queued_id = queued.map(|entry| entry.id);
+                let next = queued
+                    .map(|entry| &entry.item)
                     .or(v.session.next_item.as_ref())
                     .unwrap()
                     .clone();
@@ -282,7 +283,11 @@ pub fn render_video_player(
                                     p,
                                     move |app, window, cx| {
                                         if app.can_advance_video() {
-                                            app.play_item(next.clone(), None, window, cx)
+                                            if let Some(id) = queued_id {
+                                                app.play_queued(id, true, window, cx)
+                                            } else {
+                                                app.play_item(next.clone(), None, window, cx)
+                                            }
                                         }
                                     },
                                     cx,
@@ -1062,7 +1067,7 @@ pub fn render_video_player(
                                 },
                             )
                             .when(
-                                this.video_queue.front().is_some() || v.session.next_item.is_some(),
+                                this.video_queue.next().is_some() || v.session.next_item.is_some(),
                                 |el| {
                                     el.child(hud_icon_button(
                                         this,

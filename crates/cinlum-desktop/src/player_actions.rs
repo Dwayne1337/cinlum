@@ -729,9 +729,9 @@ impl CinlumApp {
             return;
         }
         if delta > 0
-            && let Some(next) = self.video_queue.front().cloned()
+            && let Some(next) = self.video_queue.next()
         {
-            self.play_item(next, None, window, cx);
+            self.play_queued(next.id, true, window, cx);
             return;
         }
         if let Some(v) = &self.active_video {

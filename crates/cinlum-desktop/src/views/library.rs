@@ -418,7 +418,7 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     cx,
                 )),
         )
-        .when(!this.video_queue.is_empty(), |el| {
+        .when(!this.video_queue.entries().is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()
@@ -434,9 +434,10 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                             .items_center()
                             .justify_between()
                             .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(format!("Up Next · {}", this.video_queue.len())),
+                                div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                                    "Up Next · {}",
+                                    this.video_queue.entries().len()
+                                )),
                             )
                             .child(secondary_icon_button(
                                 "clear-queue",
@@ -450,7 +451,9 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                 cx,
                             )),
                     )
-                    .children(this.video_queue.iter().enumerate().map(|(index, item)| {
+                    .children(this.video_queue.entries().iter().map(|entry| {
+                        let id = entry.id;
+                        let item = &entry.item;
                         div()
                             .flex_none()
                             .flex()
@@ -458,7 +461,7 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                             .items_center()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("queued-{index}")))
+                                    .id(SharedString::from(format!("queued-{id}")))
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -469,6 +472,11 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                     .cursor_pointer()
                                     .hover(|d| d.bg(p.surface_hover))
                                     .child(icon_svg("icons/play.svg", 16., p.accent))
+                                    .when(entry.failed, |el| {
+                                        el.child(
+                                            div().text_sm().text_color(p.warning).child("Retry"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
@@ -483,18 +491,15 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                             .child(SharedString::from(item.server_name.clone())),
                                     )
                                     .on_activate(p, cx, move |app, window, cx| {
-                                        if let Some(item) = app.video_queue.remove(index) {
-                                            app.video_queue.push_front(item.clone());
-                                            app.play_item(item, None, window, cx);
-                                        }
+                                        app.play_queued(id, false, window, cx);
                                     }),
                             )
                             .child(icon_only_button(
-                                SharedString::from(format!("unqueue-{index}")),
+                                SharedString::from(format!("unqueue-{id}")),
                                 "icons/x.svg",
                                 p,
                                 move |app, _, cx| {
-                                    app.video_queue.remove(index);
+                                    app.video_queue.remove(id);
                                     cx.notify()
                                 },
                                 cx,

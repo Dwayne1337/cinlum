@@ -347,10 +347,10 @@ impl Menu {
                 Action::Queue(false),
             ));
         }
-        if video && !app.video_queue.is_empty() {
+        if video && !app.video_queue.entries().is_empty() {
             rows.push(Row::new(
                 "icons/list-music.svg",
-                format!("View Queue ({})", app.video_queue.len()),
+                format!("View Queue ({})", app.video_queue.entries().len()),
                 Action::ViewQueue,
             ));
         }
@@ -642,11 +642,7 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
                         }
                     } else {
                         i.alternate_copies.clear();
-                        if next {
-                            app.video_queue.push_front(i)
-                        } else {
-                            app.video_queue.push_back(i)
-                        }
+                        app.video_queue.enqueue(i, next);
                     }
                     app.toast = Some(
                         if next {

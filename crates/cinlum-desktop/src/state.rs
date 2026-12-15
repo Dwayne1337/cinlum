@@ -284,6 +284,70 @@ pub struct RoomMedia {
     title: Option<String>,
 }
 
+#[derive(Default)]
+pub struct VideoQueue {
+    entries: VecDeque<QueuedVideo>,
+    next_id: u64,
+}
+
+pub struct QueuedVideo {
+    pub id: u64,
+    pub item: MediaItem,
+    pub failed: bool,
+}
+
+impl VideoQueue {
+    pub fn enqueue(&mut self, item: MediaItem, next: bool) {
+        self.next_id += 1;
+        let entry = QueuedVideo {
+            id: self.next_id,
+            item,
+            failed: false,
+        };
+        if next {
+            self.entries.push_front(entry);
+        } else {
+            self.entries.push_back(entry);
+        }
+    }
+
+    pub fn entries(&self) -> &VecDeque<QueuedVideo> {
+        &self.entries
+    }
+
+    pub fn next(&self) -> Option<&QueuedVideo> {
+        self.entries.iter().find(|entry| !entry.failed)
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.entries.retain(|entry| entry.id != id);
+    }
+
+    pub fn remove_server(&mut self, server: &str) {
+        self.entries.retain(|entry| entry.item.server_id != server);
+    }
+
+    pub fn clear(&mut self) {
+        // IDs remain unique across clearing and filling the queue during an open.
+        self.entries.clear();
+    }
+
+    pub fn activated(&mut self, launch: &VideoLaunch) {
+        if let VideoLaunch::Queued { id, .. } = launch {
+            self.remove(*id);
+        }
+    }
+
+    /// Keep unavailable sources for explicit retry without blocking Next.
+    pub fn failed(&mut self, launch: &VideoLaunch) {
+        if let VideoLaunch::Queued { id, .. } = launch
+            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == *id)
+        {
+            entry.failed = true;
+        }
+    }
+}
+
 /// Following the current title and publishing a new one have different
 /// playback rules. Both must stay bound to the room selected by the user.
 #[derive(Default)]
@@ -292,9 +356,17 @@ pub enum VideoLaunch {
     Direct,
     Follow(RoomMedia),
     Together(RoomMedia),
+    Queued {
+        id: u64,
+        advance: bool,
+    },
 }
 
 impl VideoLaunch {
+    pub fn session_fallback<'a>(&self, next: Option<&'a MediaItem>) -> Option<&'a MediaItem> {
+        next.filter(|_| matches!(self, Self::Queued { advance: true, .. }))
+    }
+
     pub fn permits(&self, current: Option<&WatchTogetherRoomState>) -> bool {
         match self {
             Self::Follow(media) => media.is_current(current),
@@ -302,7 +374,7 @@ impl VideoLaunch {
                 target.is_current(current)
                     && current.is_some_and(|room| room.is_host && room.can_control)
             }
-            Self::Direct => RoomMedia::permits_launch(None, current),
+            Self::Direct | Self::Queued { .. } => RoomMedia::permits_launch(None, current),
         }
     }
 }
@@ -3113,6 +3185,64 @@ mod tests {
             "external_ids":{},"alternate_copies":[]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn queue_acknowledges_only_the_dispatched_entry_after_success() {
+        let mut queue = VideoQueue::default();
+        queue.enqueue(search_item("a"), false);
+        let launch = VideoLaunch::Queued {
+            id: queue.next().unwrap().id,
+            advance: true,
+        };
+        queue.enqueue(search_item("b"), true);
+        queue.activated(&launch);
+        assert_eq!(queue.entries().len(), 1);
+        assert_eq!(queue.next().unwrap().item.id, "b");
+        let dispatched = queue.next().unwrap().id;
+        queue.remove(dispatched);
+        queue.enqueue(search_item("b"), false);
+        queue.activated(&VideoLaunch::Queued {
+            id: dispatched,
+            advance: false,
+        });
+        queue.activated(&VideoLaunch::Direct);
+        assert_eq!(queue.entries().len(), 1);
+        assert_ne!(queue.next().unwrap().id, dispatched);
+    }
+
+    #[test]
+    fn failed_queue_entry_allows_session_successor_and_explicit_retry() {
+        let mut queue = VideoQueue::default();
+        queue.enqueue(search_item("a"), false);
+        let launch = VideoLaunch::Queued {
+            id: queue.next().unwrap().id,
+            advance: true,
+        };
+        queue.failed(&launch);
+        let successor = search_item("next episode");
+        assert_eq!(
+            launch.session_fallback(Some(&successor)).unwrap().id,
+            successor.id
+        );
+        let explicit = VideoLaunch::Queued {
+            id: queue.entries()[0].id,
+            advance: false,
+        };
+        assert!(explicit.session_fallback(Some(&successor)).is_none());
+        assert!(
+            VideoLaunch::Direct
+                .session_fallback(Some(&successor))
+                .is_none()
+        );
+        assert!(queue.next().is_none());
+        assert_eq!(queue.entries().len(), 1);
+        assert!(queue.entries()[0].failed);
+        queue.enqueue(search_item("b"), false);
+        assert_eq!(queue.next().unwrap().item.id, "b");
+        queue.activated(&launch);
+        assert_eq!(queue.entries().len(), 1);
+        assert_eq!(queue.next().unwrap().item.id, "b");
     }
 
     #[test]

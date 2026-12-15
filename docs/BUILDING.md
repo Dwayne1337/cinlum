@@ -54,7 +54,7 @@ cargo build --workspace --bin cinlum --features cinlum-desktop/debug-bridge --lo
 
 Production packaging rejects debug-bridge markers. Velorra's VELORRA_DEBUG_DIR, VELORRA_BACKGROUND, and VELORRA_WINDOW_SIZE are developer controls, not user-facing settings. Use a disposable profile for UI automation.
 
-On macOS, run `python3 scripts/tests/desktop_media_menu.py` after the debug build to check card actions, keyboard navigation, queueing, compact windows and Watchlist filters. The test uses a disposable profile and a local Plex fixture. Pass a binary path as the first argument for a different build profile.
+On macOS, run `python3 scripts/tests/desktop_media_menu.py` after the debug build to check card actions, keyboard navigation, queueing, compact windows and Watchlist filters. The test uses a disposable profile and a local Plex fixture. Pass a binary path as the first argument for a different build profile. With ffmpeg and libmpv installed, append `--native` after the binary path to check that a failed stream remains queued until a successful retry.
 
 ## Apple apps
 

@@ -4,6 +4,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +22,19 @@ class PlexFixture(BaseHTTPRequestHandler):
                      duration=7200000, viewOffset=6950000, guid="plex://movie/testfixture",
                      librarySectionID=1, librarySectionUUID="films-001")
         url = urlsplit(self.path)
+        if url.path == "/queue.mp4":
+            self.server.stream_requested.set()
+            data = self.server.stream
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.server.stream:
+            movie.update(viewOffset=0, duration=6000, Media=[dict(
+                id=1, container="mp4", videoResolution="sd",
+                Part=[dict(id=1, key="/queue.mp4", Stream=[])])])
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
@@ -140,11 +154,42 @@ def exercise(client, server):
         client.wait(lambda s: s["watchlist_filter"] == kind, f"filter {kind}")
     client.command("secondary_click", x=350, y=265)
     menu_with("Remove from Watchlist")
-    dismiss()
+    # Change the action under a keyboard selection between focus and Enter.
+    client.command("key", key="down")
+    client.command("key", key="down")
     client.command("fixture_watchlist", items=[dict(saved, in_watchlist=False)])
+    menu_with("Add to Watchlist")
+    client.command("key", key="enter")
+    assert client.state()["media_menu"], "Enter activated the replacement command"
+    client.command("fixture_watchlist", items=[], failed=True)
+    retry = menu_with("Retry Watchlist")
+    assert "Add to Watchlist" not in retry["actions"]
+    client.command("fixture_watchlist", items=[])
+    dismiss()
     client.command("home")
     client.command("secondary_click", x=366, y=209)
     assert "Remove from Watchlist" not in menu_with("Add to Watchlist")["actions"]
+
+
+def exercise_native_open(client, server, root):
+    # A successful metadata read followed by a real libmpv demux failure.
+    client.command("key", key="escape")
+    server.stream = b"invalid media"
+    client.command("play_queued")
+    assert server.stream_requested.wait(10), "Playback never reached libmpv"
+    failed = client.wait(lambda s: "Playback failed" in (s["error_banner"] or ""), "load error")
+    assert failed["queued_videos"] == 1 and not failed["has_active_video"]
+
+    clip = root / "queue.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=c=red:s=64x64:r=10:d=6", "-c:v", "libx264",
+                    "-movflags", "+faststart", str(clip)], check=True)
+    server.stream = clip.read_bytes()
+    client.command("play_queued")
+    opened = client.wait(lambda s: s["has_active_video"], "queued retry")
+    assert opened["queued_videos"] == 0
+    client.command("close_video")
+    print("Native queue failure and retry passed")
 
 
 def main():
@@ -152,6 +197,8 @@ def main():
     os.environ.update(VELORRA_WINDOW_SIZE="1150x760", VELORRA_BACKGROUND="1",
                       HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
     with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
+        server.stream = None
+        server.stream_requested = threading.Event()
         server.unavailable = None
         server.writes = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -159,6 +206,8 @@ def main():
             client = Client(binary, Path(root), "desktop")
             try:
                 exercise(client, server)
+                if "--native" in sys.argv[2:]:
+                    exercise_native_open(client, server, Path(root))
             finally:
                 client.close()
                 server.shutdown()
