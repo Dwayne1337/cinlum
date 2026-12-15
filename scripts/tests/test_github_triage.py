@@ -368,6 +368,33 @@ class TriageTests(unittest.TestCase):
             self.assertEqual(api.item["assignees"], [{"login": "Dwayne1337"}])
             self.assertEqual("takeover" in {entry["name"] for entry in api.item["labels"]}, pr)
 
+    def test_only_actionable_pr_notifications_enter_the_item_queue(self):
+        api = MemoryAPI(item(["bug"]))
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text("{}")
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output)}
+            with mock.patch.dict(triage.os.environ, env, clear=True), \
+                    mock.patch.object(triage, "GitHub", return_value=api), \
+                    mock.patch.object(triage, "event_targets", side_effect=[[], [7], [7]]) as select:
+                with mock.patch.object(triage.sys, "argv", ["triage", "--plan"]):
+                    triage.main()  # superseded notification
+                    self.assertFalse(api.calls)
+                    triage.main()  # unrelated label
+                    status = "takeover:ready"
+                    api.events = [event(1, "labeled", status),
+                                  dict(event(2, "unlabeled", status), actor={"login": "github-actions[bot]"})]
+                    triage.main()  # live history requires repair
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[]", "numbers=[]", "numbers=[7]"])
+                self.assertTrue(all(call[0] == "GET" for call in api.calls))
+                with mock.patch.object(triage.sys, "argv", ["triage", "--item", "7"]), \
+                        mock.patch.object(triage, "reconcile", return_value={}) as write:
+                    triage.main()
+                    write.assert_called_once_with(api, 7)
+                    self.assertEqual(select.call_count, 3)
+
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}
         self.assertEqual(triage.event_targets("issues", payload), [])

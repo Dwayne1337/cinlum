@@ -28,28 +28,18 @@ permissions:
   contents: read
 
 jobs:
-  triage:
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (github.event_name != 'issues' ||
-       github.event.action == 'reopened' ||
-       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
-       startsWith(github.event.label.name, 'takeover:'))
+  catalog:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Catalog runs may touch any item. Queue all writers without dropping
-    # unrelated pending issue/PR events.
+    timeout-minutes: 5
     concurrency:
-      group: cinlum-maintainer-triage
+      group: cinlum-maintainer-triage-catalog
       cancel-in-progress: false
       queue: max
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     steps:
-      # Only reviewed policy from the default branch runs with this write token.
-      # Never checkout a contributor head, download its artifacts, or run its code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -58,12 +48,71 @@ jobs:
         with:
           python-version: '3.13'
       - name: Synchronize managed label definitions
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/github_triage.py --sync-labels
-      - name: Reconcile takeover states and route maintainer decisions
+
+  select:
+    if: >-
+      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
+      (github.event_name != 'issues' ||
+       github.event.action == 'reopened' ||
+       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
+       startsWith(github.event.label.name, 'takeover:'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      numbers: ${{ steps.targets.outputs.numbers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - id: targets
         env:
           GH_TOKEN: ${{ github.token }}
           ITEM_NUMBER: ${{ inputs.number }}
-        run: python3 scripts/github_triage.py --number "$ITEM_NUMBER"
+        run: python3 scripts/github_triage.py --plan --number "$ITEM_NUMBER"
+
+  triage:
+    needs: [catalog, select]
+    if: >-
+      !cancelled() && needs.select.result == 'success' &&
+      (needs.catalog.result == 'success' || needs.catalog.result == 'skipped') &&
+      needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        number: ${{ fromJSON(needs.select.outputs.numbers) }}
+    # Each job reads current state under the same lock for events and sweeps.
+    # A newer pending refresh can replace a pending one, never an active write.
+    concurrency:
+      group: cinlum-maintainer-triage-${{ matrix.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Reconcile current labels and assignment for this item
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM_NUMBER: ${{ matrix.number }}
+        run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"

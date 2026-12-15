@@ -19,22 +19,18 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pr-size-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id || inputs.pr_number || github.event.schedule || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  label:
-    name: Classify effective PR size
+  select:
+    name: Resolve live PR numbers
     if: github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
+    outputs:
+      numbers: ${{ steps.targets.outputs.numbers }}
     steps:
-      # This job has a write token. Only trusted default-branch tooling is run.
-      # PR commits are fetched into a separate bare Git database and never checked out.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -42,7 +38,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - name: Apply size label without running PR code
+      - id: targets
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -54,4 +50,59 @@ jobs:
             echo "::notice::PR sizing starts once the workflow is installed on the default branch."
             exit 0
           fi
-          python3 scripts/pr_metadata.py size
+          # On a branch push the default branch can still have the previous CLI.
+          # Its targets() already handles pushed bases without any write access.
+          if [[ "$GITHUB_EVENT_NAME" == push && ! -e .github/workflows/pr-metadata-event.yml ]]; then
+            PYTHONPATH=scripts python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, pathlib, pr_metadata as meta
+          api = meta.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
+          event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          print("numbers=" + json.dumps(meta.targets(api, "push", event, "size")))
+          PY
+          else
+            python3 scripts/pr_metadata.py size --plan
+          fi
+
+  label:
+    name: Classify effective PR size
+    needs: select
+    if: needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        number: ${{ fromJSON(needs.select.outputs.numbers) }}
+    # Each job reads current state under the same lock for events and sweeps.
+    # A newer pending refresh can replace a pending one, never an active write.
+    concurrency:
+      group: pr-size-${{ matrix.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Never checkout a PR head or consume results from the notifying job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Apply size label from reviewed policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.number }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && ! -e .github/workflows/pr-metadata-event.yml ]]; then
+            PYTHONPATH=scripts python3 - <<'PY'
+          import os, pr_metadata as meta
+          api = meta.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"])
+          labels = meta.load_labels(meta.ROOT / ".github/labels.json", meta.SIZE_LABELS)
+          meta.label_size(api, meta.positive_number(os.environ["PR_NUMBER"]), labels)
+          PY
+          else
+            python3 scripts/pr_metadata.py size --number "$PR_NUMBER"
+          fi

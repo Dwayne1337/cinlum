@@ -27,49 +27,20 @@ permissions:
   contents: read
 
 jobs:
-  event:
-    name: Select a trust refresh event
+  select:
+    name: Resolve PRs for a trust refresh
     if: >-
       (github.event_name != 'issue_comment' ||
        (github.event.issue.pull_request && contains(github.event.comment.body, '/recheck-vouch'))) &&
       (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions: {}
-    outputs:
-      allowed: ${{ steps.command.outputs.allowed }}
-    steps:
-      # Parse comment text as data before entering the per-PR write-job queue.
-      # Keep the standalone-line rule identical to scripts/pr_metadata.py.
-      - id: command
-        run: |
-          python3 - <<'PY'
-          import json, os, re
-          from pathlib import Path
-          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-          allowed = os.environ['GITHUB_EVENT_NAME'] != 'issue_comment' or bool(
-              event.get('issue', {}).get('pull_request') and
-              re.search(r'(?m)^/recheck-vouch\s*$', event.get('comment', {}).get('body', ''))
-          )
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('allowed=' + str(allowed).lower() + '\n')
-          PY
-
-  label:
-    name: Classify PR author trust
-    needs: event
-    if: needs.event.outputs.allowed == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    concurrency:
-      # Job-level concurrency keeps skipped ordinary comments out of the queue.
-      group: pr-vouch-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id || github.event.issue.number || inputs.pr_number || 'policy' }}
-      cancel-in-progress: true
+    timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: read
+    outputs:
+      numbers: ${{ steps.targets.outputs.numbers }}
     steps:
-      # Never checkout a contributor's head or read their proposed trust registry.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -77,7 +48,41 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - name: Apply trust label from the default-branch registry
+      - id: targets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/pr_metadata.py vouch
+        run: python3 scripts/pr_metadata.py vouch --plan
+
+  label:
+    name: Classify PR author trust
+    needs: select
+    if: needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        number: ${{ fromJSON(needs.select.outputs.numbers) }}
+    # Each job reads current state under the same lock for events and sweeps.
+    # A newer pending refresh can replace a pending one, never an active write.
+    concurrency:
+      group: pr-vouch-${{ matrix.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Never checkout a PR head or consume results from the notifying job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Apply vouch label from reviewed policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ matrix.number }}
+        run: python3 scripts/pr_metadata.py vouch --number "$PR_NUMBER"

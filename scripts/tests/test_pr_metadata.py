@@ -302,14 +302,18 @@ class LabelOperations(unittest.TestCase):
 
     def test_size_workflow_bootstraps_only_before_default_branch_installation(self):
         workflow = (ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
-        command = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+        command = textwrap.dedent(workflow.split("        run: |\n", 1)[1].split("\n  label:", 1)[0])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
-            def run(event="push", branch="work"):
+            writer = textwrap.dedent(workflow.rsplit("        run: |\n", 1)[1])
+
+            def run(event="push", branch="work", script=command):
                 env = {"PATH": os.environ["PATH"], "DEFAULT_BRANCH": "main",
-                       "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch}
-                return subprocess.run(["bash", "-e", "-c", command], cwd=root, env=env,
+                       "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                       "GITHUB_REPOSITORY": "example/project", "GH_TOKEN": "fixture", "PR_NUMBER": "7",
+                       "GITHUB_EVENT_PATH": str(root / "event"), "GITHUB_OUTPUT": str(root / "output")}
+                return subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env,
                                       capture_output=True, text=True)
 
             initial = run()
@@ -323,10 +327,20 @@ class LabelOperations(unittest.TestCase):
             self.assertNotEqual(run().returncode, 0)
             helper = root / "scripts/pr_metadata.py"
             helper.parent.mkdir()
-            helper.write_text("import sys\nassert sys.argv[1:] == ['size']\nprint('classified')\n")
+            (root / "event").write_text("{}")
+            helper.write_text("GitHub = lambda *args: None\ntargets = lambda *args: [7]\n")
             classified = run()
             self.assertEqual(classified.returncode, 0, classified.stderr)
-            self.assertEqual(classified.stdout.strip(), "classified")
+            self.assertEqual((root / "output").read_text().strip(), "numbers=[7]")
+            helper.write_text("from pathlib import Path\nROOT = Path('.')\nSIZE_LABELS = ()\n"
+                              "GitHub = load_labels = lambda *args: None\npositive_number = int\n"
+                              "def label_size(api, number, labels): print(number)\n")
+            self.assertEqual(run(script=writer).stdout.strip(), "7")
+            (installed.parent / "pr-metadata-event.yml").touch()
+            helper.write_text("import sys\nassert sys.argv[1:] == ['size', '--plan']\nprint('planned')\n")
+            self.assertEqual(run().stdout.strip(), "planned")
+            helper.write_text("import sys\nassert sys.argv[1:] == ['size', '--number', '7']\nprint('applied')\n")
+            self.assertEqual(run(script=writer).stdout.strip(), "applied")
 
     def test_pr_notification_is_unprivileged_and_writers_only_run_trusted_code(self):
         workflows = ROOT / ".github/workflows"
@@ -345,8 +359,17 @@ class LabelOperations(unittest.TestCase):
             self.assertNotIn("pull_request_target:", workflow)
             self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
             self.assertNotIn("download-artifact", workflow)
-            if name != "triage":
-                self.assertIn("github.event.workflow_run.id ||", workflow)
+            selector = workflow.split("  select:\n", 1)[1].split("\n  label:", 1)[0].split("\n  triage:", 1)[0]
+            self.assertNotIn(": write", selector)
+            self.assertIn("--plan", selector)
+            self.assertNotIn("github.event.workflow_run.id", workflow)
+            self.assertNotIn("workflow_run.pull_requests[", workflow)
+            self.assertIn("needs.select.outputs.numbers != '[]'", workflow)
+            self.assertIn("number: ${{ fromJSON(needs.select.outputs.numbers) }}", workflow)
+            group = name if name != "triage" else "cinlum-maintainer-triage"
+            self.assertIn("group: " + group + "-${{ matrix.number }}\n      cancel-in-progress: false", workflow)
+            self.assertIn("fail-fast: false", workflow)
+            self.assertIn('--item "$ITEM_NUMBER"' if name == "triage" else '--number "$PR_NUMBER"', workflow)
 
     def test_notify_matches_live_fork_heads_without_relying_on_pr_associations(self):
         api = FakeGitHub()
@@ -369,6 +392,38 @@ class LabelOperations(unittest.TestCase):
         event["workflow_run"]["head_sha"] = "topic"
         with self.assertRaises(ValueError):
             META.targets(api, "workflow_run", event, "size")
+
+    def test_plan_selects_all_matching_pr_numbers_once_and_writer_cannot_fan_out(self):
+        api = FakeGitHub()
+        api.pull["head"].update(ref="topic", repo={"id": 2})
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": {"id": 2}, "pull_requests": []}}
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps(event))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": api.repository}
+            with patch.dict(os.environ, env, clear=True), patch.object(META, "GitHub", return_value=api):
+                for mode in ("size", "vouch"):
+                    with patch.object(api, "pages", return_value=[dict(api.pull, number=9), api.pull, api.pull]), \
+                            patch.object(META.sys, "argv", ["pr_metadata", mode, "--plan"]):
+                        META.main()
+                    self.assertEqual(api.writes(), [])
+                    with patch.object(META.sys, "argv", ["pr_metadata", mode, "--number", "9"]), \
+                            patch.object(META, "targets", side_effect=AssertionError("writer expanded targets")), \
+                            patch.object(META, "label_" + mode) as writer:
+                        META.main()
+                        writer.assert_called_once()
+                        self.assertEqual(writer.call_args.args[1], 9)
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[1, 9]"] * 2)
+                with self.assertRaises(ValueError):
+                    META.write_plan(["1\nnumbers=[3]"])
+                with self.assertRaisesRegex(ValueError, "matrix limit"):
+                    META.write_plan(range(1, 258))
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[1, 9]"] * 2)
 
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()

@@ -114,8 +114,10 @@ are independent, so resolving one does not erase another outstanding question.
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
 changes to the catalog. Reopening an item reconciles its current labels and
-assignees. Catalog and single-item runs share a queue. After each label change,
-the workflow reads the current decision again. If cleanup removed a newly
+assignees. Catalog synchronization has a separate queue. Each issue or PR
+has its own reconciliation job, so pending PR refreshes cannot replace an
+issue-routing job. After each label change, the workflow reads the current
+decision again. If cleanup removed a newly
 reapplied status, the next pass restores it unless a later decision supersedes
 it. A full retry checks every open PR, including those with no remaining
 triage labels. If routing changes during assignment, review the reported
@@ -216,6 +218,16 @@ checkout. When GitHub requests that run, **PR Size**, **PR Vouch** and
 They match the head repository, branch and commit, including for fork runs
 where GitHub omits the associated PR number. An outdated notification for a
 superseded commit cannot select the new head.
+
+A read-only job resolves matching item numbers before any writer is queued.
+If several PRs share a head, each gets a separate job. Size, Vouch and triage
+each serialize writes by item number across event, manual and scheduled runs.
+A newer pending refresh for the same item and label family can replace an older
+pending refresh. Active writers finish and read current state under the lock.
+Triage also checks live labels and history first, so unrelated PR activity
+does not queue a writer. GitHub allows 256 jobs per matrix. If a refresh
+exceeds this limit, the selector reports an error and maintainers can use
+the single-item controls above.
 
 Each workflow also runs daily to catch missed events, including PRs with
 merge conflicts. For an immediate refresh, use the manual controls above.
