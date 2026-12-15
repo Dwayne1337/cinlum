@@ -79,6 +79,13 @@ fn guid_identity(guid: &str) -> &str {
     guid
 }
 
+pub(crate) fn legacy_imdb_id(item: &MediaItem) -> Option<&str> {
+    legacy_movie_imdb(
+        item.media_type,
+        item.external_ids.plex_guid.as_deref().map(guid_identity),
+    )
+}
+
 fn legacy_movie_imdb(kind: MediaType, guid: Option<&str>) -> Option<&str> {
     if kind != MediaType::Movie {
         return None;

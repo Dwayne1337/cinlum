@@ -96,6 +96,71 @@ pub fn render_watch_together(
                 ),
         );
 
+    if let Some(item) = &this.party_selection {
+        let item = item.clone();
+        let host = this
+            .secondary
+            .wt_state
+            .as_ref()
+            .filter(|room| room.is_connected && room.is_host && room.can_control)
+            .map(|room| {
+                (
+                    RoomControls::from_room(room),
+                    crate::state::RoomMedia::from_room(room),
+                )
+            });
+        page = page.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_lg()
+                .p_3()
+                .bg(p.surface)
+                .child(super::icon_svg("icons/film.svg", 18., p.accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(item.title.clone())),
+                )
+                .when(host.is_none(), |el| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(p.text_muted)
+                            .child("Host a room to play this title."),
+                    )
+                })
+                .when_some(host, |el, (host, target)| {
+                    el.child(primary_icon_button(
+                        "party-play",
+                        Some("icons/play.svg"),
+                        "Play Together",
+                        p,
+                        move |app, window, cx| {
+                            if host.current(app, cx) {
+                                app.party_selection = None;
+                                app.play_together(item.clone(), target.clone(), window, cx);
+                            }
+                        },
+                        cx,
+                    ))
+                })
+                .child(icon_only_button(
+                    "party-clear",
+                    "icons/x.svg",
+                    p,
+                    |app, _, cx| {
+                        app.party_selection = None;
+                        cx.notify()
+                    },
+                    cx,
+                )),
+        );
+    }
     if let Some(room) = &this.secondary.wt_state {
         let controls = RoomControls::from_room(room);
         let lock = controls.clone();

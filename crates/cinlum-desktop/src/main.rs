@@ -251,6 +251,8 @@ fn attach_debug_bridge(cx: &mut App) {
                         "server_id": video.item.server_id,
                         "next_item_id": video.session.next_item.as_ref().map(|i| &i.id),
                         "renderer": video.player.as_ref().map(|p| Arc::as_ptr(p) as usize),
+                        "native_stream_matches": video.player.as_ref().is_some_and(|p|
+                            p.get_string("path").as_deref() == Some(video.session.stream_url.as_str())),
                         "transitioning": video.transitioning,
                         "has_frame": video.current_frame.is_some(),
                         "menu_trigger": video.menu_trigger,
@@ -272,6 +274,8 @@ fn attach_debug_bridge(cx: &mut App) {
                     "settings_tab": format!("{:?}", app.settings_tab),
                     "theme_mode": format!("{:?}", app.settings.theme_mode),
                     "modal": app.modal.as_ref().map(|m| format!("{m:?}")),
+                    "deferred_plex_metadata": app.has_deferred_plex_metadata(),
+                    "profile_id": app.active_profile.as_ref().map(|p| &p.id),
                     "server_count": app.servers.len(),
                     "library_count": app.libraries.len(),
                     "libraries": app.libraries.iter().map(|library| json!({
@@ -279,6 +283,7 @@ fn attach_debug_bridge(cx: &mut App) {
                     })).collect::<Vec<_>>(),
                     "library": {
                         "loaded": app.library_view.items.len(), "total": app.library_view.total_count,
+                        "first_metadata_pending": app.library_view.items.get(0).is_some_and(|item| app.plex_metadata_pending(item)),
                         "cache_scope": app.library_cache_scope.as_ref().map(|scope| &scope.key),
                         "loading": app.library_view.is_loading,
                         "refreshing": app.library_view.is_refreshing,
@@ -315,6 +320,9 @@ fn attach_debug_bridge(cx: &mut App) {
                     },
                     "detail": {
                         "title": app.detail_view.detail.as_ref().map(|d| &d.item.title),
+                        "catalog_id": app.detail_view.catalog_key.as_ref()
+                            .and_then(|key| app.catalog_views.get(key)).map(|view| &view.detail.item.id),
+                        "loading": app.detail_view.is_loading,
                         "cast_count": app.detail_view.detail.as_ref().map(|d| d.cast.len()),
                         "version_menu_open": app.detail_view.version_menu_open,
                     },
@@ -336,6 +344,9 @@ fn attach_debug_bridge(cx: &mut App) {
                     },
                     "hub_count": app.all_hubs.len(),
                     "hovered_media_card": app.hovered_media_card,
+                    "media_menu": app.media_menu.as_ref().map(|menu| menu.debug_state(app)),
+                    "queued_videos": app.video_queue.entries().len(),
+                    "watchlist_filter": app.watchlist_filter,
                     "watch_together": app.secondary.wt_state,
                     "watch_together_name": app.wt_display_name_input.read(cx).text(),
                     "main_window_count": cx.windows().iter().filter(|w|w.downcast::<app::CinlumApp>().is_some()).count(),
@@ -351,15 +362,53 @@ fn attach_debug_bridge(cx: &mut App) {
                         "width": mini.bounds.width, "height": mini.bounds.height(),
                     })),
                     "toast": app.toast,
-                    "error_banner": app.error_banner,
+                    "error_banner": app.visible_error(),
                 })
             })
             .on_command(|action, cmd, app, window, cx| {
                 match action {
+                    // AppKit's synthetic NSEvent may report buttonNumber 0 even
+                    // for rightMouseDown. Exercise GPUI's secondary button directly.
+                    "secondary_click" => {
+                        let position = point(
+                            px(cmd["x"].as_f64().ok_or("Missing x")? as f32),
+                            px(cmd["y"].as_f64().ok_or("Missing y")? as f32),
+                        );
+                        window.defer(cx, move |window, cx| {
+                            let button = gpui::MouseButton::Right;
+                            let modifiers = gpui::Modifiers::default();
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button, position, modifiers, click_count: 1, first_mouse: false,
+                            }), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button, position, modifiers, click_count: 1,
+                            }), cx);
+                        });
+                    }
+                    "fixture_watchlist" => {
+                        let items: Vec<cinlum_core::CatalogItem> = serde_json::from_value(cmd["items"].clone())
+                            .map_err(|error| error.to_string())?;
+                        app.secondary.explore_loaded = cmd["failed"] != true;
+                        app.secondary.explore_error = (cmd["failed"] == true).then(|| "Fixture read failed".into());
+                        for item in items {
+                            app.secondary.update_watchlist(item);
+                        }
+                        if cmd["show"] == true {
+                            app.selection = state::Destination::Explore;
+                        }
+                        cx.notify();
+                    }
                     "fixture_server" => {
                         let server: cinlum_core::ServerConnection = serde_json::from_value(cmd.get("server").cloned().ok_or("Missing server")?).map_err(|e|e.to_string())?;
                         app.engine.add_manual_server(server).map_err(|e|e.to_string())?;
                         app.refresh_all(cx);
+                    }
+                    "fixture_disconnect" => {
+                        let fixture = app.servers.iter().find(|s| {
+                            s.id == "menu" && s.machine_id == "menu-fixture"
+                                && s.base_url.starts_with("http://127.0.0.1:")
+                        }).ok_or("Missing local menu fixture")?;
+                        app.remove_server(fixture.id.clone(), cx);
                     }
                     "home" => app.navigate(state::Destination::Home, cx),
                     "discover" => {
@@ -491,8 +540,50 @@ fn attach_debug_bridge(cx: &mut App) {
                         "profile" => app.open_profile_chooser(cx),
                         other => return Err(format!("Unknown modal: `{other}`")),
                     },
+                    "fixture_switch_profile" => {
+                        app.open_profile_chooser(cx);
+                        let id = if cmd["original"] == true {
+                            "default".to_owned()
+                        } else if let Some(profile) = app.profiles.iter().find(|p| p.name == "Menu Fixture Guest") {
+                            profile.id.clone()
+                        } else {
+                            app.engine.create_profile("Menu Fixture Guest".into(), None, None, None)
+                                .map_err(|e| e.to_string())?.id
+                        };
+                        app.switch_profile(id, None, cx);
+                    }
+                    "fixture_hold_profile_switch" => {
+                        app.open_profile_chooser(cx);
+                        app.profile_loading = true;
+                        cx.notify();
+                    }
+                    "fixture_reject_profile_switch" => {
+                        app.profile_switch_failed("Fixture switch rejected".into(), cx);
+                        cx.notify();
+                    }
                     "close_modal" => {
                         app.close_modal(cx);
+                    }
+                    "fixture_queue_next" => {
+                        let video = app.active_video.as_mut().ok_or("No active video")?;
+                        let copy = |id: &str| {
+                            let mut item = video.item.clone();
+                            item.id = id.into();
+                            item.alternate_copies.clear();
+                            item
+                        };
+                        app.video_queue.enqueue(copy(cmd["queued"].as_str().ok_or("Missing queued item")?), true);
+                        video.session.next_item = cmd["successor"].as_str().map(copy);
+                        app.settings.auto_play_next = true;
+                    }
+                    "remove_queued" => {
+                        let id = app.video_queue.entries().front().ok_or("Empty queue")?.id;
+                        app.video_queue.remove(id);
+                    }
+                    "clear_queue" => app.video_queue.clear(),
+                    "play_queued" => {
+                        let entry = app.video_queue.entries().front().ok_or("Empty queue")?;
+                        app.play_queued(entry.id, false, window, cx);
                     }
                     "play" => {
                         let server = cmd.get("server_id").and_then(Value::as_str).ok_or("Missing server_id")?;
@@ -552,7 +643,7 @@ fn attach_debug_bridge(cx: &mut App) {
                                 let mut items = items.as_ref().clone();
                                 if items.len() > 1 { items.swap(0, 1); }
                                 if let Some(mut item) = items.last().cloned() { item.id.push_str("-cache-qa"); items.push(item); }
-                                crate::library_cache::Snapshot {total_count:Some(items.len() as i32),bytes:items.len()*2048,items:Arc::new(items),saved_at:cinlum_core::services::library_cache::now_seconds()}
+                                crate::library_cache::Snapshot {revision:0,total_count:Some(items.len() as i32),bytes:items.len()*2048,items:Arc::new(items),saved_at:cinlum_core::services::library_cache::now_seconds()}
                             }).await;
                             if let Ok(snapshot) = snapshot { let _=weak.update(cx, |app,cx| {
                                 if app.library_generation==generation { app.receive_library_snapshot(snapshot);cx.notify(); }

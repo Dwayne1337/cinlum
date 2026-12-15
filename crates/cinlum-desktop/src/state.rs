@@ -298,6 +298,211 @@ pub struct RoomMedia {
     title: Option<String>,
 }
 
+#[derive(Default)]
+pub struct VideoQueue {
+    awaiting_room: Option<(u64, RoomMedia)>,
+    entries: VecDeque<QueuedVideo>,
+    failure: Option<(u64, String)>,
+    next_id: u64,
+}
+
+pub struct QueuedVideo {
+    pub id: u64,
+    pub item: MediaItem,
+    pub failed: bool,
+}
+
+impl VideoQueue {
+    pub fn enqueue(&mut self, item: MediaItem, next: bool) {
+        self.next_id += 1;
+        let entry = QueuedVideo {
+            id: self.next_id,
+            item,
+            failed: false,
+        };
+        if next {
+            self.entries.push_front(entry);
+        } else {
+            self.entries.push_back(entry);
+        }
+    }
+
+    pub fn entries(&self) -> &VecDeque<QueuedVideo> {
+        &self.entries
+    }
+
+    pub fn contains(&self, id: u64) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
+    pub fn next(&self) -> Option<&QueuedVideo> {
+        self.entries.iter().find(|entry| {
+            !entry.failed
+                && self
+                    .awaiting_room
+                    .as_ref()
+                    .is_none_or(|(id, _)| *id != entry.id)
+        })
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        if self
+            .awaiting_room
+            .as_ref()
+            .is_some_and(|(entry, _)| *entry == id)
+        {
+            self.awaiting_room = None;
+        }
+        self.entries.retain(|entry| entry.id != id);
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|(failed, _)| *failed == id)
+        {
+            self.dismiss_failure();
+        }
+    }
+
+    pub fn remove_server(&mut self, server: &str) {
+        self.entries.retain(|entry| entry.item.server_id != server);
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|(id, _)| !self.entries.iter().any(|entry| entry.id == *id))
+        {
+            self.dismiss_failure();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        // IDs remain unique across clearing and filling the queue during an open.
+        self.entries.clear();
+        self.awaiting_room = None;
+        self.dismiss_failure();
+    }
+
+    pub fn failure_message(&self) -> Option<&str> {
+        self.failure.as_ref().map(|(_, message)| message.as_str())
+    }
+
+    pub fn dismiss_failure(&mut self) {
+        self.failure = None;
+    }
+
+    pub fn activated(&mut self, launch: &VideoLaunch) {
+        self.awaiting_room = None;
+        if let VideoLaunch::Queued { id, room, .. } = launch {
+            if let Some(room) = room {
+                // A local FILE_LOADED is not a relay acknowledgement.
+                self.awaiting_room = Some((*id, room.clone()));
+            } else {
+                self.remove(*id);
+            }
+        }
+    }
+
+    pub fn reconcile_room(&mut self, current: Option<&WatchTogetherRoomState>) {
+        let Some((id, origin)) = &self.awaiting_room else {
+            return;
+        };
+        if origin.is_current(current) && current.is_some_and(|r| r.is_host && r.can_control) {
+            return;
+        }
+        let id = *id;
+        let adopted = current.is_some_and(|r| {
+            r.is_connected
+                && r.relay_url == origin.relay
+                && r.room_code == origin.code
+                && r.self_peer_id == origin.peer
+                && r.media_epoch > origin.epoch
+                && self.entries.iter().any(|e| {
+                    e.id == id
+                        && r.cinlum_server_id.as_ref() == Some(&e.item.server_id)
+                        && r.cinlum_item_id.as_ref() == Some(&e.item.id)
+                })
+        });
+        self.awaiting_room = None;
+        if adopted {
+            self.remove(id);
+        }
+    }
+
+    /// Keep unavailable sources for explicit retry without blocking Next.
+    pub fn failed(&mut self, id: u64, message: String) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.failed = true;
+            self.failure = Some((id, message));
+        }
+    }
+}
+
+/// Following the current title and publishing a new one have different
+/// playback rules. Both must stay bound to the room selected by the user.
+#[derive(Clone, Default)]
+pub enum VideoLaunch {
+    #[default]
+    Direct,
+    Follow(RoomMedia),
+    Together(RoomMedia),
+    Queued {
+        id: u64,
+        advance: bool,
+        room: Option<RoomMedia>,
+    },
+    QueueSuccessor(Option<RoomMedia>),
+}
+
+impl VideoLaunch {
+    pub fn queued(id: u64, advance: bool, current: Option<&WatchTogetherRoomState>) -> Self {
+        Self::Queued {
+            id,
+            advance,
+            room: current.filter(|r| r.is_connected).map(RoomMedia::from_room),
+        }
+    }
+
+    /// Only the exact entry that started this open can authorize activation.
+    /// Moving it behind a new queue head is fine. Removing and re-adding it
+    /// creates a different entry, even for the same title.
+    pub fn was_removed(&self, queue: &VideoQueue) -> bool {
+        matches!(self, Self::Queued { id, .. } if !queue.contains(*id))
+    }
+
+    pub fn session_fallback<'a>(
+        &self,
+        next: Option<&'a MediaItem>,
+    ) -> Option<(&'a MediaItem, Self)> {
+        let Self::Queued {
+            advance: true,
+            room,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some((next?, Self::QueueSuccessor(room.clone())))
+    }
+
+    pub fn permits(&self, current: Option<&WatchTogetherRoomState>) -> bool {
+        match self {
+            Self::Follow(media) => media.is_current(current),
+            Self::Together(target)
+            | Self::Queued {
+                room: Some(target), ..
+            }
+            | Self::QueueSuccessor(Some(target)) => {
+                target.is_current(current)
+                    && current.is_some_and(|room| room.is_host && room.can_control)
+            }
+            // A solo selection cannot publish to a room joined while it loaded.
+            Self::Queued { room: None, .. } | Self::QueueSuccessor(None) => {
+                current.is_none_or(|room| !room.is_connected)
+            }
+            Self::Direct => RoomMedia::permits_launch(None, current),
+        }
+    }
+}
+
 pub struct RoomPublication {
     target: RoomMedia,
     next_attempt: Instant,
@@ -1309,6 +1514,9 @@ pub struct DetailViewState {
     pub playback_chosen_by_user: bool,
     pub version_menu_open: bool,
     pub catalog_key: Option<String>,
+    pub watchlist_target: Option<CatalogItem>,
+    pub watchlist_association:
+        Option<cinlum_core::clients::plex::item_actions::WatchlistAssociation>,
     pub copies_loading_started: bool,
     pub copy_badges: HashMap<(String, String), cinlum_core::MediaBadges>,
 }
@@ -1716,14 +1924,49 @@ pub fn channel_unavailable(plex: bool, channel: &LiveTvChannel) -> Option<&'stat
         .then_some("Cannot play this channel because Plex provided no DVR key.")
 }
 
+type WatchlistKey = (cinlum_core::MediaType, String);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MemberWatchlist {
+    saved: Option<HashMap<WatchlistKey, CatalogItem>>,
+    // The primary member can change between submitting and acknowledging
+    // an edit. Until a full read succeeds, only these titles are known.
+    edits: HashMap<WatchlistKey, CatalogItem>,
+    loading: bool,
+}
+
+impl MemberWatchlist {
+    fn apply(saved: &mut HashMap<WatchlistKey, CatalogItem>, key: WatchlistKey, item: CatalogItem) {
+        if item.in_watchlist {
+            saved.insert(key, item);
+        } else {
+            saved.remove(&key);
+        }
+    }
+
+    fn membership(&self, key: WatchlistKey) -> Option<bool> {
+        self.edits
+            .get(&key)
+            .map(|item| item.in_watchlist)
+            .or_else(|| self.saved.as_ref().map(|ids| ids.contains_key(&key)))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SecondaryData {
     pub playlist_refresh: Refresh,
     pub live_refresh: Refresh,
     pub playlists: Vec<MediaItem>,
     pub explore_rows: Vec<CatalogRow>,
+    // Explore belongs to the profile's first Plex member. Other members
+    // need only their own membership IDs for local Library actions.
+    pub(crate) explore_member: Option<String>,
+    pub(crate) member_generation: u64,
+    pub(crate) other_watchlists: HashMap<String, MemberWatchlist>,
     // Only changes confirmed during the single in-flight Explore read.
     pub(crate) watchlist_changes: Vec<CatalogItem>,
+    // A confirmed removal survives failed reads even without a complete list.
+    pub(crate) watchlist_removals: HashSet<(cinlum_core::MediaType, String)>,
     pub catalog_search: Vec<CatalogItem>,
     pub catalog_search_loading: bool,
     pub catalog_search_error: Option<String>,
@@ -1953,17 +2196,150 @@ impl SecondaryData {
         true
     }
 
+    pub fn set_explore_member(&mut self, member: Option<String>) -> bool {
+        if self.explore_member == member {
+            return false;
+        }
+        self.explore_member = member;
+        self.member_generation = self.member_generation.wrapping_add(1);
+        self.explore_rows
+            .retain(|row| row.source != cinlum_core::CatalogSource::PlexDiscover);
+        self.explore_loaded = false;
+        self.explore_loading = false;
+        self.explore_error = None;
+        self.suggestions_failed = false;
+        self.watchlist_changes.clear();
+        self.watchlist_removals.clear();
+        if let Some(member) = &self.explore_member
+            && let Some(list) = self.other_watchlists.remove(member)
+        {
+            for item in list.edits.into_values() {
+                self.apply_watchlist_change(item);
+            }
+        }
+        self.other_watchlists.retain(|_, list| {
+            list.loading = false;
+            list.saved = None;
+            !list.edits.is_empty()
+        });
+        true
+    }
+
+    pub fn secondary_member<'a>(&self, account: Option<&'a str>) -> Option<&'a str> {
+        account.filter(|key| Some(*key) != self.explore_member.as_deref())
+    }
+
+    pub fn watchlist_loading_for(&self, account: Option<&str>) -> bool {
+        match self.secondary_member(account) {
+            Some(key) => self
+                .other_watchlists
+                .get(key)
+                .is_some_and(|list| list.loading),
+            None => self.explore_loading && !self.explore_loaded,
+        }
+    }
+
+    pub fn watchlist_membership_for(
+        &self,
+        item: &CatalogItem,
+        account: Option<&str>,
+    ) -> Option<bool> {
+        match self.secondary_member(account) {
+            Some(key) => self
+                .other_watchlists
+                .get(key)
+                .and_then(|list| list.membership((item.media_type, item.id.clone()))),
+            None => self.watchlist_membership(item),
+        }
+    }
+
+    pub fn member_catalog(&self, account: &str) -> impl Iterator<Item = &CatalogItem> {
+        self.other_watchlists
+            .get(account)
+            .into_iter()
+            .flat_map(|list| {
+                list.saved
+                    .iter()
+                    .flat_map(|items| items.values())
+                    .chain(list.edits.values())
+            })
+    }
+
+    pub fn begin_other_watchlist(&mut self, account: &str) -> bool {
+        let list = self.other_watchlists.entry(account.to_owned()).or_default();
+        if list.loading {
+            return false;
+        }
+        list.loading = true;
+        true
+    }
+
+    pub fn finish_other_watchlist(&mut self, account: &str, result: Option<Vec<CatalogItem>>) {
+        let Some(list) = self.other_watchlists.get_mut(account) else {
+            return;
+        };
+        list.loading = false;
+        if let Some(items) = result {
+            let mut saved = items
+                .into_iter()
+                .map(|item| ((item.media_type, item.id.clone()), item))
+                .collect();
+            for (key, item) in list.edits.drain() {
+                MemberWatchlist::apply(&mut saved, key, item);
+            }
+            list.saved = Some(saved);
+        }
+    }
+
+    pub fn update_other_watchlist(&mut self, account: &str, item: &CatalogItem) {
+        let list = self.other_watchlists.entry(account.to_owned()).or_default();
+        let key = (item.media_type, item.id.clone());
+        if let Some(saved) = &mut list.saved {
+            MemberWatchlist::apply(saved, key.clone(), item.clone());
+        }
+        if list.loading || list.saved.is_none() {
+            list.edits.insert(key, item.clone());
+        }
+    }
+
+    /// Recommendations carry a placeholder flag. Trust Watchlist reads and confirmed edits.
+    pub fn watchlist_membership(&self, item: &CatalogItem) -> Option<bool> {
+        if item.source != cinlum_core::CatalogSource::PlexDiscover {
+            return Some(item.in_watchlist);
+        }
+        let saved = self
+            .explore_rows
+            .iter()
+            .filter(|row| row.id == WATCHLIST)
+            .flat_map(|row| &row.items)
+            .any(|entry| entry.id == item.id && entry.media_type == item.media_type);
+        (saved
+            || self.explore_loaded
+            || self
+                .watchlist_removals
+                .contains(&(item.media_type, item.id.clone())))
+        .then_some(saved)
+    }
+
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         if self.explore_loading {
-            self.watchlist_changes.retain(|entry| entry.id != item.id);
+            self.watchlist_changes
+                .retain(|entry| entry.id != item.id || entry.media_type != item.media_type);
             self.watchlist_changes.push(item.clone());
         }
         self.apply_watchlist_change(item);
     }
 
     fn apply_watchlist_change(&mut self, item: CatalogItem) {
+        let key = (item.media_type, item.id.clone());
+        if item.in_watchlist {
+            self.watchlist_removals.remove(&key);
+        } else {
+            self.watchlist_removals.insert(key);
+        }
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
-            row.items.retain(|entry| entry.id != item.id);
+            row.items
+                .retain(|entry| entry.id != item.id || entry.media_type != item.media_type);
             if item.in_watchlist {
                 row.items.push(item);
             }
@@ -1979,11 +2355,11 @@ impl SecondaryData {
 
     pub fn finish_explore(
         &mut self,
-        started_config: u64,
+        started: (u64, u64),
         current_config: u64,
         response: Result<cinlum_core::ExploreResult, String>,
     ) -> Option<HashSet<String>> {
-        if started_config != current_config {
+        if started != (self.member_generation, current_config) {
             return None;
         }
         self.explore_loading = false;
@@ -2016,6 +2392,7 @@ impl SecondaryData {
         if failed {
             return None;
         }
+        self.watchlist_removals.clear();
         for item in changes {
             self.apply_watchlist_change(item);
         }
@@ -2052,7 +2429,7 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
         ..Default::default()
     };
     let mut data = SecondaryData::default();
-    data.finish_explore(1, 1, Ok(feed("A")));
+    data.finish_explore((0, 1), 1, Ok(feed("A")));
     assert!(data.explore_loaded);
     data.explore_loading = true;
     data.invalidate_seerr();
@@ -2060,15 +2437,18 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
     data.explore_loading = true;
-    assert!(data.finish_explore(1, 2, Ok(feed("A"))).is_none());
-    assert!(data.finish_explore(1, 2, Err("stale".into())).is_none());
+    assert!(data.finish_explore((0, 1), 2, Ok(feed("A"))).is_none());
+    assert!(
+        data.finish_explore((0, 1), 2, Err("stale".into()))
+            .is_none()
+    );
     assert!(data.explore_loading && data.explore_error.is_none() && !data.suggestions_failed);
     assert_eq!(data.explore_rows.len(), 1);
-    data.finish_explore(2, 2, Ok(feed("B")));
+    data.finish_explore((0, 2), 2, Ok(feed("B")));
     assert!(data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows[1].title, "B");
     data.invalidate_seerr();
-    data.finish_explore(2, 3, Ok(feed("B")));
+    data.finish_explore((0, 2), 3, Ok(feed("B")));
     assert!(!data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
@@ -2125,6 +2505,224 @@ fn old_catalog_success_and_failure_leave_the_replacement_search_running() {
 }
 
 #[test]
+fn changing_explore_member_retires_membership_and_pending_watchlist_reads() {
+    let item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let saved = cinlum_core::ExploreResult {
+        configured: true,
+        rows: vec![CatalogRow {
+            id: WATCHLIST.into(),
+            title: "Watchlist".into(),
+            source: item.source,
+            items: vec![item.clone()],
+        }],
+        ..Default::default()
+    };
+    let mut data = SecondaryData::default();
+    assert!(data.set_explore_member(Some("first".into())));
+    let old = (data.member_generation, 1);
+    data.finish_explore(old, 1, Ok(saved.clone()));
+    assert!(!data.set_explore_member(Some("first".into())));
+    assert!(data.explore_loaded);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("first")),
+        Some(true)
+    );
+    data.explore_loading = true;
+    data.update_watchlist(CatalogItem {
+        id: "removed".into(),
+        in_watchlist: false,
+        ..item.clone()
+    });
+    assert!(data.begin_other_watchlist("second"));
+    assert!(data.set_explore_member(Some("second".into())));
+    assert!(!data.explore_loaded && !data.explore_loading);
+    assert!(data.watchlist_changes.is_empty() && data.watchlist_removals.is_empty());
+    assert!(data.other_watchlists.is_empty());
+    assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+    data.explore_loading = true;
+    let new = (data.member_generation, 1);
+    data.finish_explore(old, 1, Ok(saved.clone()));
+    assert!(data.explore_loading);
+    data.finish_explore(new, 1, Ok(Default::default()));
+    data.finish_explore(old, 1, Err("retired".into()));
+    assert!(data.explore_error.is_none());
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    // Switching back cannot resurrect a read from the first visit.
+    data.set_explore_member(Some("first".into()));
+    data.finish_explore(old, 1, Ok(saved));
+    assert!(!data.explore_loaded);
+}
+
+#[tokio::test]
+async fn acknowledged_secondary_edits_survive_primary_change_and_late_reads() {
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let other = CatalogItem {
+        id: "other".into(),
+        ..item.clone()
+    };
+    for add in [true, false] {
+        let mut data = SecondaryData::default();
+        data.set_explore_member(Some("first".into()));
+        let mut before = vec![other.clone()];
+        if !add {
+            before.push(item.clone());
+        }
+        assert!(data.begin_other_watchlist("third"));
+        data.finish_other_watchlist("third", Some(before.clone()));
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(!add)
+        );
+        // Hold both responses. The replacement read captures the pre-edit
+        // membership, but its result reaches the UI after the acknowledgement.
+        let (ack, edit) = tokio::sync::oneshot::channel();
+        item.in_watchlist = add;
+        ack.send(item.clone()).unwrap();
+        data.set_explore_member(Some("second".into()));
+        assert!(data.begin_other_watchlist("third"));
+        let (reply, stale) = tokio::sync::oneshot::channel();
+        reply.send(before.clone()).unwrap();
+        data.update_other_watchlist("third", &edit.await.unwrap());
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(data.watchlist_membership_for(&other, Some("third")), None);
+        assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+        data.finish_other_watchlist("third", Some(stale.await.unwrap()));
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(
+            data.watchlist_membership_for(&other, Some("third")),
+            Some(true)
+        );
+        assert!(data.begin_other_watchlist("third"));
+        assert!(!data.begin_other_watchlist("third"));
+        data.update_other_watchlist("third", &item);
+        data.finish_other_watchlist("third", Some(vec![]));
+        assert_eq!(
+            data.watchlist_membership_for(&other, Some("third")),
+            Some(false)
+        );
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+
+        // A failed read cannot clear a partial result or manufacture a full list.
+        data.set_explore_member(Some("first".into()));
+        data.update_other_watchlist("third", &item);
+        assert!(data.begin_other_watchlist("third"));
+        data.finish_other_watchlist("third", None);
+        assert_eq!(
+            data.watchlist_membership_for(&item, Some("third")),
+            Some(add)
+        );
+        assert_eq!(data.watchlist_membership_for(&other, Some("third")), None);
+        assert!(data.begin_other_watchlist("third"));
+        data.set_explore_member(Some("third".into()));
+        assert_eq!(data.watchlist_membership(&item), Some(add));
+        assert_eq!(data.watchlist_membership(&other), None);
+    }
+}
+
+#[test]
+fn secondary_watchlist_edits_do_not_change_explore_or_another_member() {
+    let mut data = SecondaryData::default();
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    data.update_watchlist(item.clone());
+    assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+    for member in ["second", "third"] {
+        assert!(data.begin_other_watchlist(member));
+        data.finish_other_watchlist(member, Some(vec![]));
+    }
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    data.update_other_watchlist("second", &item);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(true)
+    );
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("third")),
+        Some(false)
+    );
+    item.in_watchlist = false;
+    data.update_other_watchlist("second", &item);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    assert_eq!(data.watchlist_membership_for(&item, None), Some(true));
+}
+
+#[test]
+fn watchlist_removals_outlive_failed_reads_until_readded_or_refreshed() {
+    let mut data = SecondaryData::default();
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let failed = cinlum_core::ExploreResult {
+        failed_row_ids: vec![WATCHLIST.into()],
+        configured: true,
+        rows: vec![],
+    };
+    data.update_watchlist(item.clone());
+    data.invalidate_seerr();
+    data.accept_explore(failed.clone());
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    item.in_watchlist = false;
+    data.update_watchlist(item.clone());
+    data.finish_explore((0, 1), 1, Err("offline".into()));
+    assert_eq!(data.watchlist_membership(&item), Some(false));
+    let mut other = item.clone();
+    other.media_type = cinlum_core::MediaType::Show;
+    assert_eq!(data.watchlist_membership(&other), None);
+    item.in_watchlist = true;
+    data.update_watchlist(item.clone());
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    assert!(data.watchlist_removals.is_empty());
+
+    let saved = cinlum_core::ExploreResult {
+        rows: data.explore_rows.clone(),
+        configured: true,
+        failed_row_ids: vec![],
+    };
+    data.explore_loading = true;
+    item.in_watchlist = false;
+    data.update_watchlist(item.clone());
+    data.finish_explore((0, 1), 1, Ok(saved.clone()));
+    data.invalidate_seerr();
+    data.accept_explore(failed);
+    assert_eq!(data.watchlist_membership(&item), Some(false));
+    assert_eq!(SecondaryData::default().watchlist_membership(&item), None);
+    data.accept_explore(saved);
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    assert!(data.watchlist_removals.is_empty());
+}
+
+#[test]
 fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     let mut data = SecondaryData::default();
     let item: CatalogItem = serde_json::from_value(serde_json::json!({
@@ -2139,7 +2737,11 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     };
     assert!(data.accept_explore(failed.clone()).is_none());
     assert!(!data.explore_loaded && data.explore_error.is_some());
+    let mut recommendation = item.clone();
+    recommendation.in_watchlist = false;
+    assert_eq!(data.watchlist_membership(&recommendation), None);
     data.update_watchlist(item);
+    assert_eq!(data.watchlist_membership(&recommendation), Some(true));
     let loaded = cinlum_core::ExploreResult {
         rows: data.explore_rows.clone(),
         configured: true,
@@ -2166,11 +2768,19 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     data.update_watchlist(b);
     c.in_watchlist = false;
     data.update_watchlist(c);
-    let ids = data.finish_explore(1, 1, Ok(stale)).unwrap();
+    let ids = data.finish_explore((0, 1), 1, Ok(stale)).unwrap();
     assert_eq!(ids, HashSet::from(["a".into(), "b".into()]));
     assert_eq!(data.explore_rows[0].items.len(), 2);
     assert!(data.accept_explore(empty).unwrap().is_empty());
     assert!(data.explore_error.is_none() && data.explore_rows.is_empty());
+    assert_eq!(data.watchlist_membership(&recommendation), Some(false));
+    recommendation.in_watchlist = true;
+    data.update_watchlist(recommendation.clone());
+    assert_eq!(data.watchlist_membership(&recommendation), Some(true));
+    let mut removed = recommendation.clone();
+    removed.in_watchlist = false;
+    data.update_watchlist(removed);
+    assert_eq!(data.watchlist_membership(&recommendation), Some(false));
 }
 
 #[derive(Clone, Debug)]
@@ -3255,6 +3865,94 @@ mod tests {
     }
 
     #[test]
+    fn queue_acknowledges_only_the_dispatched_entry_after_success() {
+        let mut queue = VideoQueue::default();
+        queue.enqueue(search_item("a"), false);
+        let launch = VideoLaunch::queued(queue.next().unwrap().id, true, None);
+        queue.enqueue(search_item("b"), true);
+        assert!(!launch.was_removed(&queue));
+        queue.activated(&launch);
+        assert_eq!(queue.entries().len(), 1);
+        assert_eq!(queue.next().unwrap().item.id, "b");
+        let dispatched = queue.next().unwrap().id;
+        queue.remove(dispatched);
+        queue.enqueue(search_item("b"), false);
+        queue.activated(&VideoLaunch::queued(dispatched, false, None));
+        queue.activated(&VideoLaunch::Direct);
+        assert_eq!(queue.entries().len(), 1);
+        assert_ne!(queue.next().unwrap().id, dispatched);
+    }
+
+    #[test]
+    fn removing_or_clearing_during_an_open_cancels_only_the_dispatched_entry() {
+        for clear in [true, false] {
+            let mut queue = VideoQueue::default();
+            queue.enqueue(search_item("a"), false);
+            let id = queue.entries()[0].id;
+            let launch = VideoLaunch::queued(id, false, None);
+            queue.enqueue(search_item("a"), true);
+            queue.remove(queue.entries()[0].id);
+            assert!(!launch.was_removed(&queue));
+            if clear {
+                queue.clear();
+            } else {
+                queue.remove(id);
+            }
+            queue.enqueue(search_item("a"), false);
+            assert!(launch.was_removed(&queue));
+            assert!(!VideoLaunch::Direct.was_removed(&queue));
+            assert_ne!(queue.next().unwrap().id, id);
+        }
+    }
+
+    #[test]
+    fn failed_queue_entry_allows_session_successor_and_explicit_retry() {
+        let mut queue = VideoQueue::default();
+        queue.enqueue(search_item("a"), false);
+        let launch = VideoLaunch::queued(queue.next().unwrap().id, true, None);
+        queue.failed(queue.entries()[0].id, "Failed to open".into());
+        queue.activated(&VideoLaunch::Direct);
+        assert_eq!(queue.failure_message(), Some("Failed to open"));
+        let successor = search_item("next episode");
+        assert_eq!(
+            launch.session_fallback(Some(&successor)).unwrap().0.id,
+            successor.id
+        );
+        let explicit = VideoLaunch::queued(queue.entries()[0].id, false, None);
+        assert!(explicit.session_fallback(Some(&successor)).is_none());
+        assert!(
+            VideoLaunch::Direct
+                .session_fallback(Some(&successor))
+                .is_none()
+        );
+        assert!(queue.next().is_none());
+        assert_eq!(queue.entries().len(), 1);
+        assert!(queue.entries()[0].failed);
+        queue.enqueue(search_item("b"), false);
+        assert_eq!(queue.next().unwrap().item.id, "b");
+        queue.activated(&explicit);
+        assert_eq!(queue.failure_message(), None);
+        assert_eq!(queue.entries().len(), 1);
+        assert_eq!(queue.next().unwrap().item.id, "b");
+    }
+
+    #[test]
+    fn queue_failure_belongs_to_one_entry_even_with_duplicate_titles() {
+        let mut queue = VideoQueue::default();
+        for _ in 0..2 {
+            queue.enqueue(search_item("a"), false);
+        }
+        let id = queue.entries()[1].id;
+        queue.failed(id, "Failed".into());
+        queue.activated(&VideoLaunch::queued(queue.entries()[0].id, false, None));
+        assert_eq!(queue.failure_message(), Some("Failed"));
+        queue.remove_server("s");
+        assert_eq!(queue.failure_message(), None);
+        queue.failed(id, "Late".into());
+        assert_eq!(queue.failure_message(), None);
+    }
+
+    #[test]
     fn queue_orders_seasons_and_preserves_known_successors_for_partial_results() {
         let episode = |season, number| {
             let mut item = search_item(&format!("{season}-{number}"));
@@ -3713,6 +4411,126 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn host_room() -> WatchTogetherRoomState {
+        serde_json::from_value(serde_json::json!({
+            "room_code":"ABCDEF","formatted_code":"ABC-DEF","relay_name":"test","relay_url":"ws://test",
+            "self_peer_id":"host","is_connected":true,"is_host":true,"can_control":true,
+            "shared_control":false,"is_locked":false,"phase":"playing","playback_rate":1.0,
+            "local_offset_ms":0,"current_duration_ms":0,"participants":[],"is_playing":true,"position_ms":0
+        })).unwrap()
+    }
+
+    #[test]
+    fn queued_room_item_waits_for_relay_adoption() {
+        let mut room = host_room();
+        let mut queue = VideoQueue::default();
+        let item = search_item("queued");
+        queue.enqueue(item.clone(), false);
+        let id = queue.next().unwrap().id;
+        let launch = VideoLaunch::queued(id, false, Some(&room));
+        queue.activated(&launch);
+        queue.reconcile_room(Some(&room));
+        assert!(queue.contains(id) && queue.next().is_none());
+        queue.reconcile_room(None);
+        assert_eq!(queue.next().unwrap().id, id);
+        queue.activated(&launch);
+        room.media_epoch += 1;
+        room.cinlum_server_id = Some(item.server_id);
+        room.cinlum_item_id = Some(item.id);
+        queue.reconcile_room(Some(&room));
+        assert!(!queue.contains(id));
+    }
+
+    #[test]
+    fn host_can_advance_past_an_unshareable_queued_episode_only_on_next() {
+        let mut episode = search_item("missing series");
+        episode.media_type = cinlum_core::MediaType::Episode;
+        let mut successor = episode.clone();
+        successor.id = "next".into();
+        successor.grandparent_title = Some("Series".into());
+        for advance in [true, false] {
+            let mut queue = VideoQueue::default();
+            queue.enqueue(episode.clone(), false);
+            let id = queue.next().unwrap().id;
+            let mut room = host_room();
+            let launch = VideoLaunch::queued(id, advance, Some(&room));
+            assert!(launch.permits(Some(&room)));
+            let error =
+                RoomPublication::validate_replacement(Some(&room), None, &episode).unwrap_err();
+            queue.failed(id, error.to_string());
+            assert!(queue.next().is_none());
+            assert!(queue.entries()[0].failed);
+            let fallback = launch.session_fallback(Some(&successor));
+            assert_eq!(fallback.is_some(), advance);
+            if let Some((next, continuation)) = fallback {
+                assert!(RoomPublication::validate_replacement(Some(&room), None, next).is_ok());
+                assert!(continuation.permits(Some(&room)));
+                assert!(continuation.session_fallback(Some(next)).is_none());
+            }
+            room.is_host = false;
+            assert!(!launch.permits(Some(&room)));
+            assert!(!VideoLaunch::Direct.permits(Some(&room)));
+            room.is_host = true;
+            room.can_control = false;
+            assert!(!launch.permits(Some(&room)));
+            assert!(!VideoLaunch::Direct.permits(Some(&room)));
+        }
+    }
+
+    #[test]
+    fn queued_open_and_successor_stay_in_the_initiating_room_or_solo_session() {
+        let room = host_room();
+        let next = search_item("next");
+        for advance in [false, true] {
+            let queued = VideoLaunch::queued(7, advance, Some(&room));
+            let solo = VideoLaunch::queued(7, advance, None);
+            for launch in std::iter::once(&queued).chain(
+                queued
+                    .session_fallback(Some(&next))
+                    .as_ref()
+                    .map(|(_, launch)| launch),
+            ) {
+                assert!(launch.permits(Some(&room)));
+                assert!(!launch.permits(None));
+                let mut other = room.clone();
+                other.room_code = "NEW123".into();
+                assert!(!launch.permits(Some(&other)));
+                let mut changed = room.clone();
+                changed.media_epoch += 1;
+                assert!(!launch.permits(Some(&changed)));
+                let mut rejoined = room.clone();
+                rejoined.self_peer_id = "new-host".into();
+                assert!(!launch.permits(Some(&rejoined)));
+            }
+            for launch in std::iter::once(&solo).chain(
+                solo.session_fallback(Some(&next))
+                    .as_ref()
+                    .map(|(_, launch)| launch),
+            ) {
+                assert!(launch.permits(None));
+                assert!(!launch.permits(Some(&room)));
+            }
+        }
+    }
+
+    #[test]
+    fn play_together_does_not_follow_the_host_into_a_new_room_during_open() {
+        let mut room = host_room();
+        let launch = VideoLaunch::Together(RoomMedia::from_room(&room));
+        room.position_ms += 1000;
+        assert!(launch.permits(Some(&room)));
+        assert!(!launch.permits(None));
+        room.can_control = false;
+        assert!(!launch.permits(Some(&room)));
+        room.can_control = true;
+        room.room_code = "NEW123".into();
+        assert!(!launch.permits(Some(&room)));
+        assert!(VideoLaunch::Direct.permits(Some(&room)));
+        room.room_code = "ABCDEF".into();
+        room.media_epoch += 1;
+        assert!(!launch.permits(Some(&room)));
     }
 
     #[test]

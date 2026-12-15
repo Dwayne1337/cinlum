@@ -130,6 +130,26 @@ async fn fixture() -> Fixture {
                     json!({"MediaContainer":{"machineIdentifier":"shared-machine"}})
                 } else if path.starts_with("/hubs?") {
                     json!({"MediaContainer":{"Hub":[{"hubIdentifier":"continueWatching","hubKey":"/hubs/continueWatching","title":"Continue Watching","Metadata":[{"ratingKey":"episode","type":"episode","title":format!("{token} episode"),"viewOffset":10000}]}]}})
+                } else if path.starts_with("/library/metadata/42?") {
+                    json!({"MediaContainer":{"Metadata":[{"type":"movie","title":"Film","ratingKey":"42","guid":"plex://movie/current"}]}})
+                } else if path.starts_with("/library/metadata/43?")
+                    || path.starts_with("/library/metadata/44?")
+                {
+                    let legacy = path.starts_with("/library/metadata/43?");
+                    json!({"MediaContainer":{"Metadata":[{"type":"movie","title":"Film",
+                        "ratingKey":if legacy {"43"} else {"44"},
+                        "guid":if legacy {Some("com.plexapp.agents.imdb://tt100")} else {None},
+                        "Guid":[{"id":"imdb://tt100"},{"id":"tmdb://123"}]}]}})
+                } else if path.starts_with("/library/sections/watchlist/all?") {
+                    if token == "second" {
+                        json!({"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                            {"ratingKey":"current","type":"movie","title":"Film"}
+                        ]}})
+                    } else {
+                        json!({"MediaContainer":{"size":0,"totalSize":0}})
+                    }
+                } else if path.starts_with("/hubs/sections/home/trending?") {
+                    json!({"MediaContainer":{"size":0}})
                 } else if path == "/library/sections" {
                     json!({"MediaContainer":{"Directory":[]}})
                 } else if path == "/api/v2/home/users/restricted/2" {
@@ -160,8 +180,9 @@ async fn fixture() -> Fixture {
 
 fn engine(path: &std::path::Path, base: &str) -> Arc<CinlumEngine> {
     let mut engine = CinlumEngine::new(path.to_string_lossy().into()).unwrap();
-    Arc::get_mut(&mut engine).unwrap().plex =
-        linked_plex_client(PlexClient::with_account_base(base.into()), &engine.storage);
+    let inner = Arc::get_mut(&mut engine).unwrap();
+    inner.plex = linked_plex_client(PlexClient::with_account_base(base.into()), &inner.storage);
+    inner.explore = ExploreClient::with_watchlist_base(base.into());
     engine
 }
 
@@ -610,6 +631,408 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
         assert_eq!(result.unwrap(), "3");
     }
     assert_eq!(count, expected);
+}
+
+fn discover_movie(id: &str) -> CatalogItem {
+    serde_json::from_value(json!({
+        "id":id, "source":"PlexDiscover", "media_type":"Movie", "title":"Film",
+        "external_ids":{}, "in_watchlist":false, "matched_local_items":[]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn legacy_imdb_guid_resolves_only_the_matching_discover_movie() {
+    use crate::clients::plex::item_actions::matches_watchlist_target;
+    let item: MediaItem = serde_json::from_value(json!({
+        "id":"42","server_id":"plex","server_name":"Plex","server_type":"Plex",
+        "media_type":"Movie","title":"Film","duration_ms":0,"view_offset_ms":0,
+        "is_watched":false,"is_favorite":false,"genres":[],"alternate_copies":[],
+        "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},
+        "external_ids":{"plex_guid":"com.plexapp.agents.imdb://tt42?lang=de"}
+    }))
+    .unwrap();
+    let mut target = discover_movie("current");
+    assert!(!matches_watchlist_target(&item, &target));
+    target.external_ids.imdb = Some("tt42".into());
+    assert!(matches_watchlist_target(&item, &target));
+    target.external_ids.imdb = Some("tt43".into());
+    assert!(!matches_watchlist_target(&item, &target));
+}
+
+#[tokio::test]
+async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_keep_the_first() {
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    for (account, member, pin) in [
+        ("owner", "child-uuid", Some("1234")),
+        ("second", "second-uuid", None),
+    ] {
+        let link = engine
+            .prepare_plex_link(profile.clone(), account.into())
+            .await
+            .unwrap();
+        engine
+            .select_plex_member(link, member.into(), pin.map(String::from))
+            .await
+            .unwrap();
+    }
+    let servers = engine.list_servers().unwrap();
+    assert_eq!(servers.len(), 2);
+    let primary = engine.plex_session(&servers[0]).unwrap().unwrap();
+    let selected = engine.plex_session(&servers[1]).unwrap().unwrap();
+    assert_ne!(primary, selected);
+    let association = engine
+        .plex_watchlist_association(&servers[1], "42")
+        .unwrap();
+    let first = engine
+        .plex_watchlist_association(&servers[0], "42")
+        .unwrap();
+    assert_eq!(
+        engine.explore_member(&profile).unwrap().as_deref(),
+        Some(first.member())
+    );
+    assert_ne!(association.member(), first.member());
+    fixture.requests.lock().unwrap().clear();
+    let saved = engine
+        .watchlist_for_association(&association)
+        .await
+        .unwrap();
+    assert_eq!(
+        saved
+            .iter()
+            .any(|item| item.media_type == MediaType::Movie && item.id == "current"),
+        selected == "second"
+    );
+    assert_eq!(
+        *fixture.requests.lock().unwrap(),
+        [(
+            "/library/sections/watchlist/all?X-Plex-Container-Start=0&X-Plex-Container-Size=100"
+                .into(),
+            selected.clone()
+        )]
+    );
+    fixture.requests.lock().unwrap().clear();
+    for add in [true, false] {
+        engine
+            .toggle_resolved_watchlist(
+                profile.clone(),
+                &discover_movie("current"),
+                add,
+                Some(&association),
+                association.member(),
+            )
+            .await
+            .unwrap();
+    }
+    engine
+        .toggle_watchlist_for_profile(profile.clone(), "global".into(), true)
+        .await
+        .unwrap();
+    let saved_in = |feed: &ExploreResult| {
+        assert!(feed.failed_row_ids.is_empty());
+        feed.rows.iter().any(|row| {
+            row.id == "plex-watchlist" && row.items.iter().any(|item| item.id == "current")
+        })
+    };
+    let (a, before) = engine.explore_with_member(&profile).await.unwrap();
+    assert_eq!(a.as_deref(), Some(first.member()));
+    assert_eq!(saved_in(&before), primary == "second");
+    engine.remove_server(servers[0].id.clone()).unwrap();
+    let (b, after) = engine.explore_with_member(&profile).await.unwrap();
+    assert_eq!(b.as_deref(), Some(association.member()));
+    assert_eq!(saved_in(&after), selected == "second");
+    assert_ne!(saved_in(&before), saved_in(&after));
+    assert_eq!(
+        engine
+            .plex_watchlist_association(&servers[1], "42")
+            .unwrap(),
+        association
+    );
+    assert!(
+        engine
+            .toggle_resolved_watchlist(
+                profile.clone(),
+                &discover_movie("current"),
+                true,
+                None,
+                first.member()
+            )
+            .await
+            .is_err()
+    );
+    engine.remove_server(servers[1].id.clone()).unwrap();
+    assert!(
+        engine
+            .toggle_resolved_watchlist(
+                profile,
+                &discover_movie("current"),
+                true,
+                Some(&association),
+                association.member()
+            )
+            .await
+            .is_err()
+    );
+    let writes: Vec<_> = fixture
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.starts_with("/actions/"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            (
+                "/actions/addToWatchlist?ratingKey=current".into(),
+                selected.clone()
+            ),
+            (
+                "/actions/removeFromWatchlist?ratingKey=current".into(),
+                selected
+            ),
+            ("/actions/addToWatchlist?ratingKey=global".into(), primary),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn fresh_watchlist_lookup_requires_matching_external_ids_without_a_discover_guid() {
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    let link = engine
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    engine
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = engine.list_servers().unwrap().remove(0);
+    for id in ["43", "44"] {
+        let attempt = engine
+            .storage
+            .begin_plex_match(&MetadataScope::for_server(&server), id, Some("confirmed"))
+            .unwrap();
+        engine.storage.finish_plex_match(attempt, true).unwrap();
+        let association = engine.plex_watchlist_association(&server, id).unwrap();
+        assert!(matches!(
+            association.revision,
+            Some((
+                _,
+                crate::clients::plex::item_actions::CatalogCheck::FreshLookup
+            ))
+        ));
+        for (imdb, tmdb, allowed) in [
+            (None, None, false),
+            (Some("tt999"), None, false),
+            (Some("tt100"), Some("456"), false),
+            (Some("tt100"), Some("123"), true),
+        ] {
+            let mut target = discover_movie("retained");
+            target.external_ids.imdb = imdb.map(str::to_owned);
+            target.external_ids.tmdb = tmdb.map(str::to_owned);
+            fixture.requests.lock().unwrap().clear();
+            for add in [true, false] {
+                let result = engine
+                    .toggle_resolved_watchlist(
+                        profile.clone(),
+                        &target,
+                        add,
+                        Some(&association),
+                        association.member(),
+                    )
+                    .await;
+                assert_eq!(result.is_ok(), allowed, "{id} {imdb:?} {tmdb:?}");
+            }
+            let requests = fixture.requests.lock().unwrap();
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(path, _)| path.starts_with("/library/metadata/"))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|(path, _)| path.starts_with("/actions/"))
+                    .count(),
+                if allowed { 2 } else { 0 }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn watchlist_submission_excludes_rematches_until_reply_or_cancellation() {
+    use crate::clients::plex::{
+        item_actions::{Action, Outcome},
+        read_fixture_headers,
+    };
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let writer = engine(data.path(), &fixture.base);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reader = engine(
+        data.path(),
+        &format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let profile = writer.active_profile().unwrap().id;
+    let link = writer
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    writer
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = writer.list_servers().unwrap().remove(0);
+    let target = discover_movie("current");
+    // The fixture only speaks HTTP. Write through a manual connection to
+    // the same machine and read through the linked member.
+    let mut manual = server.clone();
+    manual.id = "manual-writer".into();
+    manual.plex_linked = false;
+    writer.add_manual_server(manual.clone()).unwrap();
+    let rematch = |id: &str| {
+        writer.plex_item_action(
+            (&manual).into(),
+            id.to_owned(),
+            Action::Match {
+                guid: "plex://movie/current".into(),
+                name: "Film".into(),
+            },
+        )
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        for cancel in [false, true] {
+            let association = reader.plex_watchlist_association(&server, "42").unwrap();
+            let mut edit = Box::pin(reader.toggle_resolved_watchlist(
+                profile.clone(),
+                &target,
+                true,
+                Some(&association),
+                association.member(),
+            ));
+            let receive = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("PUT /actions/addToWatchlist?ratingKey=current "));
+                socket
+            };
+            let mut socket = tokio::select! {
+                _ = &mut edit => panic!("Watchlist request finished before its reply"),
+                socket = receive => socket,
+            };
+            assert!(matches!(
+                rematch("42").await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+            assert!(matches!(
+                writer
+                    .plex_item_action((&server).into(), "42".into(), Action::Unmatch)
+                    .await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+            assert_eq!(
+                reader.plex_watchlist_association(&server, "42").unwrap(),
+                association
+            );
+            assert!(matches!(rematch("43").await, Ok(Outcome::Updated)));
+            if cancel {
+                drop(edit);
+            } else {
+                socket
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                edit.await.unwrap();
+            }
+            assert!(matches!(rematch("42").await, Ok(Outcome::Updated)));
+        }
+    })
+    .await
+    .expect("held Watchlist request did not complete");
+}
+
+#[tokio::test]
+async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
+    use crate::clients::plex::item_actions::Action;
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine(data.path(), &fixture.base);
+    let profile = engine.active_profile().unwrap().id;
+    let link = engine
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    engine
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = engine.list_servers().unwrap().remove(0);
+    // The fixture only speaks HTTP. Write through a manual connection to
+    // the same machine and read through the linked member.
+    let mut manual = server.clone();
+    manual.id = "manual-writer".into();
+    manual.plex_linked = false;
+    engine.add_manual_server(manual.clone()).unwrap();
+    // The fixture always reports "current". After an uncertain request,
+    // only a retry targeting that same title may change the Watchlist.
+    engine
+        .storage
+        .begin_plex_match(&MetadataScope::for_server(&server), "42", Some("uncertain"))
+        .unwrap();
+    for id in ["retry", "current"] {
+        engine
+            .plex_item_action(
+                (&manual).into(),
+                "42".into(),
+                Action::Match {
+                    guid: format!("plex://movie/{id}"),
+                    name: "Film".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let association = engine.plex_watchlist_association(&server, "42").unwrap();
+        fixture.requests.lock().unwrap().clear();
+        for add in [true, false] {
+            let result = engine
+                .toggle_resolved_watchlist(
+                    profile.clone(),
+                    &discover_movie(id),
+                    add,
+                    Some(&association),
+                    association.member(),
+                )
+                .await;
+            assert_eq!(result.is_ok(), id == "current");
+        }
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(path, token)| path.starts_with("/library/metadata/42?")
+                    && token == "owner-server")
+                .count(),
+            2
+        );
+        let writes: Vec<_> = requests
+            .iter()
+            .filter(|(path, _)| path.starts_with("/actions/"))
+            .collect();
+        assert_eq!(writes.len(), if id == "current" { 2 } else { 0 });
+        assert!(writes.iter().all(|(_, token)| token == "owner"));
+    }
 }
 
 #[tokio::test]

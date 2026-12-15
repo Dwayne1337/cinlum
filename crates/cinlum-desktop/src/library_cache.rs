@@ -18,6 +18,7 @@ pub fn current_server(
 
 #[derive(Clone)]
 pub struct Snapshot {
+    pub revision: u64,
     pub items: Arc<Vec<MediaItem>>,
     pub total_count: Option<i32>,
     pub saved_at: i64,
@@ -398,7 +399,7 @@ mod tests {
         }
     }
     fn snapshot(ids: &[&str]) -> Snapshot {
-        Snapshot {items:Arc::new(ids.iter().map(|id|serde_json::from_value(serde_json::json!({
+        Snapshot {revision:0,items:Arc::new(ids.iter().map(|id|serde_json::from_value(serde_json::json!({
             "id":id,"title":id,"server_id":"s","server_name":"s","server_type":"Plex","media_type":"Movie",
             "duration_ms":0,"view_offset_ms":0,"is_watched":false,"is_favorite":false,"genres":[],"alternate_copies":[],
             "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false},"external_ids":{}

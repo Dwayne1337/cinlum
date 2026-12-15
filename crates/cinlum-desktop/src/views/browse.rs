@@ -168,6 +168,10 @@ pub fn catalog_card(
     let target = item.clone();
     div()
         .id(SharedString::from(id))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            super::media_menu::for_catalog(item, cx),
+        )
         .w(px(156.0))
         .flex_none()
         .flex()
@@ -179,6 +183,7 @@ pub fn catalog_card(
         })
         .child(
             div()
+                .relative()
                 .w(px(156.0))
                 .h(px(234.0))
                 .rounded(px(10.0))
@@ -200,7 +205,25 @@ pub fn catalog_card(
                         .justify_center()
                         .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
                         .into_any_element(),
-                }),
+                })
+                .when(
+                    this.secondary.watchlist_membership(item) == Some(true),
+                    |poster| {
+                        poster.child(
+                            div()
+                                .absolute()
+                                .top(px(8.))
+                                .left(px(8.))
+                                .size(px(26.))
+                                .rounded_full()
+                                .bg(p.accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
+                        )
+                    },
+                ),
         )
         .child(
             div()
@@ -470,22 +493,61 @@ pub fn catalog_actions(
         && let Some(profile) = this.active_profile.as_ref().map(|p| p.id.clone())
     {
         let key = key.to_string();
+        let busy = view.watchlist_busy;
+        // A standalone Discover card is independent of the last local detail.
+        let association = if allow_request {
+            None
+        } else {
+            this.detail_view.watchlist_association.clone()
+        };
+        let target = if association.is_some() {
+            this.detail_view
+                .watchlist_target
+                .as_ref()
+                .filter(|t| t.id == item.id && t.media_type == item.media_type)
+        } else {
+            Some(item)
+        }
+        .cloned();
+        let member = association.as_ref().map(|a| a.member());
+        let generation = this.secondary.member_generation;
+        let membership = this.secondary.watchlist_membership_for(item, member);
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
-            Some(if item.in_watchlist {
+            Some(if membership == Some(true) {
                 "icons/check.svg"
             } else {
-                "icons/plus.svg"
+                "icons/bookmark.svg"
             }),
-            if view.watchlist_busy {
-                "Updating…"
-            } else if item.in_watchlist {
-                "In Watchlist"
-            } else {
-                "Add to Watchlist"
+            match membership {
+                _ if busy => "Updating…",
+                Some(true) => "In Watchlist",
+                Some(false) => "Add to Watchlist",
+                None if this.secondary.watchlist_loading_for(member) => "Checking Watchlist…",
+                None => "Retry Watchlist",
             },
             p,
-            move |app, _, cx| app.toggle_catalog_watchlist(key.clone(), profile.clone(), cx),
+            move |app, _, cx| {
+                if busy
+                    || app.secondary.member_generation != generation
+                    || (!allow_request && app.detail_view.catalog_key.as_ref() != Some(&key))
+                {
+                    return;
+                }
+                if let Some(saved) = membership {
+                    let Some(target) = target.clone() else { return };
+                    app.toggle_catalog_watchlist(
+                        target,
+                        profile.clone(),
+                        saved,
+                        association.clone(),
+                        cx,
+                    )
+                } else {
+                    app.load_watchlist(association.clone(), cx);
+                    cx.notify();
+                }
+            },
             cx,
         ));
     }

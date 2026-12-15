@@ -921,6 +921,10 @@ fn render_episode_row(
 
     div()
         .id(detail_row_id(index, &ep.server_id, &ep.id))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            super::media_menu::for_item(ep, cx),
+        )
         .w_full()
         .flex_none()
         .p(px(12.0))
@@ -963,16 +967,7 @@ fn render_episode_row(
                         .into_any_element(),
                 })
                 .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(3.5))
-                            .bg(rgba(0x000000AA))
-                            .child(div().h_full().w(px(152.0 * ratio)).bg(p.accent)),
-                    )
+                    el.child(super::card_progress(ratio, 9., p))
                 }),
         )
         .child(

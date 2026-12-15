@@ -8,6 +8,16 @@ Stable versions use names such as 1.0.0. Nightlies use names such as 1.0.0-night
 
 The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
+## Switching desktop versions after a Plex match change
+
+After using **Fix Match** or **Unmatch**, stay on a version that checks pending Plex matches. Older versions can open the same database but ignore these checks. A Watchlist edit from Library details in an older version can add or remove the previous title.
+
+Cinlum instances sharing a data directory prevent **Fix Match** and **Unmatch** from overlapping a Library Watchlist edit for the same title. Plex accepts the Watchlist request by Discover ID without checking the Library match. Another device or a delayed change on Plex can still change the match after Cinlum checks it.
+
+If Plex did not confirm a change, check the movie or series in Plex Web. A delayed request can still take effect after a retry. While the result is uncertain, use Plex Web to edit your Watchlist directly from the intended title. Avoid running older desktop versions against the same data directory.
+
+Restoring local data cannot cancel a request Plex received. If you already switched versions, review the affected titles in your Plex Watchlist and correct any unintended edits there. Reinstalling a newer Cinlum version cannot reverse those edits.
+
 ## Plex history and older builds
 
 Quit other instances using the same data directory before upgrading. Before the first upgrade, reconnect your original Plex account and let pending watched edits and playback positions sync. If the account was disconnected during that upgrade, Cinlum keeps those older records but cannot tell whether they came from a linked or manual connection. Signing in again will not send them. Check the original account on Plex, reapply missing watched choices and resume playback at the desired position.

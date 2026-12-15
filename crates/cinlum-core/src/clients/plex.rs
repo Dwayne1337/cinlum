@@ -9,6 +9,7 @@ const PLEX_PRODUCT: &str = "Cinlum";
 const PLEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
+pub mod item_actions;
 mod live;
 mod routes;
 pub use routes::PlexPlaybackPart;
@@ -3559,6 +3560,177 @@ mod detail_loading_tests {
             }
         });
         (server, fixture)
+    }
+
+    #[tokio::test]
+    async fn rejected_plex_matches_restore_the_previous_catalog_check() {
+        use item_actions::{Action, MetadataScope, Outcome};
+
+        let rematch = "PUT /library/metadata/42/match?";
+        let unmatch = "PUT /library/metadata/42/unmatch ";
+        let (server, task) = plex_responses(vec![
+            (rematch, "403 Forbidden", ""),
+            (rematch, "503 Service Unavailable", ""),
+            (rematch, "403 Forbidden", ""),
+            (unmatch, "403 Forbidden", ""),
+            ("PUT /library/metadata/42/refresh ", "200 OK", ""),
+            ("PUT /library/metadata/42/analyze ", "200 OK", ""),
+            (unmatch, "202 Accepted", ""),
+            (rematch, "200 OK", ""),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
+        let key = MetadataScope::for_server(&server).item_key("42");
+        let check = || storage.plex_match_check(&key).unwrap();
+        let submit = |action| client.item_action(&server, "42", action, &storage);
+        let change = |id| Action::Match {
+            guid: format!("plex://movie/{id}"),
+            name: "Film".into(),
+        };
+
+        assert!(matches!(
+            submit(change("a")).await,
+            Ok(Outcome::MatchRejected(403))
+        ));
+        assert!(check().is_none());
+        assert!(submit(change("b")).await.is_err());
+        for action in [
+            change("c"),
+            Action::Unmatch,
+            Action::Refresh,
+            Action::Analyze,
+        ] {
+            let rejection = matches!(action, Action::Match { .. } | Action::Unmatch);
+            let result = submit(action).await.unwrap();
+            assert_eq!(matches!(result, Outcome::MatchRejected(403)), rejection);
+            let pending = check().unwrap();
+            assert!(pending.allows(Some("plex://movie/b")));
+            assert!(!pending.allows(Some("plex://movie/a")));
+            assert!(!pending.allows(Some("plex://movie/c")));
+        }
+        assert!(submit(Action::Unmatch).await.is_err());
+        assert!(!check().unwrap().allows(Some("plex://movie/b")));
+        assert!(matches!(submit(change("d")).await, Ok(Outcome::Updated)));
+        let retry = check().unwrap();
+        assert!(retry.allows(Some("plex://movie/d")));
+        assert!(!retry.allows(Some("plex://movie/b")));
+        assert!(!retry.allows(None));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn confirmed_retry_rejects_a_late_plex_match_even_after_restart() {
+        use item_actions::{Action, MetadataScope, Outcome};
+
+        let rematch = "PUT /library/metadata/42/match?";
+        let (server, task) = plex_responses(vec![
+            (rematch, "202 Accepted", ""),
+            (rematch, "200 OK", ""),
+            (rematch, "200 OK", ""),
+            ("PUT /library/metadata/42/unmatch ", "200 OK", ""),
+        ])
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::storage::Storage::open(dir.path().join("matches.db")).unwrap();
+        let key = MetadataScope::for_server(&server).item_key("42");
+        let client = PlexClient::new("test".into());
+        let change = |id| Action::Match {
+            guid: format!("plex://movie/{id}"),
+            name: "Film".into(),
+        };
+        let storage = open();
+        assert!(matches!(
+            client
+                .item_action(&server, "42", change("late"), &storage)
+                .await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        for id in ["retry", "latest"] {
+            assert!(matches!(
+                client
+                    .item_action(&server, "42", change(id), &storage)
+                    .await,
+                Ok(Outcome::Updated)
+            ));
+            let check = open().plex_match_check(&key).unwrap().unwrap();
+            assert!(check.allows(Some(&format!("plex://movie/{id}"))));
+            assert!(!check.allows(Some("plex://movie/late")));
+            assert!(!check.allows(None));
+        }
+        assert!(matches!(
+            client
+                .item_action(&server, "42", Action::Unmatch, &storage)
+                .await,
+            Ok(Outcome::Updated)
+        ));
+        drop(storage);
+        let check = open().plex_match_check(&key).unwrap().unwrap();
+        assert!(!check.allows(Some("plex://movie/late")));
+        assert!(!check.allows(Some("plex://movie/latest")));
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn late_plex_match_completions_cannot_retire_a_newer_request() {
+        use item_actions::{CatalogCheck, MetadataScope};
+
+        let mut server = fixture_server("http://localhost".into());
+        server.machine_id.clear();
+        let scope = MetadataScope::for_server(&server);
+        let key = scope.item_key("42");
+        server.profile_id = "other".into();
+        assert_ne!(key, MetadataScope::for_server(&server).item_key("42"));
+
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
+        let earlier = storage
+            .begin_plex_match(&scope, "42", Some("earlier"))
+            .unwrap();
+        let newer = storage.begin_plex_match(&scope, "42", None).unwrap();
+        storage.finish_plex_match(earlier, true).unwrap();
+        assert!(matches!(
+            storage.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::AwaitingUnmatch)
+        ));
+        storage.reject_plex_match(newer).unwrap();
+        assert!(matches!(
+            storage.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::FreshLookup)
+        ));
+    }
+
+    #[tokio::test]
+    async fn optimization_writes_only_to_the_still_current_background_playlist() {
+        let read = "GET /playlists?type=42 ";
+        let (server, task) = plex_responses(vec![
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistType":"video"}]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"8","playlistType":"backgroundProcessing"}]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistType":"backgroundProcessing"}]}}"#),
+            ("PUT /playlists/7/items?", "200 OK", ""),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
+        let job = item_actions::Action::Optimize {
+            profile: "Mobile".into(),
+            title: "Movie".into(),
+            playlist: "7".into(),
+            tag: "5".into(),
+            section: "films-001".into(),
+        };
+        for _ in 0..3 {
+            assert!(matches!(
+                client
+                    .item_action(&server, "42", job.clone(), &storage)
+                    .await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        assert!(matches!(
+            client.item_action(&server, "42", job, &storage).await,
+            Ok(item_actions::Outcome::Updated)
+        ));
+        task.await.unwrap();
     }
 
     #[tokio::test]

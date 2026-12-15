@@ -1,3 +1,4 @@
+use crate::clients::plex::item_actions::MetadataScope;
 use crate::error::{CinlumError, Result};
 use crate::models::{
     AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, ProgressOwner, RecentWatchRoom,
@@ -459,6 +460,17 @@ impl Storage {
                 attempted INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(profile_id,server_id,account,item_id)
             );
+
+            CREATE TABLE IF NOT EXISTS plex_match_checks (
+                attempt INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_key TEXT NOT NULL,
+                guid_hash TEXT,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS plex_match_rejections (
+                attempt INTEGER PRIMARY KEY
+            );
+            CREATE INDEX IF NOT EXISTS plex_match_latest ON plex_match_checks(item_key, attempt);
 
             CREATE TABLE IF NOT EXISTS scoped_track_prefs (
                 profile_id TEXT NOT NULL,
@@ -1320,13 +1332,151 @@ impl Storage {
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        Self::invalidate_library_refreshes(&tx, profile_id, server_id)?;
+        Self::expire_library_pages(&tx, profile_id, server_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Keep an earlier uncertainty while another request is in flight.
+    // Rejection removes only that attempt, even across engine instances.
+    pub(crate) fn begin_plex_match(
+        &self,
+        scope: &MetadataScope,
+        item: &str,
+        guid_hash: Option<&str>,
+    ) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO plex_match_checks(item_key, guid_hash) VALUES(?1, ?2)",
+            params![scope.item_key(item), guid_hash],
+        )?;
+        let attempt = tx.last_insert_rowid();
+        // Plex can apply the request even if this process never receives
+        // its response. Commit the guard and expire pre-write reads together.
+        Self::expire_plex_pages(&tx, scope)?;
+        tx.commit()?;
+        Ok(attempt)
+    }
+
+    pub(crate) fn reject_plex_match(&self, attempt: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if conn
+            .execute("DELETE FROM plex_match_checks WHERE attempt=?1", [attempt])
+            .is_err()
+        {
+            // Keep the rejection durable even when cleanup cannot delete the row.
+            conn.execute(
+                "INSERT OR IGNORE INTO plex_match_rejections VALUES(?1)",
+                [attempt],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_plex_match(&self, attempt: i64, confirmed: bool) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        // A successful retry says nothing about when Plex will apply an
+        // earlier unanswered request. Only relax the check if the entire
+        // history is confirmed. Otherwise the latest intent stays binding,
+        // including an Unmatch with no eligible Watchlist target.
+        if confirmed {
+            tx.execute(
+                "UPDATE plex_match_checks SET confirmed=1, guid_hash=NULL
+                 WHERE attempt=?1 AND NOT EXISTS (
+                     SELECT 1 FROM plex_match_checks AS prior
+                     WHERE prior.item_key=plex_match_checks.item_key
+                       AND prior.attempt < ?1 AND prior.confirmed=0 AND prior.attempt NOT IN (SELECT attempt FROM plex_match_rejections)
+                 )",
+                [attempt],
+            )?;
+        }
+        // The surviving row now carries any earlier uncertainty. A late
+        // completion cannot modify a newer intent or restore an old one.
+        tx.execute(
+            "DELETE FROM plex_match_checks WHERE attempt < ?1 AND item_key=(
+                SELECT item_key FROM plex_match_checks WHERE attempt=?1)",
+            [attempt],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn plex_match_check(
+        &self,
+        key: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        Ok(self.plex_match_revision(key)?.map(|(_, check)| check))
+    }
+
+    pub(crate) fn plex_match_revision(
+        &self,
+        key: &str,
+    ) -> Result<Option<(i64, crate::clients::plex::item_actions::CatalogCheck)>> {
+        use crate::clients::plex::item_actions::CatalogCheck;
+        let conn = self.conn.lock().unwrap();
+        // Retry only local cleanup. Never repeat the rejected provider request.
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM plex_match_rejections)", [], |r| r.get::<_,bool>(0))?
+            && conn.execute("DELETE FROM plex_match_checks WHERE attempt IN (SELECT attempt FROM plex_match_rejections)", []).is_ok() {
+            let _ = conn.execute("DELETE FROM plex_match_rejections WHERE attempt NOT IN (SELECT attempt FROM plex_match_checks)", []);
+        }
+        let check = conn.query_row(
+            "SELECT attempt, confirmed, guid_hash FROM plex_match_checks
+             WHERE item_key=?1 AND attempt NOT IN (SELECT attempt FROM plex_match_rejections) ORDER BY attempt DESC LIMIT 1",
+            [key],
+            |row| {
+                let check = if row.get::<_, bool>(1)? {
+                    CatalogCheck::FreshLookup
+                } else if let Some(hash) = row.get(2)? {
+                    CatalogCheck::AwaitingMatch(hash)
+                } else {
+                    CatalogCheck::AwaitingUnmatch
+                };
+                Ok((row.get(0)?, check))
+            },
+        );
+        Ok(check.optional()?)
+    }
+
+    // Matches belong to the machine. Only invalidate freshness and outstanding
+    // refreshes here. Each connection must fetch its own authorized contents.
+    pub(crate) fn expire_plex_metadata(&self, server: &ServerConnection) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::expire_plex_pages(&tx, &MetadataScope::for_server(server))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn expire_plex_pages(tx: &Connection, scope: &MetadataScope) -> Result<()> {
+        let machine = match scope {
+            MetadataScope::Machine(machine) => machine,
+            MetadataScope::Connection(owner) => {
+                return Self::expire_library_pages(tx, &owner.profile_id, &owner.server_id);
+            }
+        };
+        let connections = tx
+            .prepare(
+                "SELECT profile_id, id FROM servers WHERE server_type='plex' AND machine_id=?1",
+            )?
+            .query_map([machine], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (profile, id) in connections {
+            Self::expire_library_pages(tx, &profile, &id)?;
+        }
+        Ok(())
+    }
+
+    fn expire_library_pages(tx: &Connection, profile_id: &str, server_id: &str) -> Result<()> {
+        Self::invalidate_library_refreshes(tx, profile_id, server_id)?;
         tx.execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -2799,6 +2949,104 @@ fn hash_pin(pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn failed_library_expiry_rolls_back_the_match_guard() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Connection(ProgressOwner {
+            profile_id: "default".into(),
+            server_id: "local".into(),
+            account: "member".into(),
+        });
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_expiry BEFORE INSERT ON library_revisions
+             BEGIN SELECT RAISE(ABORT, 'fixture cache failure'); END;",
+            )
+            .unwrap();
+        assert!(storage.begin_plex_match(&scope, "42", None).is_err());
+        assert_eq!(
+            storage.plex_match_check(&scope.item_key("42")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn rejected_match_cleanup_retries_without_hiding_the_prior_check() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Machine("shared".into());
+        let key = scope.item_key("film");
+        let prior = storage
+            .begin_plex_match(&scope, "film", Some("old"))
+            .unwrap();
+        let rejected = storage.begin_plex_match(&scope, "film", None).unwrap();
+        storage.conn.lock().unwrap().execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON plex_match_checks BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        storage.reject_plex_match(rejected).unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER blocked")
+            .unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        assert_eq!(
+            storage
+                .conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn uncertain_plex_match_retires_only_older_attempts_for_the_same_item() {
+        use crate::clients::plex::item_actions::CatalogCheck;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.db");
+        let first = Storage::open(&path).unwrap();
+        let second = Storage::open(&path).unwrap();
+        let scope = MetadataScope::Machine("fixture".into());
+        let key = scope.item_key("item");
+        first.begin_plex_match(&scope, "other", None).unwrap();
+        let old = first.begin_plex_match(&scope, "item", None).unwrap();
+        let current = second
+            .begin_plex_match(&scope, "item", Some("selected"))
+            .unwrap();
+        let newest = first.begin_plex_match(&scope, "item", None).unwrap();
+        second.finish_plex_match(current, false).unwrap();
+        first.finish_plex_match(old, true).unwrap();
+        assert!(matches!(
+            first.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::AwaitingUnmatch)
+        ));
+        first.reject_plex_match(newest).unwrap();
+        assert!(
+            matches!(second.plex_match_check(&key).unwrap(), Some(CatalogCheck::AwaitingMatch(hash)) if hash == "selected")
+        );
+        assert!(
+            first
+                .plex_match_check(&scope.item_key("other"))
+                .unwrap()
+                .is_some()
+        );
+        let remaining: i64 = first
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 2);
+    }
 
     #[test]
     fn pre_migration_manual_changes_are_never_treated_as_unsent() {

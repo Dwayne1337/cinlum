@@ -1,3 +1,6 @@
+use crate::clients::plex::item_actions::{
+    MetadataScope, WatchlistAssociation, matches_watchlist_target,
+};
 use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::PlexClient};
 use crate::error::{CinlumError, Result};
 use crate::models::*;
@@ -33,6 +36,17 @@ struct QuickAttempt {
     attempt: u64,
     base_url: String,
     secret: String,
+}
+
+fn watchlist_member_key(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::encoding::hex_lower(&Sha256::digest(token.as_bytes()))
+}
+
+fn changed_plex_match() -> CinlumError {
+    CinlumError::InvalidInput {
+        message: "The Plex match changed. Reopen the title before editing your Watchlist.".into(),
+    }
 }
 
 fn cancelled_room_request() -> CinlumError {
@@ -1376,16 +1390,11 @@ impl CinlumEngine {
         add: bool,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
-        let servers = self.storage.list_servers(&profile_id)?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
+        let token =
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(|| CinlumError::Auth {
+                    message: "No Plex account connected for watchlist".into(),
+                })?;
         self.explore
             .toggle_plex_watchlist(&token, &rating_key, add)
             .await
@@ -1635,20 +1644,10 @@ impl CinlumEngine {
     }
 
     pub async fn get_explore_result(&self) -> Result<ExploreResult> {
-        let (settings, servers) = self.discovery_sources()?;
-        let profile_token = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .map(|s| self.plex_session(s))
-            .transpose()?
-            .flatten();
-        let plex_token = profile_token.as_deref().or_else(|| {
-            servers
-                .iter()
-                .find(|s| s.server_type == ServerType::Plex)
-                .map(|s| s.access_token.as_str())
-        });
-        Ok(self.explore.get_explore_result(&settings, plex_token).await)
+        let profile = self.storage.active_profile()?.id;
+        self.explore_with_member(&profile)
+            .await
+            .map(|(_, result)| result)
     }
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
@@ -2845,6 +2844,224 @@ impl CinlumEngine {
         Ok(())
     }
 
+    pub fn plex_watchlist_association(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<WatchlistAssociation> {
+        self.watchlist_context(server, item_id)
+            .map(|(association, _)| association)
+    }
+
+    fn watchlist_context(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(WatchlistAssociation, String)> {
+        let key = MetadataScope::for_server(server).item_key(item_id);
+        let token = self.watchlist_token(server)?;
+        Ok((
+            WatchlistAssociation {
+                owner: server.into(),
+                item_id: item_id.into(),
+                revision: self.storage.plex_match_revision(&key)?,
+                key,
+                member: watchlist_member_key(&token),
+            },
+            token,
+        ))
+    }
+
+    fn watchlist_server(
+        &self,
+        profile_id: &str,
+        expected: &WatchlistAssociation,
+    ) -> Result<(ServerConnection, String)> {
+        let server = self.mutation_server(&expected.owner)?;
+        if server.server_type != ServerType::Plex || expected.owner.profile_id != profile_id {
+            return Err(changed_plex_match());
+        }
+        let (current, token) = self.watchlist_context(&server, &expected.item_id)?;
+        if current != *expected {
+            return Err(changed_plex_match());
+        }
+        Ok((server, token))
+    }
+
+    fn watchlist_token(&self, server: &ServerConnection) -> Result<String> {
+        Ok(self
+            .plex_session(server)?
+            .unwrap_or_else(|| server.access_token.clone()))
+    }
+
+    pub async fn watchlist_for_association(
+        &self,
+        association: &WatchlistAssociation,
+    ) -> Result<Vec<crate::CatalogItem>> {
+        let (_, token) = self.watchlist_server(&association.owner.profile_id, association)?;
+        self.explore.plex_discover_watchlist(&token).await
+    }
+
+    fn primary_watchlist_token(&self, profile_id: &str) -> Result<Option<String>> {
+        self.storage
+            .list_servers(profile_id)?
+            .iter()
+            .find(|server| server.server_type == ServerType::Plex)
+            .map(|server| self.watchlist_token(server))
+            .transpose()
+    }
+
+    pub fn explore_member(&self, profile_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .primary_watchlist_token(profile_id)?
+            .as_deref()
+            .map(watchlist_member_key))
+    }
+
+    /// Derive the cache owner from the same member token used by this request.
+    pub async fn explore_with_member(
+        &self,
+        profile_id: &str,
+    ) -> Result<(Option<String>, ExploreResult)> {
+        self.require_active_profile(profile_id)?;
+        let settings = self.storage.get_settings(profile_id)?;
+        let token = self.primary_watchlist_token(profile_id)?;
+        let member = token.as_deref().map(watchlist_member_key);
+        let result = self
+            .explore
+            .get_explore_result(&settings, token.as_deref())
+            .await;
+        Ok((member, result))
+    }
+
+    // Coordinate instances sharing this data directory without holding a
+    // SQLite transaction over the network. The key is the journal's digest
+    // of the metadata scope and rating key. Closing the file releases the
+    // lock on reply, cancellation or process exit.
+    fn lock_plex_match(&self, key: &str, exclusive: bool) -> Result<std::fs::File> {
+        let directory = self.data_dir.join("plex-match-locks");
+        std::fs::create_dir_all(&directory)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(key))?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match lock {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CinlumError::InvalidInput {
+                message: if exclusive {
+                    "Another edit is in progress for this title. Try again when it finishes."
+                } else {
+                    "The Plex match changed or is being updated. Reopen the title before editing your Watchlist."
+                }.into(),
+            }),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub async fn toggle_resolved_watchlist(
+        &self,
+        profile_id: String,
+        target: &CatalogItem,
+        add: bool,
+        association: Option<&WatchlistAssociation>,
+        member: &str,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        // Take the shared lock before checking the journal and retain it
+        // through Discover's response. A standalone Discover card has no
+        // dependency on a Library match.
+        let _match = association
+            .map(|a| self.lock_plex_match(&a.key, false))
+            .transpose()?;
+        let token = if let Some(expected) = association {
+            let (server, token) = self.watchlist_server(&profile_id, expected)?;
+            if expected.needs_lookup() {
+                // Plex may apply an older request after a retry without
+                // changing the local journal. Never retarget the user's edit.
+                let current = self.plex.get_overview(&server, &expected.item_id).await?;
+                if !expected.allows(&current.item)
+                    || !matches_watchlist_target(&current.item, target)
+                {
+                    return Err(changed_plex_match());
+                }
+                // A local rematch or account switch can race that read.
+                self.watchlist_server(&profile_id, expected)?.1
+            } else {
+                token
+            }
+        } else {
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(changed_plex_match)?
+        };
+        if watchlist_member_key(&token) != member {
+            return Err(CinlumError::Auth {
+                message: "The Plex member changed. Refresh Watchlist and try again.".into(),
+            });
+        }
+        self.explore
+            .toggle_plex_watchlist(&token, &target.id, add)
+            .await
+    }
+
+    pub fn plex_match_check(
+        &self,
+        scope: &crate::clients::plex::item_actions::MetadataScope,
+        item_id: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        self.storage.plex_match_check(&scope.item_key(item_id))
+    }
+
+    /// Desktop context actions use the account which produced the card.
+    pub async fn plex_item_action(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        action: crate::clients::plex::item_actions::Action,
+    ) -> Result<crate::clients::plex::item_actions::Outcome> {
+        use crate::clients::plex::item_actions::Action;
+        let server = self.mutation_server(&owner)?;
+        let _match = if matches!(action, Action::Match { .. } | Action::Unmatch) {
+            Some((
+                self.lock_plex_match(&MetadataScope::for_server(&server).item_key(&item_id), true)?,
+                self.lock_plex_match(&Self::library_match_key(&server), false)?,
+            ))
+        } else {
+            None
+        };
+        let metadata_write = action.changes_metadata();
+        let result = self
+            .plex
+            .item_action(&server, &item_id, action, &self.storage)
+            .await;
+        // Plex may have applied the match before the response failed. Keep the
+        // offline page, but retire its freshness and any pre-write refreshes.
+        let updated = matches!(
+            result,
+            Ok(crate::clients::plex::item_actions::Outcome::Updated)
+        );
+        if metadata_write
+            && (updated
+                || matches!(
+                    result,
+                    Err(CinlumError::Network { .. } | CinlumError::Protocol { .. })
+                ))
+        {
+            let _ = self.storage.expire_plex_metadata(&server);
+        } else if updated {
+            let _ = self
+                .storage
+                .expire_library_cache(&server.id, &server.profile_id);
+        }
+        result
+    }
+
     fn mutation_server(&self, owner: &ProgressOwner) -> Result<ServerConnection> {
         let _session = self.profile_session.lock().unwrap();
         self.require_active_profile(&owner.profile_id)?;
@@ -3008,6 +3225,20 @@ impl CinlumEngine {
             matches: dedup::deduplicate_continue_watching(matches),
             complete,
         }
+    }
+
+    fn library_match_key(server: &ServerConnection) -> String {
+        format!("library-{}", MetadataScope::for_server(server).item_key(""))
+    }
+
+    // Sample after capturing the durable revision. A later write invalidates
+    // that revision. A write already in flight makes this fetch stale even
+    // if its process exits before the second invalidation.
+    pub fn library_match_in_progress(&self, server: &ServerConnection) -> bool {
+        server.server_type == ServerType::Plex
+            && self
+                .lock_plex_match(&Self::library_match_key(server), true)
+                .is_err()
     }
 
     pub fn library_cache_revision(
@@ -4140,6 +4371,47 @@ mod home_tests {
         });
         (url, handle)
     }
+    #[test]
+    fn watchlist_association_tracks_attempts_across_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let reader = open();
+        let writer = open();
+        let plex = server("http://fixture.invalid".into(), "fixture");
+        let capture = || reader.plex_watchlist_association(&plex, "42").unwrap();
+        let initial = capture();
+        let scope = MetadataScope::for_server(&plex);
+        let different = writer
+            .storage
+            .begin_plex_match(&scope, "unrelated", None)
+            .unwrap();
+        assert_eq!(capture(), initial);
+        writer.storage.reject_plex_match(different).unwrap();
+        let first = writer
+            .storage
+            .begin_plex_match(&scope, "42", Some("new"))
+            .unwrap();
+        assert_ne!(capture(), initial);
+        writer.storage.reject_plex_match(first).unwrap();
+        assert_eq!(capture(), initial);
+
+        let confirmed = || {
+            let attempt = writer
+                .storage
+                .begin_plex_match(&scope, "42", Some("selected"))
+                .unwrap();
+            writer.storage.finish_plex_match(attempt, true).unwrap();
+            capture()
+        };
+        let old = confirmed();
+        assert!(old.needs_lookup());
+        // Both are FreshLookup. The attempt number distinguishes them.
+        assert_ne!(old, confirmed());
+        let before_unmatch = capture();
+        writer.storage.begin_plex_match(&scope, "42", None).unwrap();
+        assert_ne!(capture(), before_unmatch);
+    }
+
     fn server(url: String, id: &str) -> ServerConnection {
         ServerConnection {
             plex_linked: false,

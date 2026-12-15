@@ -728,6 +728,12 @@ impl CinlumApp {
         if !self.can_advance_video() {
             return;
         }
+        if delta > 0
+            && let Some(next) = self.video_queue.next()
+        {
+            self.play_queued(next.id, true, window, cx);
+            return;
+        }
         if let Some(v) = &self.active_video {
             let next = v
                 .queue
