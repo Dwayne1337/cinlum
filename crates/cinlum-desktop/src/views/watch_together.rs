@@ -103,7 +103,12 @@ pub fn render_watch_together(
             .wt_state
             .as_ref()
             .filter(|room| room.is_connected && room.is_host && room.can_control)
-            .map(RoomControls::from_room);
+            .map(|room| {
+                (
+                    RoomControls::from_room(room),
+                    crate::state::RoomMedia::from_room(room),
+                )
+            });
         page = page.child(
             div()
                 .flex_none()
@@ -129,7 +134,7 @@ pub fn render_watch_together(
                             .child("Host a room to play this title."),
                     )
                 })
-                .when_some(host, |el, host| {
+                .when_some(host, |el, (host, target)| {
                     el.child(primary_icon_button(
                         "party-play",
                         Some("icons/play.svg"),
@@ -138,7 +143,7 @@ pub fn render_watch_together(
                         move |app, window, cx| {
                             if host.current(app, cx) {
                                 app.party_selection = None;
-                                app.play_item(item.clone(), None, window, cx);
+                                app.play_together(item.clone(), target.clone(), window, cx);
                             }
                         },
                         cx,

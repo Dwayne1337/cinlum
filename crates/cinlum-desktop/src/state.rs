@@ -284,6 +284,29 @@ pub struct RoomMedia {
     title: Option<String>,
 }
 
+/// Following the current title and publishing a new one have different
+/// playback rules. Both must stay bound to the room selected by the user.
+#[derive(Default)]
+pub enum VideoLaunch {
+    #[default]
+    Direct,
+    Follow(RoomMedia),
+    Together(RoomMedia),
+}
+
+impl VideoLaunch {
+    pub fn permits(&self, current: Option<&WatchTogetherRoomState>) -> bool {
+        match self {
+            Self::Follow(media) => media.is_current(current),
+            Self::Together(target) => {
+                target.is_current(current)
+                    && current.is_some_and(|room| room.is_host && room.can_control)
+            }
+            Self::Direct => RoomMedia::permits_launch(None, current),
+        }
+    }
+}
+
 pub struct RoomPublication {
     target: RoomMedia,
     next_attempt: Instant,
@@ -3403,6 +3426,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn play_together_does_not_follow_the_host_into_a_new_room_during_open() {
+        let mut room: WatchTogetherRoomState = serde_json::from_value(serde_json::json!({
+            "room_code":"ABCDEF","formatted_code":"ABC-DEF","relay_name":"test","relay_url":"ws://test",
+            "self_peer_id":"host","is_connected":true,"is_host":true,"can_control":true,
+            "shared_control":false,"is_locked":false,"phase":"playing","playback_rate":1.0,
+            "local_offset_ms":0,"current_duration_ms":0,"participants":[],"is_playing":true,"position_ms":0
+        })).unwrap();
+        let launch = VideoLaunch::Together(RoomMedia::from_room(&room));
+        room.position_ms += 1000;
+        assert!(launch.permits(Some(&room)));
+        assert!(!launch.permits(None));
+        room.can_control = false;
+        assert!(!launch.permits(Some(&room)));
+        room.can_control = true;
+        room.room_code = "NEW123".into();
+        assert!(!launch.permits(Some(&room)));
+        assert!(VideoLaunch::Direct.permits(Some(&room)));
+        room.room_code = "ABCDEF".into();
+        room.media_epoch += 1;
+        assert!(!launch.permits(Some(&room)));
     }
 
     #[test]

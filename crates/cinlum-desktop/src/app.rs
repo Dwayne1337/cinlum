@@ -17,8 +17,8 @@ use crate::state::{
     ActiveAudioState, ActiveModal, ActiveVideoState, AdminTab, Destination, DetailViewState,
     LibraryViewState, MAIN_SIDEBAR_SHORTCUTS, MORE_SIDEBAR_SHORTCUTS, PLAYLISTS_SIDEBAR_SHORTCUT,
     PlexAuthFlow, RoomMedia, SecondaryData, ServerConnectKind, ServerStatus, SettingsTab,
-    is_sidebar_item_visible, ordered_home_hubs, ordered_libraries, resolve_active_skip,
-    visible_sidebar_libraries,
+    VideoLaunch, is_sidebar_item_visible, ordered_home_hubs, ordered_libraries,
+    resolve_active_skip, visible_sidebar_libraries,
 };
 use crate::theme::{Palette, palette_for_window};
 use crate::views;
@@ -150,6 +150,7 @@ impl ActiveVideoState {
 }
 
 struct OpeningVideo {
+    launch: VideoLaunch,
     video: ActiveVideoState,
     restore: Option<crate::player_actions::PlaybackRestore>,
 }
@@ -3384,7 +3385,14 @@ impl CinlumApp {
                     })
                     .and_then(|v| v.room_media.clone())
                     .filter(|media| media.is_current(self.engine.wt_state().as_ref()));
-                self.play_video(item, version_id, None, room_media, window, cx);
+                self.play_video(
+                    item,
+                    version_id,
+                    None,
+                    room_media.map(VideoLaunch::Follow).unwrap_or_default(),
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -3434,22 +3442,36 @@ impl CinlumApp {
         .detach();
     }
 
+    pub(crate) fn play_together(
+        &mut self,
+        item: MediaItem,
+        target: RoomMedia,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_video(item, None, None, VideoLaunch::Together(target), window, cx);
+    }
+
     fn play_video(
         &mut self,
         item: MediaItem,
         version_id: Option<String>,
         prepared: Option<cinlum_core::PlaybackSessionInfo>,
-        room_media: Option<RoomMedia>,
+        launch: VideoLaunch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !RoomMedia::permits_launch(room_media.as_ref(), self.engine.wt_state().as_ref()) {
+        if !launch.permits(self.engine.wt_state().as_ref()) {
             self.playback_restore = None;
             self.error_banner = Some("The host controls room playback.".into());
             cx.notify();
             return;
         }
         self.cancel_opening_video();
+        let room_media = match &launch {
+            VideoLaunch::Follow(media) => Some(media.clone()),
+            _ => None,
+        };
         // A saved library can wait; don't compete with starting a video for server bandwidth.
         if self.library_view.is_refreshing {
             self.library_generation = self.library_generation.wrapping_add(1);
@@ -3548,7 +3570,7 @@ impl CinlumApp {
                     return;
                 }
                 let current = app.engine.wt_state();
-                if !RoomMedia::permits_launch(room_media.as_ref(), current.as_ref()) {
+                if !launch.permits(current.as_ref()) {
                     app.resume_after_failed_transition();
                     cx.notify();
                     return;
@@ -3657,7 +3679,7 @@ impl CinlumApp {
                         let staged = stage_video_open(
                             app.active_video.is_some(),
                             app.active_audio.is_some(),
-                            room_media.is_some(),
+                            !matches!(launch, VideoLaunch::Direct),
                         );
                         let loaded =
                             if let Some(player) = previous_player.filter(|p| !p.is_loading()) {
@@ -3757,7 +3779,11 @@ impl CinlumApp {
                             active_skip: None,
                             auto_skip_started_epoch_ms: None,
                         };
-                        let opening = OpeningVideo { video, restore };
+                        let opening = OpeningVideo {
+                            video,
+                            restore,
+                            launch,
+                        };
                         if staged {
                             app.opening_video = Some(opening);
                         } else {
@@ -3791,7 +3817,7 @@ impl CinlumApp {
             return;
         };
         let current = self.engine.wt_state();
-        if !RoomMedia::permits_launch(opening.video.room_media.as_ref(), current.as_ref()) {
+        if !opening.launch.permits(current.as_ref()) {
             self.cancel_opening_video();
             cx.notify();
             return;
@@ -3896,8 +3922,18 @@ impl CinlumApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Use the very same room state for validation and publication.
+        // The engine also checks its identity and epoch on the actual send.
+        let current = self.engine.wt_state();
+        if !opening.launch.permits(current.as_ref()) {
+            self.opening_video = Some(opening);
+            self.cancel_opening_video();
+            cx.notify();
+            return;
+        }
         self.stop_audio(cx);
         let OpeningVideo {
+            launch: _,
             mut video,
             mut restore,
         } = opening;
@@ -3944,7 +3980,7 @@ impl CinlumApp {
                 .and_then(|v| Progress::video(v, "stopped")),
         );
 
-        self.secondary.wt_state = self.engine.wt_state();
+        self.secondary.wt_state = current;
         if let Some(wt) = &self.secondary.wt_state
             && wt.is_connected
         {
@@ -5138,7 +5174,7 @@ impl CinlumApp {
                                 detail.item,
                                 None,
                                 Some(prepared.session),
-                                None,
+                                VideoLaunch::Direct,
                                 window,
                                 cx,
                             );
@@ -5308,7 +5344,7 @@ impl CinlumApp {
         if item.media_type == MediaType::Track {
             self.start_audio_queue(vec![item], 0, Some(session), window, cx);
         } else {
-            self.play_video(item, None, Some(session), None, window, cx);
+            self.play_video(item, None, Some(session), VideoLaunch::Direct, window, cx);
         }
     }
 
@@ -5658,9 +5694,14 @@ impl CinlumApp {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some((item, version, session)))) => {
-                        app.play_video(item, version, session, Some(media), window, cx)
-                    }
+                    Ok(Ok(Some((item, version, session)))) => app.play_video(
+                        item,
+                        version,
+                        session,
+                        VideoLaunch::Follow(media),
+                        window,
+                        cx,
+                    ),
                     Ok(Ok(None)) => {
                         media.report(&app.engine, "idle", Some("unmatched"));
                         app.error_banner = Some(
