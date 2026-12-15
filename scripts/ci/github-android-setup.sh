@@ -39,7 +39,7 @@ install_sdk_packages() {
   done
 }
 install_sdk_packages --sdk_root="$ANDROID_HOME" \
-  "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+  "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nANDROID_NDK_HOME=%s/ndk/28.2.13676358\n' \

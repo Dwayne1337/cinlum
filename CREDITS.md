@@ -941,7 +941,7 @@ Their original repositories provide their source, license, and attribution.
 
 ## Complete Android dependency inventory
 
-The locked runtime and test graphs resolve **143 Android components**.
+The locked runtime and test graphs resolve **144 Android components**.
 A `runtime` row is part of the release classpath; `tests` marks a test-only component.
 POM license declarations and embedded JAR/AAR notices are preserved under `licenses/android/`.
 
@@ -953,9 +953,9 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.activity:activity` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.activity:activity-compose` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.activity:activity-ktx` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation` | 1.9.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.annotation:annotation-experimental` | 1.4.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation-jvm` | 1.9.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation-jvm` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.appcompat:appcompat-resources` | 1.6.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-common` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-runtime` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1044,7 +1044,7 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.savedstate:savedstate-compose` | 1.3.3 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate-compose-android` | 1.3.3 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate-ktx` | 1.3.3 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.startup:startup-runtime` | 1.1.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.startup:startup-runtime` | 1.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.test:annotation` | 1.0.1 | The Apache Software License, Version 2.0 | tests |
 | `androidx.test:core` | 1.7.0 | The Apache Software License, Version 2.0 | tests |
 | `androidx.test:monitor` | 1.8.0 | The Apache Software License, Version 2.0 | tests |
@@ -1063,9 +1063,10 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `com.google.guava:guava` | 33.7.2-android | Apache License, Version 2.0 | runtime |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup:javawriter` | 2.1.1 | Apache 2.0 | tests |
-| `com.squareup.okhttp3:okhttp` | 4.12.0 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio` | 3.9.0 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio-jvm` | 3.9.0 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okhttp3:okhttp` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okhttp3:okhttp-android` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okio:okio` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okio:okio-jvm` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
 | `io.coil-kt:coil` | 2.7.0 | The Apache License, Version 2.0 | runtime |
 | `io.coil-kt:coil-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
 | `io.coil-kt:coil-compose` | 2.7.0 | The Apache License, Version 2.0 | runtime |
@@ -1078,8 +1079,8 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `org.hamcrest:hamcrest-library` | 1.3 | New BSD License | tests |
 | `org.jetbrains:annotations` | 23.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-bom` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.10 | The Apache License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.10 | The Apache License, Version 2.0 | runtime |
+| `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.21 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.21 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-jdk7` | 1.9.0 | The Apache License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-jdk8` | 1.9.0 | The Apache License, Version 2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Apache-2.0 | runtime |

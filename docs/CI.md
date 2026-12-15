@@ -12,7 +12,7 @@ Pull requests run the full matrix by default. When the merge diff against the PR
 | iOS simulator | iPhone and iPad on ARM macOS | Native SwiftUI first-launch/provider-form tests with XCTest |
 | tvOS simulator | Apple TV on ARM macOS | Native navigation tests with XCTest |
 | Apple devices | iOS and tvOS ARM64 | Unsigned device-architecture compilation |
-| Android host/build | Linux, JDK 17, SDK 36, NDK 28 | JNI/JVM tests, debug/release lint, both release ABIs, resolved dependency-credit consistency |
+| Android host/build | Linux, JDK 17, SDK 37, NDK 28 | JNI/JVM tests, debug/release lint, both release ABIs, resolved dependency-credit consistency |
 | Android emulator | API 26 and API 36, x86_64 | Installed-app UI and native SQLite persistence tests |
 | Dependency security | RustSec, OSV, GitHub dependency review | Cargo and resolved Android Maven vulnerabilities, plus pull-request dependency changes |
 | Secret scan | Gitleaks | Accidental credentials in the public Git history |

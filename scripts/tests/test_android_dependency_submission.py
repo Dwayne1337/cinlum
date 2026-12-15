@@ -66,6 +66,18 @@ class AndroidDependencySubmissionTests(unittest.TestCase):
         self.assertEqual(manifest["metadata"]["lockfile_sha256"], hashlib.sha256(self.lock.encode()).hexdigest())
         self.assertTrue(all("relationship" not in item and "dependencies" not in item for item in resolved.values()))
 
+    def test_gradle_tooling_configurations_are_not_published(self):
+        lock = self.lock.replace("empty=", "empty=kotlin-extension")
+        lock += "org.example:tool:1=_internal-unified-test-platform-core,unified-test-platform-gradle-work-action\n"
+        lock = lock.replace("debugRuntimeClasspath", "releaseRuntimeClasspath-extra")
+        manifest = self.build(lock=lock)["manifests"][SUBMISSION.MANIFEST]
+        self.assertEqual(set(manifest["resolved"]), {p["id"] for p in self.inventory["packages"]})
+
+    def test_repository_lock_matches_published_inventory(self):
+        inventory = json.loads((SUBMISSION.ROOT / SUBMISSION.INVENTORY).read_bytes())
+        lock = (SUBMISSION.ROOT / SUBMISSION.LOCKFILE).read_text(encoding="utf-8")
+        SUBMISSION.resolved_dependencies(inventory, lock)
+
     def test_rejects_missing_extra_and_stale_inventory_dependencies(self):
         missing = copy.deepcopy(self.inventory)
         missing["packages"].pop()

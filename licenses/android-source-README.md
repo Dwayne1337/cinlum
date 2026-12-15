@@ -63,6 +63,15 @@ a local Maven repository or use Gradle dependency substitution, and rebuild the
 app. The archive is source access, not an assertion that all upstream library
 builds are bit-for-bit reproducible with a newer JDK or Android SDK.
 
+For OkHttp Android 5.5.1, extract the archive in `upstream/okhttp-5.5.1/`
+and build the Android variant from the included Gradle project. The Maven
+source JAR omits the Public Suffix List asset. Keep the upstream module's
+`okhttp/src/androidMain/assets/PublicSuffixDatabase.list` in the Android
+source set and verify that the rebuilt AAR contains
+`assets/PublicSuffixDatabase.list`. The archive also includes the source list
+and MPL 2.0 notice under `okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/`
+and the Kotlin generator under `okhttp/src/jvmTest/kotlin/okhttp3/internal/publicsuffix/`.
+
 For JNA native changes, extract its upstream archive and follow
 `www/AndroidDevelopmentEnvironment.md` and `native/Makefile`; its `build.xml`
 assembles JNA. Keep the Java and native JNA versions together. For graphics-path,
