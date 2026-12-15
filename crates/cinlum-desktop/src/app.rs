@@ -882,6 +882,12 @@ pub struct CinlumApp {
     pub library_scroll: gpui::ScrollHandle,
     pub library_scrollbar: ScrollbarState,
     pub home_scroll: gpui::ScrollHandle,
+    pub home_scrollbar: ScrollbarState,
+    pub settings_scrollbar: ScrollbarState,
+    sidebar_scroll: gpui::ScrollHandle,
+    sidebar_scrollbar: ScrollbarState,
+    pub page_scroll: gpui::ScrollHandle,
+    pub page_scrollbar: ScrollbarState,
     pub row_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
     pub person_views: HashMap<String, crate::state::PersonViewState>,
     catalog_lookup_id: u64,
@@ -1187,6 +1193,12 @@ impl CinlumApp {
             library_previous_scroll_y: 0.0,
             library_scrollbar: Default::default(),
             home_scroll: Default::default(),
+            home_scrollbar: Default::default(),
+            settings_scrollbar: Default::default(),
+            sidebar_scroll: Default::default(),
+            sidebar_scrollbar: Default::default(),
+            page_scroll: Default::default(),
+            page_scrollbar: Default::default(),
             row_scrolls: Default::default(),
             person_views: HashMap::new(),
             catalog_lookup_id: 0,
@@ -1984,6 +1996,10 @@ impl CinlumApp {
     }
 
     fn prune_navigation_caches(&mut self) {
+        // Secondary pages share one viewport. Never carry its offset or drag into a new route.
+        self.page_scroll = Default::default();
+        self.page_scrollbar = Default::default();
+        self.hovered_media_card = None;
         crate::state::retain_navigation_views(
             &self.nav_history,
             &self.selection,
@@ -7137,9 +7153,7 @@ impl CinlumApp {
         };
 
         let mut list = div()
-            .id("sidebar-scroll")
-            .flex_1()
-            .overflow_y_scroll()
+            .w_full()
             .px(px(10.0))
             .py(px(6.0))
             .flex()
@@ -7249,7 +7263,14 @@ impl CinlumApp {
             .border_color(p.border)
             .flex()
             .flex_col()
-            .child(list)
+            .child(velorra::scroll_area(
+                "sidebar-scroll",
+                &self.sidebar_scroll,
+                &self.sidebar_scrollbar,
+                list.into_any_element(),
+                p,
+                cx,
+            ))
             // Blended profile footer (exact same solid sidebar background, crisp SVG action buttons)
             .child(
                 div()

@@ -277,10 +277,7 @@ pub fn render_person(
         .as_deref()
         .and_then(|u| this.image_for_url(u, cx));
     let mut page = div()
-        .id("person-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
+        .w_full()
         .p(px(28.0))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -440,7 +437,7 @@ pub fn render_person(
                 .child("No matching titles in your connected libraries."),
         );
     }
-    page.into_any_element()
+    super::scroll_page(this, "person-scroll", page, p, cx)
 }
 
 pub fn render_catalog_detail(

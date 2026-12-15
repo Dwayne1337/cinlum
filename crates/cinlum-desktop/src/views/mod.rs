@@ -86,6 +86,29 @@ impl ActionControl for gpui::Stateful<gpui::Div> {}
 pub const PAGE_TOP_PADDING: f32 = 6.0;
 pub const PAGE_INSET: f32 = 28.0;
 
+/// Give the scroll area a bounded viewport while letting wrapped content grow vertically.
+fn scroll_page(
+    this: &CinlumApp,
+    id: &'static str,
+    content: gpui::Div,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(velorra::scroll_area(
+            id,
+            &this.page_scroll,
+            &this.page_scrollbar,
+            content.into_any_element(),
+            p,
+            cx,
+        ))
+        .into_any_element()
+}
+
 fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
     div()
         .min_w(px(0.0))

@@ -29,13 +29,26 @@ fn partial_home_failure_keeps_loading_until_the_last_server_finishes() {
 }
 
 pub fn render_home(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+    let content = home_content(this, p, cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(velorra::scroll_area(
+            "home-scroll",
+            &this.home_scroll,
+            &this.home_scrollbar,
+            content,
+            p,
+            cx,
+        ))
+        .into_any_element()
+}
+
+fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let hubs = visible_home_hubs(&this.all_hubs, &this.settings);
     let mut content = div()
-        .id("home-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
-        .track_scroll(&this.home_scroll)
+        .w_full()
         .px(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .pb(px(36.0))
