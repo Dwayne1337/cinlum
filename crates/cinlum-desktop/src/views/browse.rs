@@ -511,7 +511,7 @@ pub fn catalog_actions(
             },
             p,
             move |app, _, cx| {
-                if busy {
+                if busy || (!allow_request && app.detail_view.catalog_key.as_ref() != Some(&key)) {
                     return;
                 }
                 if let Some(saved) = membership {

@@ -126,7 +126,7 @@ fn open(
         .and_then(|i| mutation_owner(&app.servers, &app.active_profile.as_ref()?.id, &i.server_id));
     let lookup = item
         .as_ref()
-        .filter(|i| i.server_type == ServerType::Plex)
+        .filter(|i| i.server_type == ServerType::Plex && !app.plex_metadata_pending(i))
         .and_then(|i| match i.media_type {
             MediaType::Show | MediaType::Movie if catalog.is_none() => Some(i.id.clone()),
             MediaType::Episode => i.grandparent_id.clone(),
@@ -260,7 +260,13 @@ impl Menu {
         let mut rows = vec![Row::new("icons/info.svg", "View Details", Action::Details)];
         // Reserve one row while resolving a series so the other commands
         // stay under the pointer when the result arrives.
-        if self.catalog_lookup.is_some()
+        let updating = self
+            .item
+            .as_ref()
+            .is_some_and(|i| app.plex_metadata_pending(i));
+        if updating {
+            rows.push(Row::note("Updating Plex metadata…"));
+        } else if self.catalog_lookup.is_some()
             || (self.catalog.is_some()
                 && app.secondary.explore_loading
                 && !app.secondary.explore_loaded)
@@ -423,7 +429,7 @@ impl Menu {
                 Action::Download,
             ));
         }
-        if manage && !matches!(i.media_type, MediaType::Folder | MediaType::Playlist) {
+        if manage && !updating && !matches!(i.media_type, MediaType::Folder | MediaType::Playlist) {
             rows.push(
                 Row::new(
                     "icons/refresh-cw.svg",
@@ -543,6 +549,13 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
             app.load_explore(cx);
         }
         Action::Watchlist(add) => {
+            if menu
+                .item
+                .as_ref()
+                .is_some_and(|i| app.plex_metadata_pending(i))
+            {
+                return;
+            }
             let Some(mut catalog) = menu.catalog else {
                 return;
             };
@@ -805,6 +818,17 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
     menu.show(vec![Row::note("Loading from Plex…")]);
     let request = menu.request.clone();
     let web = menu.web(app);
+    let metadata_changed = matches!(
+        command,
+        Plex::Match { .. } | Plex::Unmatch | Plex::Refresh | Plex::Analyze
+    );
+    if metadata_changed {
+        if app.plex_metadata_pending(&item) {
+            return;
+        }
+        // Plex may apply a new match before the write response arrives.
+        app.begin_plex_metadata(&item, request.clone());
+    }
     if read {
         app.media_menu = Some(menu)
     }
@@ -818,6 +842,9 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             .spawn(async move { engine.plex_item_action(submitted, id, op).await })
             .await;
         let _ = weak.update(cx, |app, cx| {
+            if metadata_changed && !app.finish_plex_metadata(&item, &request) {
+                return;
+            }
             if app.profile_loading
                 || app
                     .active_profile
@@ -860,10 +887,6 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                             }
                         }
                     }
-                    let metadata_changed = matches!(
-                        command,
-                        Plex::Match { .. } | Plex::Unmatch | Plex::Refresh | Plex::Analyze
-                    );
                     app.plex_item_updated(&item, metadata_changed, cx);
                 }
                 Ok(Ok(Outcome::Choices {
@@ -931,6 +954,10 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                     }
                 }
                 _ => {
+                    if metadata_changed {
+                        // A lost response cannot establish that the old match is still valid.
+                        app.plex_item_updated(&item, true, cx);
+                    }
                     app.error_banner = Some(
                         "Plex did not confirm the update. Check your server and permissions."
                             .into(),

@@ -865,6 +865,7 @@ pub struct CinlumApp {
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
     changed_plex_items: HashSet<(String, String)>,
+    pending_plex_metadata: HashMap<(String, String), std::rc::Rc<()>>,
     pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
     pub watchlist_filter: Option<MediaType>,
@@ -1176,6 +1177,7 @@ impl CinlumApp {
             hovered_media_card: None,
             media_menu: None,
             changed_plex_items: Default::default(),
+            pending_plex_metadata: Default::default(),
             video_queue: Default::default(),
             party_selection: None,
             watchlist_filter: None,
@@ -2744,7 +2746,7 @@ impl CinlumApp {
             item_id: item_id.clone(),
             is_loading: true,
             available_copies,
-            catalog_key,
+            catalog_key: catalog_key.filter(|_| !self.pending_plex_metadata.contains_key(&key)),
             detail: cached.or_else(|| {
                 preview.map(|item| cinlum_core::MediaDetail {
                     item,
@@ -3106,6 +3108,41 @@ impl CinlumApp {
         }
     }
 
+    pub(crate) fn plex_metadata_pending(&self, item: &MediaItem) -> bool {
+        self.pending_plex_metadata.keys().any(|(server, id)| {
+            server == &item.server_id
+                && (id == &item.id
+                    || item.parent_id.as_ref() == Some(id)
+                    || item.grandparent_id.as_ref() == Some(id))
+        })
+    }
+
+    pub(crate) fn begin_plex_metadata(&mut self, item: &MediaItem, request: std::rc::Rc<()>) {
+        self.pending_plex_metadata
+            .insert((item.server_id.clone(), item.id.clone()), request);
+        if self.detail_view.server_id == item.server_id && self.detail_view.item_id == item.id {
+            self.detail_view.catalog_key = None;
+        }
+    }
+
+    pub(crate) fn finish_plex_metadata(
+        &mut self,
+        item: &MediaItem,
+        request: &std::rc::Rc<()>,
+    ) -> bool {
+        // A server or profile reset can retire the request and reuse its IDs.
+        let key = (item.server_id.clone(), item.id.clone());
+        if !self
+            .pending_plex_metadata
+            .get(&key)
+            .is_some_and(|active| std::rc::Rc::ptr_eq(active, request))
+        {
+            return false;
+        }
+        self.pending_plex_metadata.remove(&key);
+        true
+    }
+
     pub(crate) fn menu_catalog_for_media(
         &self,
         item: &MediaItem,
@@ -3122,7 +3159,9 @@ impl CinlumApp {
     }
 
     pub fn catalog_for_media(&self, item: &MediaItem) -> Option<cinlum_core::CatalogItem> {
-        if !matches!(item.media_type, MediaType::Movie | MediaType::Show) {
+        if !matches!(item.media_type, MediaType::Movie | MediaType::Show)
+            || self.plex_metadata_pending(item)
+        {
             return None;
         }
         let prefix = if item.media_type == MediaType::Show {
@@ -6653,6 +6692,8 @@ impl CinlumApp {
         self.video_queue.remove_server(&server_id);
         self.changed_plex_items
             .retain(|(server, _)| server != &server_id);
+        self.pending_plex_metadata
+            .retain(|(server, _), _| server != &server_id);
         if self
             .party_selection
             .as_ref()
@@ -6676,6 +6717,7 @@ impl CinlumApp {
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
         self.media_menu = None;
         self.changed_plex_items.clear();
+        self.pending_plex_metadata.clear();
         self.video_queue.clear();
         self.party_selection = None;
         self.watchlist_filter = None;
