@@ -935,7 +935,7 @@ Their original repositories provide their source, license, and attribution.
 | `actions/setup-java` | [d1374f8ac744](https://github.com/actions/setup-java/tree/d1374f8ac74474200d16ef8ecee22c7ae7a51880) |
 | `actions/setup-python` | [ece7cb06caef](https://github.com/actions/setup-python/tree/ece7cb06caefa5fff74198d8649806c4678c61a1) |
 | `actions/upload-artifact` | [cf430e030ddb](https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9) |
-| `gradle/actions/setup-gradle` | [072319585640](https://github.com/gradle/actions/tree/0723195856401067f7a2779048b490ace7a47d7c/setup-gradle) |
+| `gradle/actions/setup-gradle` | [e8fca55a592a](https://github.com/gradle/actions/tree/e8fca55a592a1b6a1217db26eec54c8faaf5aceb/setup-gradle) |
 | `reactivecircus/android-emulator-runner` | [a421e4385516](https://github.com/reactivecircus/android-emulator-runner/tree/a421e43855164a8197daf9d8d40fe71c6996bb0d) |
 
 ## Complete Android dependency inventory
