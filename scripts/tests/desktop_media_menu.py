@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise desktop card actions in an isolated debug-bridge window on macOS."""
+from contextlib import ExitStack
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,13 +89,18 @@ class PlexFixture(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self.server.writes.append(urlsplit(self.path))
-        if urlsplit(self.path).path == "/library/metadata/42/match":
+        path = urlsplit(self.path).path
+        if self.server.reject_match and path in ("/library/metadata/42/match",
+                                                  "/library/metadata/42/unmatch"):
+            self.send_error(403)
+            return
+        if path == "/library/metadata/42/match":
             self.server.match_requested.set()
             early_failure = self.server.fail_before_match
             if early_failure:
                 # A proxy can give up while the server is still processing the write.
                 self.send_error(503)
-            assert self.server.allow_match.wait(12)
+            assert self.server.allow_match.wait(30)
             self.server.detail_title = self.server.match_title
             self.server.detail_guid = parse_qs(urlsplit(self.path).query)["guid"][0]
             self.server.match_applied.set()
@@ -108,7 +114,8 @@ class PlexFixture(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def exercise(client, server):
+def exercise(launch, server):
+    client = launch("desktop")
     connection = dict(
         id="menu", name="Menu Fixture", server_type="Plex", machine_id="menu-fixture",
         base_url=f"http://127.0.0.1:{server.server_port}", alternate_urls=[],
@@ -303,6 +310,22 @@ def exercise(client, server):
         dismiss()
     server.fail_reply = False
 
+    # A rejected request must restore the previous check, even if it was
+    # itself an unconfirmed match whose GUID now agrees with the server.
+    server.reject_match = True
+    server.match_guid = "plex://movie/rejected"
+    for command in ["Fix Match…", "Unmatch…"]:
+        choose_from_bottom(command)
+        if command == "Fix Match…":
+            choose_from_bottom("Film (2026)", submenu=True)
+        choose_from_bottom("Confirm", submenu=True)
+        client.wait(lambda s: "HTTP 403" in (s["error_banner"] or ""), "rejected metadata change")
+        client.command("click", x=310, y=515)
+        client.wait(lambda s: not s["error_banner"], "dismiss rejected write")
+        assert open_menu()["catalog_id"] == "unconfirmed"
+        dismiss()
+    server.reject_match = False
+
     # A fresh overview is insufficient if the HTTP failure precedes the
     # actual rematch. Do not bind a menu or detail action to the previous ID.
     server.match_guid = "plex://movie/delayed"
@@ -318,6 +341,11 @@ def exercise(client, server):
                     "proxy error before rematch")
         client.command("click", x=310, y=515)
         client.wait(lambda s: not s["error_banner"], "dismiss proxy error")
+        client.close()
+        client = launch("restarted")
+        client.wait(lambda s: s["continue_watching"], "Home after restarting during Fix Match")
+        client.command("resize", width=900, height=560)
+        client.command("fixture_watchlist", items=[saved])
         server.overview_token = None
         client.command("secondary_click", x=366, y=209)
         menu = client.wait(lambda s: s["media_menu"] and not s["media_menu"]["catalog_loading"],
@@ -418,6 +446,7 @@ def exercise(client, server):
     client.command("home")
     client.command("secondary_click", x=366, y=209)
     assert "Remove from Watchlist" not in menu_with("Add to Watchlist")["actions"]
+    return client
 
 
 def exercise_native_open(client, server, root):
@@ -544,19 +573,23 @@ def main():
         server.allow_reply.set()
         server.fail_reply = False
         server.fail_before_match = False
+        server.reject_match = False
         server.match_requested = threading.Event()
         server.allow_match = threading.Event()
         server.allow_match.set()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory(prefix="cinlum-menu-", dir="/tmp") as root:
-            client = Client(binary, Path(root), "desktop")
-            try:
-                exercise(client, server)
+            with ExitStack() as cleanup:
+                cleanup.callback(server.shutdown)
+
+                def launch(name):
+                    client = Client(binary, Path(root), name, data_dir=Path(root) / "data")
+                    cleanup.callback(client.close)
+                    return client
+
+                client = exercise(launch, server)
                 if "--native" in sys.argv[2:]:
                     exercise_native_open(client, server, Path(root))
-            finally:
-                client.close()
-                server.shutdown()
     print("Desktop menu, queue and Watchlist passed")
 
 
