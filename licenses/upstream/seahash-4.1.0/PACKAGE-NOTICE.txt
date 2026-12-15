@@ -1,0 +1,10 @@
+Package: seahash 4.1.0
+Published crate license declaration: MIT
+Declared authors: ticki <ticki@users.noreply.github.com>, Tom Almeida <tom@tommoa.me>
+Repository: https://gitlab.redox-os.org/redox-os/seahash
+
+The published source archive does not include a standalone license text.
+Its original manifest's author and license declarations are preserved here.
+The accompanying standard MIT text is a reference for that declared grant;
+no missing upstream copyright wording or copyright year has been invented.
+The complete original sources are available through Cargo.lock/crates.io.

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Fail closed when a native test command produced no tests or reported failures."""
+
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+
+def xctest_counts(path):
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    passed = int(summary.get("passedTests", 0))
+    failed = int(summary.get("failedTests", 0))
+    # Xcode's summary schema includes these fields across supported runner images.
+    total = int(summary.get("totalTestCount", passed + failed))
+    if total < 1 or passed < 1 or failed or summary.get("result") not in ("Passed", "Success", None):
+        raise ValueError(f"XCTest did not pass: total={total}, passed={passed}, failed={failed}")
+    return passed
+
+
+def junit_counts(folder):
+    total = passed = failures = 0
+    for path in folder.rglob("*.xml"):
+        root = ET.parse(path).getroot()
+        if root.tag not in ("testsuite", "testsuites"):
+            continue
+        # Count actual cases instead of summing nested suite totals twice.
+        for case in root.iter("testcase"):
+            total += 1
+            if case.find("failure") is not None or case.find("error") is not None:
+                failures += 1
+            elif case.find("skipped") is None:
+                passed += 1
+    if total < 1 or passed < 1 or failures:
+        raise ValueError(f"JUnit did not pass: total={total}, passed={passed}, failed={failures}")
+    return passed
+
+
+def main(argv):
+    if len(argv) != 2 or argv[0] not in ("xctest", "junit"):
+        raise ValueError("Usage: github-test-results.py xctest summary.json | junit results-directory")
+    mode, raw_path = argv
+    path = Path(raw_path)
+    passed = xctest_counts(path) if mode == "xctest" else junit_counts(path)
+    print(f"Verified {passed} passing {mode} tests.")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (ValueError, OSError, ET.ParseError) as error:
+        raise SystemExit(str(error)) from error

@@ -1,0 +1,2424 @@
+{
+  "excluded_native_tooling": "Compose inspector.jar contains inspection JNI for IDE tooling; actual signed release APK inspection found no inspector library. APK verification allows exactly the three listed native libraries for arm64-v8a and x86_64.",
+  "format_version": 1,
+  "native_libraries": {
+    "libandroidx.graphics.path.so": {
+      "note": "AOSP Apache-2.0 C++ path iterator implementation. Complete module source and CMake/Gradle recipe included.",
+      "sources": [
+        "upstream:graphics-path:1.0.1"
+      ]
+    },
+    "libcinlum_core.so": {
+      "note": "Built from the enclosing Cinlum source, generated UniFFI code and all locked Rust dependencies in vendor/ by scripts/android-core.sh.",
+      "sources": []
+    },
+    "libjnidispatch.so": {
+      "note": "JNI dispatch plus bundled libffi. AAR original native bytes are recorded below; Gradle removes debug symbols in APK packaging.",
+      "original_aar_sha256": {
+        "arm64-v8a": "abc26e994517bcaa3309acdb0a27373864086c7569c89d3087b8626fada9ef06",
+        "x86_64": "3809247e9b804a05ed8377b87d545cf5b5e97f960f75e725bc8497b40260e417"
+      },
+      "sources": [
+        "upstream:jna:5.17.0"
+      ]
+    }
+  },
+  "packages": [
+    {
+      "artifacts": [
+        {
+          "filename": "activity-1.11.0.aar",
+          "sha256": "26726186b34f90b0fe55bbf0ebbf640ade99915bc35f4cb0153ddcf751499bd3"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.activity:activity:1.11.0",
+      "sources": [
+        "maven:androidx.activity:activity:1.11.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "activity-compose-1.11.0.aar",
+          "sha256": "03d5232a9371338475a3d9e40cabeb072faab16dd01d94b481c1ebf13535c59a"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.activity:activity-compose:1.11.0",
+      "sources": [
+        "maven:androidx.activity:activity-compose:1.11.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "activity-ktx-1.11.0.aar",
+          "sha256": "3663f6811a3c6c0c28f8ba82ba5e9f363f4bc12ee53155794f456d3c5b2acae3"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.activity:activity-ktx:1.11.0",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.activity:activity-ktx:1.11.0"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.annotation:annotation:1.9.1",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "annotation-experimental-1.4.1.aar",
+          "sha256": "6bd4c7c7476f8260cd3bdbb81183583e93fc9f790c27dea7dc314181cbf87aa0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.annotation:annotation-experimental:1.4.1",
+      "sources": [
+        "maven:androidx.annotation:annotation-experimental:1.4.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "annotation-jvm-1.9.1.jar",
+          "sha256": "1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.annotation:annotation-jvm:1.9.1",
+      "sources": [
+        "maven:androidx.annotation:annotation-jvm:1.9.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "appcompat-resources-1.6.1.aar",
+          "sha256": "db915dbf49357863de1669ff9fdd8e9008d65fe357af6cce9ae63043ad5f6617"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.appcompat:appcompat-resources:1.6.1",
+      "sources": [
+        "maven:androidx.appcompat:appcompat-resources:1.6.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "core-common-2.2.0.jar",
+          "sha256": "65308a06b1c00ee186cb9e19321383f043b993813f1522c47f4a3e3303bdba41"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.arch.core:core-common:2.2.0",
+      "sources": [
+        "maven:androidx.arch.core:core-common:2.2.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "core-runtime-2.2.0.aar",
+          "sha256": "a1be5e0caa2b07623862af6ae21b3ab0718123245184d0e30dea81b53f990a47"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.arch.core:core-runtime:2.2.0",
+      "sources": [
+        "maven:androidx.arch.core:core-runtime:2.2.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "autofill-1.0.0.aar",
+          "sha256": "c9468f56e05006ea151a426c54957cd0799b8b83a579d2846dd22061f33e5ecd"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.autofill:autofill:1.0.0",
+      "sources": [
+        "maven:androidx.autofill:autofill:1.0.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.collection:collection:1.5.0",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "collection-jvm-1.5.0.jar",
+          "sha256": "70b35924e4babcdffa37d0e575ee039c56a2d97123342624c48b603233704341"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.collection:collection-jvm:1.5.0",
+      "sources": [
+        "maven:androidx.collection:collection-jvm:1.5.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "collection-ktx-1.5.0.jar",
+          "sha256": "939b4a8697640e77d83e4e8b4c4a9d18f8130198c5961194af8dd9db9dc7c353"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.collection:collection-ktx:1.5.0",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.collection:collection-ktx:1.5.0"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose:compose-bom:2025.10.01",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.animation:animation:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "animation.aar",
+          "sha256": "5f73c368c07c0a83f65f9d5c2aa9fb05e8e36819a071c4225d591c016e01869e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.animation:animation-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.animation:animation-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.animation:animation-core:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "animation-core.aar",
+          "sha256": "28f69959521b86dd47a66d9138f709bf16e51b8479c7e163905fc9f5c8acef66"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.animation:animation-core-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.animation:animation-core-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.foundation:foundation:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "foundation-release.aar",
+          "sha256": "1b566a1c9f1e741bea937a812b3af628a51fbf0c7151b4587381e2645d6f9729"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.foundation:foundation-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.foundation:foundation-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.foundation:foundation-layout:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "foundation-layout.aar",
+          "sha256": "f4a594f3e9966db6eadea24142acf267c324933958133f2a5955ca6c725ae3c1"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.foundation:foundation-layout-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.foundation:foundation-layout-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.material:material-icons-core:1.7.8",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "material-icons-core-release.aar",
+          "sha256": "332c06b25e662cc417fb087e76b8faa5cb249f4992ffa3360084a3d4ab882284"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.material:material-icons-core-android:1.7.8",
+      "sources": [
+        "maven:androidx.compose.material:material-icons-core-android:1.7.8"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.material:material-ripple:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "material-ripple.aar",
+          "sha256": "175bdfd522b2d2f6f9674f0fc6edea91f764ec35979c471ac0598d940554a648"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.material:material-ripple-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.material:material-ripple-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.material3:material3:1.4.0",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "material3.aar",
+          "sha256": "3a37e8b36df3822fe1e6059f0f9fafda8800388860477624ac1b9422c418a36e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.material3:material3-android:1.4.0",
+      "sources": [
+        "maven:androidx.compose.material3:material3-android:1.4.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.runtime:runtime:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "runtime.aar",
+          "sha256": "caf1bfc6a83ed9e6cc7c8d7cc15f9fd8522955304f4e5d878473541814a23f67"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.runtime:runtime-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.runtime:runtime-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.runtime:runtime-annotation:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "runtime-annotation.aar",
+          "sha256": "a23f74b8aa389e27145544bb4e91a3de1c75e200351211a57965533eb4b41cf0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.runtime:runtime-annotation-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.runtime:runtime-annotation-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.runtime:runtime-saveable:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "runtime-saveable.aar",
+          "sha256": "da0880a83e8c9f841bfe3d67b03b0eed1e4476499ecd6fae814e8531809c9128"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.runtime:runtime-saveable-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.runtime:runtime-saveable-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-release.aar",
+          "sha256": "f49671f5b9174cc9f25206ff23d5234ef0b927ef04b2a847bd361e12c79c9cee"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui-geometry:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-geometry.aar",
+          "sha256": "ee3f89f74ef72a9f69608211c1af9124febe7498f0c448a7a1e4734b50564fa4"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-geometry-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-geometry-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui-graphics:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-graphics-release.aar",
+          "sha256": "9f07bc209a07e8655e66a5aca4668cf700d9ce292f358874f498be305565f4e7"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-graphics-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-graphics-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui-text:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-text.aar",
+          "sha256": "c456cbff1eb863b3fda101330f962268f7df1984f7f9b0f5302ebe6461b055aa"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-text-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-text-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui-unit:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-unit.aar",
+          "sha256": "26e943da2cbaa4b6c9c20c4b12cc390f64dbc66f3991834665f185da31bd33a5"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-unit-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-unit-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.compose.ui:ui-util:1.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "ui-util.aar",
+          "sha256": "50f8fd06f7827c36bbe39b55f26c009633456fd1d520791cd1dbec024733d2c5"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.compose.ui:ui-util-android:1.9.4",
+      "sources": [
+        "maven:androidx.compose.ui:ui-util-android:1.9.4"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "concurrent-futures-1.1.0.jar",
+          "sha256": "0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.concurrent:concurrent-futures:1.1.0",
+      "sources": [
+        "maven:androidx.concurrent:concurrent-futures:1.1.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "core-1.15.0.aar",
+          "sha256": "432b85a1974076e14b487ece4a28c59a84f1b9efc3fc8be72cd7f05d32055e51"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.core:core:1.15.0",
+      "sources": [
+        "maven:androidx.core:core:1.15.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "core-ktx-1.15.0.aar",
+          "sha256": "c72c97ff4a32308bcaf3061eea5ddf33455ce413cee4aa1d5c82440c5759d4bc"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.core:core-ktx:1.15.0",
+      "sources": [
+        "maven:androidx.core:core-ktx:1.15.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "core-viewtree-1.0.0.aar",
+          "sha256": "dc1b678d58ebcf2bfa1587be68ff826694ce3d221251b9ef30d4d4b36297e6de"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.core:core-viewtree:1.0.0",
+      "sources": [
+        "maven:androidx.core:core-viewtree:1.0.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "customview-1.0.0.aar",
+          "sha256": "20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.customview:customview:1.0.0",
+      "sources": [
+        "maven:androidx.customview:customview:1.0.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "customview-poolingcontainer-1.0.0.aar",
+          "sha256": "3584102fc49bf399c56e3b7be4bfe12000c46112320cd8cf85cc0a8f93f3e752"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.customview:customview-poolingcontainer:1.0.0",
+      "sources": [
+        "maven:androidx.customview:customview-poolingcontainer:1.0.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "emoji2-1.4.0.aar",
+          "sha256": "433febd3434a45667176c76a64f3f205ca6335a6b544c5b5d57f25a38a375242"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.emoji2:emoji2:1.4.0",
+      "sources": [
+        "maven:androidx.emoji2:emoji2:1.4.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "exifinterface-1.3.7.aar",
+          "sha256": "0e8f1832266c5b0667ad3d3b1098e624e49a09075493a014a7e88af01fd30ad3"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.exifinterface:exifinterface:1.3.7",
+      "sources": [
+        "maven:androidx.exifinterface:exifinterface:1.3.7"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "graphics-path-1.0.1.aar",
+          "sha256": "8ca4032b6d79b351f0b59ad4b580eddbb9423e1652f7c958830687f1eee2ec03"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.graphics:graphics-path:1.0.1",
+      "sources": [
+        "maven:androidx.graphics:graphics-path:1.0.1",
+        "upstream:graphics-path:1.0.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "interpolator-1.0.0.aar",
+          "sha256": "33193135a64fe21fa2c35eec6688f1a76e512606c0fc83dc1b689e37add7732a"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.interpolator:interpolator:1.0.0",
+      "sources": [
+        "maven:androidx.interpolator:interpolator:1.0.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-common:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-common-java8-2.9.4.jar",
+          "sha256": "497dd84de9f2fd46324f25f9a3af032d3a23d087e87af515c4b19435f6d6a651"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-common-java8:2.9.4",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-common-java8:2.9.4"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-common-jvm-2.9.4.jar",
+          "sha256": "37d89b2101f074ac6c260917dabb185607645ee200aa3018c7c5bde70edcf184"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-common-jvm:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-common-jvm:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-livedata-core-2.9.4.aar",
+          "sha256": "ea866f0c379d1f92837994010ab5ac0a5d5499dbab521efc71b3bc2b497d6ba4"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-livedata-core:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-livedata-core:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-process-2.9.4.aar",
+          "sha256": "4784b8d083c211e076d9115bfa1737f7e0f62b553e801cf50caa4400e34a95d6"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-process:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-process:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-runtime:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-runtime-release.aar",
+          "sha256": "86f16a1330eb23600ba90d0334b3e1db38d3a30c8b1efcd92ca21aa85afa8173"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-runtime-android:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-runtime-android:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-runtime-compose:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-runtime-compose-release.aar",
+          "sha256": "b6803f906a89fd85c77df343dd4aeeb349125ca79e12d55d68d4cf42f42231f6"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-runtime-compose-android:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-runtime-compose-android:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-runtime-ktx:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-runtime-ktx.aar",
+          "sha256": "970199c9ed1ac13d620aa8de7f8abbc28ce80653c3ce328d0ac2f15272b56e1b"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-runtime-ktx-android:2.9.4",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-runtime-ktx-android:2.9.4"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-viewmodel:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-viewmodel-release.aar",
+          "sha256": "4b236b2e504db5ca5d09334fef05aa8cdc31ee35a433c3aa4d0420efa9613332"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-android:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-viewmodel-android:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-viewmodel-ktx-2.9.4.aar",
+          "sha256": "b7d58bb86bb8e2ccc607d1f8570e714810f7cfb3feba37d375ff1646383435a1"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.9.4",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-viewmodel-savedstate-release.aar",
+          "sha256": "079441c43fa3ff8ea7a02df3b12eec483c3e57583f832cfaff663750527c1421"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.9.4",
+      "sources": [
+        "maven:androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.9.4"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-common-1.8.0.aar",
+          "sha256": "001efb6ce0d21965a32c17b9c5be317c07c8722fb680601b19906f64064536b2"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-common:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-common:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-container-1.8.0.aar",
+          "sha256": "3860a15aa5b2a2baf2dcde38c3b638a384a84daf4855ac47867714c9dac0368d"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-container:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-container:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-database-1.8.0.aar",
+          "sha256": "13bf4ccce6bc9e8ef8e04a62e90fa6c1589b89bee8633f0db9f61ae2c23f6ef6"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-database:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-database:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-datasource-okhttp-1.8.0.aar",
+          "sha256": "f93f9f3fc32af9526c30466591435dfffc24171652221e716537d36a743def9e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-datasource-okhttp:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-datasource-okhttp:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-datasource-1.8.0.aar",
+          "sha256": "9bb676ab1f259b822b30f00755879c6111d7e88466622f9041d588fc7aeb6915"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-datasource:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-datasource:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-decoder-1.8.0.aar",
+          "sha256": "ffa96597c2418de39d6b24975c788d3aa4bdab00fb89e6b5b22aef2a49a919e8"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-decoder:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-decoder:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-exoplayer-1.8.0.aar",
+          "sha256": "606275b20c57e5991834470457a23576ffd0e92db5bfa2a4562ac1782d2166fb"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-exoplayer:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-exoplayer:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-exoplayer-hls-1.8.0.aar",
+          "sha256": "cc7fe465f7e35c5992946ea257b6014b722d29d4cd0d2d1ac39dc712817879f7"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-exoplayer-hls:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-exoplayer-hls:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-extractor-1.8.0.aar",
+          "sha256": "778312cd8a9975debd50c86a20ae4ed7b0770ff43e9b72acfb6664b6ed36d3ae"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-extractor:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-extractor:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-ui-1.8.0.aar",
+          "sha256": "9f39a0ac855625a9e3cd105bcf77c3062ec420b2ac8a476fc34455f553ffe966"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-ui:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-ui:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "profileinstaller-1.4.0.aar",
+          "sha256": "d502141fcce902430f62b674c32aecd0f75262e7ee2cd15c74adb617cd13130a"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.profileinstaller:profileinstaller:1.4.0",
+      "sources": [
+        "maven:androidx.profileinstaller:profileinstaller:1.4.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "recyclerview-1.3.0.aar",
+          "sha256": "d65928a00f63589a49e21925412e0f48852f89254b07b03c030d560f91effc88"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.recyclerview:recyclerview:1.3.0",
+      "sources": [
+        "maven:androidx.recyclerview:recyclerview:1.3.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.savedstate:savedstate:1.3.3",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "savedstate-release.aar",
+          "sha256": "3d40baf742e6bdc90ada4650502e1d08c55cb5d8c045870d2c7c6d89f237d064"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.savedstate:savedstate-android:1.3.3",
+      "sources": [
+        "maven:androidx.savedstate:savedstate-android:1.3.3"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "androidx.savedstate:savedstate-compose:1.3.3",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "savedstate-compose.aar",
+          "sha256": "ec3c09338a005136697824e8ca52ebb4a51b055258e670d4bd2e1f992e32945e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.savedstate:savedstate-compose-android:1.3.3",
+      "sources": [
+        "maven:androidx.savedstate:savedstate-compose-android:1.3.3"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "savedstate-ktx-1.3.3.aar",
+          "sha256": "c4df27ba3fef3674da4c5cae64f43ff251f8f9b7507c6597e95a5b7f64860c6c"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.savedstate:savedstate-ktx:1.3.3",
+      "note": "Published compatibility source JAR is empty; inspected resolved JAR/AAR and nested classes.jar also contain no .class, .dex, or .so entries.",
+      "sources": [
+        "maven:androidx.savedstate:savedstate-ktx:1.3.3"
+      ],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "startup-runtime-1.1.1.aar",
+          "sha256": "e0a6329a371262fe4c450372b70fdaf33b769ef6917094723787cfce896b1dd3"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.startup:startup-runtime:1.1.1",
+      "sources": [
+        "maven:androidx.startup:startup-runtime:1.1.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "tracing-1.2.0.aar",
+          "sha256": "6faa90390d1fdbf0adb9a99bf99de67b94c6c6f35aea9510593a9d17973736a2"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.tracing:tracing:1.2.0",
+      "sources": [
+        "maven:androidx.tracing:tracing:1.2.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "vectordrawable-1.1.0.aar",
+          "sha256": "46fd633ac01b49b7fcabc263bf098c5a8b9e9a69774d234edcca04fb02df8e26"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.vectordrawable:vectordrawable:1.1.0",
+      "sources": [
+        "maven:androidx.vectordrawable:vectordrawable:1.1.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "vectordrawable-animated-1.1.0.aar",
+          "sha256": "76da2c502371d9c38054df5e2b248d00da87809ed058f3363eae87ce5e2403f8"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.vectordrawable:vectordrawable-animated:1.1.0",
+      "sources": [
+        "maven:androidx.vectordrawable:vectordrawable-animated:1.1.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "versionedparcelable-1.1.1.aar",
+          "sha256": "57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.versionedparcelable:versionedparcelable:1.1.1",
+      "sources": [
+        "maven:androidx.versionedparcelable:versionedparcelable:1.1.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "accompanist-drawablepainter-0.32.0.aar",
+          "sha256": "680d27950f91ba186aa14522ad019dad92c702248d110ebdd6c497734abd7da0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.google.accompanist:accompanist-drawablepainter:0.32.0",
+      "sources": [
+        "maven:com.google.accompanist:accompanist-drawablepainter:0.32.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "failureaccess-1.0.3.jar",
+          "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.google.guava:failureaccess:1.0.3",
+      "sources": [
+        "maven:com.google.guava:failureaccess:1.0.3"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "guava-33.7.2-android.jar",
+          "sha256": "b949fe975a32421c1a2633c07a4f1578b462f2f467668aa0a4023c5ff7c4a808"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.google.guava:guava:33.7.2-android",
+      "sources": [
+        "maven:com.google.guava:guava:33.7.2-android"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar",
+          "sha256": "b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99"
+        }
+      ],
+      "disposition": "empty-artifact",
+      "id": "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava",
+      "note": "The resolved compatibility JAR contains no .class, .dex, or native .so entries. Its implementation is supplied by the separately listed Guava artifact. Maven publishes no sources JAR for this intentionally empty coordinate.",
+      "sources": [],
+      "verified_code_entries": 0
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "okhttp-4.12.0.jar",
+          "sha256": "b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.squareup.okhttp3:okhttp:4.12.0",
+      "sources": [
+        "maven:com.squareup.okhttp3:okhttp:4.12.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "com.squareup.okio:okio:3.9.0",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "okio-jvm-3.9.0.jar",
+          "sha256": "ddc386ff14bd25d5c934167196eaf45b18de4f28e1c55a4db37ae594cbfd37e4"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.squareup.okio:okio-jvm:3.9.0",
+      "sources": [
+        "maven:com.squareup.okio:okio-jvm:3.9.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-2.7.0.aar",
+          "sha256": "6e8e46eb813c7290c5ae9954d43f3ffa022c0500096ed4585801a38262b3f851"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "io.coil-kt:coil:2.7.0",
+      "sources": [
+        "maven:io.coil-kt:coil:2.7.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-base-2.7.0.aar",
+          "sha256": "f45c1e118038266734321f54c3b84ce2d52b491bb00481134724ac33d3d5e2b2"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "io.coil-kt:coil-base:2.7.0",
+      "sources": [
+        "maven:io.coil-kt:coil-base:2.7.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-compose-2.7.0.aar",
+          "sha256": "8d2ead07c9c9a08696be52a03e689a4afe57d57610e7bf9f05fd88893ee76935"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "io.coil-kt:coil-compose:2.7.0",
+      "sources": [
+        "maven:io.coil-kt:coil-compose:2.7.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "coil-compose-base-2.7.0.aar",
+          "sha256": "2885960db57beb8a7d521810386f48b98b2c21c0350bfd9d9e80d812d25b2eb1"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "io.coil-kt:coil-compose-base:2.7.0",
+      "sources": [
+        "maven:io.coil-kt:coil-compose-base:2.7.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "jna-5.17.0.aar",
+          "sha256": "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38"
+        },
+        {
+          "filename": "jna-5.17.0.jar",
+          "sha256": "b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "net.java.dev.jna:jna:5.17.0",
+      "sources": [
+        "maven:net.java.dev.jna:jna:5.17.0",
+        "upstream:jna:5.17.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "annotations-23.0.0.jar",
+          "sha256": "7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains:annotations:23.0.0",
+      "sources": [
+        "maven:org.jetbrains:annotations:23.0.0"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlin:kotlin-bom:1.8.0",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlin-stdlib-2.2.10.jar",
+          "sha256": "9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+      "sources": [
+        "maven:org.jetbrains.kotlin:kotlin-stdlib:2.2.10"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib-common:2.2.10",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlin-stdlib-jdk7-1.9.0.jar",
+          "sha256": "b7979a7aac94055f0d9f1fd3b47ce5ffe1cb6032a842ba9fbe7186f085289178"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0",
+      "sources": [
+        "maven:org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlin-stdlib-jdk8-1.9.0.jar",
+          "sha256": "a59fa24fdf1ffb594baecdbf0fd10010f977cea10236d487fe3464977a7377fa"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0",
+      "sources": [
+        "maven:org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlinx-coroutines-android-1.10.2.jar",
+          "sha256": "e713f1f874244115a07571065cffa0f24f5e78300e9720fea16de3af1d75fd41"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+      "sources": [
+        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.10.2",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlinx-coroutines-core-jvm-1.10.2.jar",
+          "sha256": "5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+      "sources": [
+        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2"
+      ]
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlinx:kotlinx-serialization-bom:1.7.3",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [],
+      "disposition": "metadata-only",
+      "id": "org.jetbrains.kotlinx:kotlinx-serialization-core:1.7.3",
+      "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
+      "sources": []
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlinx-serialization-core-jvm-1.7.3.jar",
+          "sha256": "f0adde45864144475385cf4aa7e0b7feb27f61fcf9472665ed98cc971b06b1eb"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.7.3",
+      "sources": [
+        "maven:org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.7.3"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "jspecify-1.0.1.jar",
+          "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jspecify:jspecify:1.0.1",
+      "sources": [
+        "maven:org.jspecify:jspecify:1.0.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "rustls-platform-verifier-0.2.0.aar",
+          "sha256": "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.rustls:rustls-platform-verifier:0.2.0",
+      "note": "No sources classifier is published; full pinned Kotlin/Gradle/release source is included instead.",
+      "sources": [
+        "upstream:rustls-platform-verifier:0.2.0"
+      ]
+    }
+  ],
+  "rustls_maven_repository": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/1aa691352a5e0c215210dfc9a3c2f2078639dc91/android-release-support/maven/",
+  "scope": "All releaseRuntimeClasspath components. Includes exact published Java/Kotlin source archives and reviewed native/rebuild sources; excludes test-only dependencies. Metadata-only and executable-empty coordinates are recorded explicitly.",
+  "sources": [
+    {
+      "bytes": 64328,
+      "id": "maven:androidx.activity:activity:1.11.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/activity/activity/1.11.0/activity-1.11.0-sources.jar",
+      "sha256": "c5c0ec34e54ce4ca4d7f29010096d670f4fa3ec6528b57c48801b7e090ac2b6a",
+      "source_files": 28,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/activity/activity/1.11.0/activity-1.11.0-sources.jar"
+    },
+    {
+      "bytes": 16146,
+      "id": "maven:androidx.activity:activity-compose:1.11.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/activity/activity-compose/1.11.0/activity-compose-1.11.0-sources.jar",
+      "sha256": "d90a2c22431fcd2bdad4b2f3637c831ec8ea124376f46a9a341e98c969e0f9e0",
+      "source_files": 7,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.11.0/activity-compose-1.11.0-sources.jar"
+    },
+    {
+      "bytes": 4406,
+      "id": "maven:androidx.activity:activity-ktx:1.11.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/activity/activity-ktx/1.11.0/activity-ktx-1.11.0-sources.jar",
+      "sha256": "e3201cf6c56fade2fc70e2f70408260992b83ddf0ccf4b69221a98ae26c02d74",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-ktx/1.11.0/activity-ktx-1.11.0-sources.jar"
+    },
+    {
+      "bytes": 5257,
+      "id": "maven:androidx.annotation:annotation-experimental:1.4.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/annotation/annotation-experimental/1.4.1/annotation-experimental-1.4.1-sources.jar",
+      "sha256": "783a221a7c1093ff8932053998a69a24489f7930806a32b55366108146d29c1d",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-experimental/1.4.1/annotation-experimental-1.4.1-sources.jar"
+    },
+    {
+      "bytes": 71470,
+      "id": "maven:androidx.annotation:annotation-jvm:1.9.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1-sources.jar",
+      "sha256": "c6ae897fbfb73ca09d4ae31a24bfff85c652097ad10644cdbb738488728cb39b",
+      "source_files": 70,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1-sources.jar"
+    },
+    {
+      "bytes": 40964,
+      "id": "maven:androidx.appcompat:appcompat-resources:1.6.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/appcompat/appcompat-resources/1.6.1/appcompat-resources-1.6.1-sources.jar",
+      "sha256": "cd2dcd239ec449ad6b860d4e8273f01caa633f89bcc0d356d176fc781692d5dc",
+      "source_files": 13,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/appcompat/appcompat-resources/1.6.1/appcompat-resources-1.6.1-sources.jar"
+    },
+    {
+      "bytes": 5684,
+      "id": "maven:androidx.arch.core:core-common:2.2.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/arch/core/core-common/2.2.0/core-common-2.2.0-sources.jar",
+      "sha256": "563d430880d847890029234386ef03adb95403c34f3c9dec3a7002e2f4007ae4",
+      "source_files": 3,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-common/2.2.0/core-common-2.2.0-sources.jar"
+    },
+    {
+      "bytes": 4715,
+      "id": "maven:androidx.arch.core:core-runtime:2.2.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/arch/core/core-runtime/2.2.0/core-runtime-2.2.0-sources.jar",
+      "sha256": "4adaab3a8ab711634d566d2e239e199af8b5ac92c1de85540dc34c7040754e96",
+      "source_files": 3,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/arch/core/core-runtime/2.2.0/core-runtime-2.2.0-sources.jar"
+    },
+    {
+      "bytes": 3715,
+      "id": "maven:androidx.autofill:autofill:1.0.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/autofill/autofill/1.0.0/autofill-1.0.0-sources.jar",
+      "sha256": "05d18219a30b897f96b2eed2480329ce48da34cfba6416ecfde1289674a1f35f",
+      "source_files": 1,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/autofill/autofill/1.0.0/autofill-1.0.0-sources.jar"
+    },
+    {
+      "bytes": 288386,
+      "id": "maven:androidx.collection:collection-jvm:1.5.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/collection/collection-jvm/1.5.0/collection-jvm-1.5.0-sources.jar",
+      "sha256": "bcc6197ec5fb349e86ae3ba6c94b164d3a9ac5a03d9f9c235d7c4eb24e5878b3",
+      "source_files": 59,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection-jvm/1.5.0/collection-jvm-1.5.0-sources.jar"
+    },
+    {
+      "bytes": 4426,
+      "id": "maven:androidx.collection:collection-ktx:1.5.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/collection/collection-ktx/1.5.0/collection-ktx-1.5.0-sources.jar",
+      "sha256": "335a9cd93dcb4afab7c4daa34d5d4e24b38443ccef4ae5fffdfd6cf4f718b01e",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection-ktx/1.5.0/collection-ktx-1.5.0-sources.jar"
+    },
+    {
+      "bytes": 84772,
+      "id": "maven:androidx.compose.animation:animation-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/animation/animation-android/1.9.4/animation-android-1.9.4-sources.jar",
+      "sha256": "8b6272d8af64354c29e237c850400776d04c3553536745d3faf99317f71f238c",
+      "source_files": 24,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-android/1.9.4/animation-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 115006,
+      "id": "maven:androidx.compose.animation:animation-core-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/animation/animation-core-android/1.9.4/animation-core-android-1.9.4-sources.jar",
+      "sha256": "3954eebe794b5070d395b2ad8f7d5ca9ed54158e48480964a4788e876ebdeea6",
+      "source_files": 39,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-core-android/1.9.4/animation-core-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 1044819,
+      "id": "maven:androidx.compose.foundation:foundation-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/foundation/foundation-android/1.9.4/foundation-android-1.9.4-sources.jar",
+      "sha256": "b9461ba878f67fc83110ced72da43d97e871f65f8e59f892498dc7644d43a62c",
+      "source_files": 399,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-android/1.9.4/foundation-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 108196,
+      "id": "maven:androidx.compose.foundation:foundation-layout-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/foundation/foundation-layout-android/1.9.4/foundation-layout-android-1.9.4-sources.jar",
+      "sha256": "0eb54d12eea32a1fdeb120417f7ea3f8def0e9707673bc752e2dab508b7023d8",
+      "source_files": 31,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-layout-android/1.9.4/foundation-layout-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 284036,
+      "id": "maven:androidx.compose.material:material-icons-core-android:1.7.8",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/material/material-icons-core-android/1.7.8/material-icons-core-android-1.7.8-sources.jar",
+      "sha256": "14db888d2f698178799a4c18a58bb134b3e98063c6748c443b339044e0145432",
+      "source_files": 281,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-core-android/1.7.8/material-icons-core-android-1.7.8-sources.jar"
+    },
+    {
+      "bytes": 30931,
+      "id": "maven:androidx.compose.material:material-ripple-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/material/material-ripple-android/1.9.4/material-ripple-android-1.9.4-sources.jar",
+      "sha256": "7ec7d1d2136078edeadd3b01ab10af49b79f3d8b9b498a0ecf49416ebda7d252",
+      "source_files": 7,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-ripple-android/1.9.4/material-ripple-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 703105,
+      "id": "maven:androidx.compose.material3:material3-android:1.4.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar",
+      "sha256": "3e3209422a382566a780e2c1410edd866e4474498098fdbcf942c690ade1ddaa",
+      "source_files": 249,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar"
+    },
+    {
+      "bytes": 452339,
+      "id": "maven:androidx.compose.runtime:runtime-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/runtime/runtime-android/1.9.4/runtime-android-1.9.4-sources.jar",
+      "sha256": "387ef1a3a6c325c2b10783253bb52a6f073be54404357e77cde02cfc42e92028",
+      "source_files": 187,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-android/1.9.4/runtime-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 11556,
+      "id": "maven:androidx.compose.runtime:runtime-annotation-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/runtime/runtime-annotation-android/1.9.4/runtime-annotation-android-1.9.4-sources.jar",
+      "sha256": "7295f7ea24a5d238eca4cfa6e5aa009436870b1607cd554d39e4981de976c374",
+      "source_files": 5,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-annotation-android/1.9.4/runtime-annotation-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 22236,
+      "id": "maven:androidx.compose.runtime:runtime-saveable-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/runtime/runtime-saveable-android/1.9.4/runtime-saveable-android-1.9.4-sources.jar",
+      "sha256": "cf443b19a239099c7431cb4b04106e936e5c04d5867c553a70071350fc98c07f",
+      "source_files": 9,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/runtime/runtime-saveable-android/1.9.4/runtime-saveable-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 939070,
+      "id": "maven:androidx.compose.ui:ui-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-android/1.9.4/ui-android-1.9.4-sources.jar",
+      "sha256": "37d5c6618beb1df4a6256824dd47b6b88cd149acb1e445e3d0cc7222d02151d3",
+      "source_files": 360,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-android/1.9.4/ui-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 25602,
+      "id": "maven:androidx.compose.ui:ui-geometry-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-geometry-android/1.9.4/ui-geometry-android-1.9.4-sources.jar",
+      "sha256": "8b4ab7f4776d1e1d78fbdde46637bfe51f01e365d13d5253b905bf3f0361b0e0",
+      "source_files": 8,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-geometry-android/1.9.4/ui-geometry-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 272280,
+      "id": "maven:androidx.compose.ui:ui-graphics-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-graphics-android/1.9.4/ui-graphics-android-1.9.4-sources.jar",
+      "sha256": "b988250c2f60bf85cedc8a45692b8350be3b1d5a1ca455bdc6811c4c6aaadb5e",
+      "source_files": 109,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-graphics-android/1.9.4/ui-graphics-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 339425,
+      "id": "maven:androidx.compose.ui:ui-text-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-text-android/1.9.4/ui-text-android-1.9.4-sources.jar",
+      "sha256": "ec5d45031cbe4db5e4a8f89f2396f5281ccefcece9b453e3616db6ed566afaa8",
+      "source_files": 162,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-text-android/1.9.4/ui-text-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 45495,
+      "id": "maven:androidx.compose.ui:ui-unit-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-unit-android/1.9.4/ui-unit-android-1.9.4-sources.jar",
+      "sha256": "59140e3bd9540ff99f40c92874f54e5cfc92735c3c0a68acc7a01e0d0b07e525",
+      "source_files": 20,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-unit-android/1.9.4/ui-unit-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 19697,
+      "id": "maven:androidx.compose.ui:ui-util-android:1.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/compose/ui/ui-util-android/1.9.4/ui-util-android-1.9.4-sources.jar",
+      "sha256": "8a3779a18972952ce0834057c39bbe75c4d703c3a334fb687bc0fce81ab6b892",
+      "source_files": 9,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-util-android/1.9.4/ui-util-android-1.9.4-sources.jar"
+    },
+    {
+      "bytes": 19716,
+      "id": "maven:androidx.concurrent:concurrent-futures:1.1.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0-sources.jar",
+      "sha256": "cc06fb6045a6c066f50e237a3c2126bc88c16d358a57b3612ba633c9f530b0a0",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.1.0/concurrent-futures-1.1.0-sources.jar"
+    },
+    {
+      "bytes": 945720,
+      "id": "maven:androidx.core:core:1.15.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/core/core/1.15.0/core-1.15.0-sources.jar",
+      "sha256": "f56a83aa404e6bba2065b7bacfb18b38f070c8861068fed656dd04570644a0e3",
+      "source_files": 287,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/core/core/1.15.0/core-1.15.0-sources.jar"
+    },
+    {
+      "bytes": 74218,
+      "id": "maven:androidx.core:core-ktx:1.15.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/core/core-ktx/1.15.0/core-ktx-1.15.0-sources.jar",
+      "sha256": "5bedb726f4388be868bb5e35d5f726e1c5745d3ea285fd5138288571182860c1",
+      "source_files": 57,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/core/core-ktx/1.15.0/core-ktx-1.15.0-sources.jar"
+    },
+    {
+      "bytes": 6342,
+      "id": "maven:androidx.core:core-viewtree:1.0.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/core/core-viewtree/1.0.0/core-viewtree-1.0.0-sources.jar",
+      "sha256": "7026f2086f667720c43d4ca6bc58ab016d122ae0a404ca94e5fef6a7090e0984",
+      "source_files": 1,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/core/core-viewtree/1.0.0/core-viewtree-1.0.0-sources.jar"
+    },
+    {
+      "bytes": 29305,
+      "id": "maven:androidx.customview:customview:1.0.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/customview/customview/1.0.0/customview-1.0.0-sources.jar",
+      "sha256": "87c910a3c3c5d1e4881ebcc7a8f7fced04fdad6ff1f8e5ff7f100adf62df1787",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/customview/customview/1.0.0/customview-1.0.0-sources.jar"
+    },
+    {
+      "bytes": 2651,
+      "id": "maven:androidx.customview:customview-poolingcontainer:1.0.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/customview/customview-poolingcontainer/1.0.0/customview-poolingcontainer-1.0.0-sources.jar",
+      "sha256": "0715571baa86e8f7683fcc1d59fe2881c5e8603af9ff212c82423ae098d34c62",
+      "source_files": 1,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/customview/customview-poolingcontainer/1.0.0/customview-poolingcontainer-1.0.0-sources.jar"
+    },
+    {
+      "bytes": 57705,
+      "id": "maven:androidx.emoji2:emoji2:1.4.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/emoji2/emoji2/1.4.0/emoji2-1.4.0-sources.jar",
+      "sha256": "5db44eec9cee653ba403f0e88a02ce41ab6301a0b7dd7cb35fc32f9747f2228b",
+      "source_files": 16,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/emoji2/emoji2/1.4.0/emoji2-1.4.0-sources.jar"
+    },
+    {
+      "bytes": 64785,
+      "id": "maven:androidx.exifinterface:exifinterface:1.3.7",
+      "kind": "maven-sources",
+      "path": "maven/androidx/exifinterface/exifinterface/1.3.7/exifinterface-1.3.7-sources.jar",
+      "sha256": "04c0a6d2ff9745ab9946ebcdd2cf35889e05c79e5218e8b59a57a98a2670dc74",
+      "source_files": 2,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/exifinterface/exifinterface/1.3.7/exifinterface-1.3.7-sources.jar"
+    },
+    {
+      "bytes": 9908,
+      "id": "maven:androidx.graphics:graphics-path:1.0.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/graphics/graphics-path/1.0.1/graphics-path-1.0.1-sources.jar",
+      "sha256": "9f1b5995b9577a8876525c3411ebb2a49f9ef0e875f6aec3059e807596dc6ca6",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/graphics/graphics-path/1.0.1/graphics-path-1.0.1-sources.jar"
+    },
+    {
+      "bytes": 6655,
+      "id": "maven:androidx.interpolator:interpolator:1.0.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/interpolator/interpolator/1.0.0/interpolator-1.0.0-sources.jar",
+      "sha256": "fa13ada71fe7bd9461f622f418e7c16a18e85da7708fb505c75229a9b8830345",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/interpolator/interpolator/1.0.0/interpolator-1.0.0-sources.jar"
+    },
+    {
+      "bytes": 4452,
+      "id": "maven:androidx.lifecycle:lifecycle-common-java8:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-common-java8/2.9.4/lifecycle-common-java8-2.9.4-sources.jar",
+      "sha256": "895e71679cd319db8140664d650af6695b0530f5896be9b8ecccd24cc4f6674f",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common-java8/2.9.4/lifecycle-common-java8-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 32061,
+      "id": "maven:androidx.lifecycle:lifecycle-common-jvm:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-common-jvm/2.9.4/lifecycle-common-jvm-2.9.4-sources.jar",
+      "sha256": "5764b2618dfb88b98668e5e84bec8e5af0e0c168d714687a0a3b3591f669846c",
+      "source_files": 20,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-common-jvm/2.9.4/lifecycle-common-jvm-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 12289,
+      "id": "maven:androidx.lifecycle:lifecycle-livedata-core:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-livedata-core/2.9.4/lifecycle-livedata-core-2.9.4-sources.jar",
+      "sha256": "c01b92cdc3d62ca3621ab3ffa98346253c4f6ccfa855bb57d53b654241a01a82",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-livedata-core/2.9.4/lifecycle-livedata-core-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 9772,
+      "id": "maven:androidx.lifecycle:lifecycle-process:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-process/2.9.4/lifecycle-process-2.9.4-sources.jar",
+      "sha256": "3591d371c62f87ff407b3bc303689b33e1fd813aa5a799d02abbec92b8a4f2b0",
+      "source_files": 4,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-process/2.9.4/lifecycle-process-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 23063,
+      "id": "maven:androidx.lifecycle:lifecycle-runtime-android:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-runtime-android/2.9.4/lifecycle-runtime-android-2.9.4-sources.jar",
+      "sha256": "df2a5880a320144ece50e794a75fa45a87802d92a033fd3d283503c07a718b67",
+      "source_files": 10,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-android/2.9.4/lifecycle-runtime-android-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 15314,
+      "id": "maven:androidx.lifecycle:lifecycle-runtime-compose-android:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-runtime-compose-android/2.9.4/lifecycle-runtime-compose-android-2.9.4-sources.jar",
+      "sha256": "60f77ad98798c212db32fc534e3e481f7f517b002ab293a31ba36f749dc7e8d1",
+      "source_files": 6,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-compose-android/2.9.4/lifecycle-runtime-compose-android-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 4448,
+      "id": "maven:androidx.lifecycle:lifecycle-runtime-ktx-android:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-runtime-ktx-android/2.9.4/lifecycle-runtime-ktx-android-2.9.4-sources.jar",
+      "sha256": "c5df5b7bfa9c6d61ef14047bd9de207db688188c0d5d7b5f5c4ad6613806b1fc",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/2.9.4/lifecycle-runtime-ktx-android-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 42786,
+      "id": "maven:androidx.lifecycle:lifecycle-viewmodel-android:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-viewmodel-android/2.9.4/lifecycle-viewmodel-android-2.9.4-sources.jar",
+      "sha256": "7fc71221f470885593b974fe086e5b14ee24669a94c010254de1c64fb4c2218d",
+      "source_files": 27,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-android/2.9.4/lifecycle-viewmodel-android-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 4456,
+      "id": "maven:androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-viewmodel-ktx/2.9.4/lifecycle-viewmodel-ktx-2.9.4-sources.jar",
+      "sha256": "f15c9fbd9ade832f04d2deed9cdc1732697e63b8c34ffae0ada712197abcc6ec",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-ktx/2.9.4/lifecycle-viewmodel-ktx-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 30198,
+      "id": "maven:androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.9.4",
+      "kind": "maven-sources",
+      "path": "maven/androidx/lifecycle/lifecycle-viewmodel-savedstate-android/2.9.4/lifecycle-viewmodel-savedstate-android-2.9.4-sources.jar",
+      "sha256": "743019a7d172beaa5823675df52affcef66ccc4ef8716e4494fd46bf5a315a13",
+      "source_files": 13,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-viewmodel-savedstate-android/2.9.4/lifecycle-viewmodel-savedstate-android-2.9.4-sources.jar"
+    },
+    {
+      "bytes": 449085,
+      "id": "maven:androidx.media3:media3-common:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-common/1.8.0/media3-common-1.8.0-sources.jar",
+      "sha256": "800866952af08b1f1c39b2a56f906a46f3a0e7ca4ae5e92310ea5388beef7a38",
+      "source_files": 132,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.8.0/media3-common-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 44465,
+      "id": "maven:androidx.media3:media3-container:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-container/1.8.0/media3-container-1.8.0-sources.jar",
+      "sha256": "5ba407ec41e4157508a42c9affe3abb3148a25d39a94463b301f055f0ace5889",
+      "source_files": 13,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.8.0/media3-container-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 8391,
+      "id": "maven:androidx.media3:media3-database:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-database/1.8.0/media3-database-1.8.0-sources.jar",
+      "sha256": "1baca4ff0a32e76d08b92ed5d33e0278aa34a9e9c537edbc2fd39573e8ec46a3",
+      "source_files": 7,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.8.0/media3-database-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 6273,
+      "id": "maven:androidx.media3:media3-datasource-okhttp:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-datasource-okhttp/1.8.0/media3-datasource-okhttp-1.8.0-sources.jar",
+      "sha256": "ea1fd7dfbab7083901ba902f0ee87a6984e838be955bd44fcde1bf2d99e3fa29",
+      "source_files": 2,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.8.0/media3-datasource-okhttp-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 137571,
+      "id": "maven:androidx.media3:media3-datasource:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-datasource/1.8.0/media3-datasource-1.8.0-sources.jar",
+      "sha256": "5f482f1d2105ea5f191ef103f1cf38234ae222822401675155eec65487edc8d7",
+      "source_files": 57,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.8.0/media3-datasource-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 19001,
+      "id": "maven:androidx.media3:media3-decoder:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-decoder/1.8.0/media3-decoder-1.8.0-sources.jar",
+      "sha256": "6834b71546783fa550631175d721ac679c8dbc61bf06cec678a8a682b61b3957",
+      "source_files": 12,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.8.0/media3-decoder-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 1135602,
+      "id": "maven:androidx.media3:media3-exoplayer:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-exoplayer/1.8.0/media3-exoplayer-1.8.0-sources.jar",
+      "sha256": "12d5ee2a00b7824788f38ab990a99034411912603895e5454d084d65c31687af",
+      "source_files": 332,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.8.0/media3-exoplayer-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 146549,
+      "id": "maven:androidx.media3:media3-exoplayer-hls:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-exoplayer-hls/1.8.0/media3-exoplayer-hls-1.8.0-sources.jar",
+      "sha256": "69cedd88d58eea3973fa5c695fb9fcbe342bb42ddda361603e172b1cb72a62b0",
+      "source_files": 36,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/1.8.0/media3-exoplayer-hls-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 672871,
+      "id": "maven:androidx.media3:media3-extractor:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-extractor/1.8.0/media3-extractor-1.8.0-sources.jar",
+      "sha256": "6c3abb55bedb41cc40779845fde6f62cece850496e51f12e226ef973443faedd",
+      "source_files": 274,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.8.0/media3-extractor-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 116695,
+      "id": "maven:androidx.media3:media3-ui:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-ui/1.8.0/media3-ui-1.8.0-sources.jar",
+      "sha256": "b6b857c044dea4d85b8b9d8c261d9ee4f89c91bbb0be1c59b2a0efc909981fd4",
+      "source_files": 23,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-ui/1.8.0/media3-ui-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 44238,
+      "id": "maven:androidx.profileinstaller:profileinstaller:1.4.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/profileinstaller/profileinstaller/1.4.0/profileinstaller-1.4.0-sources.jar",
+      "sha256": "7b8637080b47188656fd54dab66e9270334242d277d2a8e3c46691c3afa152a0",
+      "source_files": 13,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/profileinstaller/profileinstaller/1.4.0/profileinstaller-1.4.0-sources.jar"
+    },
+    {
+      "bytes": 328290,
+      "id": "maven:androidx.recyclerview:recyclerview:1.3.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/recyclerview/recyclerview/1.3.0/recyclerview-1.3.0-sources.jar",
+      "sha256": "f48a2e95d0e2946cb5c61d46e0aafe2be37753b3afc16ae661a611b8e6869dd2",
+      "source_files": 44,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/recyclerview/recyclerview/1.3.0/recyclerview-1.3.0-sources.jar"
+    },
+    {
+      "bytes": 55260,
+      "id": "maven:androidx.savedstate:savedstate-android:1.3.3",
+      "kind": "maven-sources",
+      "path": "maven/androidx/savedstate/savedstate-android/1.3.3/savedstate-android-1.3.3-sources.jar",
+      "sha256": "6749d720e67c3bcfef3380ba4b98ccafb6a9a57d9298d8abaa17242351a53224",
+      "source_files": 32,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-android/1.3.3/savedstate-android-1.3.3-sources.jar"
+    },
+    {
+      "bytes": 12210,
+      "id": "maven:androidx.savedstate:savedstate-compose-android:1.3.3",
+      "kind": "maven-sources",
+      "path": "maven/androidx/savedstate/savedstate-compose-android/1.3.3/savedstate-compose-android-1.3.3-sources.jar",
+      "sha256": "e5e73c5468cb23da524156e64051417342e21c9bcfdefc1ae3a939a54c7ad5f5",
+      "source_files": 5,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-compose-android/1.3.3/savedstate-compose-android-1.3.3-sources.jar"
+    },
+    {
+      "bytes": 4426,
+      "id": "maven:androidx.savedstate:savedstate-ktx:1.3.3",
+      "kind": "maven-sources",
+      "path": "maven/androidx/savedstate/savedstate-ktx/1.3.3/savedstate-ktx-1.3.3-sources.jar",
+      "sha256": "b1e8d78600a68fb3c0029793146ac07ea0335819f813554e85c568caa35cb5e4",
+      "source_files": 0,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/savedstate/savedstate-ktx/1.3.3/savedstate-ktx-1.3.3-sources.jar"
+    },
+    {
+      "bytes": 6839,
+      "id": "maven:androidx.startup:startup-runtime:1.1.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/startup/startup-runtime/1.1.1/startup-runtime-1.1.1-sources.jar",
+      "sha256": "53e03bc065b26b2227b5fdca6776cbfa0d1a69afb8f3c1e96c1743fa54320196",
+      "source_files": 5,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/startup/startup-runtime/1.1.1/startup-runtime-1.1.1-sources.jar"
+    },
+    {
+      "bytes": 6669,
+      "id": "maven:androidx.tracing:tracing:1.2.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/tracing/tracing/1.2.0/tracing-1.2.0-sources.jar",
+      "sha256": "3daf3a210e213f1675e6ea9ae2a9c0b9c837b42805835b65d999eca58fbddc90",
+      "source_files": 3,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/tracing/tracing/1.2.0/tracing-1.2.0-sources.jar"
+    },
+    {
+      "bytes": 19475,
+      "id": "maven:androidx.vectordrawable:vectordrawable:1.1.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/vectordrawable/vectordrawable/1.1.0/vectordrawable-1.1.0-sources.jar",
+      "sha256": "a1ae4fccc4ab76a734c10f79adf39262517658a79084bad467c4c6f41c478187",
+      "source_files": 3,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/vectordrawable/vectordrawable/1.1.0/vectordrawable-1.1.0-sources.jar"
+    },
+    {
+      "bytes": 24016,
+      "id": "maven:androidx.vectordrawable:vectordrawable-animated:1.1.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/vectordrawable/vectordrawable-animated/1.1.0/vectordrawable-animated-1.1.0-sources.jar",
+      "sha256": "a3880c595965c55fd1bdee0554b99c66e9c28d3311b7ce6242189fc1f554fcf1",
+      "source_files": 6,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/vectordrawable/vectordrawable-animated/1.1.0/vectordrawable-animated-1.1.0-sources.jar"
+    },
+    {
+      "bytes": 21164,
+      "id": "maven:androidx.versionedparcelable:versionedparcelable:1.1.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/versionedparcelable/versionedparcelable/1.1.1/versionedparcelable-1.1.1-sources.jar",
+      "sha256": "135016af471acf4cd9583d36ceb779710c6b46812ccaaef7c526d5d60eae6b0b",
+      "source_files": 10,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/versionedparcelable/versionedparcelable/1.1.1/versionedparcelable-1.1.1-sources.jar"
+    },
+    {
+      "bytes": 2951,
+      "id": "maven:com.google.accompanist:accompanist-drawablepainter:0.32.0",
+      "kind": "maven-sources",
+      "path": "maven/com/google/accompanist/accompanist-drawablepainter/0.32.0/accompanist-drawablepainter-0.32.0-sources.jar",
+      "sha256": "cca65f9e1556f07180e2b16e654fa8ff428780285e7b4911879bf06033520d69",
+      "source_files": 1,
+      "url": "https://repo.maven.apache.org/maven2/com/google/accompanist/accompanist-drawablepainter/0.32.0/accompanist-drawablepainter-0.32.0-sources.jar"
+    },
+    {
+      "bytes": 10536,
+      "id": "maven:com.google.guava:failureaccess:1.0.3",
+      "kind": "maven-sources",
+      "path": "maven/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3-sources.jar",
+      "sha256": "6fef4dfd2eb9f961655f2a3c4ea87c023618d9fcbfb6b104c17862e5afe66b97",
+      "source_files": 3,
+      "url": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3-sources.jar"
+    },
+    {
+      "bytes": 1897157,
+      "id": "maven:com.google.guava:guava:33.7.2-android",
+      "kind": "maven-sources",
+      "path": "maven/com/google/guava/guava/33.7.2-android/guava-33.7.2-android-sources.jar",
+      "sha256": "d4ed9ea4a8bd8578baa05f0f77971a1dea6bb7387bc85b6e8ef7de73bacaacdf",
+      "source_files": 610,
+      "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.7.2-android/guava-33.7.2-android-sources.jar"
+    },
+    {
+      "bytes": 368316,
+      "id": "maven:com.squareup.okhttp3:okhttp:4.12.0",
+      "kind": "maven-sources",
+      "path": "maven/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0-sources.jar",
+      "sha256": "d91a769a4140e542cddbac4e67fcf279299614e8bfd53bd23b85e60c2861341c",
+      "source_files": 123,
+      "url": "https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0-sources.jar"
+    },
+    {
+      "bytes": 179255,
+      "id": "maven:com.squareup.okio:okio-jvm:3.9.0",
+      "kind": "maven-sources",
+      "path": "maven/com/squareup/okio/okio-jvm/3.9.0/okio-jvm-3.9.0-sources.jar",
+      "sha256": "b8ab886c9ed94b6d22fe177efab23f66b2fe0cbcfbf9902d226667038410e0b1",
+      "source_files": 89,
+      "url": "https://repo.maven.apache.org/maven2/com/squareup/okio/okio-jvm/3.9.0/okio-jvm-3.9.0-sources.jar"
+    },
+    {
+      "bytes": 2946,
+      "id": "maven:io.coil-kt:coil:2.7.0",
+      "kind": "maven-sources",
+      "path": "maven/io/coil-kt/coil/2.7.0/coil-2.7.0-sources.jar",
+      "sha256": "2d73133de75104871dae6555732a2fcfc517b08eea7f747b8fb2b7f105bc1c66",
+      "source_files": 3,
+      "url": "https://repo.maven.apache.org/maven2/io/coil-kt/coil/2.7.0/coil-2.7.0-sources.jar"
+    },
+    {
+      "bytes": 120830,
+      "id": "maven:io.coil-kt:coil-base:2.7.0",
+      "kind": "maven-sources",
+      "path": "maven/io/coil-kt/coil-base/2.7.0/coil-base-2.7.0-sources.jar",
+      "sha256": "c9e94f1bec40b07d888c1de7f29b0b5e59eebdf9c6c474d955ec2e90007e4af6",
+      "source_files": 103,
+      "url": "https://repo.maven.apache.org/maven2/io/coil-kt/coil-base/2.7.0/coil-base-2.7.0-sources.jar"
+    },
+    {
+      "bytes": 7335,
+      "id": "maven:io.coil-kt:coil-compose:2.7.0",
+      "kind": "maven-sources",
+      "path": "maven/io/coil-kt/coil-compose/2.7.0/coil-compose-2.7.0-sources.jar",
+      "sha256": "11cd037326875cb4bc8d2cdb95edceb9a2b49a6df8d330f67c0c368d1b656cbe",
+      "source_files": 5,
+      "url": "https://repo.maven.apache.org/maven2/io/coil-kt/coil-compose/2.7.0/coil-compose-2.7.0-sources.jar"
+    },
+    {
+      "bytes": 17574,
+      "id": "maven:io.coil-kt:coil-compose-base:2.7.0",
+      "kind": "maven-sources",
+      "path": "maven/io/coil-kt/coil-compose-base/2.7.0/coil-compose-base-2.7.0-sources.jar",
+      "sha256": "b85c3856c6b2f3f67e10f8b87bb9f31c7f5c2255561b042690f6f73cb9144f36",
+      "source_files": 9,
+      "url": "https://repo.maven.apache.org/maven2/io/coil-kt/coil-compose-base/2.7.0/coil-compose-base-2.7.0-sources.jar"
+    },
+    {
+      "bytes": 165506,
+      "id": "maven:net.java.dev.jna:jna:5.17.0",
+      "kind": "maven-sources",
+      "path": "maven/net/java/dev/jna/jna/5.17.0/jna-5.17.0-sources.jar",
+      "sha256": "1e8dd4205deab6eb9d6045ad9e69a8754fc21029d56ede1dcd9f22a5e06571a7",
+      "source_files": 65,
+      "url": "https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0-sources.jar"
+    },
+    {
+      "bytes": 37462,
+      "id": "maven:org.jetbrains:annotations:23.0.0",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/annotations/23.0.0/annotations-23.0.0-sources.jar",
+      "sha256": "ff2309b42f7584520497bb48bc609aca04c9886cf48708f14be83f00423ec144",
+      "source_files": 30,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0-sources.jar"
+    },
+    {
+      "bytes": 698990,
+      "id": "maven:org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10-sources.jar",
+      "sha256": "2983f21e626325f256bc4443c7fe45a83912bba077be119142f68210c0548173",
+      "source_files": 405,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10-sources.jar"
+    },
+    {
+      "bytes": 580,
+      "id": "maven:org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.0",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.0/kotlin-stdlib-jdk7-1.9.0-sources.jar",
+      "sha256": "ea10d3e5e6e695d8a5283cbf116321acae6ba42d0bdd3eda50f7c34a26fa25cb",
+      "source_files": 1,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.0/kotlin-stdlib-jdk7-1.9.0-sources.jar"
+    },
+    {
+      "bytes": 556,
+      "id": "maven:org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.0",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.0/kotlin-stdlib-jdk8-1.9.0-sources.jar",
+      "sha256": "40e9a80f6b953d12389623760d438e69914098d0c4d7053f70f90533ec041259",
+      "source_files": 1,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.0/kotlin-stdlib-jdk8-1.9.0-sources.jar"
+    },
+    {
+      "bytes": 7783,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2-sources.jar",
+      "sha256": "e903e0f46b8c5337816f2492ac3f9f543cb21ebf6b80fd0dbfe8cf38d1f3ebcf",
+      "source_files": 3,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2-sources.jar"
+    },
+    {
+      "bytes": 409492,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2-sources.jar",
+      "sha256": "cd86e9635cc7ac1b7d9854ed589e3041fb11cc67d2273e7d312278ba5628e2c8",
+      "source_files": 169,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2-sources.jar"
+    },
+    {
+      "bytes": 106717,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.7.3",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.7.3/kotlinx-serialization-core-jvm-1.7.3-sources.jar",
+      "sha256": "d084ce9bf130919d4b899db09896531440d1e330919187c7932d7fe0fa5257b8",
+      "source_files": 52,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.7.3/kotlinx-serialization-core-jvm-1.7.3-sources.jar"
+    },
+    {
+      "bytes": 12012,
+      "id": "maven:org.jspecify:jspecify:1.0.1",
+      "kind": "maven-sources",
+      "path": "maven/org/jspecify/jspecify/1.0.1/jspecify-1.0.1-sources.jar",
+      "sha256": "230c491aac6d2a2b7e66b68d4331b1d2626f1bf3a372c33bbe2b077297e46c45",
+      "source_files": 5,
+      "url": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1-sources.jar"
+    },
+    {
+      "bytes": 117285269,
+      "id": "upstream:jna:5.17.0",
+      "kind": "upstream-source",
+      "note": "Full JNA5.17.0 release source and build inputs, including bundled libffi. Both original Android AAR libjnidispatch.so payloads match the prebuilt Android outputs in this immutable release tree; Gradle strips debug symbols when packaging Cinlum. Apache-2.0 license option selected.",
+      "path": "upstream/jna-5.17.0/source-695ae749e7bfd92f88324147c5d96b7129efec3e.tar.gz",
+      "repository": "https://github.com/java-native-access/jna/tree/695ae749e7bfd92f88324147c5d96b7129efec3e",
+      "required_files": [
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/LICENSE",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/AL2.0",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/LGPL2.1",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/build.xml",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/Makefile",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/LICENSE",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/configure.ac",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/dispatch.c",
+        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/www/AndroidDevelopmentEnvironment.md"
+      ],
+      "revision": "695ae749e7bfd92f88324147c5d96b7129efec3e",
+      "sha256": "3649f1edbe887877f665c759351dc29154600afa59fbedb7378d33782b360bba",
+      "url": "https://codeload.github.com/java-native-access/jna/tar.gz/695ae749e7bfd92f88324147c5d96b7129efec3e"
+    },
+    {
+      "bytes": 153600,
+      "files": [
+        {
+          "bytes": 3640,
+          "mode": 420,
+          "path": "api/1.0.0-beta01.txt",
+          "sha256": "23a95cbbb86de7fadc0e4d0bd597f03cb00409a4bd88f01554e74a754d82328f"
+        },
+        {
+          "bytes": 3638,
+          "mode": 420,
+          "path": "api/1.0.0-beta02.txt",
+          "sha256": "eb1303f9531a01d73590afa55c228fa3e7cc2c4d89c1366ebb11064afe86b631"
+        },
+        {
+          "bytes": 3638,
+          "mode": 420,
+          "path": "api/current.txt",
+          "sha256": "eb1303f9531a01d73590afa55c228fa3e7cc2c4d89c1366ebb11064afe86b631"
+        },
+        {
+          "bytes": 0,
+          "mode": 420,
+          "path": "api/res-1.0.0-beta01.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "bytes": 0,
+          "mode": 420,
+          "path": "api/res-1.0.0-beta02.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "bytes": 0,
+          "mode": 420,
+          "path": "api/res-current.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "bytes": 3640,
+          "mode": 420,
+          "path": "api/restricted_1.0.0-beta01.txt",
+          "sha256": "23a95cbbb86de7fadc0e4d0bd597f03cb00409a4bd88f01554e74a754d82328f"
+        },
+        {
+          "bytes": 3638,
+          "mode": 420,
+          "path": "api/restricted_1.0.0-beta02.txt",
+          "sha256": "eb1303f9531a01d73590afa55c228fa3e7cc2c4d89c1366ebb11064afe86b631"
+        },
+        {
+          "bytes": 3638,
+          "mode": 420,
+          "path": "api/restricted_current.txt",
+          "sha256": "eb1303f9531a01d73590afa55c228fa3e7cc2c4d89c1366ebb11064afe86b631"
+        },
+        {
+          "bytes": 3081,
+          "mode": 420,
+          "path": "build.gradle",
+          "sha256": "dc6b0dfaa8393825da05eac9f6cd2ace91e7a85e6bcf6e80adb256caa25a339a"
+        },
+        {
+          "bytes": 82,
+          "mode": 420,
+          "path": "proguard-rules.pro",
+          "sha256": "d4d4d6a8c93c1188c22a83a9e160f7d51edc9244a28cc4c55d06f537ee7e537d"
+        },
+        {
+          "bytes": 17817,
+          "mode": 420,
+          "path": "src/androidTest/java/androidx/graphics/path/PathIteratorTest.kt",
+          "sha256": "f629d164be5394763af60feebacca583973b393bc974c8b58675cb3306b131b7"
+        },
+        {
+          "bytes": 3428,
+          "mode": 420,
+          "path": "src/main/androidx/graphics/androidx-graphics-graphics-path-documentation.md",
+          "sha256": "7697ae330b7ee368f0d1f230a22c9d5a55d7036068a7878a40ee28c2de95ea84"
+        },
+        {
+          "bytes": 390,
+          "mode": 420,
+          "path": "src/main/cpp/CMakeLists.txt",
+          "sha256": "87a8967586e828d2b1cc6c5745d09f30466036bffbcd780b378c75239d90b173"
+        },
+        {
+          "bytes": 5546,
+          "mode": 420,
+          "path": "src/main/cpp/Conic.cpp",
+          "sha256": "49b3da93aa43480cf9cd481590be48705cb9340c52e5d09635efbd0ece07be83"
+        },
+        {
+          "bytes": 1847,
+          "mode": 420,
+          "path": "src/main/cpp/Conic.h",
+          "sha256": "cd315ad7c8d030c72e96893e9a0feec463d72d2066209a203dedcf0925398a6f"
+        },
+        {
+          "bytes": 3376,
+          "mode": 420,
+          "path": "src/main/cpp/Path.h",
+          "sha256": "4ee841338063d8c6f71ff4c655ecf52559f6c6df9af79835388dae1ebcd8b982"
+        },
+        {
+          "bytes": 3721,
+          "mode": 420,
+          "path": "src/main/cpp/PathIterator.cpp",
+          "sha256": "3705946b43bf894e013f46ccc940f9923f43285340f8fc2128f95c59238ec7f8"
+        },
+        {
+          "bytes": 2181,
+          "mode": 420,
+          "path": "src/main/cpp/PathIterator.h",
+          "sha256": "a16e99b0273fb7205607eb0cf51fc7be518a55f3446a304f92ecab353e77be6f"
+        },
+        {
+          "bytes": 85,
+          "mode": 420,
+          "path": "src/main/cpp/libandroidx.graphics.path.map",
+          "sha256": "bc338abd36eeb27059572903ad167cf4231a36ca92be4eae3574501aa83f0d8c"
+        },
+        {
+          "bytes": 19058,
+          "mode": 420,
+          "path": "src/main/cpp/math/TVecHelpers.h",
+          "sha256": "1b0d6b06c5bbd6b438f9d8440ac78cf93fb8a713761badc59a4412b6457c1014"
+        },
+        {
+          "bytes": 3667,
+          "mode": 420,
+          "path": "src/main/cpp/math/compiler.h",
+          "sha256": "d53e85383580e5dbf81cbcb24426b0fe1bf419b4837540242dbdca3f1df4cf66"
+        },
+        {
+          "bytes": 3063,
+          "mode": 420,
+          "path": "src/main/cpp/math/vec2.h",
+          "sha256": "09e1a8eb3f8fdf9c1071500f1a4933f67caeb6d0f765d5c44ba968370de9fcb1"
+        },
+        {
+          "bytes": 10200,
+          "mode": 420,
+          "path": "src/main/cpp/pathway.cpp",
+          "sha256": "4be68d6fdb6376e95560f7c49a79aa0cd97218d758cf11ea3230ac9124485800"
+        },
+        {
+          "bytes": 1998,
+          "mode": 420,
+          "path": "src/main/cpp/scalar.h",
+          "sha256": "b1d2bba80a4c9272d84473b6f09f700972b016f7579842d3a87bdbbdb2af1edc"
+        },
+        {
+          "bytes": 3908,
+          "mode": 420,
+          "path": "src/main/java/androidx/graphics/path/ConicConverter.kt",
+          "sha256": "893e703254f470e8d871d8526e3866d72eef2b92d9dd2062d003c77c1cc1a5c1"
+        },
+        {
+          "bytes": 5743,
+          "mode": 420,
+          "path": "src/main/java/androidx/graphics/path/PathIterator.kt",
+          "sha256": "3f5844485df19b8c0e19c74ef1d0bdcbb742d3ca9048e76d7f30e8d89682a64a"
+        },
+        {
+          "bytes": 12049,
+          "mode": 420,
+          "path": "src/main/java/androidx/graphics/path/PathIteratorImpl.kt",
+          "sha256": "d9e22763b3a66d547d595c7ea4d949b28656a8f27297c68022dd76806cf7555c"
+        },
+        {
+          "bytes": 5020,
+          "mode": 420,
+          "path": "src/main/java/androidx/graphics/path/PathSegment.kt",
+          "sha256": "8115fe1671249e3580562f44e3c41346f462ce5c69d9afd8ec48b5dfd0234eaa"
+        }
+      ],
+      "id": "upstream:graphics-path:1.0.1",
+      "kind": "upstream-source",
+      "max_download_bytes": 1048576,
+      "normalization": "canonical-tar",
+      "note": "Exact module revision linked by the official1.0.1 release note. All4 published Kotlin source files were compared and match this tree byte-for-byte. Includes complete C++ source, local headers, CMake and original Gradle compiler flags. Gitiles download-time archive timestamps are normalized only after verification of every original file hash, size and mode. The bundle archive bytes/hash refer to deterministic USTAR output; all source file bytes are unchanged.",
+      "path": "upstream/graphics-path-1.0.1/module-8a05a22af450d589ef911d772a001a49dcb05b71.tar",
+      "release_evidence": "https://developer.android.com/jetpack/androidx/releases/graphics#graphics-path-1.0.1",
+      "repository": "https://android.googlesource.com/platform/frameworks/support/+/8a05a22af450d589ef911d772a001a49dcb05b71",
+      "required_files": [
+        "build.gradle",
+        "src/main/cpp/CMakeLists.txt",
+        "src/main/cpp/Conic.cpp",
+        "src/main/cpp/PathIterator.cpp",
+        "src/main/cpp/pathway.cpp",
+        "src/main/cpp/libandroidx.graphics.path.map"
+      ],
+      "revision": "8a05a22af450d589ef911d772a001a49dcb05b71",
+      "sha256": "a805438012d001387cda9461c0b29de07cd7ebda7371442cd33715eee0f13a0e",
+      "url": "https://android.googlesource.com/platform/frameworks/support/+archive/8a05a22af450d589ef911d772a001a49dcb05b71/graphics/graphics-path.tar.gz"
+    },
+    {
+      "bytes": 154475,
+      "id": "upstream:rustls-platform-verifier:0.2.0",
+      "kind": "upstream-source",
+      "note": "VCS revision recorded by rustls-platform-verifier-android0.2.0. Includes Kotlin verifier and complete Gradle/release scripts. The AAR was published in Maven archive commit69c6eb55d6293763857df52f926a3aa4ed6af0e5; Kotlin source last changed before that publication. Maven repository is pinned separately and the AAR hash is recorded in artifacts.",
+      "path": "upstream/rustls-platform-verifier-0.2.0/source-252e25161a91af476cbea620e29d277592d27ec7.tar.gz",
+      "repository": "https://github.com/rustls/rustls-platform-verifier/tree/252e25161a91af476cbea620e29d277592d27ec7",
+      "required_files": [
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/LICENSE-APACHE",
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/LICENSE-MIT",
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/android/build.gradle",
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/android/rustls-platform-verifier/build.gradle",
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/android/rustls-platform-verifier/src/main/java/org/rustls/platformverifier/CertificateVerifier.kt",
+        "rustls-platform-verifier-252e25161a91af476cbea620e29d277592d27ec7/ci/package_android_release.sh"
+      ],
+      "revision": "252e25161a91af476cbea620e29d277592d27ec7",
+      "sha256": "a6242e422601108471b2a50fe2e9e2c66641173f49309c1499e9c7702a8bd0b3",
+      "url": "https://codeload.github.com/rustls/rustls-platform-verifier/tar.gz/252e25161a91af476cbea620e29d277592d27ec7"
+    }
+  ]
+}

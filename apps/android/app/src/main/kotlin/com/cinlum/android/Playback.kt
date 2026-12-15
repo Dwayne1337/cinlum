@@ -1,0 +1,408 @@
+package com.cinlum.android
+
+import android.view.View
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem as PlayerItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.C
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.TrackSelectionOverride
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import uniffi.cinlum_core.*
+
+internal fun MediaStream.externalSubtitleMimeType(): String? {
+    if (kind != StreamKind.SUBTITLE || externalUrl.isNullOrBlank()) return null
+    return when (codec.trim().lowercase()) {
+        "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
+        "vtt", "webvtt" -> MimeTypes.TEXT_VTT
+        "ssa", "ass" -> MimeTypes.TEXT_SSA
+        "ttml", "dfxp" -> MimeTypes.APPLICATION_TTML
+        else -> null
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun PlaybackSessionInfo.playerItem(url: String): PlayerItem {
+    val subtitles = subtitleStreams.mapNotNull { stream ->
+        val mime = stream.externalSubtitleMimeType() ?: return@mapNotNull null
+        val uri = stream.externalUrl?.toUri() ?: return@mapNotNull null
+        val language = stream.languageCode?.takeIf { it.isNotBlank() } ?: stream.language
+        PlayerItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mime)
+            .setLanguage(language)
+            .setLabel(stream.displayTitle)
+            .setSelectionFlags(
+                (if (stream.isDefault || stream.isSelected) C.SELECTION_FLAG_DEFAULT else 0) or
+                    (if (stream.isForced) C.SELECTION_FLAG_FORCED else 0)
+            )
+            .build()
+    }
+    val source = PlayerItem.Builder().setUri(url).setSubtitleConfigurations(subtitles)
+    if (url != streamUrl || url == hlsStreamUrl) source.setMimeType(MimeTypes.APPLICATION_M3U8)
+    return source.build()
+}
+
+// A late session response may attach this observer after ON_STOP. Lifecycle only
+// delivers onStart once the owner is started, including when already visible.
+internal class PlaybackSources(
+    private val initial: String,
+    private val resumePosition: Long,
+    private var fallback: String?,
+    private val prepare: (String, Long) -> Unit,
+    private val play: () -> Unit,
+    private val pause: () -> Unit
+) : DefaultLifecycleObserver {
+    private var pending = true
+
+    override fun onStart(owner: LifecycleOwner) {
+        if (!pending) return
+        pending = false
+        play()
+        prepare(initial, resumePosition)
+    }
+
+    override fun onStop(owner: LifecycleOwner) = pause()
+
+    fun recover(position: Long): Boolean {
+        val alternate = fallback ?: return false
+        fallback = null
+        // Changing the source leaves the user's or lifecycle's pause intact.
+        prepare(alternate, position)
+        return true
+    }
+}
+
+// Screen wakefulness applies to live channels and local items too, even
+// when there is no provider progress owner.
+internal class PlaybackScreenAwake(private val update: (Boolean) -> Unit) : Player.Listener {
+    override fun onIsPlayingChanged(isPlaying: Boolean) = update(isPlaying)
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) update(false)
+    }
+}
+
+internal class PlaybackProgress(
+    private val owner: ProgressOwner?,
+    private val itemId: String,
+    private val position: () -> Long,
+    private val duration: () -> Long,
+    private val send: (ProgressUpdate) -> Unit
+) : Player.Listener {
+    // A failed prepare can still expose the initial resume offset.
+    private var started = false
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (!isPlaying || started || owner == null) return
+        started = true
+        // Duration may still be unknown at the first frame. Start is a
+        // notification only, so it needn't wait for a valid checkpoint.
+        send(ProgressUpdate(owner, itemId, position().coerceAtLeast(0), duration().coerceAtLeast(0), "started"))
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED) stop()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) report("paused")
+    }
+
+    private fun report(status: String) {
+        if (!started || owner == null) return
+        val current = position()
+        val length = duration()
+        if (status == "stopped" || (current >= 0 && length > 0)) {
+            send(ProgressUpdate(owner, itemId, current.coerceAtLeast(0), length.coerceAtLeast(0), status))
+        }
+    }
+
+    fun tick() = report("playing")
+
+    fun stop() {
+        // End and disposal can both ask for a final report. Replay re-arms it.
+        report("stopped")
+        started = false
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    key(attempt) {
+        PlayerScreen(model, item, back, retry = { attempt++ })
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun PlayerScreen(
+    model: LibraryModel, item: MediaItem,
+    back: () -> Unit, retry: () -> Unit
+) {
+    var showBack by remember { mutableStateOf(true) }
+    val defaults = model.settings?.playbackDefaults
+    val isMusic = item.mediaType == MediaType.TRACK
+    val quality = if (isMusic) TranscodeQuality.ORIGINAL else model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Load({
+            model.progress.startSession(item.id) {
+                model.engine.startPlaybackSession(item.serverId, item.id, null, quality)
+            }
+        }) { session ->
+            val context = LocalContext.current
+            var failed by remember { mutableStateOf(false) }
+            var zoom by remember { mutableFloatStateOf(defaults?.zoom?.toFloat() ?: 1f) }
+            var fit by remember { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
+            var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
+            var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+            var panel by remember { mutableStateOf(false) }
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val player = remember(session, lifecycle) {
+                val http = OkHttpDataSource.Factory(session.playbackHttpClient())
+                val data = DefaultDataSource.Factory(context, http)
+                ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                    .setAudioAttributes(AudioAttributes.DEFAULT, true)
+                    .setHandleAudioBecomingNoisy(true)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
+            }
+            var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
+            val progress = remember(player) {
+                PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
+                    position = { player.currentPosition },
+                    duration = { player.duration.takeIf { it > 0 } ?: item.durationMs },
+                    send = model.progress::submit)
+            }
+            DisposableEffect(player) {
+                val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }
+                val fallback = alternate?.let { url ->
+                    // Plex can otherwise remux the same unsupported track into HLS.
+                    if (item.serverType == ServerType.PLEX) {
+                        url.replace("&directStream=1&", "&directStream=0&")
+                            .replace("&directStreamAudio=1&", "&directStreamAudio=0&")
+                    } else url
+                }
+                fun prepare(url: String, position: Long) {
+                    player.setMediaItem(session.playerItem(url), position)
+                    player.prepare()
+                }
+                val sources = PlaybackSources(session.streamUrl, session.resumePositionMs, fallback,
+                    ::prepare, player::play, player::pause)
+                fun recover() {
+                    if (!sources.recover(player.currentPosition)) {
+                        failed = true
+                        showBack = true
+                        player.pause()
+                    }
+                }
+                val listener = object : Player.Listener {
+                    override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
+                        speed = parameters.speed.toDouble()
+                    }
+
+                    override fun onTracksChanged(updated: Tracks) {
+                        tracks = updated
+                        // ExoPlayer can silently play only one half of an unsupported file.
+                        if (updated.isEmpty) return
+                        val unsupported = listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO).any {
+                            updated.containsType(it) && !updated.isTypeSupported(it)
+                        }
+                        if (unsupported) recover()
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        recover()
+                    }
+                }
+                val screen = PlaybackScreenAwake { screenAwake = it }
+                player.addListener(screen)
+                player.addListener(listener)
+                player.addListener(progress)
+                player.setPlaybackSpeed(speed.toFloat().coerceIn(0.25f, 3f))
+                lifecycle.addObserver(sources)
+                onDispose {
+                    lifecycle.removeObserver(sources)
+                    progress.stop()
+                    player.removeListener(progress)
+                    player.removeListener(listener)
+                    player.removeListener(screen)
+                    player.release()
+                }
+            }
+            LaunchedEffect(player) {
+                while (true) {
+                    delay(10000)
+                    if (player.isPlaying) progress.tick()
+                }
+            }
+            if (failed) {
+                Box(Modifier.padding(24.dp)) {
+                    Failure("Playback failed. Check the server and media format.", retry)
+                }
+            } else {
+                AndroidView(factory = {
+                    VideoGestures(it).apply {
+                        onZoom = { value -> zoom = value }
+                        video.apply {
+                            this.player = player
+                            setShowSubtitleButton(false)
+                            findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.visibility = View.GONE
+                            setShowNextButton(false)
+                            setShowPreviousButton(false)
+                            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                                showBack = visibility == View.VISIBLE
+                            })
+                        }
+                    }
+                }, update = {
+                    it.video.keepScreenOn = screenAwake
+                    it.render(fit, zoom)
+                }, modifier = Modifier.fillMaxSize())
+                if (showBack || panel) {
+                    Row(Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
+                        if (!isMusic) {
+                            FilledTonalButton(onClick = {
+                                fit = if (fit == VideoFit.FIT && zoom == 1f) VideoFit.FILL else VideoFit.FIT
+                                zoom = 1f
+                            }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                                Text(when {
+                                    zoom != 1f -> zoomLabel(zoom)
+                                    fit == VideoFit.FIT -> "Fill"
+                                    else -> "Fit"
+                                })
+                            }
+                        }
+                        FilledTonalButton(onClick = { panel = true },
+                            modifier = Modifier.semantics { contentDescription = "Playback, tracks and chapters" },
+                            contentPadding = PaddingValues(horizontal = 12.dp)) {
+                            Text(speedLabel(speed) + "  ⋯")
+                        }
+                    }
+                }
+                if (panel) {
+                    PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
+                        { zoom = it }, { panel = false })
+                }
+            }
+        }
+        if (showBack) {
+            FilledTonalIconButton(back, Modifier.align(Alignment.TopStart).padding(10.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+internal fun PlayerOptions(
+    player: ExoPlayer, tracks: Tracks, session: PlaybackSessionInfo, music: Boolean,
+    fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
+    dismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = dismiss) {
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item { Section("Playback") }
+            if (!music) {
+                item {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VideoFit.entries.forEach { mode ->
+                            FilterChip(fit == mode, { onFit(mode) }, { Text(mode.label) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Zoom  " + zoomLabel(zoom), Modifier.weight(1f))
+                        TextButton(onClick = { onZoom(1f); onFit(VideoFit.FIT) }) { Text("Reset") }
+                    }
+                    Slider(zoom, onZoom, valueRange = 0.5f..3f, steps = 49)
+                }
+            }
+            item {
+                Text("Speed", style = MaterialTheme.typography.titleMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    speeds.forEach { rate ->
+                        FilterChip(speed == rate, { player.setPlaybackSpeed(rate.toFloat()) }, { Text(speedLabel(rate)) })
+                    }
+                }
+            }
+            for (type in listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)) {
+                val groups = tracks.groups.filter { it.type == type }
+                if (groups.isEmpty()) continue
+                item { Section(if (type == C.TRACK_TYPE_AUDIO) "Audio" else "Subtitles") }
+                if (type == C.TRACK_TYPE_TEXT) item {
+                    TrackChoice("Off", groups.none { it.isSelected }) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build()
+                    }
+                }
+                var number = 0
+                for (group in groups) for (index in 0 until group.length) {
+                    val format = group.getTrackFormat(index)
+                    val label = listOfNotNull(format.label, format.language, format.sampleMimeType?.substringAfter('/'))
+                        .distinct().joinToString(" · ")
+                    val title = "${++number}. $label"
+                    item {
+                        TrackChoice(title, group.isTrackSelected(index), group.isTrackSupported(index)) {
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(type, false)
+                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                        }
+                    }
+                }
+            }
+            if (session.chapters.isNotEmpty()) {
+                item { Section("Chapters") }
+                items(session.chapters) { chapter ->
+                    TextButton(onClick = { player.seekTo(chapter.startMs); dismiss() }) {
+                        Text(chapter.title, Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackChoice(title: String, selected: Boolean, enabled: Boolean = true, choose: () -> Unit) {
+    Surface(choose, enabled = enabled, shape = cardShape) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected, onClick = null, enabled = enabled)
+            Spacer(Modifier.width(10.dp))
+            Text(title)
+        }
+    }
+}

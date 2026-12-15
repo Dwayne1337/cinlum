@@ -1,0 +1,462 @@
+name: Release
+
+on:
+  schedule:
+    # Check regularly; fill missing all-platform coverage after a six-hour gap.
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Nightly builds main; stable promotes a tested published nightly. Select main above.
+        required: true
+        type: choice
+        default: nightly
+        options: [nightly, stable]
+      nightly_tag:
+        description: Stable requires the exact tested tag or "highest" for the highest published nightly
+        required: false
+        type: string
+      nightly_manifest_sha256:
+        description: For an exact tag, enter the lowercase SHA-256 of the tested release-manifest.json. Leave blank for highest or nightly.
+        required: false
+        type: string
+      publish:
+        description: Publish after all checks; otherwise create a reviewable draft
+        required: true
+        type: boolean
+        default: false
+      macos:
+        description: Nightly — macOS (Apple silicon and Intel)
+        type: boolean
+        default: true
+      windows:
+        description: Nightly — Windows x64
+        type: boolean
+        default: true
+      linux:
+        description: Nightly — Linux (x64 and ARM64)
+        type: boolean
+        default: true
+      android:
+        description: Nightly — signed Android APK
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  PYTHONUTF8: '1'
+
+jobs:
+  prepare:
+    name: Select nightly or promote the tested source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.version.outputs.commit }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      date: ${{ steps.version.outputs.date }}
+      build: ${{ steps.version.outputs.build }}
+      channel: ${{ steps.version.outputs.channel }}
+      base_version: ${{ steps.version.outputs.base_version }}
+      source_nightly: ${{ steps.version.outputs.source_nightly }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      previous_commit: ${{ steps.version.outputs.previous_commit }}
+      should_release: ${{ steps.version.outputs.should_release }}
+      platforms: ${{ steps.version.outputs.platforms }}
+      source_nightly_platforms: ${{ steps.version.outputs.source_nightly_platforms }}
+      source_nightly_identity: ${{ steps.version.outputs.source_nightly_identity }}
+      desktop_matrix: ${{ steps.version.outputs.desktop_matrix }}
+      has_desktop: ${{ steps.version.outputs.has_desktop }}
+      has_android: ${{ steps.version.outputs.has_android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Validate synchronized source versions
+        run: python3 scripts/version.py check
+      - name: Resolve and freeze the exact release candidate
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ github.event_name == 'schedule' && 'nightly' || inputs.channel }}
+          TESTED_NIGHTLY: ${{ inputs.nightly_tag }}
+          TESTED_MANIFEST_SHA256: ${{ inputs.nightly_manifest_sha256 }}
+          PAUSE_NIGHTLY: ${{ vars.PAUSE_NIGHTLY }}
+          SELECT_MACOS: ${{ inputs.macos }}
+          SELECT_WINDOWS: ${{ inputs.windows }}
+          SELECT_LINUX: ${{ inputs.linux }}
+          SELECT_ANDROID: ${{ inputs.android }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -ge 100 ]; then echo "::error::Start a new release run after 99 attempts."; exit 1; fi
+          BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          PLATFORMS=$(python3 - <<'PY'
+          import json, os
+          names = ("macos", "windows", "linux", "android")
+          if os.environ["CHANNEL"] == "stable" or os.environ["GITHUB_EVENT_NAME"] == "schedule":
+              selected = list(names)
+          else:
+              flags = {name: os.environ["SELECT_" + name.upper()] for name in names}
+              if any(value not in {"true", "false"} for value in flags.values()):
+                  raise SystemExit("Invalid nightly checkbox value")
+              selected = [name for name, enabled in flags.items() if enabled == "true"]
+          print(json.dumps(selected))
+          PY
+          )
+          python3 scripts/release_channel.py resolve \
+            --channel "$CHANNEL" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" --build "$BUILD_NUMBER" --nightly-tag "$TESTED_NIGHTLY" \
+            --nightly-manifest-sha256 "$TESTED_MANIFEST_SHA256" \
+            --platforms "$PLATFORMS" \
+            --output "$RUNNER_TEMP/release-candidate.json" --github-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-metadata
+          path: ${{ runner.temp }}/release-candidate.json
+          if-no-files-found: error
+          retention-days: 7
+
+  checks:
+    name: Release platform gate
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      platforms: ${{ needs.prepare.outputs.platforms }}
+
+  desktop:
+    name: Package ${{ matrix.platform }}
+    needs: [prepare, checks]
+    if: needs.prepare.outputs.has_desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      RELEASE_DATE: ${{ needs.prepare.outputs.date }}
+      RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
+      SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}
+      RELEASE_PLATFORM: ${{ matrix.platform }}
+      CINLUM_BUILD_COMMIT: ${{ needs.prepare.outputs.sha }}
+      CINLUM_BUILD_NUMBER: ${{ needs.prepare.outputs.build }}
+      CINLUM_BUILD_CHANNEL: ${{ needs.prepare.outputs.channel }}
+    steps:
+      - name: Enable Windows long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the reviewed release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-${{ matrix.runner }}
+      - name: Stamp this release only
+        shell: bash
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/github-linux-deps.sh
+      - name: Build Unix app
+        if: runner.os != 'Windows'
+        run: bash scripts/build-desktop.sh
+      - name: Build Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-desktop.ps1
+      - name: Package with notices and source identity
+        shell: bash
+        run: python3 .release-tools/scripts/release.py --root . package "$RELEASE_PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Signed Android APK
+    needs: [prepare, checks]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      RELEASE_DATE: ${{ needs.prepare.outputs.date }}
+      RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
+      SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the reviewed release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install native Android build tools
+        run: bash scripts/ci/github-android-setup.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-android
+      - name: Stamp this release only
+        run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
+      - name: Decode private signing material
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          value = os.environ.get("KEYSTORE_BASE64", "")
+          if not value:
+              raise SystemExit("Configure ANDROID_KEYSTORE_BASE64 and the signing secrets before releasing.")
+          path = Path(os.environ["RUNNER_TEMP"]) / "cinlum-release.jks"
+          path.write_bytes(base64.b64decode(value, validate=True))
+          path.chmod(0o600)
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              out.write("CINLUM_ANDROID_KEYSTORE=" + str(path) + "\n")
+          PY
+      - name: Build and verify signed APK
+        env:
+          CINLUM_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CINLUM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CINLUM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$CINLUM_ANDROID_STORE_PASSWORD"
+          test -n "$CINLUM_ANDROID_KEY_ALIAS"
+          test -n "$CINLUM_ANDROID_KEY_PASSWORD"
+          cd apps/android
+          ./gradlew --no-daemon :app:assembleRelease
+      - name: Verify the established Android update identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .release-tools/scripts/android_signing.py inspect-apk
+          --apk apps/android/app/build/outputs/apk/release/app-release.apk
+          --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          --output "$RUNNER_TEMP/android-signing.json"
+      - name: Package signed APK
+        run: python3 .release-tools/scripts/release.py --root . package android
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cinlum-release.jks"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-signing-identity
+          path: ${{ runner.temp }}/android-signing.json
+          if-no-files-found: error
+          retention-days: 7
+
+  source:
+    name: Corresponding source and locked dependency sources
+    needs: [prepare, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      RELEASE_DATE: ${{ needs.prepare.outputs.date }}
+      RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
+      SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the reviewed release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Stamp and package matching source
+        run: |
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
+          python3 .release-tools/scripts/release.py --root . source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-source
+          path: dist/*-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Verify and create GitHub Release
+    concurrency:
+      group: cinlum-release-publication
+      cancel-in-progress: false
+      queue: max
+    needs: [prepare, checks, desktop, android, source]
+    # A deselected packaging group must be skipped, never failed or cancelled.
+    if: >-
+      ${{ always() && !cancelled() &&
+      needs.prepare.result == 'success' && needs.prepare.outputs.should_release == 'true' &&
+      needs.checks.result == 'success' && needs.source.result == 'success' &&
+      ((needs.prepare.outputs.has_desktop == 'true' && needs.desktop.result == 'success') ||
+       (needs.prepare.outputs.has_desktop == 'false' && needs.desktop.result == 'skipped')) &&
+      ((needs.prepare.outputs.has_android == 'true' && needs.android.result == 'success') ||
+       (needs.prepare.outputs.has_android == 'false' && needs.android.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
+      RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      RELEASE_DATE: ${{ needs.prepare.outputs.date }}
+      RELEASE_BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
+      RELEASE_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
+      SOURCE_NIGHTLY_PLATFORMS: ${{ needs.prepare.outputs.source_nightly_platforms }}
+      SOURCE_NIGHTLY_IDENTITY: ${{ needs.prepare.outputs.source_nightly_identity }}
+      SOURCE_NIGHTLY: ${{ needs.prepare.outputs.source_nightly }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PREVIOUS_COMMIT: ${{ needs.prepare.outputs.previous_commit }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      WORKFLOW_SHA: ${{ github.sha }}
+      PUBLISH_RELEASE: ${{ github.event_name == 'schedule' || inputs.publish }}
+      HAS_ANDROID: ${{ needs.prepare.outputs.has_android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the reviewed release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Download verified Android signer metadata
+        if: needs.prepare.outputs.has_android == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          name: android-signing-identity
+          path: ${{ runner.temp }}/android-signing
+      - name: Stamp the selected release for publication
+        run: |
+          python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
+      - name: Generate changes and contributor credits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .release-tools/scripts/release_notes.py --root .
+          --metadata release-version.json --previous-tag "$PREVIOUS_TAG"
+          --source-nightly "$SOURCE_NIGHTLY" --output release-notes.md
+      - name: Verify the selected artifacts and bind the notes to the manifest
+        run: |
+          if [ "$HAS_ANDROID" = true ]; then
+            python3 .release-tools/scripts/release.py --root . finalize --notes release-notes.md --android-signing-identity "$RUNNER_TEMP/android-signing/android-signing.json"
+          else
+            python3 .release-tools/scripts/release.py --root . finalize --notes release-notes.md
+          fi
+          cd dist
+          sha256sum --check SHA256SUMS
+      - name: Attest the release workflow and artifacts
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - name: Attest the selected application source and nightly promotion
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+          predicate-type: https://cinlum.com/attestations/release/v1
+          predicate-path: dist/release-manifest.json
+          create-storage-record: false
+      - name: Draft, attach, verify and optionally publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_VARIABLES_READ_TOKEN: ${{ github.event_name == 'schedule' && secrets.NIGHTLY_VARIABLES_READ_TOKEN || '' }}
+        run: python3 .release-tools/scripts/publish_release.py

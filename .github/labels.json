@@ -1,0 +1,97 @@
+[
+  {
+    "name": "size:XS",
+    "color": "0e8a16",
+    "description": "0–9 effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "size:S",
+    "color": "5ebd3e",
+    "description": "10–29 effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "size:M",
+    "color": "fbca04",
+    "description": "30–99 effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "size:L",
+    "color": "fe7d37",
+    "description": "100–499 effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "size:XL",
+    "color": "d93f0b",
+    "description": "500–999 effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "size:XXL",
+    "color": "b60205",
+    "description": "1,000+ effective changed lines; tests excluded in mixed PRs"
+  },
+  {
+    "name": "vouch:trusted",
+    "color": "1f883d",
+    "description": "Bot, write collaborator, or contributor trusted by the default-branch VOUCHED list"
+  },
+  {
+    "name": "vouch:unvouched",
+    "color": "fbca04",
+    "description": "Not yet vouched; contributions and normal CI remain welcome"
+  },
+  {
+    "name": "vouch:denounced",
+    "color": "d1242f",
+    "description": "Explicitly denounced in the default-branch VOUCHED list; maintainer review required"
+  },
+  {
+    "name": "takeover",
+    "color": "5319e7",
+    "description": "Maintainer continuation requested; preserve the original contributor's credit"
+  },
+  {
+    "name": "takeover:in-progress",
+    "color": "fbca04",
+    "description": "A maintainer is actively continuing this pull request"
+  },
+  {
+    "name": "takeover:blocked",
+    "color": "d93f0b",
+    "description": "Takeover is blocked; record the reason and next step in the PR description"
+  },
+  {
+    "name": "takeover:needs-dwayne",
+    "color": "5319e7",
+    "description": "Takeover needs Dwayne's decision; routes the PR to Dwayne1337"
+  },
+  {
+    "name": "takeover:ready",
+    "color": "0e8a16",
+    "description": "Takeover ready for Dwayne's review and merge after required checks pass"
+  },
+  {
+    "name": "needs-dwayne",
+    "color": "1a108c",
+    "description": "A maintainer decision is needed; routes the issue or PR to Dwayne1337"
+  },
+  {
+    "name": "dependencies",
+    "color": "0366d6",
+    "description": "Dependency updates and dependency maintenance"
+  },
+  {
+    "name": "github_actions",
+    "color": "000000",
+    "description": "GitHub Actions dependencies and workflow tooling"
+  },
+  {
+    "name": "rust",
+    "color": "dea584",
+    "description": "Rust and Cargo dependency updates"
+  },
+  {
+    "name": "java",
+    "color": "b07219",
+    "description": "Android Gradle and JVM dependency updates"
+  }
+]

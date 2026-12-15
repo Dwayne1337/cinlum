@@ -1,0 +1,76 @@
+package com.cinlum.android
+
+import java.io.IOException
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import org.junit.Assert.*
+import org.junit.Test
+import uniffi.cinlum_core.KeyValue
+import uniffi.cinlum_core.PlaybackSessionInfo
+
+class PlaybackHttpTest {
+    private val stream = "https://Media.example.invalid:443/proxy/movie"
+    private val playlist = "https://media.example.invalid/proxy/master.m3u8"
+    private val cdn = "https://cdn.example.invalid/part.ts?signature=independent"
+    private val subtitle = "https://media.example.invalid/proxy/captions.vtt"
+    private val name = "X-Plex-Token"
+    private val policy = PlaybackHeaders(stream, mapOf(name to "fixture"), listOf(subtitle))
+
+    private fun exchange(target: String, initial: String = target): Request {
+        val request = Request.Builder().url(target).header("Range", "bytes=10-")
+            .header("x-plex-token", "stale").build()
+        return policy.forExchange(initial.toHttpUrl(), request).also {
+            assertEquals("bytes=10-", it.header("Range"))
+            assertEquals(request.url, it.url)
+        }
+    }
+
+    @Test fun directAndHlsRequestsUseTheOriginalOrigin() {
+        val base = playlist.substringBeforeLast('/')
+        for (target in listOf(stream, playlist, "$base/child.m3u8", "$base/segment.ts", "$base/key")) {
+            assertEquals(listOf("fixture"), exchange(target).headers(name))
+        }
+        for (target in listOf(cdn, "https://media.example.invalid:444/file", "http://media.example.invalid/file")) {
+            assertNull(exchange(target).header(name))
+        }
+    }
+
+    @Test fun eachRedirectHopIsScopedAndSidecarsRemainIndependent() {
+        assertEquals("fixture", exchange(playlist, stream).header(name))
+        assertNull(exchange(cdn, playlist).header(name))
+        assertNull(exchange(playlist, cdn).header(name))
+        assertNull(exchange(subtitle).header(name))
+        assertNull(exchange(playlist, subtitle).header(name))
+        assertNull(exchange(subtitle, stream).header(name))
+        assertThrows(IOException::class.java) { exchange("$cdn&ApiKey=fixture", playlist) }
+        assertThrows(IOException::class.java) { exchange("$cdn&X-Plex-Token=%66ixture") }
+    }
+
+    @Test fun jellyfinAndEmbySupportLocalHttpAndEffectivePorts() {
+        val base = "http://[::1]:8096/proxy/"
+        val key = "X-Emby-Token"
+        val local = PlaybackHeaders(base, mapOf(key to "local"), emptyList())
+        fun header(url: String) = local.forExchange(base.toHttpUrl(), Request.Builder().url(url).build()).header(key)
+        assertEquals("local", header(base + "segment"))
+        assertNull(header("http://[::1]/segment"))
+        assertNull(header("https://[::1]:8096/segment"))
+    }
+
+    @Test fun onlyOnlineSessionsInstallTheirOwnPerExchangePolicy() {
+        val session = PlaybackSessionInfo(stream, playlist, null, true, false, listOf(KeyValue(name, "fixture")),
+            "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+        val client = session.playbackHttpClient()
+        assertTrue(client.networkInterceptors.single() is PlaybackHeaders)
+        assertFalse(client.followSslRedirects)
+        val next = session.copy(headers = listOf(KeyValue(name, "next"))).playbackHttpClient()
+        val request = Request.Builder().url(playlist).build()
+        for ((transport, expected) in listOf(client to "fixture", next to "next")) {
+            val scoped = transport.networkInterceptors.single() as PlaybackHeaders
+            assertEquals(expected, scoped.forExchange(request.url, request).header(name))
+        }
+        assertTrue(session.copy(isOffline = true).playbackHttpClient().networkInterceptors.isEmpty())
+        assertTrue(session.copy(headers = emptyList()).playbackHttpClient().networkInterceptors.isEmpty())
+        val invalid = PlaybackHeaders("file:///movie", mapOf(name to "fixture"), emptyList())
+        assertNull(invalid.forExchange(stream.toHttpUrl(), Request.Builder().url(stream).build()).header(name))
+    }
+}

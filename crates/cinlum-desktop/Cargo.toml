@@ -1,0 +1,41 @@
+[package]
+name = "cinlum-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform native Rust + GPUI desktop app for Cinlum (macOS, Windows, Linux)"
+
+[[bin]]
+name = "cinlum"
+path = "src/main.rs"
+
+[features]
+default = []
+debug-bridge = ["velorra/debug-bridge"]
+
+[dependencies]
+cinlum-core = { path = "../cinlum-core" }
+velorra = { git = "https://github.com/Dwayne1337/velorra", rev = "b4a292ec669583d6a643e47f16d1c6d056979ee8", features = ["image-cache"] }
+# Zed snapshot; keep every consumer on this exact release.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+png = "0.18.1"
+smallvec = "1.16.6"
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jiff = { workspace = true }
+libloading = "0.9.1"
+directories = "6"
+anyhow = "1"
+tracing = { workspace = true }
+
+[build-dependencies]
+winresource = "=0.1.34"
+
+[dev-dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+tempfile = "3"

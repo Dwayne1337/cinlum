@@ -1,0 +1,10 @@
+Package: pathfinder_geometry 0.5.1
+Published crate license declaration: MIT/Apache-2.0
+Declared authors: Patrick Walton <pcwalton@mimiga.net>
+Repository: https://github.com/servo/pathfinder
+
+The published source archive does not include a standalone license text.
+Its original manifest's author and license declarations are preserved here.
+The accompanying standard MIT text is a reference for that declared grant;
+no missing upstream copyright wording or copyright year has been invented.
+The complete original sources are available through Cargo.lock/crates.io.

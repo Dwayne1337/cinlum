@@ -1,0 +1,50 @@
+name: Publish inspected release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact existing nightly or stable draft tag you tested
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 of the release-manifest.json you inspected and tested
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  finalize:
+    name: Verify and publish the existing draft
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: cinlum-release-publication
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Verify exact assets, attestations and current publication order
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.tag }}
+          INSPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: >-
+          python3 scripts/finalize_release.py
+          --tag "$DRAFT_TAG"
+          --manifest-sha256 "$INSPECTED_MANIFEST_SHA256"
+          --main-sha "$GITHUB_SHA"
+          --publish

@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a reproducible problem in Cinlum
+title: "[Bug]: "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cinlum version and channel
+      placeholder: 3.0.0 stable
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 26, Apple silicon
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Explain what you expected and what happened. Remove private media and server details.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Remove tokens, passwords, private addresses and personal information before attaching anything.

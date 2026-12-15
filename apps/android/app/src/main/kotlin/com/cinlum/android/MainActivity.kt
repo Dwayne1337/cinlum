@@ -1,0 +1,251 @@
+package com.cinlum.android
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.outlined.*
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import uniffi.cinlum_core.*
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<LibraryModel>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val mode = if (model.navigation.lastOrNull() is Page.Play) ThemeMode.DARK else model.theme
+            val colors = palette(mode, isSystemInDarkTheme())
+            val light = colors.background.luminance() > 0.5f
+            SideEffect {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = light
+                bars.isAppearanceLightNavigationBars = light
+                if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+            }
+            CinlumTheme(colors) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
+                        val state = model.library
+                        when {
+                            state != null -> key(state.profile.id) { Browse(model, state) }
+                            model.error != null -> Failure(model.error!!) { model.reload() }
+                            else -> CircularProgressIndicator()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum class Tab(val title: String, val icon: ImageVector) {
+    HOME("Home", Icons.Outlined.Home), LIBRARIES("Libraries", LibrariesIcon),
+    SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
+}
+
+sealed class Page(val title: String) {
+    class Library(val section: LibrarySection) : Page(section.title) {
+        var media by mutableStateOf(emptyList<MediaItem>())
+        var more by mutableStateOf(true)
+    }
+    class Details(val media: MediaItem) : Page(media.title)
+    class Play(val media: MediaItem) : Page(media.title)
+    class Controls(val server: ServerConnection) : Page(server.name)
+    class Connect(val account: LinkedPlexAccount? = null, val provider: ServerType? = null) :
+        Page(account?.accountName ?: provider?.label ?: "Add server")
+    data object Profiles : Page("Profiles")
+    data object Servers : Page("Servers")
+}
+
+@Composable
+private fun Browse(model: LibraryModel, state: LibraryState) {
+    val nav = model.navigation
+    val current = nav.lastOrNull()
+    val saved = rememberSaveableStateHolder()
+    fun pop() {
+        saved.removeState(nav.size)
+        nav.removeLastOrNull()
+    }
+    val back: () -> Unit = {
+        if (!model.saving) {
+            model.saveError = null
+            pop()
+            if (current is Page.Play) model.reload()
+        }
+    }
+    val open: (Page) -> Unit = { if (!model.saving) nav.add(it) }
+    val select: (Tab) -> Unit = {
+        if (!model.saving) {
+            model.saveError = null
+            while (nav.isNotEmpty()) pop()
+            model.tab = it
+        }
+    }
+    BackHandler(current != null || model.tab != Tab.HOME) {
+        if (current != null) back() else select(Tab.HOME)
+    }
+    if (current is Page.Play) {
+        Playback(model, current.media, back)
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 760.dp
+        val inset = if (wide) 28.dp else 20.dp
+        Row {
+            if (wide) {
+                PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
+                    Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
+                    Tab.entries.forEach { tab ->
+                        NavigationDrawerItem(
+                            label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
+                            selected = model.tab == tab, onClick = { select(tab) },
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { open(Page.Profiles) }, modifier = Modifier.padding(12.dp)) {
+                        Icon(Icons.Default.Person, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(state.profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
+                    .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (current != null) {
+                        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    }
+                    val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
+                    Text(title, Modifier.weight(1f),
+                        style = if (current is Page.Details) MaterialTheme.typography.titleMedium
+                            else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
+                        if (state.servers.isNotEmpty()) {
+                            IconButton({ model.reload() }, enabled = !model.refreshing) {
+                                Icon(Icons.Default.Refresh, "Refresh")
+                            }
+                        }
+                        if (!wide) IconButton({ open(Page.Profiles) }) { Icon(Icons.Outlined.AccountCircle, state.profile.name, Modifier.size(28.dp)) }
+                    }
+                }
+                model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
+                if (model.refreshing || model.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                model.error?.let { Failure(it) { model.reload() } }
+                Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth()) {
+                    saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
+                        when (current) {
+                            is Page.Library -> Library(model.engine, current, open)
+                            is Page.Details -> Details(model.engine, current.media, open)
+                            is Page.Connect -> Connect(model, current, open)
+                            is Page.Controls -> Controls(model.engine, current.server)
+                            Page.Profiles -> Profiles(model, state)
+                            Page.Servers -> Servers(model, state, open)
+                            null -> when (model.tab) {
+                                Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, open)
+                                Tab.SEARCH -> Search(model.engine, open)
+                                Tab.SETTINGS -> Settings(model, state, open)
+                            }
+                            is Page.Play -> Unit
+                        }
+                    }
+                }
+                if (!wide && current == null) {
+                    val colors = MaterialTheme.colorScheme
+                    HorizontalDivider(color = colors.outlineVariant)
+                    Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup()) {
+                        Tab.entries.forEach { tab ->
+                            val active = model.tab == tab
+                            val tint = if (active) colors.primary else colors.onSurfaceVariant
+                            Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
+                                .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(tab.icon, null, tint = tint)
+                                Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
+                                    textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, open: (Page) -> Unit) {
+    if (state.servers.isEmpty()) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            item {
+                Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(120.dp))
+                Text("Welcome to Cinlum", style = MaterialTheme.typography.headlineMedium)
+                Text("Connect Plex, Jellyfin or Emby to bring your libraries together.",
+                    Modifier.widthIn(max = 340.dp).padding(vertical = 16.dp), textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                PrimaryAction("Add server", icon = Icons.Default.Add) { open(Page.Connect()) }
+            }
+        }
+        return
+    }
+    val featured = remember(state.hubs) {
+        val candidates = state.hubs.asSequence().flatMap { it.items }.filter {
+            it.artUrl != null && (it.mediaType == MediaType.MOVIE || it.mediaType == MediaType.EPISODE)
+        }
+        candidates.firstOrNull { it.viewOffsetMs == 0L } ?: candidates.firstOrNull()
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+        if (state.unavailable.isNotEmpty()) item {
+            Caption("Couldn't refresh " + state.unavailable.joinToString())
+        }
+        if (tab == Tab.LIBRARIES || state.hubs.isEmpty()) {
+            state.libraries.groupBy { it.serverId }.forEach { (_, libraries) ->
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Section(libraries.first().serverName)
+                        libraries.forEach { lib ->
+                            Entry(lib.title, lib.itemCount?.let { "$it items" }.orEmpty(), libraryIcon(lib.kind)) {
+                                open(Page.Library(lib))
+                            }
+                        }
+                    }
+                }
+            }
+            if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
+        } else {
+            if (featured != null) item { Spotlight(featured, open) }
+            items(state.hubs, key = { it.id }) { hub ->
+                val library = state.libraries.find { "recent_library:" + it.serverId + ":" + it.id == hub.hubKey }
+                Shelf(library?.title ?: hub.title, hub.items, open,
+                    library?.let { "Recently added · " + it.serverName })
+            }
+        }
+    }
+}

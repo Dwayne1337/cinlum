@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- rustls-platform-verifier supplies a restrictive config that overrides
+         usesCleartextTraffic, even for the user's own HTTP media servers. -->
+    <application
+        android:name=".CinlumApplication"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_rules"
+        android:icon="@mipmap/cinlum"
+        android:label="Cinlum"
+        android:theme="@style/Cinlum"
+        android:networkSecurityConfig="@xml/cinlum_network"
+        tools:replace="android:networkSecurityConfig">
+        <!-- Let Compose adapt in place so changing the theme or rotating does
+             not restart playback or clear an in-progress sign-in. -->
+        <activity android:name=".MainActivity" android:exported="true"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

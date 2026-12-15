@@ -1,0 +1,85 @@
+name: Android dependency graph
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-dependency-graph
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  submit:
+    name: Submit verified Android dependency inventory
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      SOURCE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      # This workflow never checks out a PR or consumes a PR artifact. The
+      # dependency graph API requires contents:write, isolated from normal CI.
+      - name: Require successful CI for current main
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$SOURCE_SHA" != "$current_main" ]]; then
+            echo 'Skipped an older main commit; its inventory must not replace the current dependency graph.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          successful_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f event=push -f branch=main -f head_sha="$SOURCE_SHA" -f status=success -f per_page=1 \
+            --jq '.total_count')
+          if [[ ! "$successful_runs" =~ ^[0-9]+$ ]] || (( successful_runs < 1 )); then
+            echo 'The selected main commit must finish the full CI workflow successfully before dependency submission.' >&2
+            exit 1
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.source.outputs.ready == 'true'
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.source.outputs.ready == 'true'
+        with:
+          python-version: '3.13'
+      - name: Validate committed inventory and prepare snapshot
+        if: steps.source.outputs.ready == 'true'
+        run: |
+          python3 scripts/ci/github-android-dependencies.py \
+            --repository "$GITHUB_REPOSITORY" --sha "$SOURCE_SHA" --ref refs/heads/main \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output "$RUNNER_TEMP/android-dependency-snapshot.json"
+      - name: Submit exact main snapshot
+        if: steps.source.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$SOURCE_SHA" != "$current_main" ]]; then
+            echo 'Main advanced while preparing the snapshot; the newer successful CI run will submit its inventory.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" \
+            -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            --input "$RUNNER_TEMP/android-dependency-snapshot.json"
+          echo "Submitted the verified Android dependency graph for \`$SOURCE_SHA\`." >> "$GITHUB_STEP_SUMMARY"

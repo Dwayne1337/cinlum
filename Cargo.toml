@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cinlum-core",
+    "crates/cinlum-desktop",
+    "crates/uniffi-bindgen",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "gzip", "json", "rustls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+jiff = "1.1.1"
+url = "2"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+tracing = "0.1"
+sha2 = "0.11.3"
+rand = "0.10.5"
+regex = "1"
+uniffi = "=0.33.0"
+
+# Routine CI checks correctness without paying for production optimization or
+# debug symbols. Full release builds keep Cargo's normal release settings.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = 0
+codegen-units = 16
+incremental = true
+
+# Keep poster decoding and resizing responsive in development and fast CI
+# artifacts too; these loops process millions of pixels per visible screen.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3

@@ -1,0 +1,10 @@
+Package: dwrote 0.11.5
+Published crate license declaration: MPL-2.0
+Declared authors: The Servo Project Developers, Vladimir Vukicevic <vladimir@pobox.com>
+Repository: https://github.com/servo/dwrote-rs
+
+The published source archive does not include a standalone license text.
+Its original manifest's author and license declarations are preserved here.
+The accompanying standard MPL-2.0 text is a reference for that declared grant;
+no missing upstream copyright wording or copyright year has been invented.
+The complete original sources are available through Cargo.lock/crates.io.

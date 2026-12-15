@@ -1,0 +1,137 @@
+{
+  "format_version": 1,
+  "files": [
+    {
+      "path": "assets/shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl",
+      "sha256": "8c58291740146bd766a4d73f132775a797fe80f7d07919b5d767e27a5dc85656"
+    },
+    {
+      "path": "licenses/assets/Anime4K_AutoDownscalePre_x2-NOTICE.txt",
+      "sha256": "74853ce8f06d0d788f518aeee13c5a789f6cf9be10e417d1bb57454a2ac03472"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Clamp_Highlights.glsl",
+      "sha256": "44138621cb8f31a32426b631bd2b2d334a3b6a9f58295c06331e43e37eaced00"
+    },
+    {
+      "path": "licenses/assets/Anime4K_Clamp_Highlights-NOTICE.txt",
+      "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Compute_Statistics.glsl",
+      "sha256": "0d22075f18968e6935e062102ae16b8765cfc8ab8cf854b28fa8c447595817ba"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
+      "sha256": "67ea3ed26539e8de3b7d307688535d2ff17e8d147e11dda0247da7770dbecf41"
+    },
+    {
+      "path": "licenses/assets/Anime4K_Restore_CNN_M-NOTICE.txt",
+      "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Restore_CNN_VL.glsl",
+      "sha256": "35036722733305cd4d4e57660b883bbe2569ba2914033c254327107d7b77e35e"
+    },
+    {
+      "path": "licenses/assets/Anime4K_Restore_CNN_VL-NOTICE.txt",
+      "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
+      "sha256": "bf1a900a3ec609f73ddc814f5b17752a9c56c45acbfa011ce2575ee5c31bdad7"
+    },
+    {
+      "path": "licenses/assets/Anime4K_Upscale_CNN_x2_M-NOTICE.txt",
+      "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
+      "sha256": "b8cf4de055bd32da962126db744482d39b9b099a824d79fe6524b4de02338a90"
+    },
+    {
+      "path": "licenses/assets/Anime4K_Upscale_CNN_x2_VL-NOTICE.txt",
+      "sha256": "96db1b4a359df16db0d8c4542ebea489dbf6cbc02aa04eda10d3409de44cb88a"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F16.glsl",
+      "sha256": "9ed3fe29530cba4af4f1c5d7a25d515284be78adee048d6699e6883b8e18ffa4"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F16-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F16_DN.glsl",
+      "sha256": "c83645164efadffb3084206b970fc8dd01d610d6651ef9f7a02a9622ff310e9e"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F16_DN-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F16_DS.glsl",
+      "sha256": "3020008f8e90450ad112d757887170629718cb352c6b2163a6453a02b21017b3"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F16_DS-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F32.glsl",
+      "sha256": "52a281c565cafec756bb69f3e8bfd1b822e04a8f5a4e900d65ab22176c01070e"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F32-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F32_DN.glsl",
+      "sha256": "3f6b26ee106425efb86203991fb788c2ac4be118496c9c029f31273f546f6e6d"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F32_DN-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/artcnn/ArtCNN_C4F32_DS.glsl",
+      "sha256": "a04c9cba6fbb8e6db9239d61848390208aedf8e348ef116e12174c803d22077e"
+    },
+    {
+      "path": "licenses/assets/ArtCNN_C4F32_DS-NOTICE.txt",
+      "sha256": "13a6869be9d6a9ad5f271293d74fc29048623f2f3140ca4f563c3f0d01607727"
+    },
+    {
+      "path": "assets/shaders/nvscaler/NVScaler.glsl",
+      "sha256": "3b34cd9d92ef1766d99ccd5f49db08e7e5e2c2ffcd1061d18a099244ed203755"
+    },
+    {
+      "path": "licenses/assets/NVScaler-NOTICE.txt",
+      "sha256": "c978863db35fce7ab9e44fd0fd77972d985edd679130fd2abff66b3a1cbb9a00"
+    },
+    {
+      "path": "assets/typography/licenses/Inter-OFL.txt",
+      "sha256": "5dd548d31a85f756e01d63e00d7faf1e324103ed3e9102fcbbabf2cc2db6dd39"
+    },
+    {
+      "path": "licenses/assets/Inter-OFL.txt",
+      "sha256": "5dd548d31a85f756e01d63e00d7faf1e324103ed3e9102fcbbabf2cc2db6dd39"
+    },
+    {
+      "path": "assets/typography/res/font/inter_bold.ttf",
+      "sha256": "690ea9fe90414fe7c4e7f4a5ad9999ddb430efffc909e033efef34ab238fb7d9"
+    },
+    {
+      "path": "assets/typography/res/font/inter_medium.ttf",
+      "sha256": "adb3ba3c288389d69f0795761042009c2753e26f47a4bccbbaff6c1ef3cf4f71"
+    },
+    {
+      "path": "assets/typography/res/font/inter_regular.ttf",
+      "sha256": "1187aa94c49b9fd1c2f921c75e54437f4fd525f57b0643a97414611f41f7bd45"
+    },
+    {
+      "path": "assets/typography/res/font/inter_semibold.ttf",
+      "sha256": "1d1b718b45253132939670e8880b4065028895006301093ca160eebc42f38806"
+    }
+  ]
+}

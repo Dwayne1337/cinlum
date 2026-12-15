@@ -1,0 +1,15 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.bat text eol=lf
+*.png -text
+*.ico -text
+*.ttf -text
+*.jar -text
+
+# These upstream bytes are hashed by the dependency provenance checks.
+# Preserve original CRLF/LF exactly on every operating system.
+/licenses/** -text
+/assets/typography/licenses/** -text
+/assets/shaders/** -text
+/apps/apple/iOS/MPVKit-LICENSE.txt -text

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Cinlum
+Comment=Native Plex, Jellyfin and Emby media client
+Exec=cinlum %U
+Icon=cinlum
+Terminal=false
+Categories=AudioVideo;Player;Video;Audio;
+MimeType=x-scheme-handler/cinlum;
+StartupWMClass=com.cinlum.desktop

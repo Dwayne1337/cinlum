@@ -1,0 +1,5404 @@
+use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::PlexClient};
+use crate::error::{CinlumError, Result};
+use crate::models::*;
+use crate::services::{
+    dedup, deep_links,
+    discord::DiscordRpc,
+    downloads::{DownloadManager, RetryMode},
+    remote::CompanionRemoteService,
+    watch_together::{PublicationTarget, WatchTogetherService},
+};
+use crate::storage::Storage;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[path = "plex_links.rs"]
+mod plex_links;
+pub use plex_links::PlexLink;
+
+#[derive(Clone)]
+struct ProfileContext {
+    id: String,
+    revision: u64,
+}
+
+enum SignInProvider {
+    Plex,
+    QuickConnect,
+}
+
+#[derive(Clone)]
+struct QuickAttempt {
+    profile: ProfileContext,
+    attempt: u64,
+    base_url: String,
+    secret: String,
+}
+
+fn cancelled_room_request() -> CinlumError {
+    CinlumError::Auth {
+        message: "The room request was cancelled.".into(),
+    }
+}
+
+struct RoomRequest {
+    generation: u64,
+    profile: ProfileContext,
+    relay: String,
+    code: Option<String>,
+}
+
+#[derive(Default)]
+struct ProfileSession {
+    pending_room: Option<RoomRequest>,
+    latest_room_request: Option<u64>,
+    revision: u64,
+    plex_attempt: u64,
+    pending_plex_pin: Option<(i64, ProfileContext)>,
+    quick_attempt: u64,
+    pending_quick: Option<QuickAttempt>,
+}
+
+// Only preparations that overlap a provider write need to remember it after
+// the SQLite row disappears. Dropping the request also retires its offset.
+struct ResumeRead {
+    owner: ProgressOwner,
+    item: String,
+    storage: Arc<Storage>,
+    slot: Option<i64>,
+}
+
+impl ResumeRead {
+    fn finish(&mut self) -> Option<i64> {
+        if let Some(id) = self.slot.take()
+            && let Ok(position) = self.storage.end_resume_read(id)
+        {
+            return position;
+        }
+        // A read-only or full database may still have a usable pending row.
+        self.storage
+            .pending_resume_position(&self.owner, &self.item)
+            .ok()
+            .flatten()
+    }
+}
+
+impl Drop for ResumeRead {
+    fn drop(&mut self) {
+        if let Some(id) = self.slot.take() {
+            let _ = self.storage.end_resume_read(id);
+        }
+    }
+}
+
+const PARTIAL_LIBRARIES: &str = "Some libraries could not be refreshed. Please try again.";
+
+fn artwork_route(
+    url: &url::Url,
+    servers: Vec<ServerConnection>,
+) -> Option<(ServerConnection, &str)> {
+    servers
+        .into_iter()
+        .filter(|s| {
+            s.server_type == ServerType::Plex
+                && url
+                    .query_pairs()
+                    .any(|(key, value)| key == "X-Plex-Token" && value == s.access_token)
+        })
+        .filter_map(|server| {
+            let path = std::iter::once(&server.base_url)
+                .chain(server.alternate_urls.iter())
+                .filter_map(|value| url::Url::parse(value).ok())
+                .filter(|base| url.origin() == base.origin())
+                .filter_map(|base| url.path().strip_prefix(base.path().trim_end_matches('/')))
+                .filter(|path| path.starts_with('/'))
+                .min_by_key(|path| path.len())?;
+            Some((server, path))
+        })
+        // A shorter relative path means a more specific proxy mount.
+        .min_by_key(|(_, path)| path.len())
+}
+
+fn next_episode(children: Vec<MediaItem>, current: i32) -> Option<MediaItem> {
+    children
+        .into_iter()
+        .filter(|ep| {
+            ep.media_type == MediaType::Episode
+                && ep.index_number.is_some_and(|index| index > current)
+        })
+        .min_by_key(|ep| ep.index_number)
+}
+
+// A partial response can add or refresh sections, but cannot confirm removal.
+fn omitted_sections(
+    current: &[LibrarySection],
+    cached: Vec<LibrarySection>,
+) -> Vec<LibrarySection> {
+    let mut ids: std::collections::HashSet<_> = current.iter().map(|s| s.id.clone()).collect();
+    cached
+        .into_iter()
+        .filter(|s| ids.insert(s.id.clone()))
+        .collect()
+}
+
+type HomeRefreshLocks = std::sync::Mutex<
+    std::collections::HashMap<(String, String), std::sync::Weak<tokio::sync::Mutex<()>>>,
+>;
+
+/// A single-use report for clients that stage locally ahead of their network FIFO.
+/// The caller cannot accidentally pair a checkpoint with another item's owner.
+#[derive(uniffi::Object)]
+pub struct PlaybackReport {
+    pending: std::sync::Mutex<Option<PendingReport>>,
+}
+
+enum PendingReport {
+    Progress {
+        staged: Option<StagedProgress>,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    },
+    Watched(WatchedChange),
+}
+
+/// A manual change can supersede only the checkpoint present at the button press.
+pub struct WatchedChange {
+    owner: ProgressOwner,
+    item_id: String,
+    watched: bool,
+    pending: Option<i64>,
+}
+
+/// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
+/// available to recovery, including on cancellation or queue shutdown.
+pub struct StagedProgress {
+    id: i64,
+    path: PathBuf,
+    claim: std::fs::File,
+}
+
+impl StagedProgress {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+}
+
+impl Drop for StagedProgress {
+    fn drop(&mut self) {
+        // Row IDs are never reused. If cleanup is interrupted, the OS
+        // releases the lock and replay can reclaim the abandoned row.
+        let _ = self.claim.unlock();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct CinlumEngine {
+    storage: Arc<Storage>,
+    plex: PlexClient,
+    jellyfin: JellyfinClient,
+    explore: ExploreClient,
+    downloads: DownloadManager,
+    watch_together: WatchTogetherService,
+    discord: DiscordRpc,
+    remote: CompanionRemoteService,
+    data_dir: PathBuf,
+    home_refreshes: HomeRefreshLocks,
+    watch_writes: tokio::sync::Mutex<()>,
+    profile_switch: tokio::sync::Mutex<()>,
+    profile_session: std::sync::Mutex<ProfileSession>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl CinlumEngine {
+    #[uniffi::constructor]
+    pub fn new(data_dir: String) -> Result<Arc<Self>> {
+        let dir = PathBuf::from(&data_dir);
+        std::fs::create_dir_all(&dir)?;
+        let db_path = crate::storage::database_path(&dir);
+        let storage = Arc::new(Storage::open(&db_path)?);
+        let client_id = format!("cinlum-{}-{}", std::env::consts::OS, uuid::Uuid::new_v4());
+
+        Ok(Arc::new(Self {
+            downloads: DownloadManager::new(storage.clone()),
+            storage,
+            plex: PlexClient::new(client_id.clone()),
+            jellyfin: JellyfinClient::new(client_id),
+            explore: ExploreClient::new(),
+            watch_together: WatchTogetherService::new(),
+            discord: DiscordRpc::new(),
+            remote: CompanionRemoteService::new(),
+            data_dir: dir,
+            home_refreshes: Default::default(),
+            watch_writes: tokio::sync::Mutex::new(()),
+            profile_switch: tokio::sync::Mutex::new(()),
+            profile_session: std::sync::Mutex::new(ProfileSession::default()),
+        }))
+    }
+
+    // ---- Profiles ----
+
+    /// Optional artwork recovery for the currently authenticated profile only.
+    pub async fn resolve_image_fallback(&self, image_url: String) -> Result<Option<String>> {
+        let profile = self.storage.active_profile()?;
+
+        let Ok(url) = url::Url::parse(&image_url) else {
+            return Ok(None);
+        };
+        let servers = self.storage.list_servers(&profile.id)?;
+        let Some((server, relative)) = artwork_route(&url, servers) else {
+            return Ok(None);
+        };
+        let path = if relative == "/photo/:/transcode" {
+            url.query_pairs()
+                .find(|(key, _)| key == "url")
+                .map(|(_, value)| value.into_owned())
+        } else {
+            Some(relative.into())
+        };
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let segments: Vec<_> = path.split('/').collect();
+        if segments.len() < 5
+            || segments[..3] != ["", "library", "metadata"]
+            || !matches!(segments[4], "thumb" | "art")
+            || segments[3].is_empty()
+        {
+            return Ok(None);
+        }
+        let server = self.ensure_reachable_server(server).await;
+        if !server.is_online {
+            return Ok(None);
+        }
+        let Some(token) = self.plex_session(&server)? else {
+            return Ok(None);
+        };
+        self.plex
+            .fallback_artwork(&server, segments[3], segments[4], &token)
+            .await
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<UserProfile>> {
+        self.storage.list_profiles()
+    }
+
+    pub fn active_profile(&self) -> Result<UserProfile> {
+        self.storage.active_profile()
+    }
+
+    pub fn create_profile(
+        &self,
+        name: String,
+        avatar_url: Option<String>,
+        plex_home_uuid: Option<String>,
+        pin: Option<String>,
+    ) -> Result<UserProfile> {
+        self.storage
+            .create_profile(name, avatar_url, plex_home_uuid, pin)
+    }
+
+    pub fn switch_profile(&self, identifier: String, pin: Option<String>) -> Result<UserProfile> {
+        let mut session = self.profile_session.lock().unwrap();
+        let previous = self.storage.active_profile()?.id;
+        let profile = self.storage.switch_profile(&identifier, pin.as_deref())?;
+        if previous != profile.id {
+            self.retire_profile_session(&mut session);
+        }
+        Ok(profile)
+    }
+
+    pub async fn switch_profile_authenticated(
+        &self,
+        identifier: String,
+        pin: Option<String>,
+    ) -> Result<UserProfile> {
+        let _guard = self.profile_switch.lock().await;
+        let active = self.active_profile()?;
+        if active.id == identifier || active.name.eq_ignore_ascii_case(&identifier) {
+            return Ok(active);
+        }
+        self.switch_profile(identifier, pin)
+    }
+
+    pub async fn admin_set_profile_pin(
+        &self,
+        server_id: String,
+        profile_uuid: String,
+        new_pin: Option<String>,
+        current_pin: Option<String>,
+    ) -> Result<()> {
+        let _guard = self.profile_switch.lock().await;
+        let server = self.admin_server(&server_id).await?;
+        if new_pin
+            .as_ref()
+            .is_some_and(|pin| pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "A Plex PIN must contain exactly four digits.".into(),
+            });
+        }
+        let (token, owner_uuid) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
+            message: "Sign in to Plex first.".into(),
+        })?;
+        self.plex
+            .set_home_pin(
+                &token,
+                &profile_uuid,
+                new_pin.as_deref(),
+                current_pin.as_deref(),
+                profile_uuid == owner_uuid,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub fn delete_profile(&self, profile_id: String) -> Result<()> {
+        let mut session = self.profile_session.lock().unwrap();
+        let previous = self.storage.active_profile().ok().map(|p| p.id);
+        self.downloads.delete_profile(&profile_id)?;
+        if previous != self.storage.active_profile().ok().map(|p| p.id) {
+            self.retire_profile_session(&mut session);
+        }
+        Ok(())
+    }
+
+    // ---- Auth & Server Management ----
+
+    pub async fn plex_start_pin_auth(&self) -> Result<PlexPinAuth> {
+        let (context, attempt) = self.begin_sign_in(SignInProvider::Plex)?;
+        let pin = self.plex.create_pin().await?;
+        self.remember_plex_pin(pin.pin_id, context, attempt)?;
+        Ok(pin)
+    }
+
+    pub async fn discover_local_jellyfin_servers(&self) -> Result<Vec<DiscoveredServer>> {
+        self.jellyfin.discover_local_servers().await
+    }
+
+    pub async fn connect_jellyfin_or_emby(
+        &self,
+        base_url: String,
+        username: String,
+        password: String,
+        server_type: ServerType,
+    ) -> Result<ServerConnection> {
+        let profile = self.profile_context()?;
+        let conn = self
+            .jellyfin
+            .authenticate(&base_url, &username, &password, server_type, &profile.id)
+            .await?;
+        self.commit_sign_in(&profile, conn, None)
+    }
+
+    pub async fn jellyfin_start_quick_connect(
+        &self,
+        base_url: String,
+    ) -> Result<QuickConnectState> {
+        let (profile, attempt) = self.begin_sign_in(SignInProvider::QuickConnect)?;
+        let state = self.jellyfin.initiate_quick_connect(&base_url).await?;
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &profile)?;
+        if session.quick_attempt != attempt {
+            return Err(Self::expired_quick());
+        }
+        session.pending_quick = Some(QuickAttempt {
+            profile,
+            attempt,
+            base_url: base_url.trim_end_matches('/').into(),
+            secret: state.secret.clone(),
+        });
+        Ok(state)
+    }
+
+    pub async fn jellyfin_poll_quick_connect(
+        &self,
+        base_url: String,
+        secret: String,
+    ) -> Result<Option<ServerConnection>> {
+        let pending = {
+            let session = self.profile_session.lock().unwrap();
+            let pending = session
+                .pending_quick
+                .as_ref()
+                .filter(|q| q.base_url == base_url.trim_end_matches('/') && q.secret == secret)
+                .ok_or_else(Self::expired_quick)?;
+            self.require_profile_context(&session, &pending.profile)?;
+            pending.clone()
+        };
+        let result = self
+            .jellyfin
+            .poll_quick_connect_guarded(&pending.base_url, &secret, &pending.profile.id, || {
+                let session = self.profile_session.lock().unwrap();
+                self.require_profile_context(&session, &pending.profile)?;
+                Self::require_quick(&session, pending.attempt)
+            })
+            .await?;
+        result
+            .map(|conn| self.commit_sign_in(&pending.profile, conn, Some(pending.attempt)))
+            .transpose()
+    }
+
+    pub fn add_manual_server(&self, server: ServerConnection) -> Result<()> {
+        self.storage.upsert_server(&server)
+    }
+
+    pub fn list_servers(&self) -> Result<Vec<ServerConnection>> {
+        let profile = self.storage.active_profile()?;
+        self.storage.list_servers(&profile.id)
+    }
+
+    pub fn remove_server(&self, server_id: String) -> Result<()> {
+        self.storage.remove_server(&server_id)
+    }
+
+    // ---- Discover, Libraries, Search, Detail ----
+
+    async fn ensure_reachable_server(&self, mut server: ServerConnection) -> ServerConnection {
+        if server.server_type == ServerType::Plex {
+            if let Some(url) = self.plex.resolve_working_url(&server).await {
+                if url != server.base_url {
+                    let old = std::mem::replace(&mut server.base_url, url.clone());
+                    let old_alternates = server.alternate_urls.clone();
+                    server.alternate_urls.retain(|u| *u != url && *u != old);
+                    server.alternate_urls.push(old.clone());
+                    let _ = self
+                        .storage
+                        .update_server_route(&server, &old, &old_alternates);
+                }
+                server.is_online = true;
+            } else {
+                server.is_online = false;
+            }
+        }
+        server
+    }
+
+    async fn media_server(&self, id: &str) -> Result<ServerConnection> {
+        self.reachable_media_server(self.storage.get_server(id)?)
+            .await
+    }
+
+    async fn reachable_media_server(&self, server: ServerConnection) -> Result<ServerConnection> {
+        let server = self.ensure_reachable_server(server).await;
+        if server.server_type == ServerType::Plex && !server.is_online {
+            return Err(CinlumError::Network {
+                message: format!("Could not verify a route to {}.", server.name),
+            });
+        }
+        Ok(server)
+    }
+
+    pub fn get_cached_home(&self) -> Result<Vec<ServerHomeSnapshot>> {
+        Ok(self
+            .list_servers()?
+            .iter()
+            .filter_map(|s| {
+                let mut cached = self
+                    .storage
+                    .cached_home_for_profile(&s.id, &s.profile_id)
+                    .ok()
+                    .flatten()?;
+                if cached.server.profile_id != s.profile_id
+                    || cached.server.access_token != s.access_token
+                {
+                    return None;
+                }
+                cached.server = s.clone(); // Stored content is not proof of connectivity.
+                Some(cached)
+            })
+            .collect())
+    }
+
+    pub async fn get_server_home(&self, server_id: String) -> Result<ServerHomeSnapshot> {
+        self.home_for_server(self.storage.get_server(&server_id)?)
+            .await
+    }
+}
+
+impl CinlumEngine {
+    /// Cached sections remain useful for matches, but cannot prove absence.
+    /// Unrelated Home feed failures do not affect library discovery.
+    pub async fn get_libraries_with_completion(&self) -> Result<(Vec<LibrarySection>, bool)> {
+        use futures_util::{StreamExt, stream};
+        let results = stream::iter(self.list_servers()?)
+            .map(|s| self.discover_sections(s))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut sections = Vec::new();
+        let mut complete = true;
+        for result in results {
+            match result {
+                Ok((libraries, loaded)) => {
+                    complete &= loaded;
+                    sections.extend(libraries);
+                }
+                Err(_) => complete = false,
+            }
+        }
+        Ok((sections, complete))
+    }
+
+    fn discovery_sources(&self) -> Result<(AppSettings, Vec<ServerConnection>)> {
+        let id = self.storage.active_profile()?.id;
+        Ok((
+            self.storage.get_settings(&id)?,
+            self.storage.list_servers(&id)?,
+        ))
+    }
+
+    fn home_refresh_lock(&self, server: &ServerConnection) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.home_refreshes.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let slot = locks
+            .entry((server.profile_id.clone(), server.id.clone()))
+            .or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let lock = Arc::new(tokio::sync::Mutex::new(()));
+            *slot = Arc::downgrade(&lock);
+            lock
+        })
+    }
+
+    fn home_snapshot(&self, server: &ServerConnection) -> Result<ServerHomeSnapshot> {
+        let cached = self
+            .storage
+            .cached_home_for_profile(&server.id, &server.profile_id)?;
+        Ok(Storage::home_for_connection(server, cached))
+    }
+
+    async fn library_sections(
+        &self,
+        server: &ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
+        let (mut sections, complete) = match server.server_type {
+            ServerType::Plex => self.plex.get_libraries_with_completion(server).await?,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_libraries_with_completion(server).await?
+            }
+        };
+        let received = sections.len();
+        let mut ids = std::collections::HashSet::new();
+        sections.retain(|section| !section.id.trim().is_empty() && ids.insert(section.id.clone()));
+        let complete = complete && sections.len() == received;
+        Ok((sections, complete))
+    }
+
+    async fn discover_sections(
+        &self,
+        server: ServerConnection,
+    ) -> Result<(Vec<LibrarySection>, bool)> {
+        // Discovery never waits for a Home feed or publishes over an in-flight
+        // refresh. Read the cache after the request so partial results can use
+        // the most recently published sections for this account.
+        let refresh = self.home_refresh_lock(&server);
+        let write = refresh.try_lock().ok();
+        let ticket = write
+            .as_ref()
+            .and_then(|_| self.storage.begin_home_refresh().ok());
+        let server = self.ensure_reachable_server(server).await;
+        let live = if server.server_type == ServerType::Plex && !server.is_online {
+            None
+        } else {
+            self.library_sections(&server).await.ok()
+        };
+        let Some((mut sections, complete)) = live else {
+            return Ok((self.home_snapshot(&server)?.libraries, false));
+        };
+        if let Some(ticket) = ticket {
+            let saved = self.storage.merge_home(&server, ticket, |mut home| {
+                if complete {
+                    if home.error.as_deref() == Some(PARTIAL_LIBRARIES) {
+                        home.error = None;
+                    }
+                    let current: std::collections::HashSet<_> = sections
+                        .iter()
+                        .map(|s| format!("recent_library:{}:{}", server.id, s.id))
+                        .collect();
+                    home.hubs.retain(|h| {
+                        !h.hub_key.starts_with("recent_library:") || current.contains(&h.id)
+                    });
+                }
+                let retained = if complete {
+                    vec![]
+                } else {
+                    omitted_sections(&sections, home.libraries)
+                };
+                home.libraries = sections.clone();
+                home.libraries.extend(retained);
+                home
+            });
+            if let Ok(home) = saved {
+                return Ok((home.libraries, complete));
+            }
+        }
+        // Unavailable storage cannot turn a successful provider read into a failure.
+        if !complete && let Ok(home) = self.home_snapshot(&server) {
+            sections.extend(omitted_sections(&sections, home.libraries));
+        }
+        Ok((sections, complete))
+    }
+
+    async fn home_for_server(&self, server: ServerConnection) -> Result<ServerHomeSnapshot> {
+        let refresh = self.home_refresh_lock(&server);
+        let _guard = refresh.lock().await;
+        let ticket = self.storage.begin_home_refresh();
+        let server = self.ensure_reachable_server(server).await;
+        if server.server_type == ServerType::Plex && !server.is_online {
+            let mut home = self.home_snapshot(&server)?;
+            home.error = Some(format!(
+                "{} is offline or unreachable. Showing saved library content.",
+                server.name
+            ));
+            return Ok(home);
+        }
+        let (libraries, hubs) = match server.server_type {
+            ServerType::Plex => {
+                let (libraries, hubs) =
+                    tokio::join!(self.library_sections(&server), self.plex.get_hubs(&server));
+                (libraries, hubs.map(|hubs| (hubs, None)))
+            }
+            ServerType::Jellyfin | ServerType::Emby => {
+                let (libraries, refresh) = tokio::join!(
+                    self.library_sections(&server),
+                    self.jellyfin.get_hubs(&server)
+                );
+                (libraries, refresh.map(|feed| (feed.hubs, feed.failed_feed)))
+            }
+        };
+        let online = if server.server_type == ServerType::Plex {
+            server.is_online
+        } else {
+            libraries.is_ok() || hubs.is_ok()
+        };
+        let results = if let Ok((sections, _)) = &libraries {
+            use futures_util::{StreamExt, stream};
+            let connection = &server;
+            stream::iter(sections.clone())
+                .map(move |library| async move {
+                    let result = match connection.server_type {
+                        ServerType::Plex => {
+                            self.plex
+                                .get_library_recently_added(connection, &library)
+                                .await
+                        }
+                        ServerType::Jellyfin | ServerType::Emby => {
+                            self.jellyfin
+                                .get_library_recently_added(connection, &library)
+                                .await
+                        }
+                    };
+                    (library, result)
+                })
+                .buffered(4)
+                .collect::<Vec<_>>()
+                .await
+        } else {
+            vec![]
+        };
+        let merge = |mut home: ServerHomeSnapshot| {
+            home.server.is_online = online;
+            let mut feed_error = None;
+            let hubs = hubs.map(|(mut hubs, failed_feed)| {
+                if let Some((key, error)) = failed_feed {
+                    feed_error = Some(error);
+                    if let Some(cached) = home.hubs.iter().find(|h| h.hub_key == key) {
+                        if key == "continue_watching" {
+                            hubs.insert(0, cached.clone());
+                        } else {
+                            hubs.push(cached.clone());
+                        }
+                    }
+                }
+                hubs
+            });
+            let libraries_loaded = libraries.is_ok();
+            let mut retained_sections = Vec::new();
+            let cached_library_hubs: Vec<_> = home
+                .hubs
+                .iter()
+                .filter(|h| h.hub_key.starts_with("recent_library:"))
+                .cloned()
+                .collect();
+            // Section discovery can recover independently. Only its dedicated
+            // warning is cleared there, so a failed feed must take priority.
+            home.error = hubs
+                .as_ref()
+                .err()
+                .or(feed_error.as_ref())
+                .map(ToString::to_string);
+            let partial_libraries = !matches!(libraries, Ok((_, true)));
+            if let Ok((sections, complete)) = libraries {
+                if !complete {
+                    retained_sections = omitted_sections(&sections, home.libraries);
+                }
+                home.libraries = sections;
+            }
+            if let Ok(hubs) = hubs {
+                home.hubs = hubs;
+            }
+            if libraries_loaded {
+                // Keep each library independently configurable, including empty libraries.
+                home.hubs.retain(|h| {
+                    !h.hub_key.starts_with("recent_library:")
+                        && !(h.id.contains(":home.") && h.id.ends_with(".recent"))
+                });
+                for (library, result) in results {
+                    match result {
+                        Ok(hub) => home.hubs.push(hub),
+                        Err(_) => {
+                            let id = format!("recent_library:{}:{}", server.id, library.id);
+                            let hub = cached_library_hubs
+                                .iter()
+                                .find(|h| h.id == id)
+                                .cloned()
+                                .unwrap_or(Hub {
+                                    id: id.clone(),
+                                    title: format!(
+                                        "Recently Added · {} — {}",
+                                        server.name, library.title
+                                    ),
+                                    hub_key: id,
+                                    server_id: Some(server.id.clone()),
+                                    items: vec![],
+                                });
+                            home.hubs.push(hub);
+                            if home.error.is_none() {
+                                home.error = Some(format!(
+                                    "Recently added items from '{}' could not be refreshed. Try again when the library is available.",
+                                    library.title
+                                ));
+                            }
+                        }
+                    }
+                }
+                for section in retained_sections {
+                    let id = format!("recent_library:{}:{}", server.id, section.id);
+                    if let Some(hub) = cached_library_hubs.iter().find(|h| h.id == id) {
+                        home.hubs.push(hub.clone());
+                    }
+                    home.libraries.push(section);
+                }
+            } else {
+                for hub in cached_library_hubs {
+                    if !home.hubs.iter().any(|h| h.id == hub.id) {
+                        home.hubs.push(hub);
+                    }
+                }
+            }
+            // Section-only discovery can clear this warning, but cannot repair
+            // a failed feed. Give any feed error priority in the cached banner.
+            if partial_libraries && home.error.is_none() {
+                home.error = Some(PARTIAL_LIBRARIES.into());
+            }
+            home
+        };
+        if online {
+            self.storage.merge_home(&server, ticket?, merge)
+        } else {
+            Ok(merge(self.home_snapshot(&server)?))
+        }
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl CinlumEngine {
+    pub async fn get_library_discovery(&self) -> Result<LibraryDiscovery> {
+        let (sections, complete) = self.get_libraries_with_completion().await?;
+        Ok(LibraryDiscovery { sections, complete })
+    }
+
+    pub async fn get_libraries(&self) -> Result<Vec<LibrarySection>> {
+        self.get_libraries_with_completion()
+            .await
+            .map(|(libraries, _)| libraries)
+    }
+
+    pub async fn get_discover_hubs(&self) -> Result<Vec<Hub>> {
+        use futures_util::{StreamExt, stream};
+        let results = stream::iter(self.list_servers()?)
+            .map(|s| self.home_for_server(s))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        Ok(dedup::merge_discover_hubs(
+            results
+                .into_iter()
+                .filter_map(|r| r.ok())
+                .flat_map(|h| h.hubs)
+                .collect(),
+        ))
+    }
+
+    pub fn merge_home_hubs(&self, hubs: Vec<Hub>) -> Vec<Hub> {
+        dedup::merge_discover_hubs(hubs)
+    }
+
+    pub async fn get_library_items(&self, query: LibraryQuery) -> Result<Vec<MediaItem>> {
+        Ok(self.get_library_page(query).await?.items)
+    }
+
+    pub async fn get_library_page(&self, query: LibraryQuery) -> Result<LibraryPage> {
+        let server = self
+            .ensure_reachable_server(self.storage.get_server(&query.server_id)?)
+            .await;
+        if server.server_type == ServerType::Plex && !server.is_online {
+            return Err(CinlumError::Network {
+                message: format!(
+                    "{} is offline. Try again when the server is available.",
+                    server.name
+                ),
+            });
+        }
+        self.library_page_for_server(&server, query).await
+    }
+
+    async fn library_page_for_server(
+        &self,
+        server: &ServerConnection,
+        query: LibraryQuery,
+    ) -> Result<LibraryPage> {
+        match server.server_type {
+            ServerType::Plex => self.plex.get_library_page(server, &query).await,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_library_page(server, &query).await
+            }
+        }
+    }
+
+    /// Return all title metadata as one snapshot; artwork is loaded separately by the UI.
+    pub async fn get_complete_library(&self, query: LibraryQuery) -> Result<LibraryPage> {
+        self.get_complete_library_with_preview(query, |_| {}).await
+    }
+
+    pub async fn shuffle_library(
+        &self,
+        server_id: String,
+        library_id: String,
+    ) -> Result<Vec<MediaItem>> {
+        self.shuffle_library_scope(server_id, library_id, None)
+            .await
+    }
+
+    pub async fn shuffle_library_folder(
+        &self,
+        server_id: String,
+        library_id: String,
+        folder_id: String,
+    ) -> Result<Vec<MediaItem>> {
+        if folder_id.trim().is_empty() {
+            return Err(CinlumError::InvalidInput {
+                message: "Select a folder to shuffle.".into(),
+            });
+        }
+        self.shuffle_library_scope(server_id, library_id, Some(folder_id))
+            .await
+    }
+
+    async fn shuffle_library_scope(
+        &self,
+        server_id: String,
+        library_id: String,
+        folder_id: Option<String>,
+    ) -> Result<Vec<MediaItem>> {
+        let server = self.media_server(&server_id).await?;
+        let query = LibraryQuery {
+            server_id,
+            library_id,
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: folder_id.is_some(),
+            folder_id,
+            offset: 0,
+            limit: 200,
+        };
+        let fetch = |offset| {
+            self.library_page_for_server(
+                &server,
+                LibraryQuery {
+                    offset,
+                    ..query.clone()
+                },
+            )
+        };
+        let draw = |count| rand::random_range(0..count);
+        if query.folder_mode {
+            crate::services::library::shuffle_folder(fetch, draw).await
+        } else {
+            crate::services::library::shuffle_page(fetch, draw).await
+        }
+    }
+
+    pub async fn get_collections(
+        &self,
+        server_id: String,
+        library_id: String,
+    ) -> Result<Vec<MediaItem>> {
+        let server = self.media_server(&server_id).await?;
+        match server.server_type {
+            ServerType::Plex => self.plex.get_collections(&server, &library_id).await,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_collections(&server, &library_id).await
+            }
+        }
+    }
+
+    pub async fn get_playlists(&self) -> Result<Vec<MediaItem>> {
+        let (items, failed) = self.playlists_with_failures().await?;
+        if items.is_empty() && !failed.is_empty() {
+            return Err(CinlumError::Network {
+                message: "Could not load playlists from every Plex server.".into(),
+            });
+        }
+        Ok(items)
+    }
+
+    pub async fn get_media_detail(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<MediaDetail> {
+        let server = self.media_server(&server_id).await?;
+        let mut detail = match server.server_type {
+            ServerType::Plex => self.plex.get_detail(&server, &item_id).await?,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_detail(&server, &item_id).await?
+            }
+        };
+
+        // Enrich with MDBList tracker scores if configured
+        let settings = self.storage.get_settings(&server.profile_id)?;
+        if let (Some(api_key), Some(imdb)) =
+            (&settings.mdblist_api_key, &detail.item.external_ids.imdb)
+            && !api_key.is_empty()
+            && !imdb.is_empty()
+            && let Ok(scores) = self.explore.fetch_mdblist_scores(api_key, imdb).await
+        {
+            detail.tracker_scores = scores;
+        }
+        Ok(detail)
+    }
+
+    pub async fn search_server(&self, server_id: String, query: String) -> Result<SearchResults> {
+        self.search_connection(self.storage.get_server(&server_id)?, &query)
+            .await
+    }
+
+    async fn search_connection(
+        &self,
+        server: ServerConnection,
+        query: &str,
+    ) -> Result<SearchResults> {
+        let server = self.reachable_media_server(server).await?;
+        let request = async {
+            match server.server_type {
+                ServerType::Plex => self.plex.search(&server, query).await,
+                ServerType::Jellyfin | ServerType::Emby => {
+                    self.jellyfin.search(&server, query).await
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), request)
+            .await
+            .map_err(|_| CinlumError::Network {
+                message: format!("{} did not respond to search", server.name),
+            })?
+    }
+
+    pub async fn search_all_servers(&self, query: String) -> Result<SearchResults> {
+        self.search_excluding(query, None).await
+    }
+
+    /// Exclude only the failed physical copy, before grouping equivalent items.
+    /// This keeps the surviving copy's own metadata for room identity checks.
+    pub async fn search_room_copies(
+        &self,
+        query: String,
+        failed_server: String,
+        failed_item: String,
+    ) -> Result<SearchResults> {
+        self.search_excluding(query, Some((failed_server, failed_item)))
+            .await
+    }
+
+    // ---- Playback, Progress, Subtitles, Metadata ----
+
+    pub async fn prepare_playback(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+    ) -> Result<PreparedPlayback> {
+        let (detail, session) = self
+            .prepare_video_playback(server_id, item_id, version_id, quality)
+            .await?;
+        Ok(PreparedPlayback { detail, session })
+    }
+
+    pub async fn start_playback_session(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+    ) -> Result<PlaybackSessionInfo> {
+        self.prepare_video_playback(server_id, item_id, version_id, quality)
+            .await
+            .map(|(_, session)| session)
+    }
+
+    pub async fn report_progress(
+        &self,
+        server_id: String,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        let profile = self.storage.active_profile()?;
+        self.report_progress_for_profile(
+            profile.id,
+            server_id,
+            item_id,
+            position_ms,
+            duration_ms,
+            state,
+        )
+        .await
+    }
+
+    pub async fn report_progress_for_profile(
+        &self,
+        profile_id: String,
+        server_id: String,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        let server = self
+            .storage
+            .get_server_for_profile(&server_id, &profile_id)?;
+        self.report_playback_progress((&server).into(), item_id, position_ms, duration_ms, state)
+            .await
+    }
+
+    pub async fn report_playback_progress(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        if duration_ms <= 0 && !matches!(state.as_str(), "started" | "stopped") {
+            return Ok(());
+        }
+        let _write = self.watch_writer().await?;
+        // Start and the matching stop for an unknown-length stream are
+        // session events. Neither should replace a saved resume checkpoint.
+        if state == "started" || (state == "stopped" && duration_ms <= 0) {
+            if let Some(server) = self.playback_server(&owner)?
+                && (server.server_type != ServerType::Plex || state == "stopped")
+            {
+                self.send_progress(&server, &item_id, position_ms, duration_ms.max(0), &state)
+                    .await?;
+            }
+            return Ok(());
+        }
+        let id =
+            self.stage_playback_progress(owner.clone(), item_id.clone(), position_ms, duration_ms)?;
+        self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
+            .await
+    }
+
+    pub fn stage_playback_report(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<Arc<PlaybackReport>> {
+        let staged = if duration_ms > 0 && state != "started" {
+            Some(self.stage_playback_progress(
+                owner.clone(),
+                item_id.clone(),
+                position_ms,
+                duration_ms,
+            )?)
+        } else {
+            None
+        };
+        Ok(Arc::new(PlaybackReport {
+            pending: std::sync::Mutex::new(Some(PendingReport::Progress {
+                staged,
+                owner,
+                item_id,
+                position_ms,
+                duration_ms,
+                state,
+            })),
+        }))
+    }
+
+    /// Capture the preceding checkpoint in the local staging queue. A later
+    /// Stop can then persist while this change waits for provider delivery.
+    pub fn stage_watched_report(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<Arc<PlaybackReport>> {
+        let change = self.prepare_watched_change(owner, item_id, watched)?;
+        Ok(Arc::new(PlaybackReport {
+            pending: std::sync::Mutex::new(Some(PendingReport::Watched(change))),
+        }))
+    }
+
+    pub async fn deliver_playback_report(&self, report: Arc<PlaybackReport>) -> Result<()> {
+        let pending =
+            report
+                .pending
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| CinlumError::InvalidInput {
+                    message: "This playback report was already submitted.".into(),
+                })?;
+        match pending {
+            PendingReport::Watched(change) => self.deliver_watched_change(change).await,
+            PendingReport::Progress {
+                staged,
+                owner,
+                item_id,
+                position_ms,
+                duration_ms,
+                state,
+            } => {
+                if let Some(staged) = staged {
+                    self.deliver_playback_progress(
+                        staged,
+                        owner,
+                        item_id,
+                        position_ms,
+                        duration_ms,
+                        state,
+                    )
+                    .await
+                } else {
+                    self.report_playback_progress(owner, item_id, position_ms, duration_ms, state)
+                        .await
+                }
+            }
+        }
+    }
+
+    pub async fn sync_offline_watch_states(&self) -> Result<i32> {
+        self.sync_offline_watch_states_for_profile(self.storage.active_profile()?.id)
+            .await
+    }
+
+    pub async fn sync_offline_watch_states_for_profile(&self, profile_id: String) -> Result<i32> {
+        self.require_active_profile(&profile_id)?;
+        // Serialize the snapshot, sends and acknowledgements with live
+        // writes. No concurrent replay can restore a superseded position.
+        let _write = self.watch_writer().await?;
+        self.require_active_profile(&profile_id)?;
+        let mut synced = 0;
+        // A crash between provider acceptance and local cleanup must never
+        // cause an older checkpoint to overwrite the user's explicit choice.
+        for (owner, item) in self.storage.manual_watch_items(&profile_id)? {
+            if let Some(server) = self.playback_server(&owner)?
+                && self
+                    .recover_watched_change(&server, &owner, &item)
+                    .await
+                    .unwrap_or(false)
+            {
+                synced += 1;
+            }
+        }
+        let entries = self.offline_watch_replay(&profile_id)?;
+        for ((id, _, item_id, position_ms, is_watched), server) in entries {
+            if self
+                .storage
+                .manual_watch_change(&(&server).into(), &item_id)?
+                .is_some()
+            {
+                continue;
+            }
+            if server.server_type == ServerType::Plex
+                && self.plex.resolve_working_url(&server).await.is_none()
+            {
+                continue;
+            }
+            let Some((duration_ms, updated)) = self.storage.watch_timeline(id, &server)? else {
+                continue;
+            };
+            let result = if server.server_type == ServerType::Plex
+                && (duration_ms.is_some() || !is_watched)
+            {
+                self.plex
+                    .report_timeline(
+                        &server,
+                        &item_id,
+                        position_ms,
+                        duration_ms.unwrap_or_default(),
+                        "stopped",
+                        Some(updated),
+                    )
+                    .await
+            } else if is_watched && duration_ms.is_none() {
+                self.send_watched(&server, &item_id, true).await
+            } else {
+                // A recovered position is a checkpoint, even above the
+                // watched threshold. It cannot end a newer live session.
+                self.send_progress(
+                    &server,
+                    &item_id,
+                    position_ms,
+                    duration_ms.unwrap_or_default(),
+                    "paused",
+                )
+                .await
+            };
+            if self.acknowledge_offline_watch_state(id, result)? {
+                synced += 1;
+            }
+        }
+        Ok(synced)
+    }
+
+    pub fn media_action_owner(&self, server: ServerConnection) -> ProgressOwner {
+        ProgressOwner::from(&server)
+    }
+
+    pub async fn set_watched_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<()> {
+        let change = self.prepare_watched_change(owner, item_id, watched)?;
+        self.deliver_watched_change(change).await
+    }
+
+    pub async fn set_favorite_for_owner(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        favorite: bool,
+    ) -> Result<()> {
+        let server = self.mutation_server(&owner)?;
+        match server.server_type {
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin
+                    .set_favorite(&server, &item_id, favorite)
+                    .await
+            }
+            ServerType::Plex => Err(CinlumError::InvalidInput {
+                message: "Plex does not support this favorite action.".into(),
+            }),
+        }?;
+        let _ = self
+            .storage
+            .expire_library_cache(&server.id, &server.profile_id);
+        Ok(())
+    }
+
+    pub async fn toggle_watchlist_for_profile(
+        &self,
+        profile_id: String,
+        rating_key: String,
+        add: bool,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let servers = self.storage.list_servers(&profile_id)?;
+        let plex = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "No Plex account connected for watchlist".into(),
+            })?;
+        let token = self
+            .plex_session(plex)?
+            .unwrap_or_else(|| plex.access_token.clone());
+        self.explore
+            .toggle_plex_watchlist(&token, &rating_key, add)
+            .await
+    }
+
+    pub async fn enqueue_download_for_profile(
+        &self,
+        profile_id: String,
+        item: MediaItem,
+        version_id: Option<String>,
+    ) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        if context.id != profile_id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        self.enqueue_for_profile(context, item, version_id).await
+    }
+
+    pub async fn set_watched(
+        &self,
+        server_id: String,
+        item_id: String,
+        watched: bool,
+    ) -> Result<()> {
+        let server = self.storage.get_server(&server_id)?;
+        self.set_watched_for_owner((&server).into(), item_id, watched)
+            .await
+    }
+
+    pub async fn set_favorite(
+        &self,
+        server_id: String,
+        item_id: String,
+        favorite: bool,
+    ) -> Result<()> {
+        let server = self.storage.get_server(&server_id)?;
+        self.set_favorite_for_owner((&server).into(), item_id, favorite)
+            .await
+    }
+
+    pub async fn search_online_subtitles(
+        &self,
+        server_id: String,
+        item_id: String,
+        language: String,
+        query: Option<String>,
+    ) -> Result<Vec<SubtitleSearchResult>> {
+        let server = self.media_server(&server_id).await?;
+        if server.server_type != ServerType::Plex {
+            return Ok(vec![]);
+        }
+        self.plex
+            .search_subtitles(&server, &item_id, &language, query.as_deref())
+            .await
+    }
+
+    pub async fn download_online_subtitle(
+        &self,
+        server_id: String,
+        item_id: String,
+        download_key: String,
+    ) -> Result<()> {
+        let server = self.media_server(&server_id).await?;
+        self.plex
+            .download_subtitle(&server, &item_id, &download_key)
+            .await
+    }
+
+    pub async fn edit_metadata(
+        &self,
+        server_id: String,
+        item_id: String,
+        payload: MetadataEditPayload,
+    ) -> Result<()> {
+        self.edit_metadata_fields(
+            server_id,
+            item_id,
+            MetadataEditFields {
+                title: Some(payload.title),
+                sort_title: payload.sort_title,
+                summary: payload.summary,
+                tagline: payload.tagline,
+                year: payload.year,
+                content_rating: payload.content_rating,
+                genres: Some(payload.genres),
+            },
+        )
+        .await
+    }
+
+    pub async fn edit_metadata_fields(
+        &self,
+        server_id: String,
+        item_id: String,
+        payload: MetadataEditFields,
+    ) -> Result<()> {
+        let server = self.media_server(&server_id).await?;
+        match server.server_type {
+            ServerType::Plex => self.plex.edit_metadata(&server, &item_id, &payload).await,
+            _ => Err(CinlumError::InvalidInput {
+                message: "Metadata editing currently requires a Plex server".into(),
+            }),
+        }
+    }
+
+    pub fn save_scoped_track_pref(&self, pref: ScopedTrackPref) -> Result<()> {
+        let profile = self.storage.active_profile()?;
+        self.storage.save_scoped_track_pref(&profile.id, &pref)
+    }
+
+    pub fn get_scoped_track_pref(&self, item_key: String) -> Result<Option<ScopedTrackPref>> {
+        let profile = self.storage.active_profile()?;
+        self.storage.get_scoped_track_pref(&profile.id, &item_key)
+    }
+
+    // ---- Music ----
+
+    pub async fn get_instant_mix(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<Vec<MediaItem>> {
+        let server = self.media_server(&server_id).await?;
+        match server.server_type {
+            ServerType::Plex => self.plex.get_instant_mix(&server, &item_id).await,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_instant_mix(&server, &item_id).await
+            }
+        }
+    }
+
+    pub async fn get_track_lyrics(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<Vec<LyricsLine>> {
+        let server = self.media_server(&server_id).await?;
+        match server.server_type {
+            ServerType::Plex => {
+                let (detail, resolved) = self.plex.resolved_detail(&server, &item_id).await?;
+                self.plex.get_lyrics(&resolved, &detail).await
+            }
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.get_lyrics(&server, &item_id).await
+            }
+        }
+    }
+
+    // ---- Live TV & DVR ----
+
+    pub async fn tune_plex_channel(&self, channel: LiveTvChannel) -> Result<PreparedPlayback> {
+        let context = self.profile_context()?;
+        let server = self
+            .storage
+            .get_server_for_profile(&channel.server_id, &context.id)?;
+        if server.server_type != ServerType::Plex {
+            return Err(CinlumError::InvalidInput {
+                message: "Choose a Plex DVR channel.".into(),
+            });
+        }
+        let owner = ProgressOwner::from(&server);
+        let playback = self.plex.tune_channel(server, channel).await?;
+        self.require_tune_owner(&context, &owner)?;
+        Ok(playback)
+    }
+
+    pub async fn get_live_tv_channels(&self) -> Result<Vec<LiveTvChannel>> {
+        let lineup = self.get_live_tv_lineup().await?;
+        if lineup.channels.is_empty() && !lineup.failed_server_ids.is_empty() {
+            return Err(CinlumError::Network {
+                message: "Could not load channels from every server.".into(),
+            });
+        }
+        Ok(lineup.channels)
+    }
+
+    pub async fn get_live_tv_lineup(&self) -> Result<LiveTvLineup> {
+        let mut channels = Vec::new();
+        let mut failed_server_ids = Vec::new();
+        let mut failed_dvr_keys = std::collections::HashMap::new();
+        let mut failed_tuners = Vec::new();
+        let mut failed_lineup_ids = std::collections::HashMap::new();
+        for server in self.list_servers()? {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(s) if s.server_type == ServerType::Plex => {
+                    self.plex.live_tv_lineup(&s).await.map(|lineup| {
+                        failed_server_ids.extend(lineup.failed_server_ids);
+                        failed_dvr_keys.extend(lineup.failed_dvr_keys);
+                        failed_lineup_ids.extend(lineup.failed_lineup_ids);
+                        failed_tuners.extend(lineup.failed_tuners);
+                        lineup.channels
+                    })
+                }
+                Ok(s) => self.jellyfin.get_live_tv_channels(&s).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => channels.extend(rows),
+                Err(_) => failed_server_ids.push(id),
+            }
+        }
+        Ok(LiveTvLineup {
+            channels,
+            failed_server_ids,
+            failed_dvr_keys,
+            failed_lineup_ids,
+            failed_tuners,
+        })
+    }
+
+    pub async fn get_dvr_recordings(&self) -> Result<Vec<DvrRecording>> {
+        Ok(self.get_dvr_schedule().await?.recordings)
+    }
+
+    pub async fn get_dvr_schedule(&self) -> Result<DvrSchedule> {
+        let mut schedule = DvrSchedule::default();
+        for server in self
+            .list_servers()?
+            .into_iter()
+            .filter(|s| s.server_type == ServerType::Plex)
+        {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(server) => self.plex.get_dvr_recordings(&server).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => schedule.recordings.extend(rows),
+                Err(_) => schedule.failed_server_ids.push(id),
+            }
+        }
+        Ok(schedule)
+    }
+
+    // ---- Explore, Watchlist & Seerr ----
+
+    pub async fn get_explore_rows(&self) -> Result<Vec<CatalogRow>> {
+        Ok(self.get_explore_result().await?.rows)
+    }
+
+    pub async fn get_explore_result(&self) -> Result<ExploreResult> {
+        let (settings, servers) = self.discovery_sources()?;
+        let profile_token = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .map(|s| self.plex_session(s))
+            .transpose()?
+            .flatten();
+        let plex_token = profile_token.as_deref().or_else(|| {
+            servers
+                .iter()
+                .find(|s| s.server_type == ServerType::Plex)
+                .map(|s| s.access_token.as_str())
+        });
+        Ok(self.explore.get_explore_result(&settings, plex_token).await)
+    }
+
+    pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
+        let settings = self.get_settings()?;
+        self.explore.seerr_search(&settings, &query).await
+    }
+
+    pub async fn get_catalog_detail(&self, seed: CatalogItem) -> Result<CatalogDetail> {
+        Ok(self.get_catalog_detail_with_lookup(seed).await?.0)
+    }
+
+    /// Detail refreshes may add partial matches, but only a complete lookup
+    /// can remove an edition already offered to the viewer.
+    pub async fn lookup_media_copies(&self, mut item: MediaItem) -> Result<MediaCopySearch> {
+        item.external_ids.normalize_tmdb();
+        Ok(self
+            .lookup_local_titles(
+                self.list_servers()?,
+                item.media_type,
+                &item.external_ids,
+                &item.title,
+                item.year,
+            )
+            .await)
+    }
+
+    pub async fn find_media_copies(&self, mut item: MediaItem) -> Result<Vec<MediaItem>> {
+        item.external_ids.normalize_tmdb();
+        // Preserve each provider's own IDs until the selected title has
+        // excluded conflicts. Grouping first can hide a valid fallback copy.
+        let results = self.search_ungrouped(item.title.clone()).await?;
+        Ok(dedup::deduplicate_continue_watching(
+            results
+                .movies
+                .into_iter()
+                .chain(results.shows)
+                .filter(|candidate| {
+                    crate::services::versions::matches_title(
+                        item.media_type,
+                        &item.external_ids,
+                        &item.title,
+                        item.year,
+                        candidate,
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    pub async fn get_person_detail(
+        &self,
+        server_id: Option<String>,
+        person: PersonCredit,
+    ) -> Result<PersonDetail> {
+        use futures_util::{StreamExt, stream};
+        let (settings, servers) = self.discovery_sources()?;
+        let local = stream::iter(servers)
+            .map(|server| {
+                let person = &person;
+                let source = &server_id;
+                async move {
+                    let server = self.ensure_reachable_server(server).await;
+                    if server.server_type == ServerType::Plex && !server.is_online {
+                        return Err(CinlumError::Network {
+                            message: "Plex server offline.".into(),
+                        });
+                    }
+                    let same_server = source.as_deref() == Some(server.id.as_str());
+                    match server.server_type {
+                        ServerType::Plex => {
+                            let credit = if same_server
+                                && !person.id.is_empty()
+                                && person.id.chars().all(|c| c.is_ascii_digit())
+                            {
+                                person.clone()
+                            } else {
+                                let (results, complete) = self
+                                    .plex
+                                    .search_with_completion(&server, &person.name)
+                                    .await?;
+                                results
+                                    .people
+                                    .into_iter()
+                                    .find(|p| p.name.eq_ignore_ascii_case(&person.name))
+                                    .ok_or_else(|| {
+                                        if complete {
+                                            CinlumError::NotFound {
+                                                message: "Person is not in this library".into(),
+                                            }
+                                        } else {
+                                            CinlumError::Protocol {
+                                                message: "Incomplete Plex person search.".into(),
+                                            }
+                                        }
+                                    })?
+                            };
+                            let (items, library_incomplete) =
+                                self.plex.person_items(&server, &credit).await?;
+                            Ok(PersonDetail {
+                                person: credit,
+                                biography: None,
+                                birthday: None,
+                                birthplace: None,
+                                movies: items
+                                    .iter()
+                                    .filter(|m| m.media_type == MediaType::Movie)
+                                    .cloned()
+                                    .collect(),
+                                shows: items
+                                    .into_iter()
+                                    .filter(|m| m.media_type == MediaType::Show)
+                                    .collect(),
+                                known_for: vec![],
+                                library_incomplete,
+                            })
+                        }
+                        ServerType::Jellyfin | ServerType::Emby => {
+                            self.jellyfin
+                                .person_items(&server, person, !same_server)
+                                .await
+                        }
+                    }
+                }
+            })
+            .buffered(8)
+            .collect::<Vec<Result<PersonDetail>>>();
+        let remote = self.explore.person_detail(&person, &settings);
+        let (local, remote) = tokio::join!(local, remote);
+        let mut result = remote.unwrap_or(PersonDetail {
+            person,
+            biography: None,
+            birthday: None,
+            birthplace: None,
+            movies: vec![],
+            shows: vec![],
+            known_for: vec![],
+            library_incomplete: false,
+        });
+        let mut success =
+            !result.known_for.is_empty() || result.biography.is_some() || result.birthday.is_some();
+        let mut last_error = None;
+        for item in local {
+            match item {
+                Ok(item) => {
+                    success = true;
+                    result.library_incomplete |= item.library_incomplete;
+                    if result.biography.is_none() {
+                        result.biography = item.biography;
+                    }
+                    if result.birthday.is_none() {
+                        result.birthday = item.birthday;
+                    }
+                    if result.birthplace.is_none() {
+                        result.birthplace = item.birthplace;
+                    }
+                    result.movies.extend(item.movies);
+                    result.shows.extend(item.shows);
+                }
+                Err(CinlumError::NotFound { .. }) => success = true,
+                Err(e) => {
+                    result.library_incomplete = true;
+                    last_error = Some(e);
+                }
+            }
+        }
+        if !success && let Some(error) = last_error {
+            return Err(error);
+        }
+        result.movies = dedup::deduplicate_continue_watching(result.movies);
+        result.shows = dedup::deduplicate_continue_watching(result.shows);
+        Ok(result)
+    }
+
+    pub async fn request_on_seerr_if_current(
+        &self,
+        profile_id: String,
+        payload: SeerrRequestPayload,
+        expected: &AppSettings,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let settings = self.storage.get_settings(&profile_id)?;
+        if settings.seerr_url != expected.seerr_url
+            || settings.seerr_api_key != expected.seerr_api_key
+            || settings.seerr_http_allowed_url != expected.seerr_http_allowed_url
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "Seerr settings changed. Refresh this title before requesting it.".into(),
+            });
+        }
+        self.explore.seerr_request(&settings, &payload).await
+    }
+
+    pub async fn request_on_seerr(&self, payload: SeerrRequestPayload) -> Result<()> {
+        self.request_on_seerr_for_profile(self.storage.active_profile()?.id, payload)
+            .await
+    }
+
+    pub async fn toggle_watchlist(&self, rating_key: String, add: bool) -> Result<()> {
+        self.toggle_watchlist_for_profile(self.storage.active_profile()?.id, rating_key, add)
+            .await
+    }
+
+    // ---- Downloads & Sync Rules ----
+
+    pub async fn enqueue_download(&self, item: MediaItem) -> Result<DownloadItem> {
+        self.enqueue_download_version(item, None).await
+    }
+
+    pub async fn enqueue_download_version(
+        &self,
+        item: MediaItem,
+        version_id: Option<String>,
+    ) -> Result<DownloadItem> {
+        self.enqueue_for_profile(self.profile_context()?, item, version_id)
+            .await
+    }
+
+    pub async fn resume_download(&self, download_id: String) -> Result<DownloadItem> {
+        self.retry_download(download_id, RetryMode::Resume).await
+    }
+
+    /// Discard the partial transfer and fetch this edition again from byte zero.
+    pub async fn restart_download(&self, download_id: String) -> Result<DownloadItem> {
+        self.retry_download(download_id, RetryMode::Restart).await
+    }
+
+    pub fn list_downloads(&self) -> Result<Vec<DownloadItem>> {
+        let profile = self.storage.active_profile()?;
+        let servers = self.storage.list_servers(&profile.id)?;
+        let mut rows = self.downloads.list_downloads(&profile.id)?;
+        for row in &mut rows {
+            // Explicit file playback remains available after an account switch,
+            // but a new session must not write either account's history.
+            if let Some(owner) = &row.progress_owner
+                && let Some(server) = servers.iter().find(|s| s.id == row.server_id)
+                && ProgressOwner::from(server) != *owner
+            {
+                row.progress_owner = None;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Downloads screens select a specific file, independently of provider
+    /// availability. Only the active profile and original account may resume.
+    pub fn download_resume_position(&self, owner: ProgressOwner, item_id: String) -> i64 {
+        if self.require_active_profile(&owner.profile_id).is_err() {
+            return 0;
+        }
+        match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if ProgressOwner::from(&server) != owner => return 0,
+            Ok(_) | Err(CinlumError::NotFound { .. }) => {}
+            Err(_) => return 0,
+        }
+        self.storage
+            .pending_resume_position(&owner, &item_id)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Resolve a room's provider edition before asking a potentially offline server for metadata.
+    pub fn completed_download(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+    ) -> Result<Option<DownloadItem>> {
+        let profile = self.storage.active_profile()?;
+        self.storage.find_completed_download(
+            &profile.id,
+            &server_id,
+            &item_id,
+            version_id.as_deref(),
+        )
+    }
+
+    pub fn pause_download_checked(&self, download_id: String) -> Result<()> {
+        let profile = self.storage.active_profile()?;
+        self.downloads.pause_checked(&download_id, &profile.id)
+    }
+
+    pub fn pause_download(&self, download_id: String) {
+        if let Ok(profile) = self.storage.active_profile() {
+            self.downloads.pause(&download_id, &profile.id);
+        }
+    }
+
+    pub fn delete_download(&self, download_id: String) -> Result<()> {
+        let profile = self.storage.active_profile()?;
+        self.downloads.cancel_and_delete(&download_id, &profile.id)
+    }
+
+    pub fn upsert_sync_rule(&self, mut rule: SyncRule) -> Result<()> {
+        let _session = self.profile_session.lock().unwrap();
+        rule.profile_id = self.storage.active_profile()?.id;
+        self.storage.upsert_sync_rule(&rule)
+    }
+
+    pub fn list_sync_rules(&self) -> Result<Vec<SyncRule>> {
+        let profile = self.storage.active_profile()?;
+        self.storage.list_sync_rules(&profile.id)
+    }
+
+    pub fn remove_sync_rule(&self, rule_id: String) -> Result<()> {
+        self.storage.remove_sync_rule(&rule_id)
+    }
+
+    // ---- Watch Together (Open Watch Party 1.1.0) ----
+
+    /// Reserve in UI order, before a client hands work to an async executor.
+    pub fn wt_prepare_room(
+        &self,
+        room_code: Option<String>,
+        relay_url: Option<String>,
+    ) -> Result<u64> {
+        let mut session = self.profile_session.lock().unwrap();
+        let profile = ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        };
+        let relay = match relay_url {
+            Some(url) => url,
+            None => {
+                self.storage
+                    .get_settings(&profile.id)?
+                    .watch_together_relay_url
+            }
+        };
+        crate::services::watch_together::validate_room_request(&relay, room_code.as_deref())?;
+        let generation = self.watch_together.begin_room();
+        session.latest_room_request = Some(generation);
+        session.pending_room = Some(RoomRequest {
+            generation,
+            profile,
+            relay,
+            code: room_code,
+        });
+        Ok(generation)
+    }
+
+    /// Failed handshakes retire their socket before returning the error.
+    /// Keep that error visible until the user supersedes or cancels the request.
+    pub fn wt_request_latest(&self, request: u64) -> bool {
+        self.profile_session.lock().unwrap().latest_room_request == Some(request)
+    }
+
+    /// A successful join must still own the socket when its state is published.
+    pub fn wt_request_current(&self, request: u64) -> bool {
+        self.watch_together.is_current_generation(request)
+    }
+
+    pub async fn wt_connect_room(
+        &self,
+        request: u64,
+        display_name: String,
+        shared_control: bool,
+        create_if_missing: bool,
+    ) -> Result<WatchTogetherRoomState> {
+        let pending = {
+            let mut session = self.profile_session.lock().unwrap();
+            let pending = session
+                .pending_room
+                .take_if(|r| r.generation == request)
+                .ok_or_else(cancelled_room_request)?;
+            self.require_profile_context(&session, &pending.profile)?;
+            pending
+        };
+        let state = match pending.code {
+            Some(code) => {
+                self.watch_together
+                    .join_room_for_generation(
+                        pending.relay,
+                        code,
+                        display_name,
+                        create_if_missing,
+                        request,
+                    )
+                    .await?
+            }
+            None => {
+                self.watch_together
+                    .create_room_for_generation(
+                        pending.relay,
+                        display_name,
+                        shared_control,
+                        request,
+                    )
+                    .await?
+            }
+        };
+        self.record_recent_room(
+            &pending.profile,
+            request,
+            &state.room_code,
+            state.current_title.as_deref(),
+            &state.relay_url,
+        )?;
+        Ok(state)
+    }
+
+    pub async fn wt_create_room(
+        &self,
+        display_name: String,
+        shared_control: bool,
+    ) -> Result<WatchTogetherRoomState> {
+        let request = self.wt_prepare_room(None, None)?;
+        self.wt_connect_room(request, display_name, shared_control, false)
+            .await
+    }
+
+    pub async fn wt_join_room(
+        &self,
+        room_code: String,
+        display_name: String,
+        create_if_missing: bool,
+    ) -> Result<WatchTogetherRoomState> {
+        let request = self.wt_prepare_room(Some(room_code), None)?;
+        self.wt_connect_room(request, display_name, false, create_if_missing)
+            .await
+    }
+
+    pub async fn wt_rejoin_room(
+        &self,
+        room_code: String,
+        relay_url: String,
+        display_name: String,
+        create_if_missing: bool,
+    ) -> Result<WatchTogetherRoomState> {
+        let request = self.wt_prepare_room(Some(room_code), Some(relay_url))?;
+        self.wt_connect_room(request, display_name, false, create_if_missing)
+            .await
+    }
+
+    pub fn wt_set_media(
+        &self,
+        item: MediaItem,
+        version_id: Option<String>,
+        position_ms: i64,
+    ) -> bool {
+        let _session = self.profile_session.lock().unwrap();
+        self.watch_together
+            .set_media(&item, version_id.as_deref(), position_ms)
+            .is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn wt_set_media_for_epoch(
+        &self,
+        room_code: String,
+        relay_url: String,
+        self_peer_id: String,
+        media_epoch: i64,
+        item: MediaItem,
+        version_id: Option<String>,
+        position_ms: i64,
+    ) -> Result<bool> {
+        let _session = self.profile_session.lock().unwrap();
+        let target = PublicationTarget {
+            code: &room_code,
+            relay: &relay_url,
+            peer: &self_peer_id,
+            epoch: media_epoch,
+        };
+        Ok(self
+            .watch_together
+            .publish_media(&item, version_id.as_deref(), position_ms, Some(target))?
+            .is_some())
+    }
+
+    pub fn wt_clear_media(&self) {
+        self.watch_together.clear_media();
+    }
+
+    pub fn wt_report_status(&self, player_state: String, match_state: Option<String>) {
+        self.watch_together
+            .report_player_status(&player_state, match_state.as_deref());
+    }
+
+    pub fn wt_report_status_for_epoch(
+        &self,
+        room_code: String,
+        relay_url: String,
+        self_peer_id: String,
+        media_epoch: i64,
+        player_state: String,
+        match_state: Option<String>,
+    ) -> bool {
+        self.watch_together.report_status_if_current(
+            Some(PublicationTarget {
+                code: &room_code,
+                relay: &relay_url,
+                peer: &self_peer_id,
+                epoch: media_epoch,
+            }),
+            &player_state,
+            match_state.as_deref(),
+        )
+    }
+
+    pub fn wt_play(&self) {
+        self.watch_together.send_play();
+    }
+
+    pub fn wt_pause(&self, position_ms: i64) {
+        self.watch_together.send_pause(position_ms);
+    }
+
+    pub fn wt_seek(&self, position_ms: i64) {
+        self.watch_together.send_seek(position_ms);
+    }
+
+    pub fn wt_set_rate(&self, rate: f64) {
+        self.watch_together.send_rate(rate);
+    }
+
+    pub fn wt_set_offset(&self, offset_ms: i64) {
+        self.watch_together.set_offset(offset_ms);
+    }
+
+    pub fn wt_set_shared_control(&self, everyone: bool) {
+        self.watch_together.set_shared_control(everyone);
+    }
+
+    pub fn wt_transfer_host(&self, target_peer_id: String) {
+        self.watch_together.transfer_host(&target_peer_id);
+    }
+
+    pub fn wt_kick_participant(&self, target_peer_id: String) {
+        self.watch_together.kick_participant(&target_peer_id);
+    }
+
+    pub fn wt_toggle_lock(&self, locked: bool) {
+        self.watch_together.toggle_room_lock(locked);
+    }
+
+    pub fn wt_end_room(&self) {
+        let mut session = self.profile_session.lock().unwrap();
+        session.pending_room = None;
+        session.latest_room_request = None;
+        self.watch_together.end_room();
+    }
+
+    pub fn wt_leave_room(&self) {
+        let mut session = self.profile_session.lock().unwrap();
+        session.pending_room = None;
+        session.latest_room_request = None;
+        self.watch_together.leave_room();
+    }
+
+    pub fn wt_state(&self) -> Option<WatchTogetherRoomState> {
+        self.watch_together.current_state()
+    }
+
+    pub fn wt_drain_events(&self) -> Vec<WatchTogetherEvent> {
+        self.watch_together.drain_events()
+    }
+
+    pub fn wt_list_recent_rooms(&self) -> Result<Vec<RecentWatchRoom>> {
+        self.watch_together.flush_history();
+        let profile = self.storage.active_profile()?;
+        self.storage.list_recent_watch_rooms(&profile.id)
+    }
+
+    pub fn wt_remove_recent_room(&self, code: String, relay_url: Option<String>) -> Result<()> {
+        self.watch_together.flush_history();
+        let profile = self.storage.active_profile()?;
+        self.storage
+            .remove_recent_watch_room(&profile.id, &code, relay_url.as_deref())
+    }
+
+    // ---- Discord Rich Presence & Companion Remote ----
+
+    pub fn update_discord_presence(
+        &self,
+        title: String,
+        subtitle: Option<String>,
+        is_playing: bool,
+        remaining_secs: Option<i64>,
+    ) {
+        let _session = self.profile_session.lock().unwrap();
+        if self
+            .get_settings()
+            .map(|s| s.discord_rpc_enabled)
+            .unwrap_or(false)
+        {
+            self.discord
+                .update_presence(&title, subtitle.as_deref(), is_playing, remaining_secs);
+        }
+    }
+
+    pub fn clear_discord_presence(&self) {
+        self.discord.clear_presence();
+    }
+
+    pub fn set_companion_remote_enabled(&self, enabled: bool, port: u16) {
+        let _ = self.configure_companion_remote(enabled, port);
+    }
+
+    pub fn configure_companion_remote(&self, enabled: bool, port: u16) -> Result<Option<String>> {
+        let _session = self.profile_session.lock().unwrap();
+        if !enabled {
+            self.remote.stop();
+            return Ok(None);
+        }
+        if port == 0 {
+            self.remote.stop();
+            return Err(CinlumError::InvalidInput {
+                message: "Choose a nonzero Companion Remote port.".into(),
+            });
+        }
+        Ok(Some(self.remote.start(port)?))
+    }
+
+    pub fn drain_remote_commands(&self) -> Vec<String> {
+        self.remote.drain_commands()
+    }
+
+    // ---- Deep Links ----
+
+    pub fn parse_deep_link(&self, raw_url: String) -> Result<DeepLinkAction> {
+        deep_links::parse_deep_link(&raw_url)
+    }
+
+    pub fn build_item_deep_link(
+        &self,
+        server_id: String,
+        item_id: String,
+        profile: Option<String>,
+    ) -> String {
+        deep_links::build_item_link(&server_id, &item_id, profile.as_deref())
+    }
+
+    pub fn build_profile_deep_link(&self, profile_name: String) -> String {
+        deep_links::build_profile_link(&profile_name)
+    }
+
+    // ---- Settings ----
+
+    pub fn get_settings(&self) -> Result<AppSettings> {
+        let profile = self.storage.active_profile()?;
+        self.storage.get_settings(&profile.id)
+    }
+
+    pub fn save_settings(&self, settings: AppSettings) -> Result<()> {
+        let _session = self.profile_session.lock().unwrap();
+        let profile = self.storage.active_profile()?;
+        self.storage.save_settings(&profile.id, &settings)?;
+        if !settings.discord_rpc_enabled {
+            self.discord.clear_presence();
+        }
+        Ok(())
+    }
+
+    pub fn export_settings_json(&self) -> Result<String> {
+        let profile = self.storage.active_profile()?;
+        self.storage.export_settings_json(&profile.id)
+    }
+
+    pub fn import_settings_json(&self, json: String) -> Result<AppSettings> {
+        let _session = self.profile_session.lock().unwrap();
+        let profile = self.storage.active_profile()?;
+        let settings = self.storage.import_settings_json(&profile.id, &json)?;
+        if !settings.discord_rpc_enabled {
+            self.discord.clear_presence();
+        }
+        Ok(settings)
+    }
+
+    // ---- Plex Server Admin ----
+
+    async fn admin_server(&self, server_id: &str) -> Result<ServerConnection> {
+        let server = self.storage.get_server(server_id)?;
+        if server.server_type != ServerType::Plex || !server.is_owned {
+            return Err(CinlumError::Auth {
+                message: "Server administration requires a Plex server owner account.".into(),
+            });
+        }
+        let server = self.ensure_reachable_server(server).await;
+        if !server.is_online {
+            return Err(CinlumError::Network {
+                message: format!(
+                    "{} is offline or unreachable. Try again when the server is available.",
+                    server.name
+                ),
+            });
+        }
+        Ok(server)
+    }
+
+    pub async fn admin_get_dashboard(&self, server_id: String) -> Result<AdminDashboardSnapshot> {
+        let server = self.admin_server(&server_id).await?;
+        if server.server_type != ServerType::Plex {
+            return Err(CinlumError::InvalidInput {
+                message: "Server Admin dashboard requires a Plex server".into(),
+            });
+        }
+        let token = self
+            .plex_owner(&server)?
+            .map(|(token, _)| token)
+            .unwrap_or_else(|| server.access_token.clone());
+        self.plex.get_admin_dashboard(&server, &token).await
+    }
+
+    pub async fn admin_terminate_session(
+        &self,
+        server_id: String,
+        session_id: String,
+        reason: String,
+    ) -> Result<()> {
+        let server = self.admin_server(&server_id).await?;
+        self.plex
+            .terminate_session(&server, &session_id, &reason)
+            .await
+    }
+
+    pub async fn admin_update_user_access(
+        &self,
+        server_id: String,
+        update: AdminUserAccessUpdate,
+    ) -> Result<()> {
+        let mut server = self.admin_server(&server_id).await?;
+        if let Some((token, _)) = self.plex_owner(&server)? {
+            server.access_token = token;
+        }
+        self.plex
+            .update_shared_server_access(&server, &update)
+            .await
+    }
+
+    pub async fn admin_create_managed_user(
+        &self,
+        server_id: String,
+        name: String,
+        library_section_ids: Vec<i64>,
+    ) -> Result<()> {
+        self.admin_create_managed_user_with_pin(server_id, name, library_section_ids, None)
+            .await
+    }
+
+    pub async fn admin_create_managed_user_with_pin(
+        &self,
+        server_id: String,
+        name: String,
+        library_section_ids: Vec<i64>,
+        pin: Option<String>,
+    ) -> Result<()> {
+        let _guard = self.profile_switch.lock().await;
+        if pin
+            .as_ref()
+            .is_some_and(|pin| pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(CinlumError::InvalidInput {
+                message: "A Plex PIN must contain exactly four digits.".into(),
+            });
+        }
+        if name.trim().is_empty() {
+            return Err(CinlumError::InvalidInput {
+                message: "Enter a profile name.".into(),
+            });
+        }
+        let mut server = self.admin_server(&server_id).await?;
+        let (token, _) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
+            message: "Sign in to Plex first.".into(),
+        })?;
+        let profiles = self.plex.get_home_users(&token).await?;
+        if profiles
+            .iter()
+            .any(|profile| profile.name.eq_ignore_ascii_case(name.trim()))
+        {
+            return Err(CinlumError::InvalidInput {message:"A Plex Home profile with that name already exists. Manage that profile instead.".into()});
+        }
+        server.access_token = token.clone();
+        let result = self
+            .plex
+            .create_managed_user(&server, name.trim(), &library_section_ids, pin.as_deref())
+            .await;
+        result.map(|_| ())
+    }
+
+    pub async fn admin_create_user_share(
+        &self,
+        server_id: String,
+        user_id: String,
+        library_section_ids: Vec<i64>,
+    ) -> Result<()> {
+        self.admin_create_user_share_with_access(
+            server_id,
+            user_id,
+            AdminUserAccessUpdate::initial_share(library_section_ids),
+        )
+        .await
+    }
+
+    pub async fn admin_delete_managed_user(
+        &self,
+        server_id: String,
+        user_id: String,
+    ) -> Result<()> {
+        let mut server = self.admin_server(&server_id).await?;
+        if let Some((token, _)) = self.plex_owner(&server)? {
+            server.access_token = token;
+        }
+        self.plex.delete_managed_user(&server, &user_id).await?;
+        Ok(())
+    }
+
+    pub async fn admin_scan_library(
+        &self,
+        server_id: String,
+        library_id: String,
+        force_metadata: bool,
+    ) -> Result<()> {
+        let server = self.admin_server(&server_id).await?;
+        self.plex
+            .scan_library(&server, &library_id, force_metadata)
+            .await
+    }
+
+    pub async fn admin_empty_trash(&self, server_id: String, library_id: String) -> Result<()> {
+        let server = self.admin_server(&server_id).await?;
+        self.plex.empty_trash(&server, &library_id).await
+    }
+
+    pub async fn admin_run_maintenance(&self, server_id: String, action: String) -> Result<()> {
+        let server = self.admin_server(&server_id).await?;
+        self.plex.run_server_maintenance(&server, &action).await
+    }
+}
+
+// Rust desktop uses this first, then loads extras and tracker scores in the background.
+// Keep the complete detail API used by the Apple clients and playback unchanged.
+impl CinlumEngine {
+    // Serialize provider delivery across launches sharing a database. Keep
+    // checkpoint staging independent so a slow request cannot prevent a Stop
+    // from reaching SQLite. Each waiter owns a fresh descriptor and dropping
+    // the future releases both locks, including on cancellation.
+    async fn watch_writer(&self) -> Result<(tokio::sync::MutexGuard<'_, ()>, std::fs::File)> {
+        let local = self.watch_writes.lock().await;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.data_dir.join("watch-delivery.lock"))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok((local, file)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    }
+
+    pub fn prepare_watched_change(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        watched: bool,
+    ) -> Result<WatchedChange> {
+        let server = self.mutation_server(&owner)?;
+        let pending = self.storage.item_watch_update_id(&server, &item_id)?;
+        Ok(WatchedChange {
+            owner,
+            item_id,
+            watched,
+            pending,
+        })
+    }
+
+    pub async fn deliver_watched_change(&self, change: WatchedChange) -> Result<()> {
+        let WatchedChange {
+            owner,
+            item_id,
+            watched,
+            pending,
+        } = change;
+        let _write = self.watch_writer().await?;
+        let server = self.mutation_server(&owner)?;
+        self.recover_watched_change(&server, &owner, &item_id)
+            .await?;
+        let server = self.mutation_server(&owner)?;
+        self.storage
+            .journal_watched_change(&owner, &item_id, watched, pending)?;
+        if let Err(error) = self.send_watched(&server, &item_id, watched).await {
+            // The provider may have committed the write before the reply
+            // was lost. Keep the boundary until replay settles that request.
+            if !matches!(error, CinlumError::Network { .. }) {
+                self.storage.reject_manual_request(&owner, &item_id)?;
+            }
+            return Err(error);
+        }
+        self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
+            CinlumError::WatchedChangeAccepted {
+                message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
+            })
+    }
+
+    async fn recover_watched_change(
+        &self,
+        server: &ServerConnection,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<bool> {
+        if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
+            if !accepted && let Err(error) = self.send_watched(server, item, watched).await {
+                if matches!(error, CinlumError::Network { .. }) {
+                    return Err(error);
+                }
+                // A definite rejection retires only the manual request. Let
+                // the next action or checkpoint proceed without counting a sync.
+                self.storage.reject_manual_request(owner, item)?;
+                return Ok(false);
+            }
+            self.storage
+                .acknowledge_watched_change(owner, item, pending)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Desktop persists each callback in order before handing it to the network
+    /// worker. A stalled provider cannot block staging the final stop at quit.
+    pub fn stage_playback_progress(
+        &self,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+    ) -> Result<StagedProgress> {
+        let watched =
+            duration_ms > 0 && i128::from(position_ms) * 100 >= i128::from(duration_ms) * 90;
+        self.storage.stage_watch_timeline_with(
+            &owner,
+            &item_id,
+            position_ms,
+            watched,
+            Some(duration_ms),
+            |id| {
+                let path = self.watch_claim_path(id);
+                let claim = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&path)?;
+                claim.try_lock().map_err(std::io::Error::from)?;
+                Ok(StagedProgress { id, path, claim })
+            },
+        )
+    }
+
+    fn watch_claim_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join(format!("watch-live-{id}.lock"))
+    }
+
+    fn watch_row_is_live(&self, id: i64) -> Result<bool> {
+        let path = self.watch_claim_path(id);
+        let claim = match std::fs::File::options().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match claim.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+            Ok(()) => {
+                drop(claim);
+                let _ = std::fs::remove_file(path);
+                Ok(false)
+            }
+        }
+    }
+
+    pub async fn deliver_playback_progress(
+        &self,
+        id: StagedProgress,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        let _write = self.watch_writer().await?;
+        self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
+            .await
+    }
+
+    fn playback_server(&self, owner: &ProgressOwner) -> Result<Option<ServerConnection>> {
+        match self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)
+        {
+            Ok(server) if &ProgressOwner::from(&server) == owner => Ok(Some(server)),
+            Ok(_) | Err(CinlumError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn send_staged_progress(
+        &self,
+        staged: StagedProgress,
+        owner: ProgressOwner,
+        item_id: String,
+        position_ms: i64,
+        duration_ms: i64,
+        state: String,
+    ) -> Result<()> {
+        let id = staged.id();
+        // A delayed callback can outlive a provider sign-in. Keep the
+        // original account's row for replay when that user reconnects.
+        let Some(server) = self.playback_server(&owner)? else {
+            return Ok(());
+        };
+        self.recover_watched_change(&server, &owner, &item_id)
+            .await?;
+        // Recovery can await a provider while a sign-in replaces the
+        // connection. A refreshed session may still belong to this owner.
+        let Some(server) = self.playback_server(&owner)? else {
+            return Ok(());
+        };
+        while let Some(next) = self.storage.item_watch_update_id(&server, &item_id)? {
+            if next == id {
+                let result = self
+                    .send_progress(&server, &item_id, position_ms, duration_ms, &state)
+                    .await;
+                self.acknowledge_offline_watch_state(id, result)?;
+                break;
+            }
+            // A newer live checkpoint supersedes the stored position. Keep
+            // pause/stop boundaries in the live provider session FIFO
+            // without acknowledging or replaying the replacement here.
+            if next <= id || !matches!(state.as_str(), "paused" | "stopped") {
+                break;
+            }
+            if self.watch_row_is_live(next)? {
+                self.send_progress(&server, &item_id, position_ms, duration_ms, &state)
+                    .await?;
+                break;
+            }
+            // A coalesced tick may have replaced the row and dropped its
+            // handle between reads. Check the replacement before giving up.
+            if self.storage.item_watch_update_id(&server, &item_id)? == Some(next) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn require_active_profile(&self, profile_id: &str) -> Result<()> {
+        if self.storage.active_profile()?.id != profile_id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn mutation_server(&self, owner: &ProgressOwner) -> Result<ServerConnection> {
+        let _session = self.profile_session.lock().unwrap();
+        self.require_active_profile(&owner.profile_id)?;
+        let server = self
+            .storage
+            .get_server_for_profile(&owner.server_id, &owner.profile_id)?;
+        if ProgressOwner::from(&server) != *owner {
+            return Err(CinlumError::Auth {
+                message: "Your server account changed. Please try again.".into(),
+            });
+        }
+        Ok(server)
+    }
+
+    pub async fn admin_create_user_share_with_access(
+        &self,
+        server_id: String,
+        user_id: String,
+        update: AdminUserAccessUpdate,
+    ) -> Result<()> {
+        let _guard = self.profile_switch.lock().await;
+        let mut server = self.admin_server(&server_id).await?;
+        let (token, _) = self.plex_owner(&server)?.ok_or_else(|| CinlumError::Auth {
+            message: "Sign in to Plex first.".into(),
+        })?;
+        server.access_token = token;
+        let id = user_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Select a Plex Home user.".into(),
+            })?;
+        self.plex
+            .create_user_share_with_access(&server, id, &update)
+            .await
+    }
+
+    /// Allocate a loopback-only listener for desktop integration fixtures.
+    pub fn start_ephemeral_companion_remote(&self) -> Result<(u16, String)> {
+        let _session = self.profile_session.lock().unwrap();
+        Ok(self.remote.start_ephemeral()?)
+    }
+
+    pub fn try_drain_remote_commands(&self) -> Result<Vec<String>> {
+        Ok(self.remote.try_drain_commands()?)
+    }
+
+    pub async fn playlists_with_failures(&self) -> Result<(Vec<MediaItem>, Vec<String>)> {
+        let mut items = Vec::new();
+        let mut failed = Vec::new();
+        for server in self
+            .list_servers()?
+            .into_iter()
+            .filter(|s| s.server_type == ServerType::Plex)
+        {
+            let id = server.id.clone();
+            let result = match self.reachable_media_server(server).await {
+                Ok(s) => self.plex.get_playlists(&s).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(rows) => items.extend(rows),
+                Err(_) => failed.push(id),
+            }
+        }
+        Ok((items, failed))
+    }
+
+    pub async fn request_on_seerr_for_profile(
+        &self,
+        profile_id: String,
+        payload: SeerrRequestPayload,
+    ) -> Result<()> {
+        let settings = self.storage.get_settings(&profile_id)?;
+        self.explore.seerr_request(&settings, &payload).await
+    }
+
+    /// Keep any matches from responding servers, but only a complete lookup can confirm absence.
+    pub async fn get_catalog_detail_with_lookup(
+        &self,
+        mut seed: CatalogItem,
+    ) -> Result<(CatalogDetail, bool)> {
+        seed.external_ids.normalize_tmdb();
+        let (settings, servers) = self.discovery_sources()?;
+        let session_token = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .map(|s| self.plex_session(s))
+            .transpose()?
+            .flatten();
+        let token = session_token.as_deref().or_else(|| {
+            servers
+                .iter()
+                .find(|s| s.server_type == ServerType::Plex)
+                .map(|s| s.access_token.as_str())
+        });
+        let metadata = self.explore.catalog_detail(&seed, &settings, token).await;
+        let mut detail = metadata.unwrap_or_else(|error| CatalogDetail {
+            metadata_error: Some(error.to_string()),
+            item: seed.clone(),
+            genres: vec![],
+            cast: vec![],
+            seasons: vec![],
+            recommendations: vec![],
+            local_items: vec![],
+        });
+        let local = self
+            .lookup_local_titles(
+                servers,
+                detail.item.media_type,
+                &detail.item.external_ids,
+                &seed.title,
+                seed.year,
+            )
+            .await;
+        detail.local_items = local.matches;
+        Ok((detail, local.complete))
+    }
+
+    async fn lookup_local_titles(
+        &self,
+        servers: Vec<ServerConnection>,
+        kind: MediaType,
+        ids: &ExternalIds,
+        title: &str,
+        year: Option<i32>,
+    ) -> MediaCopySearch {
+        use futures_util::{StreamExt, stream};
+        let lookups = stream::iter(servers)
+            .map(|server| async move {
+                if server.server_type != ServerType::Plex {
+                    return self.jellyfin.catalog_candidates(&server, title, ids).await;
+                }
+                let Ok(server) = self.reachable_media_server(server).await else {
+                    return (vec![], false);
+                };
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(8),
+                    self.plex.search_with_completion(&server, title),
+                )
+                .await
+                {
+                    Ok(Ok((results, complete))) => (
+                        results.movies.into_iter().chain(results.shows).collect(),
+                        complete,
+                    ),
+                    _ => (vec![], false),
+                }
+            })
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let complete = lookups.iter().all(|(_, complete)| *complete);
+        let matches = lookups
+            .into_iter()
+            .flat_map(|(items, _)| items)
+            .filter(|m| crate::services::versions::matches_title(kind, ids, title, year, m))
+            .collect();
+        MediaCopySearch {
+            matches: dedup::deduplicate_continue_watching(matches),
+            complete,
+        }
+    }
+
+    pub fn library_cache_revision(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> u64 {
+        self.storage.library_cache_revision(scope)
+    }
+
+    pub fn reserve_library_refresh(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        revision: u64,
+    ) -> Result<Option<i64>> {
+        self.storage.reserve_library_refresh(scope, revision)
+    }
+
+    pub fn save_cached_library_if_current(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &LibraryPage,
+        saved_at: i64,
+        revision: u64,
+        ticket: i64,
+    ) -> Result<Option<usize>> {
+        self.storage.save_library_with_limit(
+            scope,
+            page,
+            saved_at,
+            revision,
+            ticket,
+            crate::services::library_cache::MAX_DISK_BYTES,
+        )
+    }
+
+    pub fn get_cached_library(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> Result<Option<crate::services::library_cache::CachedLibraryPage>> {
+        self.storage.cached_library(scope)
+    }
+
+    pub fn save_cached_library(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+        page: &LibraryPage,
+        saved_at: i64,
+    ) -> Result<usize> {
+        self.storage.save_library(scope, page, saved_at)
+    }
+
+    /// Native clients can warm visible artwork while the remaining metadata loads.
+    pub async fn get_complete_library_with_preview(
+        &self,
+        query: LibraryQuery,
+        preview: impl FnOnce(&[MediaItem]) + Send,
+    ) -> Result<LibraryPage> {
+        let server = self.storage.get_server(&query.server_id)?;
+        self.get_library_snapshot_for_server(server, query, false, preview)
+            .await
+            .map(|(_, page)| page)
+    }
+
+    /// Capture authentication before awaiting: switching profiles cannot retarget an in-flight load.
+    pub async fn get_library_snapshot_for_server(
+        &self,
+        server: ServerConnection,
+        query: LibraryQuery,
+        collections: bool,
+        preview: impl FnOnce(&[MediaItem]) + Send,
+    ) -> Result<(
+        crate::services::library_cache::LibraryCacheScope,
+        LibraryPage,
+    )> {
+        let server = self.ensure_reachable_server(server).await;
+        if server.server_type == ServerType::Plex && !server.is_online {
+            return Err(CinlumError::Network {
+                message: format!(
+                    "{} is offline. Try again when the server is available.",
+                    server.name
+                ),
+            });
+        }
+        let scope =
+            crate::services::library_cache::LibraryCacheScope::new(&server, &query, collections);
+        if collections {
+            let items = match server.server_type {
+                ServerType::Plex => {
+                    self.plex
+                        .get_collections(&server, &query.library_id)
+                        .await?
+                }
+                _ => {
+                    self.jellyfin
+                        .get_collections(&server, &query.library_id)
+                        .await?
+                }
+            };
+            preview(&items);
+            return Ok((
+                scope,
+                LibraryPage {
+                    total_count: Some(items.len() as i32),
+                    items,
+                },
+            ));
+        }
+        let page = crate::services::library::collect_all_pages_with_preview(
+            2000,
+            |offset, limit| {
+                let mut query = query.clone();
+                query.offset = offset;
+                query.limit = limit;
+                self.library_page_for_server(&server, query)
+            },
+            preview,
+        )
+        .await?;
+        Ok((scope, page))
+    }
+
+    pub async fn prepare_video_playback(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+    ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
+        self.prepare_video_source(server_id, item_id, version_id, quality, true)
+            .await
+    }
+
+    fn begin_resume_read(&self, server: &ServerConnection, item: &str) -> ResumeRead {
+        let owner = server.into();
+        ResumeRead {
+            slot: self.storage.begin_resume_read(&owner, item).ok(),
+            storage: self.storage.clone(),
+            owner,
+            item: item.into(),
+        }
+    }
+
+    async fn prepare_video_source(
+        &self,
+        server_id: String,
+        item_id: String,
+        version_id: Option<String>,
+        quality: TranscodeQuality,
+        for_playback: bool,
+    ) -> Result<(Option<MediaDetail>, PlaybackSessionInfo)> {
+        let profile = self.storage.active_profile()?;
+        // A local copy is optional for streaming. Enqueue must confirm its
+        // absence before creating a transfer, even if a row is unreadable.
+        let local = match self.storage.find_completed_download(
+            &profile.id,
+            &server_id,
+            &item_id,
+            version_id.as_deref(),
+        ) {
+            Ok(row) => row,
+            Err(_) if for_playback => {
+                tracing::warn!("Could not read downloaded copies, trying online playback");
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        // Pre-upgrade files remain playable without attributing their history.
+        if let Some(dl) = local
+            && (for_playback || dl.progress_owner.is_some())
+            && let Some(local_path) = dl.local_path
+        {
+            return Ok((
+                None,
+                PlaybackSessionInfo {
+                    stream_url: url::Url::from_file_path(std::path::absolute(local_path)?)
+                        .map_err(|_| CinlumError::InvalidInput {
+                            message: "Invalid offline file path.".into(),
+                        })?
+                        .into(),
+                    hls_stream_url: None,
+                    container: None,
+                    is_direct_play: true,
+                    is_offline: true,
+                    headers: vec![],
+                    // The scoped lookup already matched this exact provider
+                    // edition. Preserve it for room and track selection.
+                    version_id: version_id
+                        .or(dl.version_id)
+                        .unwrap_or_else(|| "offline".into()),
+                    resume_position_ms: dl
+                        .progress_owner
+                        .as_ref()
+                        .and_then(|owner| {
+                            self.storage
+                                .pending_resume_position(owner, &item_id)
+                                .ok()
+                                .flatten()
+                        })
+                        .unwrap_or_default(),
+                    progress_owner: dl.progress_owner,
+                    audio_streams: vec![],
+                    subtitle_streams: vec![],
+                    chapters: vec![],
+                    markers: vec![],
+                    next_item: None,
+                    scrub_bif_url: None,
+                },
+            ));
+        }
+
+        let server = self.media_server(&server_id).await?;
+        let mut resume = self.begin_resume_read(&server, &item_id);
+        let (mut detail, mut resolved) = self.playback_detail_for_server(&server, &item_id).await?;
+
+        // A container is never a stream. Only the optional up-next lookup
+        // below may fail without preventing playback of the selected episode.
+        if matches!(detail.item.media_type, MediaType::Show | MediaType::Season) {
+            let no_episode = || CinlumError::NotFound {
+                message: "No playable episode is available.".into(),
+            };
+            if detail.item.media_type == MediaType::Show {
+                let mut seasons: Vec<_> = detail
+                    .children
+                    .iter()
+                    .filter(|item| item.media_type == MediaType::Season && !item.id.is_empty())
+                    .collect();
+                seasons.sort_by_key(|item| (item.index_number == Some(0), item.is_watched));
+                let mut selected = None;
+                for season in seasons {
+                    let candidate = self.playback_season(&server, &season.id).await?;
+                    if candidate
+                        .children
+                        .iter()
+                        .any(|item| item.media_type == MediaType::Episode && !item.id.is_empty())
+                    {
+                        selected = Some(candidate);
+                        break;
+                    }
+                }
+                detail = selected.ok_or_else(no_episode)?;
+            }
+            let ep = detail
+                .children
+                .iter()
+                .filter(|item| item.media_type == MediaType::Episode && !item.id.is_empty())
+                .min_by_key(|item| item.is_watched)
+                .ok_or_else(no_episode)?;
+            resume = self.begin_resume_read(&server, &ep.id);
+            (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
+            if detail.item.media_type != MediaType::Episode || detail.item.id != resume.item {
+                return Err(no_episode());
+            }
+        }
+
+        let version = match version_id.as_deref() {
+            Some(id) if Self::implicit_source(&detail) == Some(id) => None,
+            Some(id) => Some(detail.versions.iter().find(|v| v.id == id).ok_or_else(|| {
+                CinlumError::NotFound {
+                    message: "This edition is no longer available.".into(),
+                }
+            })?),
+            None => crate::services::versions::preferred_version(&detail.versions),
+        };
+        let mut session =
+            self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
+
+        // Download preparation only needs the selected episode.
+        if for_playback
+            && detail.item.media_type == MediaType::Episode
+            && let (Some(parent_id), Some(cur_idx)) =
+                (&detail.item.parent_id, detail.item.index_number)
+            && let Ok(season) = self.playback_season(&server, parent_id).await
+        {
+            session.next_item = next_episode(season.children, cur_idx);
+        }
+
+        // Keep the observation alive through parent/next-episode requests.
+        if detail.item.id == resume.item
+            && session.progress_owner.as_ref() == Some(&resume.owner)
+            && let Some(position) = resume.finish()
+        {
+            detail.item.view_offset_ms = position;
+            session.resume_position_ms = position;
+        }
+        Ok((Some(detail), session))
+    }
+
+    pub async fn get_media_playback_detail(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<MediaDetail> {
+        let server = self.media_server(&server_id).await?;
+        self.playback_detail_for_server(&server, &item_id)
+            .await
+            .map(|(detail, _)| detail)
+    }
+
+    async fn playback_detail_for_server(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(MediaDetail, ServerConnection)> {
+        match server.server_type {
+            ServerType::Plex => self.plex.resolved_playback_detail(server, item_id).await,
+            _ => Ok((
+                self.jellyfin.get_playback_detail(server, item_id).await?,
+                server.clone(),
+            )),
+        }
+    }
+
+    async fn playback_season(
+        &self,
+        server: &ServerConnection,
+        season_id: &str,
+    ) -> Result<MediaDetail> {
+        match server.server_type {
+            ServerType::Plex => self.plex.get_overview(server, season_id).await,
+            _ => self.jellyfin.get_playback_detail(server, season_id).await,
+        }
+    }
+
+    pub async fn get_media_overview(
+        &self,
+        server_id: String,
+        item_id: String,
+    ) -> Result<MediaDetail> {
+        let server = self.media_server(&server_id).await?;
+        self.overview_for_server(&server, &item_id).await
+    }
+
+    async fn overview_for_server(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<MediaDetail> {
+        match server.server_type {
+            ServerType::Plex => self.plex.get_overview(server, item_id).await,
+            _ => self.jellyfin.get_overview(server, item_id).await,
+        }
+    }
+}
+
+impl CinlumEngine {
+    async fn search_ungrouped(&self, query: String) -> Result<SearchResults> {
+        let servers = self.list_servers()?;
+        let mut merged = SearchResults {
+            failed_servers: vec![],
+            movies: vec![],
+            shows: vec![],
+            episodes: vec![],
+            music: vec![],
+            people: vec![],
+        };
+        use futures_util::{StreamExt, stream};
+        let names: Vec<_> = servers.iter().map(|s| s.name.clone()).collect();
+        let responses = stream::iter(servers)
+            .map(|server| self.search_connection(server, &query))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut succeeded = false;
+        let mut error = None;
+        for (name, response) in names.into_iter().zip(responses) {
+            match response {
+                Ok(mut r) => {
+                    succeeded = true;
+                    merged.movies.append(&mut r.movies);
+                    merged.shows.append(&mut r.shows);
+                    merged.episodes.append(&mut r.episodes);
+                    merged.music.append(&mut r.music);
+                    merged.people.append(&mut r.people);
+                }
+                Err(e) => {
+                    merged.failed_servers.push(name);
+                    error = Some(e);
+                }
+            }
+        }
+        if !succeeded && let Some(error) = error {
+            return Err(error);
+        }
+        Ok(merged)
+    }
+
+    async fn search_excluding(
+        &self,
+        query: String,
+        excluded: Option<(String, String)>,
+    ) -> Result<SearchResults> {
+        let mut merged = self.search_ungrouped(query).await?;
+        if let Some((server, item)) = excluded {
+            let other =
+                |candidate: &MediaItem| candidate.server_id != server || candidate.id != item;
+            merged.movies.retain(other);
+            merged.episodes.retain(other);
+        }
+        merged.movies = dedup::deduplicate_continue_watching(merged.movies);
+        merged.shows = dedup::deduplicate_continue_watching(merged.shows);
+        merged.episodes = dedup::deduplicate_continue_watching(merged.episodes);
+        merged.music = dedup::deduplicate_continue_watching(merged.music);
+        let mut seen = std::collections::HashSet::new();
+        merged.people.retain(|p| seen.insert(p.name.to_lowercase()));
+        Ok(merged)
+    }
+
+    // With no MediaSources, Jellyfin and Emby expose the item itself as
+    // the source. Never reinterpret a missing explicit edition this way.
+    fn implicit_source(detail: &MediaDetail) -> Option<&str> {
+        (detail.versions.is_empty()
+            && matches!(
+                detail.item.server_type,
+                ServerType::Jellyfin | ServerType::Emby
+            ))
+        .then_some(detail.item.id.as_str())
+    }
+
+    fn video_session(
+        &self,
+        server: &ServerConnection,
+        detail: &MediaDetail,
+        version_id: Option<&str>,
+        quality: TranscodeQuality,
+    ) -> Result<PlaybackSessionInfo> {
+        match server.server_type {
+            ServerType::Plex => self
+                .plex
+                .build_playback_session(server, detail, version_id, quality),
+            ServerType::Jellyfin | ServerType::Emby => self
+                .jellyfin
+                .build_playback_session(server, detail, version_id, quality),
+        }
+    }
+
+    fn download_directory(&self, profile: &ProfileContext) -> Result<PathBuf> {
+        let settings = self.storage.get_settings(&profile.id)?;
+        Ok(if settings.download_directory.is_empty() {
+            self.data_dir.join("downloads").join(&profile.id)
+        } else {
+            PathBuf::from(&settings.download_directory)
+        })
+    }
+
+    async fn retry_download(&self, download_id: String, mode: RetryMode) -> Result<DownloadItem> {
+        let context = self.profile_context()?;
+        let missing = || CinlumError::NotFound {
+            message: "The paused download or its edition is no longer available.".into(),
+        };
+        let row = self
+            .downloads
+            .list_downloads(&context.id)?
+            .into_iter()
+            .find(|d| {
+                d.id == download_id
+                    && matches!(d.status, DownloadStatus::Paused | DownloadStatus::Failed)
+            })
+            .ok_or_else(missing)?;
+        let (server, owner) = {
+            let session = self.profile_session.lock().unwrap();
+            self.require_profile_context(&session, &context)?;
+            let server = self
+                .storage
+                .get_server_for_profile(&row.server_id, &context.id)?;
+            let owner = ProgressOwner::from(&server);
+            if row
+                .progress_owner
+                .as_ref()
+                .is_some_and(|saved| *saved != owner)
+            {
+                return Err(CinlumError::InvalidInput {
+                    message: "Reconnect the original account to retry this download.".into(),
+                });
+            }
+            // Only a worker-verified completion for this account and exact
+            // edition can finish locally. Restart always requests new bytes.
+            if mode == RetryMode::Resume
+                && row.progress_owner.is_some()
+                && let Some(version) = row.version_id.as_deref().filter(|v| !v.is_empty())
+                && crate::storage::matches_download_edition(
+                    &row,
+                    &crate::storage::scoped_download_id(
+                        &context.id,
+                        &row.server_id,
+                        &row.item_id,
+                        version,
+                    ),
+                )
+                && let Some(completed) = self.downloads.recover_completion(&row)?
+            {
+                return Ok(completed);
+            }
+            (server, owner)
+        };
+        let server = self.reachable_media_server(server).await?;
+        let (detail, resolved) = self
+            .playback_detail_for_server(&server, &row.item_id)
+            .await?;
+        if detail.item.id != row.item_id {
+            return Err(missing());
+        }
+        let version = detail
+            .versions
+            .iter()
+            .map(|v| v.id.as_str())
+            .chain(Self::implicit_source(&detail))
+            .find(|id| {
+                let edition = crate::storage::scoped_download_id(
+                    &context.id,
+                    &row.server_id,
+                    &row.item_id,
+                    id,
+                );
+                crate::storage::matches_download_edition(&row, &edition)
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| CinlumError::NotFound {
+                message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
+            })?;
+        let session = self.video_session(
+            &resolved,
+            &detail,
+            Some(&version),
+            TranscodeQuality::Original,
+        )?;
+        let profile_session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&profile_session, &context)?;
+        if session.version_id != version
+            || session.progress_owner.as_ref() != Some(&owner)
+            || ProgressOwner::from(
+                &self
+                    .storage
+                    .get_server_for_profile(&row.server_id, &context.id)?,
+            ) != owner
+        {
+            return Err(missing());
+        }
+        self.downloads.retry(
+            row,
+            session,
+            detail.item.duration_ms,
+            self.download_directory(&context)?,
+            mode,
+        )
+    }
+
+    async fn enqueue_for_profile(
+        &self,
+        profile: ProfileContext,
+        item: MediaItem,
+        version_id: Option<String>,
+    ) -> Result<DownloadItem> {
+        let (detail, session) = self
+            .prepare_video_source(
+                item.server_id.clone(),
+                item.id.clone(),
+                version_id.clone(),
+                TranscodeQuality::Original,
+                false,
+            )
+            .await?;
+        let profile_session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&profile_session, &profile)?;
+        if session.is_offline {
+            return self
+                .storage
+                .find_completed_download(
+                    &profile.id,
+                    &item.server_id,
+                    &item.id,
+                    version_id.as_deref(),
+                )?
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The downloaded file is no longer available.".into(),
+                });
+        }
+        let item = detail.map(|d| d.item).unwrap_or(item);
+        if version_id
+            .as_ref()
+            .is_some_and(|id| id != &session.version_id)
+        {
+            return Err(CinlumError::NotFound {
+                message: "This edition is no longer available.".into(),
+            });
+        }
+        let owner = session
+            .progress_owner
+            .ok_or_else(|| CinlumError::InvalidInput {
+                message: "Download source has no provider account.".into(),
+            })?;
+        let current = self
+            .storage
+            .get_server_for_profile(&item.server_id, &profile.id)?;
+        if ProgressOwner::from(&current) != owner {
+            return Err(CinlumError::InvalidInput {
+                message: "The download account changed. Please retry.".into(),
+            });
+        }
+        let dl_dir = self.download_directory(&profile)?;
+        let headers: Vec<(String, String)> = session
+            .headers
+            .into_iter()
+            .map(|kv| (kv.key, kv.value))
+            .collect();
+        self.downloads.enqueue(
+            &item,
+            session.stream_url,
+            headers,
+            dl_dir,
+            owner,
+            &session.version_id,
+        )
+    }
+
+    fn require_tune_owner(&self, context: &ProfileContext, owner: &ProgressOwner) -> Result<()> {
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        if self.playback_server(owner)?.is_none() {
+            return Err(CinlumError::Auth {
+                message: "The channel's server or account changed. Please tune again.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn profile_context(&self) -> Result<ProfileContext> {
+        let session = self.profile_session.lock().unwrap();
+        Ok(ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        })
+    }
+
+    fn require_profile_context(
+        &self,
+        session: &ProfileSession,
+        context: &ProfileContext,
+    ) -> Result<()> {
+        if session.revision != context.revision || self.storage.active_profile()?.id != context.id {
+            return Err(CinlumError::Auth {
+                message: "Your profile changed. Please try again.".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn retire_profile_session(&self, session: &mut ProfileSession) {
+        session.revision = session.revision.wrapping_add(1);
+        session.pending_room = None;
+        session.latest_room_request = None;
+        session.pending_quick = None;
+        session.pending_plex_pin = None;
+        self.remote.stop();
+        self.discord.clear_presence();
+        self.watch_together.leave_room();
+    }
+
+    fn begin_sign_in(&self, provider: SignInProvider) -> Result<(ProfileContext, u64)> {
+        let mut session = self.profile_session.lock().unwrap();
+        let context = ProfileContext {
+            id: self.storage.active_profile()?.id,
+            revision: session.revision,
+        };
+        let attempt = if matches!(provider, SignInProvider::Plex) {
+            session.pending_plex_pin = None;
+            &mut session.plex_attempt
+        } else {
+            session.pending_quick = None;
+            &mut session.quick_attempt
+        };
+        *attempt = attempt.wrapping_add(1);
+        Ok((context, *attempt))
+    }
+
+    fn expired_quick() -> CinlumError {
+        CinlumError::Auth {
+            message: "Quick Connect expired. Please start again.".into(),
+        }
+    }
+
+    fn require_quick(session: &ProfileSession, attempt: u64) -> Result<()> {
+        if !session
+            .pending_quick
+            .as_ref()
+            .is_some_and(|q| q.attempt == attempt)
+        {
+            return Err(Self::expired_quick());
+        }
+        Ok(())
+    }
+
+    fn commit_sign_in(
+        &self,
+        profile: &ProfileContext,
+        conn: ServerConnection,
+        quick: Option<u64>,
+    ) -> Result<ServerConnection> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, profile)?;
+        if let Some(attempt) = quick {
+            Self::require_quick(&session, attempt)?;
+        }
+        self.storage.upsert_server(&conn)?;
+        if quick.is_some() {
+            session.pending_quick = None;
+        }
+        Ok(conn)
+    }
+
+    fn remember_plex_pin(&self, pin_id: i64, context: ProfileContext, attempt: u64) -> Result<()> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, &context)?;
+        if session.plex_attempt != attempt {
+            return Err(CinlumError::Auth {
+                message: "This Plex sign-in was replaced.".into(),
+            });
+        }
+        session.pending_plex_pin = Some((pin_id, context));
+        Ok(())
+    }
+
+    fn pending_plex_context(&self, pin_id: i64) -> Result<(ProfileContext, u64)> {
+        let session = self.profile_session.lock().unwrap();
+        let context = session
+            .pending_plex_pin
+            .as_ref()
+            .filter(|(pending, _)| *pending == pin_id)
+            .map(|(_, context)| context)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "This Plex sign-in expired. Please start again.".into(),
+            })?;
+        self.require_profile_context(&session, context)?;
+        Ok((context.clone(), session.plex_attempt))
+    }
+
+    fn finish_plex_pin(&self, pin_id: i64, context: &ProfileContext, attempt: u64) -> Result<()> {
+        let mut session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        if session.plex_attempt != attempt
+            || !session
+                .pending_plex_pin
+                .as_ref()
+                .is_some_and(|(pending, _)| *pending == pin_id)
+        {
+            return Err(CinlumError::Auth {
+                message: "This Plex sign-in expired. Please start again.".into(),
+            });
+        }
+        session.pending_plex_pin = None;
+        Ok(())
+    }
+
+    fn offline_watch_replay(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<(crate::storage::OfflineWatchEntry, ServerConnection)>> {
+        let mut replay = Vec::new();
+        for entry in self.storage.take_offline_watch_queue(profile_id)? {
+            if self.watch_row_is_live(entry.0)? {
+                continue;
+            }
+            match self.storage.get_server_for_profile(&entry.1, profile_id) {
+                Ok(server) if self.storage.watch_entry_matches(entry.0, &server)? => {
+                    replay.push((entry, server))
+                }
+                Ok(_) => {}
+                Err(CinlumError::NotFound { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(replay)
+    }
+
+    async fn send_progress(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        position_ms: i64,
+        duration_ms: i64,
+        state: &str,
+    ) -> Result<()> {
+        match server.server_type {
+            ServerType::Plex => {
+                self.plex
+                    .report_progress(server, item_id, position_ms, duration_ms, state)
+                    .await
+            }
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin
+                    .report_progress(server, item_id, position_ms, state)
+                    .await
+            }
+        }
+    }
+
+    async fn send_watched(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        watched: bool,
+    ) -> Result<()> {
+        match server.server_type {
+            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
+            ServerType::Jellyfin | ServerType::Emby => {
+                self.jellyfin.set_watched(server, item_id, watched).await
+            }
+        }?;
+        let _ = self
+            .storage
+            .expire_library_cache(&server.id, &server.profile_id);
+        Ok(())
+    }
+
+    fn acknowledge_offline_watch_state(&self, id: i64, result: Result<()>) -> Result<bool> {
+        if result.is_err() {
+            return Ok(false);
+        }
+        self.storage.delete_offline_watch_entry(id)?;
+        Ok(true)
+    }
+
+    fn record_recent_room(
+        &self,
+        context: &ProfileContext,
+        generation: u64,
+        code: &str,
+        title: Option<&str>,
+        relay: &str,
+    ) -> Result<()> {
+        let session = self.profile_session.lock().unwrap();
+        self.require_profile_context(&session, context)?;
+        let storage = self.storage.clone();
+        let profile = context.id.clone();
+        let code = code.to_owned();
+        let relay = relay.to_owned();
+        if !self.watch_together.track_history(
+            generation,
+            title,
+            Box::new(move |confirmed| {
+                storage.upsert_recent_watch_room(&profile, &code, confirmed, &relay)
+            }),
+        ) {
+            return Err(cancelled_room_request());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_isolation_tests.rs"]
+mod profile_isolation_tests;
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let path = request.split_whitespace().nth(1).unwrap_or("");
+                    let body = if path.starts_with("/identity") {
+                        r#"{"MediaContainer":{"machineIdentifier":"test"}}"#
+                    } else if path.starts_with("/playlists") {
+                        r#"{"MediaContainer":{"Metadata":[{"ratingKey":"list","type":"playlist","title":"My list"}]}}"#
+                    } else if path.starts_with("/livetv/dvrs") {
+                        r#"{"MediaContainer":{"Dvr":[{"key":17,"lineup":"demo"}]}}"#
+                    } else if path.starts_with("/livetv/epg/channels") {
+                        r#"{"MediaContainer":{"Channel":[{"identifier":"news","title":"News"}]}}"#
+                    } else if path.contains("/recentlyAdded") {
+                        r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"Example Movie","type":"movie","year":2026}]}}"#
+                    } else if path.starts_with("/library/sections") {
+                        r#"{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"}]}}"#
+                    } else if path.starts_with("/hubs") {
+                        r#"{"MediaContainer":{"Hub":[{"hubIdentifier":"home.movies.recent","title":"Recently Added Movies","Metadata":[{"ratingKey":"1","title":"Example Movie","type":"movie","year":2026}]}]}}"#
+                    } else if path.starts_with("/butler/OptimizeDatabase") {
+                        assert!(request.starts_with("POST /butler/OptimizeDatabase "));
+                        assert!(request.to_lowercase().contains("content-length: 0"));
+                        ""
+                    } else {
+                        "{}"
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        (url, handle)
+    }
+    fn server(url: String, id: &str) -> ServerConnection {
+        ServerConnection {
+            id: id.into(),
+            name: id.into(),
+            server_type: ServerType::Plex,
+            base_url: url,
+            alternate_urls: vec![],
+            access_token: "test".into(),
+            user_id: None,
+            machine_id: "test".into(),
+            is_owned: true,
+            is_online: true,
+            profile_id: "default".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_promotes_only_the_verified_account_and_edition_while_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut connection = server(format!("http://{}", listener.local_addr().unwrap()), "plex");
+        connection.user_id = Some("original".into());
+        engine.add_manual_server(connection.clone()).unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_final BEFORE UPDATE OF status ON downloads
+             WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        let item: MediaItem = serde_json::from_value(serde_json::json!({
+            "server_id":"plex","server_name":"Fixture","server_type":"Plex","id":"movie",
+            "media_type":"Movie","title":"Movie","duration_ms":90000,"view_offset_ms":0,
+            "is_watched":false,"is_favorite":false,"genres":[],"external_ids":{},"alternate_copies":[],
+            "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false}
+        })).unwrap();
+        let row = engine
+            .downloads
+            .enqueue(
+                &item,
+                format!("{}/part", connection.base_url),
+                vec![],
+                dir.path().to_owned(),
+                ProgressOwner::from(&connection),
+                "edition",
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("GET /part "), "{request}");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew")
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("Expected GET /part was not received or completed in time");
+        drop(listener);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while engine.list_downloads().unwrap()[0].status != DownloadStatus::Failed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        db.execute_batch("DROP TRIGGER reject_final").unwrap();
+        let mut other = connection.clone();
+        other.user_id = Some("other".into());
+        engine.add_manual_server(other).unwrap();
+        assert!(matches!(
+            engine.resume_download(row.id.clone()).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        engine.add_manual_server(connection).unwrap();
+        let mut changed = row.clone();
+        changed.version_id = Some("other".into());
+        engine.storage.upsert_download(&changed).unwrap();
+        assert!(engine.resume_download(row.id.clone()).await.is_err());
+        engine.storage.upsert_download(&row).unwrap();
+        assert!(engine.restart_download(row.id.clone()).await.is_err());
+        let completed = engine.resume_download(row.id.clone()).await.unwrap();
+        assert_eq!(completed.status, DownloadStatus::Completed);
+        assert_eq!(completed.version_id, row.version_id);
+        assert_eq!(completed.progress_owner, row.progress_owner);
+        assert_eq!(completed.downloaded_bytes, 3);
+        assert_eq!(
+            std::fs::read(completed.local_path.unwrap()).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            engine.list_downloads().unwrap()[0].status,
+            DownloadStatus::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_plex_candidate_keeps_progress_queued_until_identity_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let mut connection = server(url, "fixture");
+        connection.machine_id = "offline".into();
+        engine.add_manual_server(connection.clone()).unwrap();
+        assert!(
+            engine
+                .get_media_overview(connection.id.clone(), "1".into())
+                .await
+                .is_err()
+        );
+        engine
+            .report_progress(connection.id.clone(), "1".into(), 10, 100, "playing".into())
+            .await
+            .unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert_eq!(
+            engine
+                .storage
+                .take_offline_watch_queue("default")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            engine
+                .set_favorite(connection.id, "1".into(), true)
+                .await
+                .is_err()
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_home_and_link_discovery_publish_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let provider = async {
+            let mut gate = Some((ready, blocked));
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if request.contains("/Views ") {
+                    if let Some((ready, blocked)) = gate.take() {
+                        ready.send(()).unwrap();
+                        blocked.await.unwrap();
+                        r#"{"Items":[{"Id":"B"}],"TotalRecordCount":2}"#
+                    } else {
+                        r#"{"Items":[{"Id":"B"},{"Id":"C"}],"TotalRecordCount":2}"#
+                    }
+                } else {
+                    assert!(call > 0, "discovery must request only Views");
+                    r#"{"Items":[]}"#
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        let home = async {
+            wait.await.unwrap();
+            let request = engine.get_server_home(server.id.clone());
+            tokio::pin!(request);
+            assert!(futures_util::poll!(&mut request).is_pending());
+            // The newer operation must not even start a provider read until
+            // the older refresh can publish its partial result.
+            let lock = engine
+                .home_refreshes
+                .lock()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            assert_eq!(Arc::strong_count(&lock), 3);
+            release.send(()).unwrap();
+            request.await.unwrap()
+        };
+        let (lookup, latest, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(engine.get_libraries_with_completion(), home, provider)
+        })
+        .await
+        .unwrap();
+        assert!(!lookup.unwrap().1);
+        for snapshot in [latest, engine.get_cached_home().unwrap().remove(0)] {
+            assert!(snapshot.error.is_none());
+            assert_eq!(
+                snapshot
+                    .libraries
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["B", "C"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn home_and_discovery_reject_late_publication_across_engines() {
+        async fn respond(listener: &TcpListener, count: usize, section: &str) {
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if req.contains("/Views ") {
+                    match section {
+                        "failed" => "{}".to_owned(),
+                        "partial" => {
+                            r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+                        }
+                        _ => format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#),
+                    }
+                } else {
+                    r#"{"Items":[]}"#.to_owned()
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let first = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let second = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = server(format!("http://{}", slow.local_addr().unwrap()), "jf");
+        source.server_type = ServerType::Jellyfin;
+        source.user_id = Some("fixture".into());
+        first.add_manual_server(source.clone()).unwrap();
+        let mut newer = source.clone();
+        newer.base_url = format!("http://{}", fast.local_addr().unwrap());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for home_first in [true, false] {
+                let older = async {
+                    if home_first {
+                        first
+                            .home_for_server(source.clone())
+                            .await
+                            .unwrap()
+                            .libraries
+                    } else {
+                        first.discover_sections(source.clone()).await.unwrap().0
+                    }
+                };
+                tokio::pin!(older);
+                assert!(futures_util::poll!(&mut older).is_pending());
+                let latest = if home_first { "discovery" } else { "home" };
+                if home_first {
+                    let (live, ()) = tokio::join!(
+                        second.discover_sections(newer.clone()),
+                        respond(&fast, 1, latest)
+                    );
+                    assert!(live.unwrap().1);
+                } else {
+                    let (live, ()) = tokio::join!(
+                        second.home_for_server(newer.clone()),
+                        respond(&fast, 4, latest)
+                    );
+                    assert_eq!(live.unwrap().libraries[0].id, latest);
+                }
+                let (live, ()) =
+                    tokio::join!(older, respond(&slow, if home_first { 4 } else { 1 }, "old"));
+                assert_eq!(live[0].id, "old");
+                assert_eq!(
+                    first.home_snapshot(&source).unwrap().libraries[0].id,
+                    latest
+                );
+            }
+            // Home starts later, but its missing rows are not newer evidence.
+            // Discovery commits while the Home feeds are still outstanding.
+            for (status, count, ids) in [
+                ("failed", 3, vec!["fresh"]),
+                ("partial", 4, vec!["extra", "next"]),
+            ] {
+                let fresh = *ids.last().unwrap();
+                let discovery = first.discover_sections(source.clone());
+                tokio::pin!(discovery);
+                assert!(futures_util::poll!(&mut discovery).is_pending());
+                let home = second.home_for_server(newer.clone());
+                tokio::pin!(home);
+                assert!(futures_util::poll!(&mut home).is_pending());
+                let (live, ()) = tokio::join!(discovery, respond(&slow, 1, fresh));
+                assert!(live.unwrap().1);
+                let (result, ()) = tokio::join!(home, respond(&fast, count, status));
+                for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
+                    assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
+                    assert_eq!(
+                        snapshot
+                            .libraries
+                            .iter()
+                            .map(|s| s.id.as_str())
+                            .collect::<Vec<_>>(),
+                        ids
+                    );
+                }
+            }
+        })
+        .await
+        .expect("Home and discovery must complete independently across engines");
+    }
+
+    #[tokio::test]
+    async fn link_discovery_needs_neither_home_feeds_nor_a_writable_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(format!("http://{}", listener.local_addr().unwrap()), "jf");
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_cache BEFORE INSERT ON home_cache
+             BEGIN SELECT RAISE(ABORT,'cache unavailable'); END;",
+        )
+        .unwrap();
+        let provider = async {
+            for call in 0..7 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let views = request.contains("/Views ");
+                if call < 3 {
+                    assert!(views, "Unexpected feed request during discovery");
+                }
+                let body = if views {
+                    r#"{"Items":[{"Id":"movies"}],"TotalRecordCount":1}"#
+                } else {
+                    r#"{"Items":[]}"#
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            let lock = engine.home_refresh_lock(&server);
+            for busy in [true, false] {
+                let _guard = busy.then(|| lock.try_lock().unwrap());
+                let result = engine.get_library_discovery().await.unwrap();
+                assert!(result.complete);
+                assert_eq!(result.sections[0].id, "movies");
+            }
+            db.execute_batch(
+                "CREATE TRIGGER reject_ticket BEFORE INSERT ON home_refresh_sequence
+                 BEGIN SELECT RAISE(ABORT,'no ticket'); END;",
+            )
+            .unwrap();
+            let result = engine.get_library_discovery().await.unwrap();
+            assert!(result.complete);
+            assert_eq!(result.sections[0].id, "movies");
+            db.execute_batch("DROP TRIGGER reject_ticket").unwrap();
+            assert!(engine.get_cached_home().unwrap().is_empty());
+            let error = engine.get_server_home(server.id).await.unwrap_err();
+            assert!(error.to_string().contains("cache unavailable"), "{error}");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(provider, client);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn artwork_uses_most_specific_matching_proxy_mount() {
+        let mut source = server("https://example.test/plex".into(), "plex");
+        source.alternate_urls = vec!["https://example.test/plex/nested/".into()];
+        let path = |prefix: &str, token: &str| {
+            let url = url::Url::parse(&format!(
+                "https://example.test/{prefix}/photo/:/transcode?X-Plex-Token={token}"
+            ))
+            .unwrap();
+            artwork_route(&url, vec![source.clone()]).map(|(_, p)| p.to_owned())
+        };
+        assert_eq!(
+            path("plex/nested", "test").as_deref(),
+            Some("/photo/:/transcode")
+        );
+        assert_eq!(path("plex", "test").as_deref(), Some("/photo/:/transcode"));
+        assert!(path("plex2", "test").is_none());
+        assert!(path("plex/nested", "other").is_none());
+    }
+
+    #[tokio::test]
+    async fn complete_discovery_only_clears_the_library_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        engine.add_manual_server(server(url, "plex")).unwrap();
+        let source = engine.list_servers().unwrap().remove(0);
+        let mut home = engine.home_snapshot(&source).unwrap();
+        for (warning, expected) in [
+            (PARTIAL_LIBRARIES, None),
+            ("Feed failed", Some("Feed failed")),
+        ] {
+            home.error = Some(warning.into());
+            engine.storage.save_home(&home).unwrap();
+            assert!(engine.get_library_discovery().await.unwrap().complete);
+            assert_eq!(
+                engine.home_snapshot(&source).unwrap().error.as_deref(),
+                expected
+            );
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn partial_library_discovery_keeps_cached_sections_until_confirmed_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        for (section, total, complete) in [
+            ("movies", 1, true),
+            ("music", 2, false),
+            ("music", 2, false),
+            ("music", 1, true),
+        ] {
+            let provider = async {
+                for _ in 0..4 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if request.contains("/Views ") {
+                        serde_json::json!({"Items":[{"Id":section,"CollectionType":section}],"TotalRecordCount":total})
+                    } else if request.contains("ParentId=") {
+                        assert!(request.contains(&format!("ParentId={section}&")));
+                        serde_json::json!({"Items":[{"Id":section,"Type":"Movie","Name":"Title"}]})
+                    } else {
+                        serde_json::json!({"Items":[]})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(engine.get_server_home(server.id.clone()), provider)
+            })
+            .await
+            .unwrap();
+            let sections = result.unwrap().libraries;
+            let expected = if complete {
+                vec![section]
+            } else {
+                vec!["music", "movies"]
+            };
+            assert_eq!(
+                sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            let discovery = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.contains("/Views "));
+                let body = serde_json::json!({"Items":[{"Id":section}],"TotalRecordCount":total})
+                    .to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let (live, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(engine.get_library_discovery(), discovery)
+            })
+            .await
+            .unwrap();
+            let live = live.unwrap();
+            assert_eq!(live.complete, complete);
+            assert_eq!(
+                live.sections
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let cached = engine.get_cached_home().unwrap().remove(0);
+            assert_eq!(cached.error.is_none(), complete);
+            assert_eq!(
+                cached
+                    .hubs
+                    .iter()
+                    .map(|hub| hub.items[0].id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn section_retry_clears_failed_request_but_keeps_feed_failure() {
+        for fail_feed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut source = server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "jellyfin",
+            );
+            source.server_type = ServerType::Jellyfin;
+            source.user_id = Some("fixture".into());
+            engine.add_manual_server(source.clone()).unwrap();
+            let serve = async {
+                for call in 0..4 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let views = req.contains("/Views ");
+                    let status = if call == 3 {
+                        assert!(views);
+                        "200 OK"
+                    } else if views || (fail_feed && req.contains("/Resume?")) {
+                        "503 Unavailable"
+                    } else {
+                        "200 OK"
+                    };
+                    let body = r#"{"Items":[],"TotalRecordCount":0}"#;
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let refresh = async {
+                let initial = engine
+                    .get_server_home(source.id)
+                    .await
+                    .unwrap()
+                    .error
+                    .unwrap();
+                assert_eq!(initial == PARTIAL_LIBRARIES, !fail_feed);
+                assert!(engine.get_library_discovery().await.unwrap().complete);
+                let cached = engine.get_cached_home().unwrap().remove(0);
+                assert_eq!(cached.error, fail_feed.then_some(initial));
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(serve, refresh)
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn home_preserves_only_the_failed_jellyfin_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server.clone()).unwrap();
+        let fixture = tokio::spawn(async move {
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let resume = request.contains("/Resume?");
+                let next = request.contains("/NextUp?");
+                let status = if call >= 3 && resume {
+                    "503 Unavailable"
+                } else {
+                    "200 OK"
+                };
+                let body = if call < 3 && (resume || next) {
+                    r#"{"Items":[{"Id":"movie","Type":"Movie","Name":"Title"}]}"#
+                } else {
+                    r#"{"Items":[]}"#
+                };
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let first = engine.get_server_home(server.id.clone()).await.unwrap();
+        assert_eq!(first.hubs.len(), 2);
+        let refreshed = engine.get_server_home(server.id.clone()).await.unwrap();
+        assert!(refreshed.error.is_some());
+        assert_eq!(refreshed.hubs.len(), 1);
+        assert_eq!(refreshed.hubs[0].hub_key, "continue_watching");
+        assert_eq!(
+            engine
+                .storage
+                .cached_home(&server.id)
+                .unwrap()
+                .unwrap()
+                .hubs
+                .len(),
+            1
+        );
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_lookup_keeps_partial_matches_and_requires_exhaustion() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        server.server_type = ServerType::Jellyfin;
+        server.user_id = Some("fixture".into());
+        engine.add_manual_server(server).unwrap();
+        let fixture = tokio::spawn(async move {
+            for call in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let body = if request.contains("AnyProviderIdEquals=Imdb.tt42") {
+                    assert!(call < 3);
+                    serde_json::json!({"Items":[{"Id":"translated","Name":"Titre","Type":"Movie","ProviderIds":{"Imdb":"tt42"}}],"TotalRecordCount":1})
+                } else if request.contains("AnyProviderIdEquals=Tmdb.42") {
+                    assert!(call >= 3);
+                    serde_json::json!({"Items":[{"Id":"translated","Name":"Titre","Type":"Movie","ProviderIds":{"Tmdb":"0042"}}],"TotalRecordCount":1})
+                } else if request.contains("StartIndex=40") {
+                    if call < 3 { serde_json::json!({"Items":[],"TotalRecordCount":41}) }
+                    else { serde_json::json!({"Items":[{"Id":"41","Type":"Movie","Name":"Title"}],"TotalRecordCount":41}) }
+                } else {
+                    assert!(request.contains("SearchTerm=Title"));
+                    let items = (0..40).map(|i| serde_json::json!({"Id":i.to_string(),"Name":"Similar","Type":"Movie"})).collect::<Vec<_>>();
+                    serde_json::json!({"Items":items,"TotalRecordCount":41})
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let mut seed: CatalogItem = serde_json::from_value(serde_json::json!({
+            "id":"42","source":"Seerr","media_type":"Movie","title":"Title",
+            "external_ids":{"tmdb":"042"},"in_watchlist":false,"matched_local_items":[]
+        }))
+        .unwrap();
+        assert_eq!(seed.external_ids.tmdb.as_deref(), Some("42"));
+        let mut imdb = seed.clone();
+        imdb.external_ids.tmdb = None;
+        imdb.external_ids.imdb = Some("tt42".into());
+        let (partial, complete) = engine.get_catalog_detail_with_lookup(imdb).await.unwrap();
+        assert!(!complete);
+        assert_eq!(partial.local_items[0].id, "translated");
+        // A pre-upgrade client can also pass an unnormalized seed over FFI.
+        seed.external_ids.tmdb = Some("042".into());
+        let (full, complete) = engine.get_catalog_detail_with_lookup(seed).await.unwrap();
+        assert!(complete);
+        assert!(full.local_items.iter().any(|item| item.id == "translated"));
+        assert!(full.local_items.iter().any(|item| item.id == "41"));
+        fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_biography_survives_incomplete_library_and_confirmed_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut local = server(url.clone(), "local");
+        local.server_type = ServerType::Jellyfin;
+        local.user_id = Some("fixture".into());
+        engine.add_manual_server(local).unwrap();
+        engine
+            .save_settings(AppSettings {
+                seerr_url: Some(url.clone()),
+                seerr_http_allowed_url: Some(url),
+                seerr_api_key: Some("fixture".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        for (page, incomplete) in [
+            (r#"{}"#, true),
+            (r#"{"Items":[],"TotalRecordCount":1}"#, true),
+            (r#"{"Items":[]}"#, false),
+        ] {
+            let person = PersonCredit {
+                id: "tmdb:42".into(),
+                name: "Actor".into(),
+                role: None,
+                kind: "Actor".into(),
+                thumb_url: None,
+            };
+            let serve = async {
+                for _ in 0..3 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if req.starts_with("GET /Persons?") {
+                        page
+                    } else if req.starts_with("GET /api/v1/person/42 ") {
+                        r#"{"id":42,"biography":"Biography"}"#
+                    } else {
+                        assert!(req.starts_with("GET /api/v1/person/42/combined_credits "));
+                        "{}"
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let (detail, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(engine.get_person_detail(None, person), serve)
+            })
+            .await
+            .unwrap();
+            let detail = detail.unwrap();
+            assert_eq!(detail.biography.as_deref(), Some("Biography"));
+            assert_eq!(detail.library_incomplete, incomplete);
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_filters_conflicting_copies_before_grouping_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        engine
+            .add_manual_server(server(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "plex",
+            ))
+            .unwrap();
+        let serve = async {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
+            let mut rows = [
+                serde_json::json!({"ratingKey":"wrong","type":"movie","title":"Film","year":2025,"Guid":[{"id":"imdb://tt999"}]}),
+                serde_json::json!({"ratingKey":"valid","type":"movie","title":"Film","year":2025}),
+            ];
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("GET /hubs/search?query=Film"));
+                let body = serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":rows}]}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                rows.reverse();
+            }
+        };
+        let search = async {
+            let mut selected = engine
+                .search_all_servers("Film".into())
+                .await
+                .unwrap()
+                .movies
+                .remove(0);
+            selected.external_ids.imdb = Some("tt123".into());
+            for _ in 0..2 {
+                let matches = engine.find_media_copies(selected.clone()).await.unwrap();
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].id, "valid");
+                assert!(matches[0].alternate_copies.is_empty());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, search)
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_queries_servers_concurrently_and_groups_resolution_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut tasks = vec![];
+        for (index, resolution) in [(0, "1080"), (1, "4k")] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            engine
+                .add_manual_server(server(
+                    format!("http://{}", listener.local_addr().unwrap()),
+                    &format!("server-{index}"),
+                ))
+                .unwrap();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                crate::clients::plex::serve_test_identity(&listener, "test").await;
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    assert!(request.starts_with("GET /hubs/search?query=Film"));
+                    barrier.wait().await;
+                    let body = serde_json::json!({"MediaContainer":{"Hub":[{"type":"movie","Metadata":[{
+                        "ratingKey":"1","type":"movie","title":"Film","year":2025,
+                        "Guid":[{"id":"imdb://tt123"}],"Media":[{"videoResolution":resolution}]
+                    }]}]}}).to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                }
+            }));
+        }
+        let results = tokio::time::timeout(
+            Duration::from_secs(2),
+            engine.search_all_servers("Film".into()),
+        )
+        .await
+        .expect("Both requests must reach the barrier concurrently")
+        .unwrap();
+        assert_eq!(results.movies.len(), 1);
+        let source = &results.movies[0];
+        let fallback = engine
+            .search_room_copies("Film".into(), source.server_id.clone(), source.id.clone())
+            .await
+            .unwrap();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(fallback.movies.len(), 1);
+        let alternate = &source.alternate_copies[0];
+        assert_eq!(fallback.movies[0].server_id, alternate.server_id);
+        assert_eq!(fallback.movies[0].id, alternate.item_id);
+        assert_eq!(fallback.movies[0].badges.resolution, alternate.resolution);
+        assert!(fallback.movies[0].alternate_copies.is_empty());
+        assert_eq!(results.movies[0].alternate_copies.len(), 1);
+        assert_ne!(
+            results.movies[0].badges.resolution,
+            results.movies[0].alternate_copies[0].resolution
+        );
+    }
+
+    #[tokio::test]
+    async fn movie_playback_prefers_4k_and_honors_an_explicit_lower_resolution() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 8192];
+                let mut used = 0;
+                while !buf[..used].windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = socket.read(&mut buf[used..]).await.unwrap();
+                    assert!(read > 0, "fixture expects a complete bounded HTTP request");
+                    used += read;
+                }
+                let request = String::from_utf8_lossy(&buf[..used]).to_ascii_lowercase();
+                if request.starts_with("get /parts/uhd/") {
+                    let response = if request.contains("\r\nrange: bytes=4-") {
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nETag: \"cut\"\r\nConnection: close\r\n\r\npartial"
+                    };
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    continue;
+                }
+                let body = serde_json::json!({"MediaContainer":{"librarySectionTitle":"Movies","Metadata":[{
+                    "ratingKey":"movie", "type":"movie", "title":"Film", "duration":3000000,
+                    "Media":[{"id":0},
+                        {"id":1,"container":"mkv","videoResolution":"1080","videoCodec":"h264","Part":[{"id":1,"key":"/parts/hd/file.mkv","Stream":[]}]},
+                        {"id":2,"container":"mkv","videoResolution":"4k","videoCodec":"hevc","Part":[{"id":2,"key":"/parts/uhd/file.mkv","Stream":[]}]}
+                    ]
+                }]}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        engine.add_manual_server(server(base, "plex")).unwrap();
+        let (detail, session) = engine
+            .prepare_video_playback(
+                "plex".into(),
+                "movie".into(),
+                None,
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        let detail = detail.unwrap();
+        assert!(matches!(
+            engine
+                .prepare_video_playback(
+                    "plex".into(),
+                    "movie".into(),
+                    Some("removed".into()),
+                    TranscodeQuality::Original
+                )
+                .await,
+            Err(CinlumError::NotFound { .. })
+        ));
+        let connection = engine.storage.get_server("plex").unwrap();
+        assert!(matches!(
+            engine.plex.build_playback_session(
+                &connection,
+                &detail,
+                Some("removed"),
+                TranscodeQuality::Original
+            ),
+            Err(CinlumError::NotFound { .. })
+        ));
+        assert_eq!(
+            engine
+                .plex
+                .build_playback_session(&connection, &detail, None, TranscodeQuality::Original)
+                .unwrap()
+                .version_id,
+            "1"
+        );
+        assert_eq!(detail.item.library_title.as_deref(), Some("Movies"));
+        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=2&"));
+        for (kind, key) in [
+            (ServerType::Jellyfin, "ApiKey"),
+            (ServerType::Emby, "api_key"),
+        ] {
+            let mut connection = server("http://127.0.0.1:1".into(), key);
+            connection.server_type = kind;
+            connection.user_id = Some("original".into());
+            let hls = engine
+                .jellyfin
+                .build_playback_session(&connection, &detail, Some("2"), TranscodeQuality::Original)
+                .unwrap()
+                .hls_stream_url
+                .unwrap();
+            assert!(hls.contains("master.m3u8?MediaSourceId=2&"));
+            assert!(hls.contains(&format!("&{key}=test")));
+            let mut audio = detail.clone();
+            audio.item.media_type = MediaType::Track;
+            audio.versions[1].id = "A+B".into();
+            let track = engine
+                .jellyfin
+                .build_playback_session(
+                    &connection,
+                    &audio,
+                    Some("A+B"),
+                    TranscodeQuality::Original,
+                )
+                .unwrap();
+            assert!(track.stream_url.contains("MediaSourceId=A%2BB"));
+            // A final callback can arrive after this same server has been
+            // connected to a different provider user in the same profile.
+            let mut replacement = connection.clone();
+            replacement.user_id = Some("replacement".into());
+            engine.add_manual_server(replacement).unwrap();
+            engine
+                .report_playback_progress(
+                    track.progress_owner.unwrap(),
+                    "track".into(),
+                    500,
+                    3000,
+                    "stopped".into(),
+                )
+                .await
+                .unwrap();
+            assert!(engine.offline_watch_replay("default").unwrap().is_empty());
+            connection.access_token = "refreshed".into();
+            engine.add_manual_server(connection).unwrap();
+            let replay = engine.offline_watch_replay("default").unwrap();
+            assert_eq!(replay.len(), 1);
+            assert_eq!(replay[0].0.3, 500);
+            assert_eq!(replay[0].1.user_id.as_deref(), Some("original"));
+            engine
+                .acknowledge_offline_watch_state(replay[0].0.0, Ok(()))
+                .unwrap();
+        }
+        assert_eq!(session.version_id, "2");
+        assert!(session.stream_url.contains("/parts/uhd/"));
+        let (_, session) = engine
+            .prepare_video_playback(
+                "plex".into(),
+                "movie".into(),
+                Some("1".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.version_id, "1");
+        assert!(session.stream_url.contains("/parts/hd/"));
+        assert!(session.hls_stream_url.unwrap().contains("&mediaIndex=1&"));
+        let profile_id = engine.active_profile().unwrap().id;
+        let path = dir.path().join("Movie #1 %.mkv");
+        let dl = DownloadItem {
+            id: crate::storage::scoped_download_id(&profile_id, "plex", "movie", "1"),
+            version_id: Some("1".into()),
+            progress_owner: session.progress_owner.clone(),
+            duration_ms: 90_000,
+            profile_id,
+            server_id: "plex".into(),
+            item_id: "movie".into(),
+            title: "Movie".into(),
+            media_type: MediaType::Movie,
+            subtitle: None,
+            thumb_url: None,
+            status: DownloadStatus::Paused,
+            progress: 0.0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            local_path: Some(path.to_string_lossy().into()),
+            error_message: None,
+        };
+        engine.storage.upsert_download(&dl).unwrap();
+        let resumed = engine.resume_download(dl.id.clone()).await.unwrap();
+        assert_eq!(resumed.id, dl.id);
+        assert_eq!(resumed.duration_ms, 3_000_000);
+        assert_eq!(resumed.version_id, dl.version_id);
+        assert_eq!(resumed.progress_owner, dl.progress_owner);
+        assert_eq!(resumed.local_path, dl.local_path);
+        engine.delete_download(dl.id.clone()).unwrap();
+        let mut legacy = dl.clone();
+        legacy.progress_owner = None;
+        std::fs::write(&path, b"unverified").unwrap();
+        engine.storage.upsert_download(&legacy).unwrap();
+        assert!(matches!(engine.resume_download(legacy.id.clone()).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart")));
+        assert_eq!(engine.list_downloads().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"unverified");
+        let restarted = engine.restart_download(legacy.id.clone()).await.unwrap();
+        assert_eq!(restarted.id, legacy.id);
+        assert_eq!(restarted.progress_owner, dl.progress_owner);
+        engine.delete_download(legacy.id).unwrap();
+        let mut offline = dl;
+        offline.id = crate::storage::scoped_download_id(&offline.profile_id, "plex", "movie", "2");
+        offline.version_id = Some("2".into());
+        offline.status = DownloadStatus::Completed;
+        std::fs::write(&path, b"movie").unwrap();
+        engine.storage.upsert_download(&offline).unwrap();
+        let persisted = engine.list_downloads().unwrap().remove(0);
+        assert_eq!(persisted.duration_ms, 90_000);
+        assert_eq!(persisted.version_id, offline.version_id);
+        assert_eq!(persisted.progress_owner, offline.progress_owner);
+        let default_session = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                None,
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_session.version_id, "2");
+        assert_eq!(default_session.progress_owner, offline.progress_owner);
+        let owner = offline.progress_owner.clone().unwrap();
+        let checkpoint = engine
+            .storage
+            .stage_watch_timeline(&owner, "movie", 42_000, false, Some(90_000))
+            .unwrap();
+        assert_eq!(
+            engine.download_resume_position(owner.clone(), "movie".into()),
+            42_000
+        );
+        let session = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(session.is_offline);
+        assert_eq!(session.resume_position_ms, 42_000);
+        assert_eq!(session.version_id, "2");
+        assert_eq!(
+            url::Url::parse(&session.stream_url)
+                .unwrap()
+                .to_file_path()
+                .unwrap(),
+            path
+        );
+        let mut replacement = engine.storage.get_server("plex").unwrap();
+        replacement.user_id = Some("new-library-user".into());
+        engine.add_manual_server(replacement.clone()).unwrap();
+        assert_eq!(engine.download_resume_position(owner, "movie".into()), 0);
+        engine
+            .storage
+            .delete_offline_watch_entry(checkpoint)
+            .unwrap();
+        let fresh = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(!fresh.is_offline);
+        assert_eq!(fresh.progress_owner, Some((&replacement).into()));
+        assert_ne!(fresh.progress_owner, session.progress_owner);
+        assert!(engine.list_downloads().unwrap()[0].progress_owner.is_none());
+        let new_copy = engine
+            .enqueue_download_version(detail.item.clone(), Some("2".into()))
+            .await
+            .unwrap();
+        assert_ne!(new_copy.id, offline.id);
+        assert_ne!(new_copy.local_path, offline.local_path);
+        assert_eq!(new_copy.progress_owner, fresh.progress_owner);
+        assert_eq!(new_copy.status, DownloadStatus::Queued);
+        async fn wait_for_copy(engine: &CinlumEngine, expected: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if engine
+                        .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                        .unwrap()
+                        .is_some_and(|d| d.id == expected)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        wait_for_copy(&engine, &new_copy.id).await;
+        let reopened = Storage::open(crate::storage::database_path(dir.path())).unwrap();
+        assert_eq!(reopened.list_downloads("default").unwrap().len(), 2);
+        assert_eq!(
+            reopened
+                .find_completed_download("default", "plex", "movie", Some("2"))
+                .unwrap()
+                .unwrap()
+                .id,
+            new_copy.id
+        );
+        replacement.user_id = None;
+        engine.add_manual_server(replacement).unwrap();
+        assert_eq!(
+            engine
+                .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                .unwrap()
+                .unwrap()
+                .id,
+            offline.id
+        );
+        // Checkpoint v2 rows carried an edition in the ID but had no owner,
+        // explicit version column or duration. Preserve that file on upgrade.
+        offline.progress_owner = None;
+        offline.version_id = None;
+        offline.duration_ms = 0;
+        engine.storage.upsert_download(&offline).unwrap();
+        let legacy = engine
+            .start_playback_session(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(legacy.is_offline && legacy.progress_owner.is_none());
+        let upgraded = engine
+            .enqueue_download_version(detail.item.clone(), Some("2".into()))
+            .await
+            .unwrap();
+        assert_eq!(upgraded.status, DownloadStatus::Queued);
+        assert_eq!(upgraded.progress_owner, session.progress_owner);
+        assert_ne!(upgraded.id, offline.id);
+        assert_ne!(upgraded.id, new_copy.id);
+        assert_ne!(upgraded.local_path, offline.local_path);
+        wait_for_copy(&engine, &upgraded.id).await;
+
+        // A paused account-scoped transfer can only be resumed by its owner.
+        let mut paused = new_copy;
+        paused.status = DownloadStatus::Paused;
+        paused.downloaded_bytes = 4;
+        let partial = paused.local_path.as_ref().unwrap();
+        std::fs::write(partial, b"part").unwrap();
+        engine.storage.upsert_download(&paused).unwrap();
+        // Model a flushed pause at byte four so the owner's request reaches
+        // the range handler instead of failing local prefix verification.
+        use sha2::{Digest, Sha256};
+        let mut checkpoint = engine
+            .storage
+            .download_resume_state(&paused.id, &paused.profile_id)
+            .unwrap()
+            .unwrap();
+        checkpoint.prefix_sha256 = crate::encoding::hex_lower(&Sha256::digest(b"part"));
+        engine
+            .storage
+            .set_download_resume_state(&paused.id, &paused.profile_id, Some(&checkpoint))
+            .unwrap();
+        assert!(matches!(
+            engine.resume_download(paused.id.clone()).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        let mut original_user = engine.storage.get_server("plex").unwrap();
+        original_user.user_id = Some("new-library-user".into());
+        engine.add_manual_server(original_user).unwrap();
+        let queued = engine.resume_download(paused.id.clone()).await.unwrap();
+        assert_eq!(queued.downloaded_bytes, 4);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let row = engine
+                    .list_downloads()
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.id == paused.id)
+                    .unwrap();
+                if row.status == DownloadStatus::Failed {
+                    assert!(row.error_message.unwrap().contains("416"));
+                    assert_eq!(row.downloaded_bytes, 4);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(engine.resume_download(paused.id.clone()).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart")));
+        // The detail page uses generic enqueue, which must not bypass Restart.
+        assert!(
+            matches!(engine.enqueue_download_version(detail.item, Some("2".into())).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("Restart"))
+        );
+        assert_eq!(std::fs::read(partial).unwrap(), b"part");
+        let resumed = engine.restart_download(paused.id.clone()).await.unwrap();
+        assert_eq!(resumed.id, paused.id);
+        assert_eq!(resumed.progress_owner, paused.progress_owner);
+        assert_eq!(resumed.local_path, paused.local_path);
+        assert_eq!(resumed.status, DownloadStatus::Queued);
+        wait_for_copy(&engine, &resumed.id).await;
+        assert_eq!(std::fs::read(partial).unwrap(), b"partial");
+        assert_eq!(engine.list_downloads().unwrap().len(), 3);
+        assert_eq!(std::fs::read(&path).unwrap(), b"movie");
+        // Both the room's initial lookup and the second one during preparation
+        // encounter the same unreadable row in the disposable fixture database.
+        rusqlite::Connection::open(crate::storage::database_path(dir.path()))
+            .unwrap()
+            .execute(
+                "UPDATE downloads SET duration_ms='invalid' WHERE id=?1",
+                [&resumed.id],
+            )
+            .unwrap();
+        assert!(
+            engine
+                .completed_download("plex".into(), "movie".into(), Some("2".into()))
+                .is_err()
+        );
+        let (online, streamed) = engine
+            .prepare_video_playback(
+                "plex".into(),
+                "movie".into(),
+                Some("2".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(!streamed.is_offline);
+        assert!(streamed.stream_url.contains("/parts/uhd/"));
+        assert_eq!(streamed.progress_owner, resumed.progress_owner);
+        assert!(
+            engine
+                .enqueue_download_version(online.unwrap().item, Some("2".into()))
+                .await
+                .is_err()
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn container_playback_requires_an_episode_and_propagates_season_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut source = server(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "jellyfin",
+        );
+        source.server_type = ServerType::Jellyfin;
+        source.user_id = Some("fixture".into());
+        engine.add_manual_server(source).unwrap();
+        for (item, kind, fail) in [
+            ("show", "Series", true),
+            ("show", "Series", false),
+            ("season", "Season", false),
+        ] {
+            let serve = async {
+                for step in 0..if fail { 3 } else { 2 } {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let (status, body) = match step {
+                        0 => ("200 OK", serde_json::json!({"Id":item,"Type":kind})),
+                        1 if fail => (
+                            "200 OK",
+                            serde_json::json!({"Items":[{"Id":"season","Type":"Season"},{"Id":"later","Type":"Season"}]}),
+                        ),
+                        1 => ("200 OK", serde_json::json!({"Items":[]})),
+                        _ => {
+                            assert!(req.starts_with("GET /Users/fixture/Items/season "));
+                            ("503 Service Unavailable", serde_json::json!({}))
+                        }
+                    };
+                    let body = body.to_string();
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    engine.prepare_video_playback(
+                        "jellyfin".into(),
+                        item.into(),
+                        None,
+                        TranscodeQuality::Original
+                    ),
+                    serve
+                )
+            })
+            .await
+            .unwrap();
+            let error = result.unwrap_err();
+            if fail {
+                assert!(matches!(error, CinlumError::Network { .. }), "{error}");
+            } else {
+                assert!(matches!(error, CinlumError::NotFound { .. }), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn prepared_show_playback_returns_the_resolved_episode_and_skip_markers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let season_reads = Arc::new(AtomicUsize::new(0));
+        let counter = season_reads.clone();
+        let task = tokio::spawn(async move {
+            crate::clients::plex::serve_test_identity(&listener, "test").await;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let path = request.split_whitespace().nth(1).unwrap_or("");
+                    assert!(
+                        !path.contains("includeRelated"),
+                        "Playback must not wait for recommendations"
+                    );
+                    let metadata = if path.starts_with("/library/metadata/show/children") {
+                        serde_json::json!([{"ratingKey":"special","type":"season","title":"Specials","index":0},{"ratingKey":"empty","type":"season","title":"Season 4","index":4},{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                    } else if path.starts_with("/library/metadata/empty?") {
+                        serde_json::json!([{"ratingKey":"empty","type":"season","title":"Season 4","index":4}])
+                    } else if path.starts_with("/library/metadata/empty/children") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!([])
+                    } else if path.starts_with("/library/metadata/season/children") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","parentRatingKey":"season","parentIndex":5,"index":5}, {"ratingKey":"next","type":"episode","title":"Next episode","index":6}])
+                    } else if path.starts_with("/library/metadata/show?") {
+                        serde_json::json!([{"ratingKey":"show","type":"show","title":"Dexter"}])
+                    } else if path.starts_with("/library/metadata/season?") {
+                        serde_json::json!([{"ratingKey":"season","type":"season","title":"Season 5","index":5}])
+                    } else {
+                        serde_json::json!([{"ratingKey":"episode","type":"episode","title":"First Blood","grandparentTitle":"Dexter","parentRatingKey":"season","parentIndex":5,"index":5,"duration":3000000,
+                            "Marker":[{"type":"intro","startTimeOffset":30000,"endTimeOffset":90000}],
+                            "Media":[{"id":1,"container":"mp4","videoCodec":"h264","Part":[{"id":7,"key":"/parts/7/file.mp4","Stream":[]}]}]}])
+                    };
+                    let body =
+                        serde_json::json!({"MediaContainer":{"totalSize":metadata.as_array().unwrap().len(),"Metadata":metadata}}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        engine.add_manual_server(server(base, "plex")).unwrap();
+        let (detail, session) = engine
+            .prepare_video_playback(
+                "plex".into(),
+                "show".into(),
+                None,
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        let detail = detail.unwrap();
+        assert_eq!(detail.item.id, "episode");
+        assert_eq!(detail.item.media_type, MediaType::Episode);
+        assert_eq!(detail.item.title, "First Blood");
+        assert_eq!(session.markers[0].kind, MarkerKind::Intro);
+        assert_eq!(session.markers[0].end_ms, 90000);
+        assert_eq!(session.next_item.unwrap().id, "next");
+        let choices = || {
+            [9, 5, 7]
+                .map(|index| MediaItem {
+                    index_number: Some(index),
+                    ..detail.item.clone()
+                })
+                .to_vec()
+        };
+        assert_eq!(next_episode(choices(), 5).unwrap().index_number, Some(7));
+        assert!(next_episode(choices(), 9).is_none());
+        assert!(next_episode(choices(), i32::MAX).is_none());
+        // Empty season, playable season and the optional Up Next read.
+        assert_eq!(season_reads.load(Ordering::SeqCst), 3);
+        let mut show = detail.item;
+        show.id = "show".into();
+        show.media_type = MediaType::Show;
+        let download = engine.enqueue_download(show).await.unwrap();
+        assert_eq!(season_reads.load(Ordering::SeqCst), 5);
+        assert_eq!(download.item_id, "episode");
+        assert_eq!(download.media_type, MediaType::Episode);
+        engine.delete_download(download.id).unwrap();
+        task.abort();
+    }
+
+    #[test]
+    fn tune_requires_the_originating_connection_and_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut source = server("http://localhost".into(), "plex");
+        source.user_id = Some("owner".into());
+        engine.storage.upsert_server(&source).unwrap();
+        let context = engine.profile_context().unwrap();
+        let owner = ProgressOwner::from(&source);
+        engine.require_tune_owner(&context, &owner).unwrap();
+        source.user_id = Some("replacement".into());
+        engine.storage.upsert_server(&source).unwrap();
+        assert!(engine.require_tune_owner(&context, &owner).is_err());
+        engine.storage.remove_server(&source.id).unwrap();
+        assert!(engine.require_tune_owner(&context, &owner).is_err());
+    }
+
+    #[tokio::test]
+    async fn listings_keep_healthy_servers_and_identify_failed_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        engine
+            .add_manual_server(server("http://127.0.0.1:1".into(), "offline"))
+            .unwrap();
+        engine.add_manual_server(server(url, "healthy")).unwrap();
+        let lineup = engine.get_live_tv_lineup().await.unwrap();
+        assert_eq!(lineup.failed_server_ids, ["offline"]);
+        assert_eq!(lineup.channels.len(), 1);
+        assert_eq!(lineup.channels[0].dvr_key, Some(17));
+        assert_eq!(lineup.channels[0].server_id, "healthy");
+        let (lists, failed) = engine.playlists_with_failures().await.unwrap();
+        assert_eq!(failed, ["offline"]);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].server_id, "healthy");
+        engine.remove_server("offline".into()).unwrap();
+        assert!(
+            engine
+                .get_live_tv_lineup()
+                .await
+                .unwrap()
+                .failed_server_ids
+                .is_empty()
+        );
+        assert!(engine.playlists_with_failures().await.unwrap().1.is_empty());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_server_is_bounded_and_does_not_block_healthy_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        engine
+            .add_manual_server(server(
+                format!("http://{}", stalled.local_addr().unwrap()),
+                "offline",
+            ))
+            .unwrap();
+        engine.add_manual_server(server(url, "healthy")).unwrap();
+        let start = Instant::now();
+        let (offline, healthy) = tokio::join!(engine.get_server_home("offline".into()), async {
+            let home = engine.get_server_home("healthy".into()).await.unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(home.server.is_online);
+            assert_eq!(home.libraries.len(), 1);
+            home
+        });
+        assert!(!offline.unwrap().server.is_online);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(healthy.hubs.len(), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn maintenance_failover_and_cached_home_survive_restart_and_outage() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let (url, task) = mock_server().await;
+        let mut connection = server("http://127.0.0.1:1".into(), "plex");
+        connection.alternate_urls = vec![url.clone()];
+        engine.add_manual_server(connection).unwrap();
+        let home = engine.get_server_home("plex".into()).await.unwrap();
+        assert!(home.server.is_online);
+        assert_eq!(home.server.base_url, url);
+        engine
+            .admin_run_maintenance("plex".into(), "optimize".into())
+            .await
+            .unwrap();
+        task.abort();
+        drop(engine);
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let cached = engine.get_cached_home().unwrap();
+        assert_eq!(cached[0].libraries.len(), 1);
+        assert!(!cached[0].server.is_online);
+        let home = engine.get_server_home("plex".into()).await.unwrap();
+        assert!(!home.server.is_online);
+        assert!(home.error.is_some());
+        assert_eq!(home.hubs.len(), 1);
+        assert!(
+            engine
+                .admin_run_maintenance("plex".into(), "optimize".into())
+                .await
+                .is_err()
+        );
+        assert!(engine.admin_get_dashboard("plex".into()).await.is_err());
+        engine
+            .create_profile("Other".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile("Other".into(), None).unwrap();
+        assert!(engine.get_cached_home().unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_settings_migrate_and_sidebar_preferences_are_profile_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("hidden_sidebar_items");
+        json.as_object_mut()
+            .unwrap()
+            .remove("sidebar_library_order");
+        json.as_object_mut().unwrap().remove("hidden_home_sections");
+        json.as_object_mut().unwrap().remove("home_section_order");
+        let mut settings: AppSettings = serde_json::from_value(json).unwrap();
+        assert!(settings.hidden_home_sections.is_empty());
+        assert!(settings.home_section_order.is_empty());
+        settings.hidden_home_sections = vec!["featured".into(), "continue_watching".into()];
+        settings.home_section_order = vec!["recent_movies".into(), "continue_watching".into()];
+        settings.hidden_sidebar_items = vec!["plex::1".into(), "downloads".into()];
+        settings.sidebar_library_order = vec!["plex::5".into(), "plex::1".into()];
+        engine.save_settings(settings).unwrap();
+        assert_eq!(engine.get_settings().unwrap().hidden_sidebar_items.len(), 2);
+        engine
+            .create_profile("Kids".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile("Kids".into(), None).unwrap();
+        let settings = engine.get_settings().unwrap();
+        assert!(settings.hidden_sidebar_items.is_empty());
+        assert!(settings.hidden_home_sections.is_empty());
+        assert!(settings.home_section_order.is_empty());
+    }
+
+    #[test]
+    fn playback_defaults_migrate_persist_and_remain_profile_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
+        json.as_object_mut().unwrap().remove("playback_defaults");
+        json["accent_hex"] = serde_json::json!("#123456");
+        let mut settings: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(settings.playback_defaults, PlaybackDefaults::default());
+        assert_eq!(settings.accent_hex, "#123456");
+        settings.playback_defaults.zoom = 1.5;
+        settings.playback_defaults.fit = VideoFit::Fill;
+        settings.playback_defaults.speed = 1.25;
+        settings.playback_defaults.volume = 0.65;
+        settings.playback_defaults.audio_delay_ms = -150;
+        settings.playback_defaults.subtitle_delay_ms = 250;
+        settings.playback_defaults.subtitle_position = 90;
+        settings.playback_defaults.contrast = 15.0;
+        settings.playback_defaults.mini_player_width = 720.0;
+        engine.save_settings(settings.clone()).unwrap();
+        drop(engine);
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        assert_eq!(
+            engine.get_settings().unwrap().playback_defaults,
+            settings.playback_defaults
+        );
+        engine
+            .create_profile("Other".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile("Other".into(), None).unwrap();
+        assert_eq!(
+            engine.get_settings().unwrap().playback_defaults,
+            PlaybackDefaults::default()
+        );
+    }
+
+    #[test]
+    fn sync_rules_are_owned_by_the_active_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let original = engine.active_profile().unwrap().id;
+        let mut rule = SyncRule {
+            id: "r".into(),
+            server_id: "s".into(),
+            item_id: "i".into(),
+            title: "test".into(),
+            keep_unwatched_count: 1,
+            include_specials: false,
+            profile_id: original.clone(),
+            enabled: true,
+        };
+        engine.upsert_sync_rule(rule.clone()).unwrap();
+        let other = engine
+            .create_profile("other".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile(other.id.clone(), None).unwrap();
+        rule.keep_unwatched_count = 2;
+        engine.upsert_sync_rule(rule).unwrap();
+        assert_eq!(engine.list_sync_rules().unwrap()[0].profile_id, other.id);
+        engine.remove_sync_rule("r".into()).unwrap();
+        engine.switch_profile(original, None).unwrap();
+        assert_eq!(engine.list_sync_rules().unwrap()[0].keep_unwatched_count, 1);
+    }
+
+    #[test]
+    fn settings_round_trip_normalizes_and_omits_service_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let mut settings = engine.get_settings().unwrap();
+        settings.accent_hex = "#123456".into();
+        settings.playback_defaults.zoom = f64::NAN;
+        settings.trakt_token = Some("fixture".into());
+        settings.seerr_api_key = Some("key".into());
+        settings.seerr_url = Some("https://example.org".into());
+        settings.watch_together_relay_url = "wss://relay.example/ws?token=dummy".into();
+        engine.save_settings(settings).unwrap();
+        let profile = engine.storage.active_profile().unwrap();
+        for invalid in ["[]", "true", "null", "42", r#""settings""#] {
+            assert!(matches!(
+                engine.storage.import_settings_json(&profile.id, invalid),
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        assert_eq!(engine.get_settings().unwrap().accent_hex, "#123456");
+        let exported = engine.storage.export_settings_json(&profile.id).unwrap();
+        assert!(!exported.contains("trakt_token") && !exported.contains("seerr_api_key"));
+        assert!(!exported.contains("watch_together_relay_url") && !exported.contains("dummy"));
+        assert!(!exported.contains("seerr_url") && !exported.contains("seerr_http_allowed_url"));
+        let restored = engine
+            .storage
+            .import_settings_json(&profile.id, &exported)
+            .unwrap();
+        assert_eq!(restored.accent_hex, "#123456");
+        assert_eq!(restored.playback_defaults.zoom, 1.0);
+        assert_eq!(restored.trakt_token.as_deref(), Some("fixture"));
+        assert_eq!(restored.seerr_api_key.as_deref(), Some("key"));
+        let mut changed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        changed["seerr_url"] = "http://other.example.org".into();
+        changed["seerr_http_allowed_url"] = changed["seerr_url"].clone();
+        changed["seerr_api_key"] = "other".into();
+        changed["watch_together_relay_url"] = "wss://other.example".into();
+        let imported = engine
+            .storage
+            .import_settings_json(&profile.id, &changed.to_string())
+            .unwrap();
+        assert_eq!(imported.seerr_url.as_deref(), Some("https://example.org"));
+        assert_eq!(imported.seerr_api_key.as_deref(), Some("key"));
+        assert!(imported.seerr_http_allowed_url.is_none());
+        assert_eq!(
+            imported.watch_together_relay_url,
+            "wss://relay.example/ws?token=dummy"
+        );
+        assert_ne!(
+            serde_json::to_value(imported).unwrap()["seerr_http_allowed_url"],
+            changed["seerr_http_allowed_url"]
+        );
+    }
+
+    #[test]
+    fn partial_playback_defaults_use_safe_values() {
+        let partial: PlaybackDefaults =
+            serde_json::from_value(serde_json::json!({"zoom": 1.5})).unwrap();
+        assert_eq!(partial.zoom, 1.5);
+        assert_eq!(partial.speed, 1.0);
+        assert_eq!(partial.mini_player_width, 400.0);
+        let invalid = PlaybackDefaults {
+            zoom: f64::NAN,
+            speed: 500.0,
+            volume: -1.0,
+            subtitle_position: 1000,
+            audio_delay_ms: i32::MIN,
+            gamma: f64::INFINITY,
+            mini_player_width: -500.0,
+            ..PlaybackDefaults::default()
+        }
+        .normalized();
+        assert_eq!(invalid.zoom, 1.0);
+        assert_eq!(invalid.speed, 3.0);
+        assert_eq!(invalid.volume, 0.0);
+        assert_eq!(invalid.subtitle_position, 100);
+        assert_eq!(invalid.audio_delay_ms, -10_000);
+        assert_eq!(invalid.gamma, 0.0);
+        assert_eq!(invalid.mini_player_width, 240.0);
+    }
+}
+
+#[cfg(test)]
+#[path = "profile_tests.rs"]
+mod profile_tests;

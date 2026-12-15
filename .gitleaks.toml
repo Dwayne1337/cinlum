@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Deterministic SHA-256 cache-key regression fixture; not a credential"
+regexes = ['''a8fe2be819c05533c9a8b3b03bb02074f3a357cfe75c8bfe5406a82d42f86d53''']
+
+# Keep user tokens fixed-width and match the full installation token in either format.
+# https://github.blog/changelog/2026-05-15-github-app-installation-tokens-per-request-override-header/
+[[rules]]
+id = "github-app-token"
+regex = '''(?:ghu_[0-9a-zA-Z]{36}|ghs_[A-Za-z0-9._-]{36,})'''

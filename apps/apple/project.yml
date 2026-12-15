@@ -1,0 +1,196 @@
+name: Cinlum
+options:
+  bundleIdPrefix: com.cinlum
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: false
+
+packages:
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    revision: 98c3453e252922e3136422da3fbb2e341ed9edc8
+
+targets:
+  Cinlum-iOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Shared
+      - path: iOS
+      - path: ../../LICENSE
+        buildPhase: resources
+      - path: ../../COPYRIGHT
+        buildPhase: resources
+      - path: ../../CREDITS.md
+        buildPhase: resources
+      - path: ../../THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: ../../TRADEMARKS.md
+        buildPhase: resources
+      - path: ../../licenses
+        buildPhase: resources
+        type: folder
+      - path: ../../assets/shaders
+        buildPhase: resources
+        type: folder
+    preBuildScripts:
+      - name: Build additional FFmpeg codecs
+        script: /usr/bin/python3 "$SRCROOT/../../scripts/apple-codecs.py"
+        inputFiles:
+          - "$(SRCROOT)/../../scripts/apple-codecs.py"
+          - "$(BUILT_PRODUCTS_DIR)/Libavcodec.framework/Libavcodec"
+          - "$(BUILT_PRODUCTS_DIR)/Libavformat.framework/Libavformat"
+        outputFiles:
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allcodecs.o"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allformats.o"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavcodec.a"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavformat.a"
+    settings:
+      base:
+        PRODUCT_NAME: Cinlum
+        PRODUCT_BUNDLE_IDENTIFIER: com.cinlum.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "3.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: iOS/Cinlum.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/Generated/cinlum_coreFFI.h
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Shared/Generated"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Shared/Generated"
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: "$(SRCROOT)/../../target/aarch64-apple-ios/release"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: "$(SRCROOT)/../../target/aarch64-apple-ios-sim/release"
+        OTHER_LDFLAGS[sdk=iphoneos*]:
+          - "$(SRCROOT)/../../target/aarch64-apple-ios/release/libcinlum_core.a"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allcodecs.o"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allformats.o"
+          - "-framework"
+          - "Libavcodec"
+          - "-framework"
+          - "Libavformat"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavcodec.a"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavformat.a"
+        OTHER_LDFLAGS[sdk=iphonesimulator*]:
+          - "$(SRCROOT)/../../target/aarch64-apple-ios-sim/release/libcinlum_core.a"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allcodecs.o"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/allformats.o"
+          - "-framework"
+          - "Libavcodec"
+          - "-framework"
+          - "Libavformat"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavcodec.a"
+          - "$(DERIVED_FILE_DIR)/CinlumCodecs/libavformat.a"
+    dependencies:
+      - package: MPVKit
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: MediaPlayer.framework
+      - sdk: CoreImage.framework
+      - sdk: QuartzCore.framework
+
+  Cinlum-tvOS:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Shared
+      - path: tvOS
+      - path: ../../LICENSE
+        buildPhase: resources
+      - path: ../../COPYRIGHT
+        buildPhase: resources
+      - path: ../../CREDITS.md
+        buildPhase: resources
+      - path: ../../THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: ../../TRADEMARKS.md
+        buildPhase: resources
+      - path: ../../licenses
+        buildPhase: resources
+        type: folder
+      - path: ../../assets/shaders
+        buildPhase: resources
+        type: folder
+    settings:
+      base:
+        PRODUCT_NAME: Cinlum
+        PRODUCT_BUNDLE_IDENTIFIER: com.cinlum.tvos
+        ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
+        MARKETING_VERSION: "3.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: tvOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: tvOS/Cinlum.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/Generated/cinlum_coreFFI.h
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Shared/Generated"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Shared/Generated"
+        LIBRARY_SEARCH_PATHS[sdk=appletvos*]: "$(SRCROOT)/../../target/aarch64-apple-tvos/release"
+        EXCLUDED_ARCHS[sdk=appletvsimulator*]: x86_64
+        LIBRARY_SEARCH_PATHS[sdk=appletvsimulator*]: "$(SRCROOT)/../../target/aarch64-apple-tvos-sim/release"
+        OTHER_LDFLAGS:
+          - "-lcinlum_core"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: MediaPlayer.framework
+      - sdk: CoreImage.framework
+      - sdk: QuartzCore.framework
+
+  Cinlum-iOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [iOSUITests]
+    dependencies:
+      - target: Cinlum-iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.cinlum.ios.uitests
+        TEST_TARGET_NAME: Cinlum-iOS
+        SWIFT_VERSION: "5.0"
+
+  Cinlum-tvOSUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources: [tvOSUITests]
+    dependencies:
+      - target: Cinlum-tvOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.cinlum.tvos.uitests
+        TEST_TARGET_NAME: Cinlum-tvOS
+        SWIFT_VERSION: "5.0"
+
+schemes:
+  Cinlum-iOS:
+    build:
+      targets:
+        Cinlum-iOS: all
+    test:
+      gatherCoverageData: true
+      targets:
+        - Cinlum-iOSUITests
+  Cinlum-tvOS:
+    build:
+      targets:
+        Cinlum-tvOS: all
+    test:
+      targets:
+        - Cinlum-tvOSUITests

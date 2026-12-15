@@ -1,0 +1,12 @@
+{
+  "format_version": 1,
+  "rust_version": "1.100.1",
+  "source": "Rustup 1.100.1 distribution, share/doc/rust/COPYRIGHT-library.html",
+  "files": [
+    {
+      "path": "licenses/rust-std/COPYRIGHT-library.html",
+      "sha256": "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799",
+      "source": "https://doc.rust-lang.org/1.100.1/COPYRIGHT-library.html"
+    }
+  ]
+}

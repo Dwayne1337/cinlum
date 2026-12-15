@@ -1,0 +1,128 @@
+name: Dependency security
+
+on:
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  rust-advisories:
+    name: Audit locked Rust dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Install pinned audit tool
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo install cargo-audit --version 0.23.0 --locked
+      - name: Check advisories for the exact lockfile
+        run: cargo audit
+
+  android-advisories:
+    name: Audit resolved Android dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Query OSV for the exact locked Maven coordinates
+        run: python3 scripts/ci/github-android-audit.py
+
+  dependency-review:
+    name: Review dependency changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Review vulnerabilities, licenses and upstream health
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          fail-on-scopes: runtime, development, unknown
+          vulnerability-check: true
+          license-check: true
+          warn-only: false
+          show-openssf-scorecard: true
+          warn-on-openssf-scorecard-level: 3
+          comment-summary-in-pr: never
+      - name: Explain dependency health findings
+        if: always()
+        env:
+          DEPENDENCY_REVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          DEPENDENCY_HEALTH_DOC_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/docs/dependency-health.md
+        run: |
+          {
+            cat <<'EOF'
+          ### Reading the dependency review results
+
+          - **Vulnerabilities:** added dependencies with known vulnerabilities rated moderate or higher fail this check in runtime, development and unknown scopes. RustSec and Android OSV also audit the locked inventories in separate required jobs.
+          - **OpenSSF Scorecard:** scores below 3 remain visible warnings about the dependency's upstream repository practices. They are separate from vulnerability findings and Cinlum test failures.
+          - **Complete evidence:** GitHub limits a step to 10 warning annotations. Expand this job's dependency-review summary and the **Review vulnerabilities, licenses and upstream health** step for the full findings; the annotation count is not the package or vulnerability count.
+          - **Follow-up:** unmaintained RustSec advisories remain visible in the Rust audit log. Unknown GitHub license metadata must be checked against the exact manifests and preserved notices; the credits checks remain required.
+          EOF
+            printf '\n[Open this run](%s) and select **Review dependency changes** for the full job log.\n' "$DEPENDENCY_REVIEW_RUN_URL"
+            printf '\n[Dependency health policy and the initial release findings](%s)\n' "$DEPENDENCY_HEALTH_DOC_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  secret-scan:
+    name: Scan public history for credentials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download and verify pinned Gitleaks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v8.30.1 --repo gitleaks/gitleaks --pattern gitleaks_8.30.1_linux_x64.tar.gz --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum --check
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+      - name: Verify full GitHub App token detection
+        run: |
+          python3 - "$RUNNER_TEMP/gitleaks" <<'PY'
+          import json, subprocess, sys
+          legacy = "0123456789ab" * 3
+          tokens = {
+              "ghu_" + legacy,
+              "ghs_" + legacy,
+              "ghs_12345_eyJ." + "ab_cd-0123456789" * 30 + ".syntheticSignature0123456",
+          }
+          scan = subprocess.run(
+              [sys.argv[1], "stdin", "--config", ".gitleaks.toml", "--exit-code", "0",
+               "--report-format", "json", "--report-path", "-"],
+              input="\n".join(sorted(tokens)), text=True, stdout=subprocess.PIPE, check=True,
+          )
+          found = {item["Secret"] for item in json.loads(scan.stdout) if item["RuleID"] == "github-app-token"}
+          if found != tokens:
+              raise SystemExit("Gitleaks failed to match full synthetic GitHub App tokens")
+          PY
+      - name: Scan without exposing findings in logs
+        run: '"$RUNNER_TEMP/gitleaks" git . --redact --no-banner --config .gitleaks.toml'

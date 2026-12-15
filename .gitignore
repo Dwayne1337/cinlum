@@ -1,0 +1,32 @@
+# Build products and developer state
+/target/
+/dist/
+/vendor/
+/.local/
+/.release-tools/
+/release-version.json
+__pycache__/
+*.pyc
+
+# Apple generated projects and signing
+/apps/apple/Cinlum.xcodeproj/
+/apps/apple/Shared/Generated/
+*.xcworkspace
+*.xcuserdata
+DerivedData/
+.build/
+*.p12
+*.mobileprovision
+
+# Android local configuration, builds and signing
+**/.gradle/
+**/build/
+/apps/android/local.properties
+*.jks
+*.keystore
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store

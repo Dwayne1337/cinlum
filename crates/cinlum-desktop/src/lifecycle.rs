@@ -1,0 +1,144 @@
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use cinlum_core::CinlumEngine;
+use gpui::{App, Bounds, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size};
+use velorra::ImageCache;
+
+use crate::app::CinlumApp;
+
+#[cfg(target_os = "macos")]
+pub fn set_window_controls_visible(window: &gpui::Window, visible: bool) {
+    velorra::set_window_controls_visible(
+        window,
+        visible,
+        velorra::WindowControlsPosition::default(),
+    );
+}
+
+type OpenResult = Result<WindowHandle<CinlumApp>, String>;
+#[derive(Default)]
+struct OpeningWindow {
+    waiters: Option<Vec<tokio::sync::oneshot::Sender<OpenResult>>>,
+    activate: bool,
+}
+
+/// Application services outlive individual windows on macOS.
+#[derive(Clone)]
+pub struct DesktopWindows {
+    engine: Arc<CinlumEngine>,
+    images: Arc<ImageCache>,
+    runtime: tokio::runtime::Handle,
+    opening: Rc<RefCell<OpeningWindow>>,
+}
+
+impl DesktopWindows {
+    pub fn new(
+        engine: Arc<CinlumEngine>,
+        images: Arc<ImageCache>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            engine,
+            images,
+            runtime,
+            opening: Default::default(),
+        }
+    }
+
+    pub fn show(&self, activate: bool, cx: &mut App) {
+        let opening = self.open(activate, cx);
+        cx.spawn(async move |_| {
+            if let Err(error) = opening.await {
+                eprintln!("Couldn't open Cinlum window: {error:#}");
+            }
+        })
+        .detach();
+    }
+
+    pub fn open(
+        &self,
+        activate: bool,
+        cx: &mut App,
+    ) -> gpui::Task<gpui::Result<WindowHandle<CinlumApp>>> {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find_map(|window| window.downcast::<CinlumApp>())
+        {
+            let result = handle.update(cx, |app, window, cx| {
+                app.video_return_from_pip(cx);
+                crate::views::floating_player::show_main_window(window);
+                if activate {
+                    window.activate_window();
+                }
+            });
+            return gpui::Task::ready(result.map(|_| handle));
+        }
+
+        // Startup, reopen and URL callbacks can arrive before GPUI registers the
+        // asynchronously created window. All requests must await the same opening.
+        {
+            let mut opening = self.opening.borrow_mut();
+            opening.activate |= activate;
+            if let Some(waiters) = &mut opening.waiters {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                waiters.push(sender);
+                return cx.spawn(async move |_| {
+                    receiver
+                        .await
+                        .map_err(|_| anyhow::anyhow!("Window opening was cancelled"))?
+                        .map_err(anyhow::Error::msg)
+                });
+            }
+            opening.waiters = Some(Vec::new());
+        }
+        let engine = Arc::clone(&self.engine);
+        let images = Arc::clone(&self.images);
+        let runtime = self.runtime.clone();
+        let task = cx.open_window(
+            WindowOptions {
+                focus: activate,
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.0), px(860.0)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(1080.0), px(760.0))),
+                app_id: Some("com.cinlum.desktop".into()),
+                ..velorra::window_options("Cinlum")
+            },
+            move |window, cx| {
+                let view = cx.new(|cx| CinlumApp::new(engine, images, runtime, window, cx));
+                window.focus(&view.read(cx).focus_handle.clone(), cx);
+                window.on_window_should_close(cx, |_, cx| {
+                    // Closing the main window follows the same graceful shutdown as Quit.
+                    // Keep the view alive until its quit observer stops playback and saves progress.
+                    cx.quit();
+                    false
+                });
+                view
+            },
+        );
+        let pending = self.opening.clone();
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            let (waiters, activate) = {
+                let mut opening = pending.borrow_mut();
+                let activate = std::mem::take(&mut opening.activate);
+                (opening.waiters.take().unwrap_or_default(), activate)
+            };
+            if activate && let Ok(handle) = &result {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            for waiter in waiters {
+                let _ = waiter.send(
+                    result
+                        .as_ref()
+                        .map(|handle| *handle)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            result
+        })
+    }
+}

@@ -1,2 +1,92 @@
-# cinlum
-A native, open-source media client for Plex, Jellyfin and Emby.
+<div align="center">
+  <img src="assets/cinlum.png" alt="Cinlum" width="112" height="112">
+  <h1>Cinlum</h1>
+  <p><strong>Your media servers. One native player.</strong></p>
+  <p>
+    <a href="https://cinlum.com">Website</a> ·
+    <a href="https://github.com/Dwayne1337/cinlum/releases/latest">Download</a> ·
+    <a href="https://github.com/Dwayne1337/cinlum/releases">Nightly builds</a> ·
+    <a href="docs/BUILDING.md">Build from source</a> ·
+    <a href="CONTRIBUTING.md">Contribute</a>
+  </p>
+  <p>
+    <a href="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml"><img src="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml/badge.svg?branch=main" alt="Build and test status"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-63e5e8" alt="GPL-3.0-only"></a>
+    <a href="https://github.com/Dwayne1337/cinlum/releases"><img src="https://img.shields.io/github/v/release/Dwayne1337/cinlum?label=release" alt="Latest release"></a>
+  </p>
+</div>
+
+Cinlum brings **Plex, Jellyfin, and Emby** together in a fast, native app. Connect your servers, browse your libraries, and play your movies, shows, and music from one place.
+
+The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use SwiftUI. Android uses Kotlin and Jetpack Compose. A shared Rust core keeps profiles, server connections, and library behavior together across the apps.
+
+## What you get
+
+- **Your servers, together.** Connect Plex, Jellyfin, and Emby, with profiles and a combined library experience.
+- **Native on every screen.** A desktop interface, a touch interface, and an Apple TV interface built for their platforms.
+- **Playback with control.** Desktop playback uses mpv, with audio tracks and subtitles. macOS adds its native rendering path and optional shader processing; Windows and Linux currently use software rendering. iPhone and iPad use MPVKit for original media and AVFoundation for compatibility streams.
+- **More than a play button.** Desktop includes downloads, Watch Together, and library administration where your server permissions allow them.
+- **An app that fits your setup.** System, light, dark, and OLED appearances, with preferences remembered per profile.
+- **Open source.** The app is GPL-3.0-only. The source, build scripts, dependency credits, and release process live here.
+
+Features vary by platform. Android currently covers profiles, server selection, Home, libraries, search, details, administration, and Media3 playback. Downloads and Watch Together are not yet part of the Android app.
+
+### Companion Remote
+
+On desktop, iPhone, iPad and Apple TV, turn on **Companion Remote** in Settings to control the current video or music player. Use it only on a trusted network. The listener accepts unencrypted WebSocket connections on all IPv4 interfaces. Keep the port private and share the pairing code only with your controller.
+
+A compatible controller connects to `ws://<player-address>:<port>` using the port shown in Settings (default `48632`). After the player sends its welcome message, send `{"pair":"<code>"}` as a text message within 30 seconds. Keep any leading zeros. Send one command per message, for example `{"command":"pause"}`. The available commands are `play`, `pause`, `toggle`, `seek_forward` and `seek_backward`. Each seek moves ten seconds.
+
+Once pairing starts, new connections cannot take your place, even if they share your IP address. If the player is busy, you may need to wait for the welcome message or reconnect.
+
+Turning the remote off or switching profiles ends the session. Apple apps also end the session when they leave the foreground. Reconnect with the new code when the listener restarts.
+
+## Install
+
+Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Nightly** builds preview changes on main. A manual nightly can target selected platforms such as macOS only; each release lists its available downloads. After testing a nightly, a maintainer promotes that exact source commit to **stable**, with a fresh full-platform build and test gate; newer changes stay in nightly until they are ready.
+
+| Platform | Distribution | Playback requirements |
+| --- | --- | --- |
+| macOS 14+ | Apple silicon and Intel app archives | Install mpv with Homebrew; see the installation guide |
+| Windows | x64 portable archive | Place a compatible libmpv-2.dll beside the app |
+| Linux | x64 and ARM64 archives | Install libmpv and your distribution's GUI runtime libraries |
+| Android 8+ | Signed APK for ARM64 and x86_64 | Media3 is included |
+| iPhone / iPad | Build from source with Xcode | iOS / iPadOS 17+; your own signing identity for a device |
+| Apple TV | Build from source with Xcode | tvOS 17+; your own signing identity for a device |
+
+Public downloads appear when a release workflow successfully publishes a build. Platform archives are not App Store or Microsoft Store listings. Current macOS downloads are ad-hoc signed, not notarized.
+
+[Installation and first run](docs/INSTALLING.md) covers runtime dependencies, signatures, checksums, and initial setup.
+
+## Connect your library
+
+1. Open Cinlum and create a local profile.
+2. Add a Plex account or enter your Jellyfin or Emby server address.
+3. Choose your server and libraries, then start watching.
+
+Cinlum is a client for media you can access on your servers. It does not host a streaming catalog or include movies or TV subscriptions. Server availability, permissions, and transcoding support affect playback. Prefer HTTPS when connecting over an untrusted network.
+
+## Built in the open
+
+Every pull request runs a cross-platform pipeline: Rust tests and linting, Linux/macOS/Windows release builds, native iPhone/iPad/Apple TV simulator tests, Apple device compilation, Android JVM tests and lint, and installed-app tests on Android emulators.
+
+Automatic nightlies cover all release platforms, with at least six hours between nightly publications. Manual nightlies can select macOS, Windows, Linux, and Android individually and run their platform checks plus shared checks. Stable promotion is always manual and rebuilds every release platform from the tested source. Release notes list changes, contributors, and available downloads; every release includes matching source, dependency notices, checksums, and a release manifest. [VERSION](VERSION) sets the development base; release tags identify the exact tested snapshot. Nightlies never replace the stable download.
+
+- [Build and development guide](docs/BUILDING.md)
+- [Release process and versioning](docs/RELEASING.md)
+- [CI coverage](docs/CI.md)
+- [Credits and dependencies](CREDITS.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [Security policy](SECURITY.md)
+
+## Contributing
+
+Bug reports, platform fixes, accessibility improvements, and tests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Include your platform, app version, and steps to reproduce when reporting a problem; remove server tokens and private media information from logs.
+
+Keep changes focused. Discuss substantial features in an issue before starting work so the implementation and platform scope are clear.
+
+## License and acknowledgments
+
+Cinlum is an independent project. Plex, Jellyfin, and Emby do not sponsor or endorse it.
+
+The application source is licensed under **[GNU GPL version 3 only](LICENSE)**. Third-party components retain their own licenses and copyright notices. [CREDITS.md](CREDITS.md), [COPYRIGHT](COPYRIGHT), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) record those attributions. [TRADEMARKS.md](TRADEMARKS.md) explains project identity and third-party names.

@@ -1,0 +1,35 @@
+[package]
+name = "cinlum-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+name = "cinlum_core"
+
+[dependencies]
+uniffi = { workspace = true, features = ["tokio"] }
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+url.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+rand.workspace = true
+regex.workspace = true
+roxmltree = "0.21"
+same-file = "1.0.6"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+rustls-platform-verifier = "0.7"

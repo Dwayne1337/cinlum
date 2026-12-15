@@ -1,0 +1,64 @@
+# Installing Cinlum
+
+Use [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases) for stable downloads and prereleases. The project website is [cinlum.com](https://cinlum.com).
+
+## Choose a channel
+
+Stable versions use names such as 3.0.0. Nightlies use names such as 3.0.0-nightly.20261212.101. Each nightly is a separate immutable prerelease tied to one commit. A nightly can have regressions and is never marked as the latest stable release.
+
+The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
+
+## macOS
+
+Download the archive for Apple silicon (arm64) or Intel (x64), unzip it, and move Cinlum.app into Applications. Install the playback runtime:
+
+~~~bash
+brew install mpv
+~~~
+
+The current archive uses an ad-hoc signature and is not notarized with an Apple Developer ID. macOS may require approval through System Settings → Privacy & Security after you attempt to open it. Check the release provenance first; do not disable Gatekeeper globally.
+
+The app requires macOS 14 or newer. The archive does not bundle Homebrew libraries, so update mpv through Homebrew independently.
+
+## Windows
+
+Extract the complete x64 archive into a folder, retaining its licenses and shader resources. Add the Windows libmpv runtime beside cinlum.exe as libmpv-2.dll. Follow [mpv's official installation links](https://mpv.io/installation/) for a compatible Windows build, or build libmpv yourself. Its architecture must match the app.
+
+Run cinlum.exe. These portable builds do not currently have an Authenticode certificate, so Windows may display a reputation warning. The release manifest and attestation help verify the download.
+
+## Linux
+
+Extract the matching x64 or ARM64 tar archive and retain the accompanying licenses and resources. Install libmpv and GUI libraries using your distribution's package manager. On Ubuntu:
+
+~~~bash
+sudo apt install libmpv2 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-shape0 libxcb-xfixes0 libwayland-client0 libfontconfig1
+./cinlum
+~~~
+
+Use your distribution's appropriate Vulkan/graphics drivers. Builds produced on Ubuntu 24.04 may require a glibc version at least as new as that build environment. A portable archive is not an AppImage and does not bundle the system C library.
+
+The archive also includes a desktop entry and scalable icon under share/. To integrate it with your desktop, keep the cinlum executable on your PATH and install those files into your user's applications and icon directories.
+
+Desktop builds can use CINLUM_LIBMPV_PATH to select a compatible libmpv runtime explicitly.
+
+## Android
+
+Download the signed APK and allow installation from the application you used to download it. The same release signing key is used for stable and nightly builds, so upgrades retain the same application identity. Android allows only one version of the com.cinlum.android app at a time.
+
+Android may refuse switching to an older build, including an older stable build after a newer nightly. Choose a newer build from the desired channel; uninstalling to force a downgrade removes local app data. The automated publication gate rejects a build number lower than an already published release.
+
+The application supports ARM64 and x86_64 phones/tablets from Android 8 onward. Keep the APK's bundled license assets with any redistributed package. The release workflow refuses to publish an unsigned Android APK.
+
+## iPhone, iPad, and Apple TV
+
+These platforms are currently supported as source builds, with simulator tests and unsigned device compilation in CI. There are no App Store/TestFlight download links in this repository.
+
+Follow [BUILDING.md](BUILDING.md), then choose your own Apple signing team in Xcode. Simulator tests do not require a paid developer account. Physical-device installation requires a usable signing identity and provisioning. Apple media libraries carry their own LGPL/source-relink requirements; see [the notices](../THIRD_PARTY_NOTICES.md). The public release workflow deliberately does not distribute Apple mobile binaries until their complete codec source provenance is covered by the release package.
+
+## First run
+
+Create a local profile, connect a server, and select the libraries you want to browse.
+Cinlum stores profiles and settings in its own `cinlum.sqlite3` database.
+The macOS app bundle and the iPhone, iPad and Apple TV source builds register
+`cinlum://` links. On Windows and Linux, pass the link as a command-line
+argument to the desktop executable. Android does not register this scheme.

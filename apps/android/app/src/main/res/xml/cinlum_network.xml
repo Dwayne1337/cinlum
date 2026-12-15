@@ -1,0 +1,6 @@
+<network-security-config>
+    <!-- Supports user-configured HTTP media servers, including private VPN
+         hostnames; this is not a LAN-only allowlist. See SECURITY.md.
+         HTTPS connections still use the platform's default trust anchors. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
