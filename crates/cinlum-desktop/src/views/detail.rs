@@ -455,9 +455,13 @@ fn render_detail_view(
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if active { p.accent_text } else { p.text })
                         .child(SharedString::from(season.title.clone()))
-                        .on_activate(p, cx, move |app, _, cx| {
-                            app.select_season(sid.clone(), season_id.clone(), cx);
-                        })
+                        .on_activate(
+                            crate::theme::focus_ring(p, active),
+                            cx,
+                            move |app, _, cx| {
+                                app.select_season(sid.clone(), season_id.clone(), cx);
+                            },
+                        )
                         .into_any_element()
                 })
                 .collect();
@@ -662,7 +666,7 @@ fn render_version_picker(
                 .child(icon_svg("icons/layers.svg", 14.0, p.text_muted))
                 .child(SharedString::from(selected.label()))
                 .child(icon_svg("icons/chevron-down.svg", 13.0, p.text_muted))
-                .on_activate(p, cx, |app, window, cx| {
+                .on_activate(p.text, cx, |app, window, cx| {
                     app.detail_view.version_menu_open = !app.detail_view.version_menu_open;
                     if app.detail_view.version_menu_open
                         && !app.detail_view.playback_choices.is_empty()
@@ -765,7 +769,7 @@ fn render_version_picker(
                                         .when(active, |el| {
                                             el.child(icon_svg("icons/check.svg", 14.0, p.accent))
                                         })
-                                        .on_activate(p, cx, move |app, window, cx| {
+                                        .on_activate(p.text, cx, move |app, window, cx| {
                                             cx.stop_propagation();
                                             window.focus(&app.version_picker_focus, cx);
                                             if app.detail_view.detail.as_ref().is_some_and(|d| {
@@ -929,7 +933,7 @@ fn render_episode_row(
         .flex()
         .items_center()
         .gap(px(14.0))
-        .on_activate(p, cx, move |app, window, cx| {
+        .on_activate(p.text, cx, move |app, window, cx| {
             if matches!(
                 ep_clone.media_type,
                 MediaType::Album | MediaType::Artist | MediaType::Season
