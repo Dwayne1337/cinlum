@@ -232,6 +232,7 @@ impl Menu {
             .collect::<Vec<_>>();
         serde_json::json!({
             "actions": actions,
+            "catalog_loading": self.catalog_lookup.is_some(),
             "catalog_id": self.catalog.as_ref().map(|item| &item.id),
             "x": f32::from(bounds.origin.x), "y": f32::from(bounds.origin.y),
             "height": f32::from(bounds.size.height), "overflow": f32::from(self.scroll.max_offset().y)
@@ -835,7 +836,16 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             .spawn(async move { engine.plex_item_action(submitted, id, op).await })
             .await;
         let _ = weak.update(cx, |app, cx| {
-            if metadata_changed && !app.finish_plex_metadata(&item, &owner, &request, cx) {
+            if metadata_changed
+                && !app.finish_plex_metadata(
+                    &item,
+                    &owner,
+                    &request,
+                    &command,
+                    matches!(&result, Ok(Ok(Outcome::Updated))),
+                    cx,
+                )
+            {
                 return;
             }
             if app.profile_loading

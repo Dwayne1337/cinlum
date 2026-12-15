@@ -90,10 +90,16 @@ class PlexFixture(BaseHTTPRequestHandler):
         self.server.writes.append(urlsplit(self.path))
         if urlsplit(self.path).path == "/library/metadata/42/match":
             self.server.match_requested.set()
+            early_failure = self.server.fail_before_match
+            if early_failure:
+                # A proxy can give up while the server is still processing the write.
+                self.send_error(503)
             assert self.server.allow_match.wait(12)
             self.server.detail_title = self.server.match_title
             self.server.detail_guid = parse_qs(urlsplit(self.path).query)["guid"][0]
             self.server.match_applied.set()
+            if early_failure:
+                return
             assert self.server.allow_reply.wait(12)
             if self.server.fail_reply:
                 self.send_error(503)
@@ -296,6 +302,43 @@ def exercise(client, server):
         assert open_menu()["catalog_id"] == new_id
         dismiss()
     server.fail_reply = False
+
+    # A fresh overview is insufficient if the HTTP failure precedes the
+    # actual rematch. Do not bind a menu or detail action to the previous ID.
+    server.match_guid = "plex://movie/delayed"
+    server.match_title = "Delayed Match"
+    server.fail_before_match = True
+    server.match_applied.clear()
+    server.allow_match.clear()
+    try:
+        choose_from_bottom("Fix Match…")
+        for action in ["Film (2026)", "Confirm"]:
+            choose_from_bottom(action, submenu=True)
+        client.wait(lambda s: "Plex did not confirm" in (s["error_banner"] or ""),
+                    "proxy error before rematch")
+        client.command("click", x=310, y=515)
+        client.wait(lambda s: not s["error_banner"], "dismiss proxy error")
+        server.overview_token = None
+        client.command("secondary_click", x=366, y=209)
+        menu = client.wait(lambda s: s["media_menu"] and not s["media_menu"]["catalog_loading"],
+                           "pre-commit overview completed")["media_menu"]
+        assert server.overview_token == connection["access_token"]
+        assert menu["catalog_id"] is None, menu
+        assert not any("Watchlist" in action for action in menu["actions"]), menu
+        assert "Fix Match…" in menu["actions"], menu
+        dismiss()
+        client.command("detail", server_id="menu", item_id="42")
+        matched_detail(server.detail_title, None)
+    finally:
+        server.allow_match.set()
+        server.fail_before_match = False
+    assert server.match_applied.wait(5)
+    client.command("home")
+    assert open_menu()["catalog_id"] == "delayed"
+    dismiss()
+    client.command("detail", server_id="menu", item_id="42")
+    matched_detail("Delayed Match", "delayed")
+    client.command("home")
 
     # Keep a fresh Library page on disk, then return to it while Plex is
     # still processing Fix Match. Switching profiles drops the memory cache.
@@ -500,6 +543,7 @@ def main():
         server.allow_reply = threading.Event()
         server.allow_reply.set()
         server.fail_reply = False
+        server.fail_before_match = False
         server.match_requested = threading.Event()
         server.allow_match = threading.Event()
         server.allow_match.set()
