@@ -3578,11 +3578,11 @@ impl CinlumApp {
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
                 .spawn(async move {
-                    let (detail, mut session) = match prepared {
-                        Some(session) => (None, session),
+                    let (detail, mut session, plex_part) = match prepared {
+                        Some(session) => (None, session, None),
                         None => {
                             engine
-                                .prepare_video_playback(sid, iid, version_id, quality)
+                                .prepare_video_with_part(sid, iid, version_id, quality)
                                 .await?
                         }
                     };
@@ -3590,7 +3590,13 @@ impl CinlumApp {
                     if let Some(position) = restore.as_ref().and_then(|r| r.position_ms) {
                         session.resume_position_ms = position;
                     }
-                    Ok::<_, cinlum_core::CinlumError>((resolved_item, detail, session, restore))
+                    Ok::<_, cinlum_core::CinlumError>((
+                        resolved_item,
+                        detail,
+                        session,
+                        restore,
+                        plex_part,
+                    ))
                 })
                 .await;
 
@@ -3605,7 +3611,7 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok((resolved_item, detail, mut session, restore))) => {
+                    Ok(Ok((resolved_item, detail, mut session, restore, plex_part))) => {
                         if let Err(error) = crate::state::RoomPublication::validate_replacement(
                             current.as_ref(),
                             room_media.as_ref(),
@@ -3735,16 +3741,6 @@ impl CinlumApp {
                             Ok(player) => (Some(player), None),
                             Err(error) => (None, Some(error.to_string())),
                         };
-                        let plex_part = detail
-                            .as_ref()
-                            .filter(|d| d.item.server_type == ServerType::Plex)
-                            .and_then(|d| {
-                                cinlum_core::clients::plex::PlexPlaybackPart::capture(
-                                    &d.item.id,
-                                    &d.versions,
-                                    &session,
-                                )
-                            });
                         let video = ActiveVideoState {
                             plex_part,
                             reopening: false,

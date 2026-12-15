@@ -537,22 +537,7 @@ impl PlexClient {
     }
 
     pub async fn resolve_working_url(&self, server: &ServerConnection) -> Option<String> {
-        let member = self.route_member(server).ok()?;
-        let route = if let Some(member) = member.as_deref() {
-            // A separately advertised numeric base must pass fresh checks even
-            // when an alternate has a cached identity success. Never cache it.
-            if let Some(base) = self.confirmed_numeric_base(server, member, true).await {
-                base
-            } else if let Some(base) = self.cached_route(server, RouteScope::LinkedMetadata).await {
-                base
-            } else {
-                self.confirmed_numeric_base(server, member, false).await?
-            }
-        } else {
-            self.cached_route(server, RouteScope::Manual).await?
-        };
-        self.route_link_current(server, member.as_deref())
-            .then_some(route)
+        self.metadata_route(server).await.map(|route| route.base)
     }
 
     async fn cached_route(&self, server: &ServerConnection, scope: RouteScope) -> Option<String> {
@@ -581,8 +566,8 @@ impl PlexClient {
         result
     }
 
-    async fn verified_base(&self, server: &ServerConnection) -> Result<String> {
-        self.resolve_working_url(server)
+    async fn verified_base(&self, server: &ServerConnection) -> Result<routes::PlaybackRoute> {
+        self.metadata_route(server)
             .await
             .ok_or_else(|| CinlumError::Network {
                 message: format!("Could not verify a route to {}.", server.name),
@@ -671,17 +656,20 @@ impl PlexClient {
         server: &ServerConnection,
         path: &str,
     ) -> Result<(Value, String)> {
-        let base = self.verified_base(server).await?;
-        let json = self.get_json_at(server, &base, path).await?;
-        Ok((json, base))
+        let route = self.verified_base(server).await?;
+        let response = self.request_json_at(server, &route.base, path).await?;
+        // Release the profile lock once the server has received the request.
+        let base = route.base.clone();
+        drop(route);
+        Ok((response.json().await?, base))
     }
 
-    async fn get_json_at(
+    async fn request_json_at(
         &self,
         server: &ServerConnection,
         base: &str,
         path: &str,
-    ) -> Result<Value> {
+    ) -> Result<reqwest::Response> {
         if !path.starts_with('/') {
             return Err(CinlumError::Protocol {
                 message: "Expected a Plex server path.".into(),
@@ -704,7 +692,7 @@ impl PlexClient {
                 ),
             });
         }
-        Ok(response.error_for_status()?.json().await?)
+        Ok(response.error_for_status()?)
     }
 
     pub fn resource_url(server: &ServerConnection, path: Option<&str>) -> Option<String> {
@@ -1765,12 +1753,14 @@ impl PlexClient {
         let route = self.server_write_base(server).await?;
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
-            let current = self
-                .get_json_at(
+            let current: Value = self
+                .request_json_at(
                     server,
                     &route.base,
                     &format!("/library/metadata/{}", urlencoding(item_id)),
                 )
+                .await?
+                .json()
                 .await?;
             let metadata = current["MediaContainer"]["Metadata"]
                 .as_array()
@@ -1839,9 +1829,9 @@ impl PlexClient {
         detail: &MediaDetail,
     ) -> Result<Vec<LyricsLine>> {
         if let Some((stream, url)) = Self::lyric_stream(&detail.versions) {
-            let request = if super::http_policy::same_http_origin(&server.base_url, url) {
+            let response = if super::http_policy::same_http_origin(&server.base_url, url) {
                 let route = self.verified_base(server).await?;
-                if !super::http_policy::same_http_origin(&route, url) {
+                if !super::http_policy::same_http_origin(&route.base, url) {
                     return Err(CinlumError::Network {
                         message: "Plex route changed. Reload this track.".into(),
                     });
@@ -1849,10 +1839,12 @@ impl PlexClient {
                 self.http
                     .get(url)
                     .headers(self.base_headers(Some(&server.access_token)))
+                    .send()
+                    .await?
             } else {
-                self.external_http.get(url)
-            };
-            let response = request.send().await?.error_for_status()?;
+                self.external_http.get(url).send().await?
+            }
+            .error_for_status()?;
             let bytes = read_lyric_body(response, MAX_LYRIC_BYTES).await?;
             return Ok(crate::services::lyrics::parse_for_codec(
                 &String::from_utf8_lossy(&bytes),

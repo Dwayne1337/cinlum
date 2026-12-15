@@ -241,16 +241,6 @@ pub(crate) struct PlaybackRoute {
     _registration: Option<std::fs::File>,
 }
 
-impl PlaybackRoute {
-    pub(crate) fn can_keep_hls(&self, base: &str) -> bool {
-        // The recovered route's HTTP approval cannot authorize the old
-        // transcoder. Manual registrations keep their configured transport.
-        self.ordinary_routes.as_ref().is_none_or(|routes| {
-            server_url(base).is_some_and(|url| url.scheme() == "https" && routes.contains(&url))
-        })
-    }
-}
-
 // Two Plex Direct names can generate the same endpoint. Keep the specific
 // normalized alias that authorized the probe until the final listing check.
 #[derive(Debug, PartialEq, Eq)]
@@ -364,7 +354,8 @@ impl PartIdentity {
 }
 
 impl PlexPlaybackPart {
-    pub fn capture(
+    pub(crate) fn capture(
+        base: &str,
         item_id: &str,
         versions: &[MediaVersion],
         session: &PlaybackSessionInfo,
@@ -373,19 +364,11 @@ impl PlexPlaybackPart {
         if !session.is_direct_play || session.is_offline {
             return None;
         }
-        let origin = Url::parse(&session.stream_url)
-            .ok()?
-            .origin()
-            .ascii_serialization();
-        let part = version_part_url(&origin, version, "").ok()?;
-        let (base, token) = session
-            .stream_url
-            .rsplit_once(part.strip_prefix(&origin)?)?;
-        if token.contains(['&', '#'])
-            || !session
-                .stream_url
-                .starts_with(&version_part_url(base, version, "").ok()?)
-        {
+        // URL normalization may fold a part path into a proxy prefix.
+        // Validate against the selected route, never infer it from the path.
+        let prefix = version_part_url(base, version, "").ok()?;
+        let token = session.stream_url.strip_prefix(&prefix)?;
+        if token.contains(['&', '#']) {
             return None;
         }
         Some(Self {
@@ -666,12 +649,12 @@ impl PlexClient {
 
     /// A separately advertised numeric route can still be the only working
     /// metadata path. Resolve legacy ambiguity without persisting the result.
-    pub(super) async fn confirmed_numeric_base(
+    async fn confirmed_numeric_base(
         &self,
         server: &ServerConnection,
         member: &str,
         base_only: bool,
-    ) -> Option<String> {
+    ) -> Option<PlaybackRoute> {
         let mut stored = saved_numeric_routes(server);
         let base = server_url(&server.base_url);
         stored.retain(|route| (Some(route) == base.as_ref()) == base_only);
@@ -681,7 +664,40 @@ impl PlexClient {
         let resource = self.current_resource(server, member).await?;
         // Intersect the complete listing before batching identity probes.
         let routes = advertised_numeric_routes(&resource, &stored);
-        self.probe_urls(&routes, &server.machine_id).await
+        let base = self.probe_urls(&routes, &server.machine_id).await?;
+        // Identity can complete after another engine has replaced the
+        // address list. Pin this exact registration through dispatch.
+        self.playback_registration(
+            server,
+            Some(member),
+            &RouteCandidate::saved(base),
+            Some(&resource),
+        )
+        .ok()
+    }
+
+    pub(super) async fn metadata_route(&self, server: &ServerConnection) -> Option<PlaybackRoute> {
+        let member = self.route_member(server).ok()?;
+        let scope = if let Some(member) = member.as_deref() {
+            if let Some(route) = self.confirmed_numeric_base(server, member, true).await {
+                return Some(route);
+            }
+            super::RouteScope::LinkedMetadata
+        } else {
+            super::RouteScope::Manual
+        };
+        if let Some(base) = self.cached_route(server, scope).await
+            && let Ok(route) = self.playback_registration(
+                server,
+                member.as_deref(),
+                &RouteCandidate::saved(base),
+                None,
+            )
+        {
+            return Some(route);
+        }
+        self.confirmed_numeric_base(server, member.as_deref()?, false)
+            .await
     }
 
     async fn numeric_playback_routes(
@@ -824,6 +840,41 @@ impl PlexClient {
         .await
     }
 
+    // A file response doesn't establish that the alternate also supports
+    // transcoding. Keep the metadata transcoder when independently eligible.
+    pub(crate) async fn can_keep_hls(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        file: &PlaybackRoute,
+        base: &str,
+    ) -> bool {
+        let Some(routes) = &file.ordinary_routes else {
+            return true;
+        };
+        let Some(url) = server_url(base) else {
+            return false;
+        };
+        if url.scheme() == "https" {
+            return routes.contains(&url);
+        }
+        // The file route holds the registration lock. Require a fresh listing
+        // for the original HTTP address even when both share one machine.
+        let original = RouteCandidate::saved(base.to_owned());
+        tokio::time::timeout(PROBE_TIMEOUT, async {
+            self.alternate_handoff(server, member, &original)
+                .await
+                .is_ok()
+                && self.probe_identity(base, &server.machine_id).await
+                && self
+                    .alternate_handoff(server, member, &original)
+                    .await
+                    .is_ok()
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(crate) async fn transcode_route(
         &self,
         server: &ServerConnection,
@@ -855,11 +906,11 @@ impl PlexClient {
         let base = metadata_base;
         let original = RouteCandidate::saved(base.to_owned());
         let numeric = member.is_some() && !ambiguous_numeric_routes(server).is_empty();
-        if !self.route_link_current(server, member) {
-            return Err(playback_route_error());
-        }
+        let (current, lock) = self.playback_server(server, member)?;
+        drop(lock);
         let single_route = !numeric
-            && connection_routes(server, member.is_some())
+            && (member.is_none() || ambiguous_numeric_routes(&current).is_empty())
+            && connection_routes(&current, member.is_some())
                 .iter()
                 .all(|route| same_route(route, base));
         if single_route
@@ -896,15 +947,19 @@ impl PlexClient {
             {
                 return Some(route);
             }
-            if !numeric || !self.route_link_current(server, member) {
+            // Up Next and earlier file probes can outlive a registration
+            // refresh. Capture new aliases here and pin them through handoff.
+            let (current, lock) = self.playback_server(server, member).ok()?;
+            drop(lock);
+            if ambiguous_numeric_routes(&current).is_empty() && !numeric_base {
                 return None;
             }
-            let resource = self.current_resource(server, member?).await?;
-            let mut fallback = numeric_fallbacks(&resource, server);
+            let resource = self.current_resource(&current, member?).await?;
+            let mut fallback = numeric_fallbacks(&resource, &current);
             let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| !same_route(&route.base, base));
             if let Some(route) = self
-                .probe_playback_routes(server, Some(version), fallback, member)
+                .probe_playback_routes(&current, Some(version), fallback, member)
                 .await
             {
                 return Some(route);
@@ -1196,12 +1251,26 @@ mod tests {
     }
 
     #[test]
+    fn captured_route_retains_the_proxy_mount_after_part_path_normalization() {
+        let base = "https://media.invalid/plex";
+        let (mut version, mut session) = active_session(base);
+        for key in ["/../plex/parts/movie", "/parts/movie"] {
+            version.part_key = Some(key.into());
+            session.stream_url = version_part_url(base, &version, "fixture").unwrap();
+            let part =
+                PlexPlaybackPart::capture(base, "movie", std::slice::from_ref(&version), &session)
+                    .unwrap();
+            assert_eq!(part.route, server_url(base).unwrap());
+        }
+    }
+
+    #[test]
     fn subtitle_refresh_without_part_id_requires_the_exact_validated_key() {
         let base = "https://media.invalid/plex";
         let (mut version, mut session) = active_session(base);
         version.part_id.clear();
         let capture = |version: &MediaVersion, session: &PlaybackSessionInfo| {
-            PlexPlaybackPart::capture("movie", std::slice::from_ref(version), session)
+            PlexPlaybackPart::capture(base, "movie", std::slice::from_ref(version), session)
         };
         session.stream_url = version_part_url(base, &version, "fixture").unwrap();
         assert!(capture(&version, &session).is_none());
@@ -1237,7 +1306,7 @@ mod tests {
         assert_eq!(batch.len(), MAX_ROUTES);
         assert!(!batch.iter().any(|url| url == active));
         let (edition, session) = active_session(active);
-        let part = PlexPlaybackPart::capture("42", &[edition], &session).unwrap();
+        let part = PlexPlaybackPart::capture(active, "42", &[edition], &session).unwrap();
         for machine in ["m", "different"] {
             let provider = async {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -1273,7 +1342,7 @@ mod tests {
         let mut server = fixture(alias, vec![numeric.into()]);
         server.id = "plex-m".into();
         let (edition, session) = active_session(numeric);
-        let part = PlexPlaybackPart::capture("42", &[edition], &session).unwrap();
+        let part = PlexPlaybackPart::capture(numeric, "42", &[edition], &session).unwrap();
         for case in ["available", "withdrawn", "https_only", "different_machine"] {
             let provider = async {
                 let mut connections = vec![json!({"uri":alias})];
@@ -1342,7 +1411,7 @@ mod tests {
                 .any(|url| url == local)
         );
         let (edition, session) = active_session(numeric);
-        let part = PlexPlaybackPart::capture("42", &[edition], &session).unwrap();
+        let part = PlexPlaybackPart::capture(numeric, "42", &[edition], &session).unwrap();
         for machine in ["m", "different"] {
             let provider = async {
                 let mut connections: Vec<_> = (1..=8)
@@ -1984,7 +2053,7 @@ mod tests {
             *slot.lock().await = Some((std::time::Instant::now(), Some(route.into())));
         }
         let cached = async {
-            assert_eq!(client.verified_base(&server).await.unwrap(), http);
+            assert_eq!(client.verified_base(&server).await.unwrap().base, http);
             let write = client.server_write_base(&server).await.unwrap();
             assert!(write.linked);
             assert_eq!(write.base, https);
