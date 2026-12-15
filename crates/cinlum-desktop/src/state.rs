@@ -382,10 +382,20 @@ pub enum VideoLaunch {
     Queued {
         id: u64,
         advance: bool,
+        room: Option<RoomMedia>,
     },
+    QueueSuccessor(Option<RoomMedia>),
 }
 
 impl VideoLaunch {
+    pub fn queued(id: u64, advance: bool, current: Option<&WatchTogetherRoomState>) -> Self {
+        Self::Queued {
+            id,
+            advance,
+            room: current.filter(|r| r.is_connected).map(RoomMedia::from_room),
+        }
+    }
+
     /// Only the exact entry that started this open can authorize activation.
     /// Moving it behind a new queue head is fine. Removing and re-adding it
     /// creates a different entry, even for the same title.
@@ -393,18 +403,37 @@ impl VideoLaunch {
         matches!(self, Self::Queued { id, .. } if !queue.entries.iter().any(|entry| entry.id == *id))
     }
 
-    pub fn session_fallback<'a>(&self, next: Option<&'a MediaItem>) -> Option<&'a MediaItem> {
-        next.filter(|_| matches!(self, Self::Queued { advance: true, .. }))
+    pub fn session_fallback<'a>(
+        &self,
+        next: Option<&'a MediaItem>,
+    ) -> Option<(&'a MediaItem, Self)> {
+        let Self::Queued {
+            advance: true,
+            room,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some((next?, Self::QueueSuccessor(room.clone())))
     }
 
     pub fn permits(&self, current: Option<&WatchTogetherRoomState>) -> bool {
         match self {
             Self::Follow(media) => media.is_current(current),
-            Self::Together(target) => {
+            Self::Together(target)
+            | Self::Queued {
+                room: Some(target), ..
+            }
+            | Self::QueueSuccessor(Some(target)) => {
                 target.is_current(current)
                     && current.is_some_and(|room| room.is_host && room.can_control)
             }
-            Self::Direct | Self::Queued { .. } => RoomMedia::permits_launch(None, current),
+            // A solo selection cannot publish to a room joined while it loaded.
+            Self::Queued { room: None, .. } | Self::QueueSuccessor(None) => {
+                current.is_none_or(|room| !room.is_connected)
+            }
+            Self::Direct => RoomMedia::permits_launch(None, current),
         }
     }
 }
@@ -3283,10 +3312,7 @@ mod tests {
     fn queue_acknowledges_only_the_dispatched_entry_after_success() {
         let mut queue = VideoQueue::default();
         queue.enqueue(search_item("a"), false);
-        let launch = VideoLaunch::Queued {
-            id: queue.next().unwrap().id,
-            advance: true,
-        };
+        let launch = VideoLaunch::queued(queue.next().unwrap().id, true, None);
         queue.enqueue(search_item("b"), true);
         assert!(!launch.was_removed(&queue));
         queue.activated(&launch);
@@ -3295,10 +3321,7 @@ mod tests {
         let dispatched = queue.next().unwrap().id;
         queue.remove(dispatched);
         queue.enqueue(search_item("b"), false);
-        queue.activated(&VideoLaunch::Queued {
-            id: dispatched,
-            advance: false,
-        });
+        queue.activated(&VideoLaunch::queued(dispatched, false, None));
         queue.activated(&VideoLaunch::Direct);
         assert_eq!(queue.entries().len(), 1);
         assert_ne!(queue.next().unwrap().id, dispatched);
@@ -3310,7 +3333,7 @@ mod tests {
             let mut queue = VideoQueue::default();
             queue.enqueue(search_item("a"), false);
             let id = queue.entries()[0].id;
-            let launch = VideoLaunch::Queued { id, advance: false };
+            let launch = VideoLaunch::queued(id, false, None);
             queue.enqueue(search_item("a"), true);
             queue.remove(queue.entries()[0].id);
             assert!(!launch.was_removed(&queue));
@@ -3330,22 +3353,16 @@ mod tests {
     fn failed_queue_entry_allows_session_successor_and_explicit_retry() {
         let mut queue = VideoQueue::default();
         queue.enqueue(search_item("a"), false);
-        let launch = VideoLaunch::Queued {
-            id: queue.next().unwrap().id,
-            advance: true,
-        };
+        let launch = VideoLaunch::queued(queue.next().unwrap().id, true, None);
         queue.failed(queue.entries()[0].id, "Failed to open".into());
         queue.activated(&VideoLaunch::Direct);
         assert_eq!(queue.failure_message(), Some("Failed to open"));
         let successor = search_item("next episode");
         assert_eq!(
-            launch.session_fallback(Some(&successor)).unwrap().id,
+            launch.session_fallback(Some(&successor)).unwrap().0.id,
             successor.id
         );
-        let explicit = VideoLaunch::Queued {
-            id: queue.entries()[0].id,
-            advance: false,
-        };
+        let explicit = VideoLaunch::queued(queue.entries()[0].id, false, None);
         assert!(explicit.session_fallback(Some(&successor)).is_none());
         assert!(
             VideoLaunch::Direct
@@ -3371,10 +3388,7 @@ mod tests {
         }
         let id = queue.entries()[1].id;
         queue.failed(id, "Failed".into());
-        queue.activated(&VideoLaunch::Queued {
-            id: queue.entries()[0].id,
-            advance: false,
-        });
+        queue.activated(&VideoLaunch::queued(queue.entries()[0].id, false, None));
         assert_eq!(queue.failure_message(), Some("Failed"));
         queue.remove_server("s");
         assert_eq!(queue.failure_message(), None);
@@ -3715,8 +3729,8 @@ mod tests {
             let mut queue = VideoQueue::default();
             queue.enqueue(episode.clone(), false);
             let id = queue.next().unwrap().id;
-            let launch = VideoLaunch::Queued { id, advance };
             let mut room = host_room();
+            let launch = VideoLaunch::queued(id, advance, Some(&room));
             assert!(launch.permits(Some(&room)));
             let error =
                 RoomPublication::validate_replacement(Some(&room), None, &episode).unwrap_err();
@@ -3725,9 +3739,10 @@ mod tests {
             assert!(queue.entries()[0].failed);
             let fallback = launch.session_fallback(Some(&successor));
             assert_eq!(fallback.is_some(), advance);
-            if let Some(next) = fallback {
+            if let Some((next, continuation)) = fallback {
                 assert!(RoomPublication::validate_replacement(Some(&room), None, next).is_ok());
-                assert!(VideoLaunch::Direct.session_fallback(Some(next)).is_none());
+                assert!(continuation.permits(Some(&room)));
+                assert!(continuation.session_fallback(Some(next)).is_none());
             }
             room.is_host = false;
             assert!(!launch.permits(Some(&room)));
@@ -3736,6 +3751,42 @@ mod tests {
             room.can_control = false;
             assert!(!launch.permits(Some(&room)));
             assert!(!VideoLaunch::Direct.permits(Some(&room)));
+        }
+    }
+
+    #[test]
+    fn queued_open_and_successor_stay_in_the_initiating_room_or_solo_session() {
+        let room = host_room();
+        let next = search_item("next");
+        for advance in [false, true] {
+            let queued = VideoLaunch::queued(7, advance, Some(&room));
+            let solo = VideoLaunch::queued(7, advance, None);
+            for launch in std::iter::once(&queued).chain(
+                queued
+                    .session_fallback(Some(&next))
+                    .as_ref()
+                    .map(|(_, launch)| launch),
+            ) {
+                assert!(launch.permits(Some(&room)));
+                assert!(!launch.permits(None));
+                let mut other = room.clone();
+                other.room_code = "NEW123".into();
+                assert!(!launch.permits(Some(&other)));
+                let mut changed = room.clone();
+                changed.media_epoch += 1;
+                assert!(!launch.permits(Some(&changed)));
+                let mut rejoined = room.clone();
+                rejoined.self_peer_id = "new-host".into();
+                assert!(!launch.permits(Some(&rejoined)));
+            }
+            for launch in std::iter::once(&solo).chain(
+                solo.session_fallback(Some(&next))
+                    .as_ref()
+                    .map(|(_, launch)| launch),
+            ) {
+                assert!(launch.permits(None));
+                assert!(!launch.permits(Some(&room)));
+            }
         }
     }
 

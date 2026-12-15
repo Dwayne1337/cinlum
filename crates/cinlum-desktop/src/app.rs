@@ -166,10 +166,7 @@ fn queued_first_open_waits_for_the_same_confirmation_as_audio_and_video_replacem
     assert!(stage_video_open(
         false,
         false,
-        &VideoLaunch::Queued {
-            id: 1,
-            advance: false
-        }
+        &VideoLaunch::queued(1, false, None)
     ));
     assert!(!stage_video_open(false, false, &VideoLaunch::Direct));
 }
@@ -3503,7 +3500,7 @@ impl CinlumApp {
                 entry.item.clone(),
                 None,
                 None,
-                VideoLaunch::Queued { id, advance },
+                VideoLaunch::queued(id, advance, self.engine.wt_state().as_ref()),
                 window,
                 cx,
             );
@@ -3539,10 +3536,10 @@ impl CinlumApp {
             .active_video
             .as_ref()
             .and_then(|v| v.session.next_item.as_ref());
-        if let Some(next) = launch.session_fallback(successor)
+        if let Some((next, continuation)) = launch.session_fallback(successor)
             && self.can_advance_video()
         {
-            self.play_item(next.clone(), None, window, cx);
+            self.play_video(next.clone(), None, None, continuation, window, cx);
         }
         cx.notify();
     }
