@@ -1084,6 +1084,10 @@ impl ActiveVideoState {
     }
 
     pub fn supports_subtitle_search(&self) -> bool {
+        self.online_plex_video() && self.plex_part.is_some()
+    }
+
+    pub fn online_plex_video(&self) -> bool {
         self.item.server_type == cinlum_core::ServerType::Plex
             && !self.session.is_offline
             && self.item.media_type != cinlum_core::MediaType::Channel
@@ -1403,8 +1407,19 @@ impl DetailViewState {
         if season {
             self.refresh_season_on_return = true;
             self.season_refresh.start(0);
+        }
+    }
+
+    pub fn select_season(&mut self, server: &str, season: &str) {
+        if self.server_id != server || self.selected_season_id.as_deref() != Some(season) {
+            self.episodes.clear();
             self.season_replays.clear();
         }
+        self.selected_season_id = Some(season.to_owned());
+    }
+
+    pub fn waiting_for_watch_choice(&self) -> bool {
+        self.retry_pending_watch && self.pending_watched.is_none()
     }
 
     pub fn watched_action(&self, confirmed: bool) -> (&'static str, bool) {
@@ -1427,13 +1442,17 @@ impl DetailViewState {
         if self.item_id == item || self.selected_season_id.as_deref() == Some(item) {
             return true;
         }
-        if self.season_refresh.loading() {
-            self.season_replays.insert(item.to_owned());
-            return false;
-        }
-        self.episodes
+        if self
+            .episodes
             .iter()
             .any(|e| e.server_id == server && e.id == item)
+        {
+            return true;
+        }
+        if self.season_refresh.loading() {
+            self.season_replays.insert(item.to_owned());
+        }
+        false
     }
 
     pub fn season_needs_retry(&mut self, rows: &[MediaItem]) -> bool {
@@ -3372,9 +3391,12 @@ mod tests {
         let busy = || cinlum_core::CinlumError::Storage {
             message: "busy".into(),
         };
+        view.request_pending_watch(owner.clone());
+        assert!(view.waiting_for_watch_choice());
         view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
         view.read_pending_watch(owner.clone(), |_, _| Err(busy()));
         assert!(view.retry_pending_watch);
+        assert!(!view.waiting_for_watch_choice());
         assert!(!view.watched_action(false).1);
         view.read_pending_watch(owner.clone(), |_, _| Ok(None));
         assert!(!view.retry_pending_watch && view.pending_watched.is_none());
@@ -3449,10 +3471,12 @@ mod tests {
         assert!(!view.replay_affects_season("s", "other-season-episode"));
         assert!(view.replay_affects_season("s", "episode"));
         let request = view.season_refresh.start(1);
+        assert!(view.replay_affects_season("s", "episode"));
         view.episodes.clear();
         assert!(view.replay_affects_season("s", "show"));
         assert!(!view.replay_affects_season("s", "episode"));
         assert!(view.season_refresh.finish(request));
+        view.select_season("s", "season");
         assert!(view.season_needs_retry(&[search_item("episode")]));
         assert!(!view.season_needs_retry(&[search_item("episode")]));
         view.season_refresh.start(1);

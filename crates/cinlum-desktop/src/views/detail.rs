@@ -141,14 +141,22 @@ fn render_detail_view(
                     cx,
                 ))
             })
-            .child(secondary_icon_button(
-                "detail-watched",
-                Some("icons/check.svg"),
-                watched_label,
-                p,
-                move |app, _, cx| app.set_watched(item_for_watched.clone(), next_watched, cx),
-                cx,
-            ))
+            .child(if dv.waiting_for_watch_choice() {
+                div()
+                    .text_color(p.text_muted)
+                    .child("Checking watched status…")
+                    .into_any_element()
+            } else {
+                secondary_icon_button(
+                    "detail-watched",
+                    Some("icons/check.svg"),
+                    watched_label,
+                    p,
+                    move |app, _, cx| app.set_watched(item_for_watched.clone(), next_watched, cx),
+                    cx,
+                )
+                .into_any_element()
+            })
             .child(secondary_icon_button(
                 "detail-fav",
                 Some("icons/heart.svg"),

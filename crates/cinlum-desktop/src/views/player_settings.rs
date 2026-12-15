@@ -102,6 +102,9 @@ pub fn render_panel(
                 ),
             ] {
                 if dest == PlayerPanel::SubtitleSearch && !v.supports_subtitle_search() {
+                    if v.online_plex_video() {
+                        rows.push(note(p, "Subtitle downloads are unavailable because Plex did not identify the playing file."));
+                    }
                     continue;
                 }
                 rows.push(navigation_row(
