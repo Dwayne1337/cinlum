@@ -860,6 +860,29 @@ impl PlaybackDefaults {
     }
 }
 
+/// Forward buffering target. Native byte limits still take precedence.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum CacheAhead {
+    ThirtySeconds,
+    OneMinute,
+    TwoMinutes,
+    FiveMinutes,
+    #[default]
+    #[serde(other)]
+    Automatic,
+}
+
+#[uniffi::export]
+pub fn cache_ahead_seconds(target: CacheAhead) -> Option<i32> {
+    match target {
+        CacheAhead::Automatic => None,
+        CacheAhead::ThirtySeconds => Some(30),
+        CacheAhead::OneMinute => Some(60),
+        CacheAhead::TwoMinutes => Some(120),
+        CacheAhead::FiveMinutes => Some(300),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct AppSettings {
     #[serde(default)]
@@ -872,6 +895,8 @@ pub struct AppSettings {
     pub transcode_quality: TranscodeQuality,
     pub audio_quality: AudioQualityPreset,
     pub hdr_enabled: bool,
+    #[serde(default)]
+    pub cache_ahead: CacheAhead,
     pub hardware_decoding: bool,
     pub refresh_rate_matching: bool,
     pub audio_passthrough: bool,
@@ -935,6 +960,7 @@ impl Default for AppSettings {
             transcode_quality: TranscodeQuality::Original,
             audio_quality: AudioQualityPreset::Original,
             hdr_enabled: true,
+            cache_ahead: CacheAhead::Automatic,
             hardware_decoding: true,
             refresh_rate_matching: false,
             audio_passthrough: false,

@@ -21,6 +21,37 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn cache_ahead_preserves_old_profiles_and_round_trips_each_target() {
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("cache_ahead");
+        legacy["hardware_decoding"] = false.into();
+        for value in [legacy.clone(), {
+            legacy["cache_ahead"] = "FuturePreset".into();
+            legacy
+        }] {
+            let settings: AppSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.cache_ahead, CacheAhead::Automatic);
+            assert!(!settings.hardware_decoding);
+        }
+
+        let dir = tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();
+        for (target, seconds) in [
+            (CacheAhead::ThirtySeconds, Some(30)),
+            (CacheAhead::OneMinute, Some(60)),
+            (CacheAhead::TwoMinutes, Some(120)),
+            (CacheAhead::FiveMinutes, Some(300)),
+            (CacheAhead::Automatic, None),
+        ] {
+            let mut settings = engine.get_settings().unwrap();
+            settings.cache_ahead = target;
+            engine.save_settings(settings).unwrap();
+            assert_eq!(engine.get_settings().unwrap().cache_ahead, target);
+            assert_eq!(cache_ahead_seconds(target), seconds);
+        }
+    }
+
+    #[test]
     fn new_profiles_follow_the_system_and_keep_explicit_theme_choices() {
         let dir = tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();
