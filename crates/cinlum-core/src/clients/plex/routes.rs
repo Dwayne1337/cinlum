@@ -282,9 +282,11 @@ fn registered_numeric_routes(
     }
     let saved = registered_urls(server);
     let registered = registered_urls(current);
-    let advertised = advertised_numeric_routes(resource, &saved_numeric_routes(server))
+    let mut numeric = saved_numeric_routes(server);
+    numeric.extend(saved_numeric_routes(current));
+    numeric.retain(|url| saved.contains(url) && registered.contains(url));
+    let advertised = advertised_numeric_routes(resource, &numeric)
         .into_iter()
-        .filter(|route| server_url(route).is_some_and(|url| registered.contains(&url)))
         .map(RouteCandidate::saved);
     let generated = resource["connections"]
         .as_array()
@@ -343,7 +345,6 @@ pub struct PlexPlaybackPart {
 
 #[derive(Clone, PartialEq, Eq)]
 enum PartIdentity {
-    Transcode,
     Id(String),
     Key([u8; 32]),
 }
@@ -372,22 +373,16 @@ impl PlexPlaybackPart {
         if session.is_offline {
             return None;
         }
-        if !session.is_direct_play {
-            // The handoff has already verified the transcoder mount. It
-            // identifies an edition, without using a direct-file URL.
-            return Some(Self {
-                route: server_url(base)?,
-                version_id: version.id.clone(),
-                part: PartIdentity::Transcode,
-                item_id: item_id.to_owned(),
-            });
-        }
-        // URL normalization may fold a part path into a proxy prefix.
-        // Validate against the selected route, never infer it from the path.
-        let prefix = version_part_url(base, version, "").ok()?;
-        let token = session.stream_url.strip_prefix(&prefix)?;
-        if token.contains(['&', '#']) {
-            return None;
+        // A transcode URL identifies the playlist, not the underlying file.
+        // Validate an ID-less key before retaining its digest in either mode.
+        if session.is_direct_play {
+            let prefix = version_part_url(base, version, "").ok()?;
+            let token = session.stream_url.strip_prefix(&prefix)?;
+            if token.contains(['&', '#']) {
+                return None;
+            }
+        } else if version.part_id.trim().is_empty() {
+            version_part_url(base, version, "").ok()?;
         }
         Some(Self {
             route: server_url(base)?,
@@ -419,11 +414,7 @@ impl PlexPlaybackPart {
             && self.version_id == session.version_id
             && versions.iter().any(|version| {
                 version.id == self.version_id
-                    && if session.is_direct_play {
-                        PartIdentity::from_version(version).as_ref() == Some(&self.part)
-                    } else {
-                        self.part == PartIdentity::Transcode
-                    }
+                    && PartIdentity::from_version(version).as_ref() == Some(&self.part)
             })
     }
 }
@@ -564,6 +555,14 @@ impl PlexClient {
                 ordinary.remove(&url);
             }
             let allowed = match resource {
+                Some(listing)
+                    if route.alias.is_none()
+                        && server_url(&route.base).is_some_and(|url| ordinary.contains(&url)) =>
+                {
+                    advertised_routes(listing)
+                        .iter()
+                        .any(|base| same_route(base, &route.base))
+                }
                 Some(listing) => registered_numeric_routes(listing, server, &current)
                     .iter()
                     .any(|candidate| candidate.matches(route)),
@@ -589,22 +588,34 @@ impl PlexClient {
         member: Option<&str>,
         route: &RouteCandidate,
     ) -> crate::error::Result<PlaybackRoute> {
-        let listing = if let Some(member) = member
-            && server_url(&route.base)
-                .is_some_and(|url| ambiguous_numeric_routes(server).contains(&url))
+        let Some(member) = member else {
+            return self.playback_registration(server, None, route, None);
+        };
+        let url = server_url(&route.base).ok_or_else(playback_route_error)?;
+        let original = ambiguous_numeric_routes(server).contains(&url);
+        if !original
+            && let Ok(verified) = self.playback_registration(server, Some(member), route, None)
         {
-            if !self.route_link_current(server, Some(member)) {
+            return Ok(verified);
+        }
+        let (current, lock) = self.playback_server(server, Some(member))?;
+        drop(lock);
+        if !original && !ambiguous_numeric_routes(&current).contains(&url) {
+            return Err(playback_route_error());
+        }
+        let listing = self
+            .current_resource(server, member)
+            .await
+            .ok_or_else(playback_route_error)?;
+        if !original {
+            // The refresh introduced the alias after the first metadata read.
+            // Verify eligibility before making the first numeric identity probe.
+            drop(self.playback_registration(server, Some(member), route, Some(&listing))?);
+            if !self.probe_identity(&route.base, &server.machine_id).await {
                 return Err(playback_route_error());
             }
-            Some(
-                self.current_resource(server, member)
-                    .await
-                    .ok_or_else(playback_route_error)?,
-            )
-        } else {
-            None
-        };
-        self.playback_registration(server, member, route, listing.as_ref())
+        }
+        self.playback_registration(server, Some(member), route, Some(&listing))
     }
 
     fn alternate_registration(
@@ -617,15 +628,7 @@ impl PlexClient {
         let url = server_url(&route.base).ok_or_else(playback_route_error)?;
         if member.is_some() && url.scheme() == "http" {
             let listing = listing.ok_or_else(playback_route_error)?;
-            if ambiguous_numeric_routes(server).contains(&url) {
-                return self.playback_registration(server, member, route, Some(listing));
-            }
-            if !advertised_routes(listing)
-                .iter()
-                .any(|base| same_route(base, &route.base))
-            {
-                return Err(playback_route_error());
-            }
+            return self.playback_registration(server, member, route, Some(listing));
         }
         self.playback_registration(server, member, route, None)
     }
@@ -1159,8 +1162,11 @@ impl PlexClient {
             None if member.is_some()
                 && server_url(base).is_some_and(|url| url.scheme() == "http") =>
             {
-                tokio::time::timeout(
-                    PROBE_TIMEOUT,
+                if Instant::now() >= deadline {
+                    return Err(playback_route_error());
+                }
+                tokio::time::timeout_at(
+                    deadline.min(Instant::now() + PROBE_TIMEOUT),
                     self.alternate_handoff(server, member, &original),
                 )
                 .await
@@ -1479,6 +1485,28 @@ mod tests {
             "chapters":[],"markers":[],"resume_position_ms":0,"is_direct_play":true,"is_offline":false
         })).unwrap();
         (edition, session)
+    }
+
+    #[test]
+    fn transcoded_subtitles_require_the_captured_part_or_validated_key() {
+        let base = "https://provider.invalid";
+        let (mut version, mut session) = active_session(base);
+        session.is_direct_play = false;
+        session.stream_url = format!("{base}/video/transcode.m3u8");
+        let capture = |v: &MediaVersion| {
+            PlexPlaybackPart::capture(base, "movie", std::slice::from_ref(v), &session)
+        };
+        let part = capture(&version).unwrap();
+        version.part_id = "replacement".into();
+        assert!(part.changed(std::slice::from_ref(&version)));
+        version.part_id.clear();
+        version.part_key = Some("/file?a=1".into());
+        let part = capture(&version).unwrap();
+        assert!(part.matches("movie", &session, std::slice::from_ref(&version)));
+        version.part_key = Some("/file?a=2".into());
+        assert!(!part.matches("movie", &session, std::slice::from_ref(&version)));
+        version.part_key = Some("//other.invalid/file".into());
+        assert!(capture(&version).is_none());
     }
 
     #[test]

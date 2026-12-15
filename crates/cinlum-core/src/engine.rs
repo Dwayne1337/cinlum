@@ -4370,6 +4370,7 @@ mod home_tests {
             "recover",
             "new_alternate",
             "reclassify_original",
+            "reclassify_transcode",
             "reclassify_denied",
             "new_alias",
             "new_alias_withdraw_hls",
@@ -4485,15 +4486,23 @@ mod home_tests {
                     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
                 }
             };
+            let quality = if case == "reclassify_transcode" {
+                TranscodeQuality::P720Mbps4
+            } else {
+                TranscodeQuality::Original
+            };
             let result = tokio::select! {
                 _ = provider => unreachable!(),
-                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, TranscodeQuality::Original) => result,
+                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, quality) => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("playback stalled during {case}"),
             };
             assert!(season.get());
             assert_eq!(
                 probed.get(),
-                !matches!(case, "withdraw" | "reclassify_denied"),
+                !matches!(
+                    case,
+                    "withdraw" | "reclassify_denied" | "reclassify_transcode"
+                ),
                 "{case}"
             );
             if matches!(
