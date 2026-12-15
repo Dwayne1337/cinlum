@@ -1349,9 +1349,13 @@ impl DetailPlaybackChoice {
 impl DetailViewState {
     // When the season is still loading we cannot yet tell if the changed
     // episode belongs to it. Check the returned rows before displaying them.
-    pub fn replayed_episode(&mut self, server: &str, item: &str) -> bool {
+    pub fn replay_affects_season(&mut self, server: &str, item: &str) -> bool {
         if self.server_id != server || self.selected_season_id.is_none() {
             return false;
+        }
+        // Marking an entire show or season can change every episode.
+        if self.item_id == item || self.selected_season_id.as_deref() == Some(item) {
+            return true;
         }
         if self.season_refresh.loading() {
             self.season_replays.insert(item.to_owned());
@@ -3293,17 +3297,21 @@ mod tests {
             episodes: vec![search_item("episode")],
             ..Default::default()
         };
-        assert!(!view.replayed_episode("other", "episode"));
-        assert!(!view.replayed_episode("s", "other-season-episode"));
-        assert!(view.replayed_episode("s", "episode"));
+        assert!(view.replay_affects_season("s", "show"));
+        assert!(view.replay_affects_season("s", "season"));
+        assert!(!view.replay_affects_season("other", "show"));
+        assert!(!view.replay_affects_season("other", "episode"));
+        assert!(!view.replay_affects_season("s", "other-season-episode"));
+        assert!(view.replay_affects_season("s", "episode"));
         let request = view.season_refresh.start(1);
         view.episodes.clear();
-        assert!(!view.replayed_episode("s", "episode"));
+        assert!(view.replay_affects_season("s", "show"));
+        assert!(!view.replay_affects_season("s", "episode"));
         assert!(view.season_refresh.finish(request));
         assert!(view.season_needs_retry(&[search_item("episode")]));
         assert!(!view.season_needs_retry(&[search_item("episode")]));
         view.season_refresh.start(1);
-        assert!(!view.replayed_episode("s", "other-season-episode"));
+        assert!(!view.replay_affects_season("s", "other-season-episode"));
         assert!(!view.season_needs_retry(&[search_item("episode")]));
     }
 

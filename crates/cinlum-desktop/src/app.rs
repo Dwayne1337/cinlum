@@ -3193,7 +3193,9 @@ impl CinlumApp {
                     }
                     refresh_detail |= self.detail_view.server_id == owner.server_id
                         && self.detail_view.item_id == item;
-                    refresh_season |= self.detail_view.replayed_episode(&owner.server_id, &item);
+                    refresh_season |= self
+                        .detail_view
+                        .replay_affects_season(&owner.server_id, &item);
                     self.detail_cache.remove(&(owner.server_id.clone(), item));
                     servers.insert(owner.server_id);
                 }
