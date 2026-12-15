@@ -160,7 +160,8 @@ async fn fixture() -> Fixture {
 
 fn engine(path: &std::path::Path, base: &str) -> Arc<CinlumEngine> {
     let mut engine = CinlumEngine::new(path.to_string_lossy().into()).unwrap();
-    Arc::get_mut(&mut engine).unwrap().plex = PlexClient::with_account_base(base.into());
+    Arc::get_mut(&mut engine).unwrap().plex =
+        linked_plex_client(PlexClient::with_account_base(base.into()), &engine.storage);
     engine
 }
 
@@ -297,17 +298,30 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     )
     .await
     .unwrap();
+    // This linked fixture only advertises HTTP. The outgoing profile's
+    // stop must remain durable without sending it under either account.
     assert!(
-        fixture
+        !fixture
             .requests
             .lock()
             .unwrap()
             .iter()
-            .any(|(path, token)| path.starts_with("/:/timeline") && token == "owner-server")
+            .any(|(path, _)| path.starts_with("/:/timeline"))
     );
     let reopened = engine(data.path(), &fixture.base);
     assert_eq!(reopened.active_profile().unwrap().id, other.id);
+    assert!(
+        reopened
+            .storage
+            .take_offline_watch_queue(&other.id)
+            .unwrap()
+            .is_empty()
+    );
     reopened.switch_profile(local.id.clone(), None).unwrap();
+    assert_eq!(
+        reopened.download_resume_position((&owner).into(), "episode".into()),
+        10000
+    );
     assert_eq!(
         reopened.get_cached_home().unwrap()[0].hubs[0].items[0].title,
         "owner-server episode"
@@ -327,6 +341,10 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     assert!(reopened.switch_profile("Owner".into(), None).is_err());
     let child = reopened.list_servers().unwrap().remove(0);
     assert!(!child.is_owned);
+    assert_eq!(
+        reopened.download_resume_position((&child).into(), "episode".into()),
+        0
+    );
     assert!(
         reopened
             .admin_set_profile_pin(
