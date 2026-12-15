@@ -238,9 +238,27 @@ def exercise(launch, server):
                     and s["detail"]["catalog_id"] == discover_id, f"{title} linked to {discover_id}")
 
     matched_detail("Menu Fixture", "testfixture")
-    # Start with a card that has never been invalidated. Let the server
-    # finish while the profile chooser is still waiting for its answer.
+    # Keep a menu open in another process using the same profile. Its own
+    # pending state never changes, even when the first client completes a match.
+    reader = launch("watchlist-reader")
+    reader.wait(lambda s: s["continue_watching"], "second instance Home")
+    reader.command("resize", width=900, height=560)
+    reader.command("fixture_watchlist", items=[saved])
     for new_id, fail_reply in [("confirmed-switch", False), ("uncertain-switch", True)]:
+        reader.command("secondary_click", x=366, y=209)
+        edit = "Add to Watchlist" if fail_reply else "Remove from Watchlist"
+        rows = reader.wait(lambda s: s["media_menu"] and edit in s["media_menu"]["actions"],
+                           "other instance resolved Watchlist")["media_menu"]["actions"]
+        for _ in range(len(rows) - rows.index(edit)):
+            reader.command("key", key="up")
+
+        def reject_stale_edit():
+            reader.command("key", key="enter")
+            reader.wait(lambda s: "Plex match changed" in (s["error_banner"] or ""),
+                        "stale Watchlist action refused")
+            reader.command("click", x=310, y=515)
+            reader.wait(lambda s: not s["error_banner"], "dismiss changed match")
+
         client.command("home")
         server.match_title = new_id
         server.match_guid = f"plex://movie/{new_id}"
@@ -252,10 +270,14 @@ def exercise(launch, server):
             choose_from_bottom(action, submenu=True)
         try:
             assert server.match_applied.wait(5)
+            if fail_reply:
+                reject_stale_edit()
             client.command("fixture_hold_profile_switch")
         finally:
             server.allow_reply.set()
         client.wait(lambda s: s["deferred_plex_metadata"], "metadata completed during switch")
+        if not fail_reply:
+            reject_stale_edit()
         client.command("fixture_reject_profile_switch")
         client.command("close_modal")
         client.wait(lambda s: not s["modal"] and not s["deferred_plex_metadata"], "return to profile")
@@ -263,6 +285,7 @@ def exercise(launch, server):
         dismiss()
         client.command("back")
         matched_detail(new_id, new_id)
+    reader.close()
 
     server.match_title = "Matched Film"
     server.match_guid = "plex://movie/movie"

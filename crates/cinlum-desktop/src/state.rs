@@ -1410,6 +1410,8 @@ pub struct DetailViewState {
     pub playback_chosen_by_user: bool,
     pub version_menu_open: bool,
     pub catalog_key: Option<String>,
+    pub watchlist_association:
+        Option<cinlum_core::clients::plex::item_actions::WatchlistAssociation>,
     pub copies_loading_started: bool,
     pub copy_badges: HashMap<(String, String), cinlum_core::MediaBadges>,
 }

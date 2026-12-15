@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cinlum_core::clients::plex::item_actions::MetadataScope as PlexMetadataScope;
+use cinlum_core::clients::plex::item_actions::{
+    MetadataScope as PlexMetadataScope, WatchlistAssociation,
+};
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
     LibrarySection, MediaItem, MediaStream, MediaType, ProgressOwner, SeerrRequestPayload,
@@ -2739,7 +2741,9 @@ impl CinlumApp {
         }
         let key = (server_id.clone(), item_id.clone());
         let cached = self.detail_cache.get(&key).cloned();
-        let has_cached_detail = cached.is_some();
+        let association = self.watchlist_association(&server_id, &item_id);
+        let needs_lookup = self.plex_needs_lookup(&server_id, &item_id, association.as_ref());
+        let has_cached_detail = cached.is_some() && !needs_lookup;
         self.nav_history.transition(
             &mut self.selection,
             Destination::MediaDetail {
@@ -2753,7 +2757,8 @@ impl CinlumApp {
             item_id: item_id.clone(),
             is_loading: true,
             available_copies,
-            catalog_key: catalog_key.filter(|_| !self.plex_needs_lookup(&server_id, &item_id)),
+            catalog_key: catalog_key.filter(|_| !needs_lookup),
+            watchlist_association: association,
             detail: cached.or_else(|| {
                 preview.map(|item| cinlum_core::MediaDetail {
                     item,
@@ -2839,6 +2844,7 @@ impl CinlumApp {
         let engine = self.engine.clone();
         let tk = self.tokio.clone();
         let generation = self.profile_generation;
+        let association = self.watchlist_association(&key.0, &key.1);
         self.detail_view.error = None;
         self.detail_view.is_loading = true;
         cx.notify();
@@ -2863,6 +2869,7 @@ impl CinlumApp {
                             app.detail_cache.clear();
                         }
                         app.detail_cache.insert(key, detail.clone());
+                        app.detail_view.watchlist_association = association;
                         app.accept_detail(detail, cx);
                     }
                     Ok(Err(e)) => app.detail_view.error = Some(e.to_string()),
@@ -3103,7 +3110,9 @@ impl CinlumApp {
         // Overview and full metadata can disagree after Plex changes a match.
         // Reuse the same view (including pending edits) only for the same key.
         self.detail_view.catalog_key = None;
-        if let Some(item) = self.catalog_for_media(item) {
+        if let Some(item) =
+            self.catalog_for_media(item, self.detail_view.watchlist_association.as_ref())
+        {
             let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
             self.catalog_views
                 .entry(key.clone())
@@ -3231,9 +3240,26 @@ impl CinlumApp {
         self.refresh_all(cx);
     }
 
-    fn plex_needs_lookup(&self, server: &str, item: &str) -> bool {
+    pub(crate) fn watchlist_association(
+        &self,
+        server_id: &str,
+        item_id: &str,
+    ) -> Option<WatchlistAssociation> {
+        let profile = &self.active_profile.as_ref()?.id;
+        let server = self.servers.iter().find(|s| {
+            s.server_type == ServerType::Plex && s.profile_id == *profile && s.id == server_id
+        })?;
+        self.engine.plex_watchlist_association(server, item_id).ok()
+    }
+
+    fn plex_needs_lookup(
+        &self,
+        server: &str,
+        item: &str,
+        association: Option<&WatchlistAssociation>,
+    ) -> bool {
         self.plex_metadata_scope(server).is_some_and(|scope| {
-            !matches!(self.engine.plex_match_check(&scope, item), Ok(None))
+            association.is_none_or(WatchlistAssociation::needs_lookup)
                 || self.changed_plex_items.contains(&(scope, item.to_owned()))
         })
     }
@@ -3241,16 +3267,21 @@ impl CinlumApp {
     pub(crate) fn menu_catalog_for_media(
         &self,
         item: &MediaItem,
+        association: Option<&WatchlistAssociation>,
     ) -> Option<cinlum_core::CatalogItem> {
         // Home, search and queue cards can outlive a rematch. Resolve the
         // current overview instead of trusting a retained card's Discover ID.
-        if self.plex_needs_lookup(&item.server_id, &item.id) {
+        if self.plex_needs_lookup(&item.server_id, &item.id, association) {
             return None;
         }
-        self.catalog_for_media(item)
+        self.catalog_for_media(item, association)
     }
 
-    pub fn catalog_for_media(&self, item: &MediaItem) -> Option<cinlum_core::CatalogItem> {
+    pub fn catalog_for_media(
+        &self,
+        item: &MediaItem,
+        association: Option<&WatchlistAssociation>,
+    ) -> Option<cinlum_core::CatalogItem> {
         if !matches!(item.media_type, MediaType::Movie | MediaType::Show)
             || self.plex_metadata_pending(item)
         {
@@ -3259,9 +3290,12 @@ impl CinlumApp {
         // Check before matching via IMDb/TMDB/TVDB as well. A missing GUID
         // must not let other identifiers restore the previous association.
         if item.server_type == ServerType::Plex {
-            let scope = self.plex_metadata_scope(&item.server_id)?;
-            if let Some(check) = self.engine.plex_match_check(&scope, &item.id).ok()?
-                && !check.allows(item.external_ids.plex_guid.as_deref())
+            let expected = association?;
+            if !expected.allows(item)
+                || self
+                    .watchlist_association(&item.server_id, &item.id)
+                    .as_ref()
+                    != Some(expected)
             {
                 return None;
             }
@@ -5193,6 +5227,7 @@ impl CinlumApp {
         key: String,
         profile: String,
         saved: bool,
+        association: Option<WatchlistAssociation>,
         cx: &mut Context<Self>,
     ) {
         if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
@@ -5219,7 +5254,7 @@ impl CinlumApp {
             let response = tk
                 .spawn(async move {
                     engine
-                        .toggle_watchlist_for_profile(submitted, id, add)
+                        .toggle_resolved_watchlist(submitted, id, add, association)
                         .await
                 })
                 .await;

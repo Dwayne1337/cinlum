@@ -1,3 +1,4 @@
+use crate::clients::plex::item_actions::{MetadataScope, WatchlistAssociation};
 use crate::clients::{explore::ExploreClient, jellyfin::JellyfinClient, plex::PlexClient};
 use crate::error::{CinlumError, Result};
 use crate::models::*;
@@ -1322,19 +1323,7 @@ impl CinlumEngine {
         rating_key: String,
         add: bool,
     ) -> Result<()> {
-        self.require_active_profile(&profile_id)?;
-        let servers = self.storage.list_servers(&profile_id)?;
-        let plex = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .ok_or_else(|| CinlumError::Auth {
-                message: "No Plex account connected for watchlist".into(),
-            })?;
-        let token = self
-            .plex_session(plex)?
-            .unwrap_or_else(|| plex.access_token.clone());
-        self.explore
-            .toggle_plex_watchlist(&token, &rating_key, add)
+        self.toggle_resolved_watchlist(profile_id, rating_key, add, None)
             .await
     }
 
@@ -2654,6 +2643,57 @@ impl CinlumEngine {
         Ok(())
     }
 
+    pub fn plex_watchlist_association(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<WatchlistAssociation> {
+        let key = MetadataScope::for_server(server).item_key(item_id);
+        Ok(WatchlistAssociation {
+            owner: server.into(),
+            item_id: item_id.into(),
+            revision: self.storage.plex_match_revision(&key)?,
+            key,
+        })
+    }
+
+    pub async fn toggle_resolved_watchlist(
+        &self,
+        profile_id: String,
+        rating_key: String,
+        add: bool,
+        association: Option<WatchlistAssociation>,
+    ) -> Result<()> {
+        self.require_active_profile(&profile_id)?;
+        let servers = self.storage.list_servers(&profile_id)?;
+        let plex = servers
+            .iter()
+            .find(|s| s.server_type == ServerType::Plex)
+            .ok_or_else(|| CinlumError::Auth {
+                message: "No Plex account connected for watchlist".into(),
+            })?;
+        let token = self
+            .plex_session(plex)?
+            .unwrap_or_else(|| plex.access_token.clone());
+        // This is the last local check before the provider write. Do not
+        // substitute a new title for the one the user clicked.
+        if let Some(expected) = association {
+            let server = self.mutation_server(&expected.owner)?;
+            if expected.owner.profile_id != profile_id
+                || self.plex_watchlist_association(&server, &expected.item_id)? != expected
+            {
+                return Err(CinlumError::InvalidInput {
+                    message:
+                        "The Plex match changed. Reopen the title before editing your Watchlist."
+                            .into(),
+                });
+            }
+        }
+        self.explore
+            .toggle_plex_watchlist(&token, &rating_key, add)
+            .await
+    }
+
     pub fn plex_match_check(
         &self,
         scope: &crate::clients::plex::item_actions::MetadataScope,
@@ -3760,6 +3800,43 @@ mod home_tests {
         });
         (url, handle)
     }
+    #[test]
+    fn watchlist_association_tracks_attempts_across_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let reader = open();
+        let writer = open();
+        let plex = server("http://fixture.invalid".into(), "fixture");
+        let capture = || reader.plex_watchlist_association(&plex, "42").unwrap();
+        let initial = capture();
+        let different = writer.storage.begin_plex_match("unrelated", None).unwrap();
+        assert_eq!(capture(), initial);
+        writer.storage.reject_plex_match(different).unwrap();
+        let first = writer
+            .storage
+            .begin_plex_match(&initial.key, Some("new"))
+            .unwrap();
+        assert_ne!(capture(), initial);
+        writer.storage.reject_plex_match(first).unwrap();
+        assert_eq!(capture(), initial);
+
+        let confirmed = || {
+            let attempt = writer
+                .storage
+                .begin_plex_match(&initial.key, Some("selected"))
+                .unwrap();
+            writer.storage.finish_plex_match(attempt, true).unwrap();
+            capture()
+        };
+        let old = confirmed();
+        assert!(old.needs_lookup());
+        // Both are FreshLookup. The attempt number distinguishes them.
+        assert_ne!(old, confirmed());
+        let before_unmatch = capture();
+        writer.storage.begin_plex_match(&initial.key, None).unwrap();
+        assert_ne!(capture(), before_unmatch);
+    }
+
     fn server(url: String, id: &str) -> ServerConnection {
         ServerConnection {
             id: id.into(),

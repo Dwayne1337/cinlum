@@ -1199,20 +1199,28 @@ impl Storage {
         &self,
         key: &str,
     ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        Ok(self.plex_match_revision(key)?.map(|(_, check)| check))
+    }
+
+    pub(crate) fn plex_match_revision(
+        &self,
+        key: &str,
+    ) -> Result<Option<(i64, crate::clients::plex::item_actions::CatalogCheck)>> {
         use crate::clients::plex::item_actions::CatalogCheck;
         let conn = self.conn.lock().unwrap();
         let check = conn.query_row(
-            "SELECT confirmed, guid_hash FROM plex_match_checks
+            "SELECT attempt, confirmed, guid_hash FROM plex_match_checks
              WHERE item_key=?1 ORDER BY attempt DESC LIMIT 1",
             [key],
             |row| {
-                Ok(if row.get::<_, bool>(0)? {
+                let check = if row.get::<_, bool>(1)? {
                     CatalogCheck::FreshLookup
-                } else if let Some(hash) = row.get(1)? {
+                } else if let Some(hash) = row.get(2)? {
                     CatalogCheck::AwaitingMatch(hash)
                 } else {
                     CatalogCheck::AwaitingUnmatch
-                })
+                };
+                Ok((row.get(0)?, check))
             },
         );
         Ok(check.optional()?)

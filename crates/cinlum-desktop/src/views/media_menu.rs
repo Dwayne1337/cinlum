@@ -8,7 +8,7 @@ use crate::{
 use cinlum_core::{
     CatalogItem, CatalogSource, MediaItem, MediaType, ProgressOwner, ServerType,
     clients::plex::{
-        item_actions::{Action as Plex, Outcome},
+        item_actions::{Action as Plex, Outcome, WatchlistAssociation},
         urlencoding,
     },
 };
@@ -71,6 +71,7 @@ impl Row {
 pub struct Menu {
     item: Option<MediaItem>,
     catalog: Option<CatalogItem>,
+    association: Option<WatchlistAssociation>,
     owner: Option<ProgressOwner>,
     position: Point<Pixels>,
     panel: Option<Vec<Row>>,
@@ -88,14 +89,7 @@ pub fn for_item(
     let item = item.clone();
     cx.listener(move |app, event: &MouseDownEvent, window, cx| {
         cx.stop_propagation();
-        open(
-            app,
-            Some(item.clone()),
-            app.menu_catalog_for_media(&item),
-            event.position,
-            window,
-            cx,
-        );
+        open(app, Some(item.clone()), None, event.position, window, cx);
     })
 }
 
@@ -108,6 +102,15 @@ pub fn for_catalog(
         cx.stop_propagation();
         open(app, None, Some(item.clone()), event.position, window, cx);
     })
+}
+
+fn watchlist_item_id(item: &MediaItem) -> Option<&str> {
+    match item.media_type {
+        MediaType::Show | MediaType::Movie => Some(&item.id),
+        MediaType::Episode => item.grandparent_id.as_deref(),
+        MediaType::Season => item.parent_id.as_deref(),
+        _ => None,
+    }
 }
 
 fn open(
@@ -124,19 +127,26 @@ fn open(
     let owner = item
         .as_ref()
         .and_then(|i| mutation_owner(&app.servers, &app.active_profile.as_ref()?.id, &i.server_id));
+    // Capture the journal before resolving the card or requesting the
+    // series overview. Episodes and seasons use their show's rating key.
+    let target = item.as_ref().and_then(watchlist_item_id);
+    let association = item
+        .as_ref()
+        .and_then(|i| app.watchlist_association(&i.server_id, target?));
+    let catalog =
+        catalog.or_else(|| app.menu_catalog_for_media(item.as_ref()?, association.as_ref()));
     let lookup = item
         .as_ref()
-        .filter(|i| i.server_type == ServerType::Plex && !app.plex_metadata_pending(i))
-        .and_then(|i| match i.media_type {
-            MediaType::Show | MediaType::Movie if catalog.is_none() => Some(i.id.clone()),
-            MediaType::Episode => i.grandparent_id.clone(),
-            MediaType::Season => i.parent_id.clone(),
-            _ => None,
-        });
+        .filter(|i| {
+            i.server_type == ServerType::Plex && !app.plex_metadata_pending(i) && catalog.is_none()
+        })
+        .and(target)
+        .map(str::to_owned);
     let request = Rc::new(());
     app.media_menu = Some(Menu {
         item,
         catalog,
+        association: association.clone(),
         owner: owner.clone(),
         position,
         panel: None,
@@ -172,7 +182,7 @@ fn open(
                 let resolved = detail
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(|detail| app.catalog_for_media(&detail.item));
+                    .and_then(|detail| app.catalog_for_media(&detail.item, association.as_ref()));
                 if let Some(menu) = app.media_menu.as_mut().filter(|m| {
                     m.catalog_lookup
                         .as_ref()
@@ -571,7 +581,7 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
                 .or_insert_with(|| CatalogViewState::new(catalog));
             if !view.watchlist_busy {
                 view.detail.item.in_watchlist = !add;
-                app.toggle_catalog_watchlist(key, profile, !add, cx);
+                app.toggle_catalog_watchlist(key, profile, !add, menu.association, cx);
             }
         }
         Action::Copy(link) => {
@@ -1223,6 +1233,28 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watchlist_tracks_the_series_match_for_seasons_and_episodes() {
+        let mut item: MediaItem = serde_json::from_value(serde_json::json!({
+            "id":"episode","server_id":"s","server_name":"s","server_type":"Plex",
+            "media_type":"Episode","parent_id":"season","grandparent_id":"series",
+            "title":"Episode","duration_ms":0,"view_offset_ms":0,"is_watched":false,
+            "is_favorite":false,"genres":[],"external_ids":{},"alternate_copies":[],
+            "badges":{"is_hdr":false,"is_dolby_vision":false,"is_atmos":false}
+        }))
+        .unwrap();
+        assert_eq!(watchlist_item_id(&item), Some("series"));
+        item.grandparent_id = None;
+        assert_eq!(watchlist_item_id(&item), None);
+        item.media_type = MediaType::Season;
+        item.id = "season".into();
+        item.parent_id = Some("series".into());
+        assert_eq!(watchlist_item_id(&item), Some("series"));
+        item.media_type = MediaType::Show;
+        item.id = "series".into();
+        assert_eq!(watchlist_item_id(&item), Some("series"));
+    }
+
     #[test]
     fn selection_expires_when_arguments_change_or_the_row_disappears() {
         let selection = Some((0, Action::Watchlist(false)));

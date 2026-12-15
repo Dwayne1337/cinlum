@@ -31,6 +31,7 @@ impl MetadataScope {
 
 /// A retained card needs fresh metadata. For an uncertain write the new
 /// association must also match the requested GUID. An unmatch has no target.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogCheck {
     FreshLookup,
     AwaitingMatch(String),
@@ -44,6 +45,31 @@ impl CatalogCheck {
             Self::AwaitingMatch(expected) => guid.is_some_and(|id| guid_digest(id) == *expected),
             Self::AwaitingUnmatch => false,
         }
+    }
+}
+
+/// Capture before resolving a local movie or show. A second confirmed
+/// match still has a distinct attempt even though both say FreshLookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchlistAssociation {
+    pub(crate) owner: ProgressOwner,
+    pub(crate) item_id: String,
+    pub(crate) key: String,
+    pub(crate) revision: Option<(i64, CatalogCheck)>,
+}
+
+impl WatchlistAssociation {
+    pub fn needs_lookup(&self) -> bool {
+        self.revision.is_some()
+    }
+
+    pub fn allows(&self, item: &crate::models::MediaItem) -> bool {
+        item.server_id == self.owner.server_id
+            && item.id == self.item_id
+            && self
+                .revision
+                .as_ref()
+                .is_none_or(|(_, check)| check.allows(item.external_ids.plex_guid.as_deref()))
     }
 }
 
