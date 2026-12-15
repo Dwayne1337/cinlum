@@ -1293,6 +1293,7 @@ pub struct DetailViewState {
     pub is_loading: bool,
     pub error: Option<String>,
     pub pending_watched: Option<bool>,
+    pub pending_watch_request_id: Option<String>,
     pub pending_watch_key: Option<(cinlum_core::ProgressOwner, String)>,
     pub retry_pending_watch: bool,
     pub refresh_on_return: bool,
@@ -1374,6 +1375,7 @@ impl DetailViewState {
         let key = owner.map(|owner| (owner, self.item_id.clone()));
         if key != self.pending_watch_key {
             self.pending_watched = None;
+            self.pending_watch_request_id = None;
             self.pending_watch_key = key;
         }
         self.retry_pending_watch = self.pending_watch_key.is_some();
@@ -1386,14 +1388,36 @@ impl DetailViewState {
             .is_some_and(|(owner, item)| *owner == choice.owner && *item == choice.item_id)
         {
             self.pending_watched = Some(choice.watched);
+            self.pending_watch_request_id = Some(choice.request_id.clone());
         }
     }
 
-    pub fn finish_pending_watch(&mut self, value: cinlum_core::error::Result<Option<bool>>) {
-        if let Ok(value) = value {
-            self.retry_pending_watch = false;
-            self.pending_watched = value;
+    pub fn settle_pending_watch(
+        &mut self,
+        choice: &cinlum_core::engine::WatchedChoice,
+        supersedes: bool,
+    ) {
+        if self
+            .pending_watch_key
+            .as_ref()
+            .is_some_and(|(owner, item)| *owner == choice.owner && *item == choice.item_id)
+            && (supersedes || self.pending_watch_request_id.as_ref() == Some(&choice.request_id))
+        {
+            self.finish_pending_watch(Ok(None));
         }
+    }
+
+    // Only a successful read can report a settlement by another process.
+    pub fn finish_pending_watch(
+        &mut self,
+        value: cinlum_core::error::Result<Option<cinlum_core::engine::WatchedChoice>>,
+    ) -> bool {
+        let Ok(value) = value else { return false };
+        let disappeared = self.pending_watched.is_some() && value.is_none();
+        self.retry_pending_watch = false;
+        self.pending_watched = value.as_ref().map(|choice| choice.watched);
+        self.pending_watch_request_id = value.map(|choice| choice.request_id);
+        disappeared
     }
 
     #[cfg(test)]
@@ -1404,7 +1428,15 @@ impl DetailViewState {
     ) {
         self.request_pending_watch(owner);
         if let Some((owner, item)) = &self.pending_watch_key {
-            self.finish_pending_watch(read(owner, item));
+            let value = read(owner, item).map(|pending| {
+                pending.map(|watched| cinlum_core::engine::WatchedChoice {
+                    owner: owner.clone(),
+                    item_id: item.clone(),
+                    request_id: "initial".into(),
+                    watched,
+                })
+            });
+            self.finish_pending_watch(value);
         }
     }
 
@@ -3415,9 +3447,20 @@ mod tests {
             watched: false,
         };
         view.install_pending_choice(&reversal);
-        view.finish_pending_watch(Err(busy()));
+        let older = cinlum_core::engine::WatchedChoice {
+            request_id: "initial".into(),
+            ..reversal.clone()
+        };
+        view.settle_pending_watch(&older, false);
+        assert!(!view.finish_pending_watch(Err(busy())));
         assert_eq!(view.watched_action(false), ("Unwatched · Pending", true));
-        view.read_pending_watch(owner.clone(), |_, _| Ok(None));
+        view.settle_pending_watch(&reversal, false);
+        assert!(!view.waiting_for_watch_choice() && view.pending_watched.is_none());
+        view.install_pending_choice(&older);
+        view.settle_pending_watch(&reversal, true);
+        assert!(view.pending_watched.is_none());
+        view.install_pending_choice(&older);
+        assert!(view.finish_pending_watch(Ok(None)));
         assert!(!view.retry_pending_watch && view.pending_watched.is_none());
         view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
         view.item_id = "other".into();

@@ -561,22 +561,31 @@ impl WatchSubmissions {
 }
 
 #[derive(Default)]
-struct WatchNotices(Vec<WatchNotice>);
+struct WatchNotices {
+    entries: Vec<WatchNotice>,
+    // A journal read may retire the notice before the resend result arrives.
+    accepted: Vec<WatchedChoice>,
+}
 
 struct WatchNotice {
     choice: WatchedChoice,
     check: Option<WatchNoticeCheck>,
     receipt_failed: bool,
+    deferred: bool,
 }
 
 impl WatchNotices {
     fn queue(&mut self, choice: WatchedChoice, check: WatchNoticeCheck) {
-        self.0
+        if check == WatchNoticeCheck::ReceiptFailed && !self.accepted.contains(&choice) {
+            self.accepted.push(choice.clone());
+        }
+        self.entries
             .retain(|n| n.choice.owner != choice.owner || n.choice.item_id != choice.item_id);
-        self.0.push(WatchNotice {
+        self.entries.push(WatchNotice {
             choice,
             check: Some(check),
             receipt_failed: false,
+            deferred: false,
         });
     }
 
@@ -589,24 +598,34 @@ impl WatchNotices {
     ) {
         // Rejection is published after the journal removal. A background
         // read may already have retired the notice before this event arrives.
-        if check == WatchNoticeCheck::Terminal(false) {
-            *error =
-                Some("The server rejected a watched change. Cinlum stopped retrying it.".into());
+        let accepted = self.accepted.contains(choice);
+        if check == WatchNoticeCheck::ReceiptFailed && !accepted {
+            self.accepted.push(choice.clone());
+        }
+        if let WatchNoticeCheck::Terminal(success) = check {
+            self.accepted.retain(|known| known != choice);
+            if !success {
+                *error = Some(if accepted {
+                    "The server accepted the watched change earlier but rejected the retry. Check the current watched status on the server."
+                } else {
+                    "The server rejected a watched change. Cinlum stopped retrying it."
+                }.into());
+            }
         }
         submissions.replay(choice, check.clone());
-        if let Some(notice) = self.0.iter_mut().find(|n| n.choice == *choice) {
+        if let Some(notice) = self.entries.iter_mut().find(|n| n.choice == *choice) {
             notice.check = Some(check);
         }
     }
 
     fn recheck(&mut self) {
-        for notice in &mut self.0 {
+        for notice in &mut self.entries {
             notice.check.get_or_insert(WatchNoticeCheck::Lagged);
         }
     }
 
     fn periodic_recheck(&mut self, now: Instant, next: &mut Instant, detail_pending: bool) -> bool {
-        if now < *next || (self.0.is_empty() && !detail_pending) {
+        if now < *next || (self.entries.is_empty() && !detail_pending) {
             return false;
         }
         *next = now + Duration::from_secs(5);
@@ -615,7 +634,7 @@ impl WatchNotices {
     }
 
     fn pending(&self) -> Vec<(WatchedChoice, WatchNoticeCheck)> {
-        self.0
+        self.entries
             .iter()
             .filter_map(|n| Some((n.choice.clone(), n.check.clone()?)))
             .collect()
@@ -631,14 +650,14 @@ impl WatchNotices {
         let Ok(pending) = pending else { return };
         let (choice, check) = expected;
         let Some(index) = self
-            .0
+            .entries
             .iter()
             .position(|n| n.choice == choice && n.check.as_ref() == Some(&check))
         else {
             return;
         };
         if pending {
-            let notice = &mut self.0[index];
+            let notice = &mut self.entries[index];
             notice.check = None;
             if check == WatchNoticeCheck::ReceiptFailed {
                 notice.receipt_failed = true;
@@ -647,13 +666,14 @@ impl WatchNotices {
                 check,
                 WatchNoticeCheck::Queued | WatchNoticeCheck::ReceiptFailed
             ) {
-                *toast = Some(self.pending_message().into());
+                notice.deferred = true;
+                self.show_deferred(toast);
             }
             return;
         }
-        self.0.remove(index);
+        self.entries.remove(index);
         if is_watch_notice(toast.as_deref()) || toast.is_none() {
-            *toast = if !self.0.is_empty() {
+            *toast = if !self.entries.is_empty() {
                 Some(self.pending_message().into())
             } else if check == WatchNoticeCheck::Terminal(true) {
                 Some("Watched status synced.".into())
@@ -663,8 +683,19 @@ impl WatchNotices {
         }
     }
 
+    fn show_deferred(&mut self, toast: &mut Option<String>) {
+        if (toast.is_none() || is_watch_notice(toast.as_deref()))
+            && self.entries.iter().any(|n| n.deferred)
+        {
+            *toast = Some(self.pending_message().into());
+            for notice in &mut self.entries {
+                notice.deferred = false;
+            }
+        }
+    }
+
     fn pending_message(&self) -> &'static str {
-        if self.0.iter().any(|n| n.receipt_failed) {
+        if self.entries.iter().any(|n| n.receipt_failed) {
             WATCH_RECEIPT_FAILED
         } else {
             WATCH_QUEUED
@@ -757,7 +788,7 @@ fn replay_settles_only_the_matching_watch_notice() {
         Ok(false),
         &mut toast,
     );
-    assert!(notices.0.is_empty() && toast.is_none());
+    assert!(notices.entries.is_empty() && toast.is_none());
     notices.queue(choice.clone(), WatchNoticeCheck::Queued);
     notices.reconcile(queued.clone(), Ok(true), &mut toast);
     let second = WatchedChoice {
@@ -772,7 +803,7 @@ fn replay_settles_only_the_matching_watch_notice() {
         &mut toast,
     );
     assert_eq!(toast.as_deref(), Some(WATCH_RECEIPT_FAILED));
-    assert_eq!(notices.0.len(), 2);
+    assert_eq!(notices.entries.len(), 2);
     toast = Some("Screenshot saved".into());
     notices.replay(
         &choice,
@@ -782,7 +813,7 @@ fn replay_settles_only_the_matching_watch_notice() {
     );
     notices.recheck();
     notices.reconcile(queued, Ok(false), &mut toast);
-    assert_eq!(notices.0.len(), 2);
+    assert_eq!(notices.entries.len(), 2);
     notices.reconcile(
         (choice.clone(), WatchNoticeCheck::Terminal(false)),
         Ok(false),
@@ -790,17 +821,55 @@ fn replay_settles_only_the_matching_watch_notice() {
     );
     assert!(error.unwrap().contains("rejected"));
     assert_eq!(toast.as_deref(), Some("Screenshot saved"));
-    assert_eq!(notices.0.len(), 1);
-    assert_eq!(notices.0[0].choice, second);
+    assert_eq!(notices.entries.len(), 1);
+    assert_eq!(notices.entries[0].choice, second);
     notices.queue(choice.clone(), WatchNoticeCheck::Queued);
     notices.queue(replacement.clone(), WatchNoticeCheck::Terminal(true));
-    assert_eq!(notices.0.len(), 2);
-    assert_eq!(notices.0[1].choice, replacement);
+    assert_eq!(notices.entries.len(), 2);
+    assert_eq!(notices.entries[1].choice, replacement);
     notices.reconcile(
         (replacement, WatchNoticeCheck::Terminal(true)),
         Ok(false),
         &mut toast,
     );
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::Queued),
+        Ok(true),
+        &mut toast,
+    );
+    assert_eq!(toast.as_deref(), Some("Screenshot saved"));
+    toast = None;
+    notices.show_deferred(&mut toast);
+    assert_eq!(toast.as_deref(), Some(WATCH_RECEIPT_FAILED));
+    let mut error = None;
+    notices.replay(
+        &second,
+        WatchNoticeCheck::Terminal(false),
+        &mut submissions,
+        &mut error,
+    );
+    assert!(error.unwrap().contains("rejected the retry"));
+    toast = Some("Screenshot saved".into());
+    notices.replay(
+        &choice,
+        WatchNoticeCheck::ReceiptFailed,
+        &mut submissions,
+        &mut None,
+    );
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::ReceiptFailed),
+        Ok(true),
+        &mut toast,
+    );
+    let mut error = None;
+    notices.replay(
+        &choice,
+        WatchNoticeCheck::Terminal(false),
+        &mut submissions,
+        &mut error,
+    );
+    assert!(error.unwrap().contains("rejected the retry"));
     assert_eq!(toast.as_deref(), Some("Screenshot saved"));
 }
 
@@ -2299,12 +2368,23 @@ impl CinlumApp {
         if loaded {
             let mut notices = std::mem::take(&mut self.watch_notices);
             notices
-                .0
+                .entries
                 .retain(|n| self.owns_watch_change(&n.choice.owner));
             if is_watch_notice(self.toast.as_deref()) {
-                self.toast = (!notices.0.is_empty()).then(|| notices.pending_message().into());
+                self.toast =
+                    (!notices.entries.is_empty()).then(|| notices.pending_message().into());
             }
+            notices
+                .accepted
+                .retain(|choice| self.owns_watch_change(&choice.owner));
             self.watch_notices = notices;
+            let view = &self.detail_view;
+            let owner = self.active_profile.as_ref().and_then(|profile| {
+                crate::state::mutation_owner(&self.servers, &profile.id, &view.server_id)
+            });
+            if view.pending_watch_key.as_ref().map(|key| &key.0) != owner.as_ref() {
+                self.reload_pending_watched();
+            }
         }
         self.profiles = self.engine.list_profiles().unwrap_or_default();
 
@@ -3639,6 +3719,7 @@ impl CinlumApp {
     // One background job at a time, even while the database is busy. A new
     // visit, owner, submission or replay invalidates the corresponding result.
     fn reconcile_watch_journal(&mut self, cx: &mut Context<Self>) {
+        self.watch_notices.show_deferred(&mut self.toast);
         if self.watch_read_busy || self.profile_loading {
             return;
         }
@@ -3663,7 +3744,7 @@ impl CinlumApp {
         let engine = self.engine.clone();
         let job = self.tokio.spawn_blocking(move || {
             let view_result = detail.map(|(owner, item)| {
-                let value = engine.pending_watched_choice(&owner, &item);
+                let value = engine.pending_watched_request(&owner, &item);
                 ((owner, item), value)
             });
             let notice_result = notice
@@ -3689,8 +3770,15 @@ impl CinlumApp {
                     && app.watch_read_generation == generation
                     && app.detail_view.pending_watch_key.as_ref() == Some(&key)
                     && app.owns_watch_change(&key.0)
+                    && app.detail_view.finish_pending_watch(value)
                 {
-                    app.detail_view.finish_pending_watch(value);
+                    app.detail_cache.remove(&(key.0.server_id, key.1));
+                    if matches!(app.selection, Destination::MediaDetail { .. }) {
+                        app.retry_full_detail(cx);
+                    } else {
+                        app.detail_reads = Default::default();
+                        app.detail_view.defer_watched_refresh(true, false);
+                    }
                 }
                 for (expected, result) in notice {
                     if app.owns_watch_change(&expected.0.owner) {
@@ -3750,16 +3838,19 @@ impl CinlumApp {
                             choice.watched,
                         );
                     }
+                    if self.detail_view.server_id == choice.owner.server_id
+                        && self.detail_view.item_id == choice.item_id
+                    {
+                        self.reload_pending_watched();
+                        if !receipt_failed {
+                            self.detail_view.settle_pending_watch(&choice, false);
+                        }
+                    }
                     let WatchedChoice {
                         owner,
                         item_id: item,
                         ..
                     } = choice;
-                    if self.detail_view.server_id == owner.server_id
-                        && self.detail_view.item_id == item
-                    {
-                        self.reload_pending_watched();
-                    }
                     cx.notify();
                     if !accepted {
                         continue;
@@ -3888,6 +3979,13 @@ impl CinlumApp {
                 };
                 let Some(check) = check else { return };
                 app.watch_notices.recheck();
+                if !replaced
+                    && (matches!(result, Ok(WatchedOutcome::Accepted(_)))
+                        || ((queued || confirmed)
+                            && matches!(check, WatchNoticeCheck::Terminal(_))))
+                {
+                    app.detail_view.settle_pending_watch(&choice, true);
+                }
                 let warning = match result {
                     Ok(WatchedOutcome::Accepted(warning)) => warning,
                     // A late confirmation still updates the provider state,
