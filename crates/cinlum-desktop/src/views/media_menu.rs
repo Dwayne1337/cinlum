@@ -969,6 +969,11 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                         ));
                     }
                 }
+                Ok(Err(cinlum_core::CinlumError::InvalidInput { message }))
+                    if matches!(command, Plex::Match { .. } | Plex::Unmatch) =>
+                {
+                    app.error_banner = Some(message);
+                }
                 _ if matches!(command, Plex::Match { .. } | Plex::Unmatch) => {
                     app.error_banner = Some(
                         "Plex did not confirm the change. Verify the match in Plex before editing your Watchlist in an older version.".into(),

@@ -2747,6 +2747,37 @@ impl CinlumEngine {
         Ok((member, result))
     }
 
+    // Coordinate instances sharing this data directory without holding a
+    // SQLite transaction over the network. The key is the journal's digest
+    // of the metadata scope and rating key. Closing the file releases the
+    // lock on reply, cancellation or process exit.
+    fn lock_plex_match(&self, key: &str, exclusive: bool) -> Result<std::fs::File> {
+        let directory = self.data_dir.join("plex-match-locks");
+        std::fs::create_dir_all(&directory)?;
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(key))?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match lock {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CinlumError::InvalidInput {
+                message: if exclusive {
+                    "Another edit is in progress for this title. Try again when it finishes."
+                } else {
+                    "The Plex match changed or is being updated. Reopen the title before editing your Watchlist."
+                }.into(),
+            }),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     pub async fn toggle_resolved_watchlist(
         &self,
         profile_id: String,
@@ -2756,6 +2787,12 @@ impl CinlumEngine {
         member: &str,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
+        // Take the shared lock before checking the journal and retain it
+        // through Discover's response. A standalone Discover card has no
+        // dependency on a Library match.
+        let _match = association
+            .map(|a| self.lock_plex_match(&a.key, false))
+            .transpose()?;
         let token = if let Some(expected) = association {
             let (server, token) = self.watchlist_server(&profile_id, expected)?;
             if expected.needs_lookup() {
@@ -2801,7 +2838,15 @@ impl CinlumEngine {
         item_id: String,
         action: crate::clients::plex::item_actions::Action,
     ) -> Result<crate::clients::plex::item_actions::Outcome> {
+        use crate::clients::plex::item_actions::Action;
         let server = self.mutation_server(&owner)?;
+        let _match = if matches!(action, Action::Match { .. } | Action::Unmatch) {
+            Some(
+                self.lock_plex_match(&MetadataScope::for_server(&server).item_key(&item_id), true)?,
+            )
+        } else {
+            None
+        };
         let metadata_write = action.changes_metadata();
         let result = self
             .plex

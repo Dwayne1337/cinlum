@@ -831,6 +831,93 @@ async fn fresh_watchlist_lookup_requires_matching_external_ids_without_a_discove
 }
 
 #[tokio::test]
+async fn watchlist_submission_excludes_rematches_until_reply_or_cancellation() {
+    use crate::clients::plex::{
+        item_actions::{Action, Outcome},
+        read_fixture_headers,
+    };
+    let fixture = fixture().await;
+    let data = tempfile::tempdir().unwrap();
+    let writer = engine(data.path(), &fixture.base);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reader = engine(
+        data.path(),
+        &format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let profile = writer.active_profile().unwrap().id;
+    let link = writer
+        .prepare_plex_link(profile.clone(), "owner".into())
+        .await
+        .unwrap();
+    writer
+        .select_plex_member(link, "owner-uuid".into(), Some("4321".into()))
+        .await
+        .unwrap();
+    let server = writer.list_servers().unwrap().remove(0);
+    let target = discover_movie("current");
+    let rematch = |id: &str| {
+        writer.plex_item_action(
+            (&server).into(),
+            id.to_owned(),
+            Action::Match {
+                guid: "plex://movie/current".into(),
+                name: "Film".into(),
+            },
+        )
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        for cancel in [false, true] {
+            let association = reader.plex_watchlist_association(&server, "42").unwrap();
+            let mut edit = Box::pin(reader.toggle_resolved_watchlist(
+                profile.clone(),
+                &target,
+                true,
+                Some(&association),
+                association.member(),
+            ));
+            let receive = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("PUT /actions/addToWatchlist?ratingKey=current "));
+                socket
+            };
+            let mut socket = tokio::select! {
+                _ = &mut edit => panic!("Watchlist request finished before its reply"),
+                socket = receive => socket,
+            };
+            assert!(matches!(
+                rematch("42").await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+            assert!(matches!(
+                writer
+                    .plex_item_action((&server).into(), "42".into(), Action::Unmatch)
+                    .await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+            assert_eq!(
+                reader.plex_watchlist_association(&server, "42").unwrap(),
+                association
+            );
+            assert!(matches!(rematch("43").await, Ok(Outcome::Updated)));
+            if cancel {
+                drop(edit);
+            } else {
+                socket
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                edit.await.unwrap();
+            }
+            assert!(matches!(rematch("42").await, Ok(Outcome::Updated)));
+        }
+    })
+    .await
+    .expect("held Watchlist request did not complete");
+}
+
+#[tokio::test]
 async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
     use crate::clients::plex::item_actions::Action;
     let fixture = fixture().await;

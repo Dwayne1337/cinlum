@@ -12,6 +12,8 @@ The release manifest lists the version, commit, file sizes, and SHA-256 hashes. 
 
 After using **Fix Match** or **Unmatch**, stay on a version that checks pending Plex matches. Older versions can open the same database but ignore these checks. A Watchlist edit from Library details in an older version can add or remove the previous title.
 
+Cinlum instances sharing a data directory prevent **Fix Match** and **Unmatch** from overlapping a Library Watchlist edit for the same title. Plex accepts the Watchlist request by Discover ID without checking the Library match. Another device or a delayed change on Plex can still change the match after Cinlum checks it.
+
 If Plex did not confirm a change, check the movie or series in Plex Web. A delayed request can still take effect after a retry. While the result is uncertain, use Plex Web to edit your Watchlist directly from the intended title. Avoid running older desktop versions against the same data directory.
 
 Restoring local data cannot cancel a request Plex received. If you already switched versions, review the affected titles in your Plex Watchlist and correct any unintended edits there. Reinstalling a newer Cinlum version cannot reverse those edits.
