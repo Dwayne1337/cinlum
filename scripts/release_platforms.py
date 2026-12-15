@@ -134,7 +134,7 @@ def main() -> None:
         scope = plan(selected)
         if args.github_output:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-                for key, value in scope.items():
+                for key, value in {"platforms": selected, **scope}.items():
                     handle.write(f"{key}={output_value(value)}\n")
         print(json.dumps({"platforms": selected, **scope}, indent=2))
     else:
