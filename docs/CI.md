@@ -1,6 +1,8 @@
 # CI coverage
 
-Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pull requests, pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
+Cinlum uses standard GitHub-hosted runners and explicit operating-system labels. The complete gate runs on pushes to main, manual CI runs, scheduled nightlies, and stable releases against the exact selected source commit. Manual nightly releases can select operating systems; those runs require the corresponding platform jobs and all shared checks.
+
+Pull requests run the full matrix by default. When the merge diff against the PR base contains only Android files or Java/Gradle action pin updates, CI runs the Android build, both emulators, source quality and security checks. Android dependency notices, credits and accompanying build or CI documentation can travel with these updates. Shared changes such as Cargo dependencies, Python setup, other workflow edits or unknown paths retain the full matrix. An empty or unavailable diff also keeps full coverage. The quality job logs the selected platforms, and the aggregate check verifies that selection.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |

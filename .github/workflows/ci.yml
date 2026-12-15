@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       rust_toolchain: ${{ steps.rust.outputs.channel }}
+      platforms: ${{ steps.scope.outputs.platforms }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
       media_matrix: ${{ steps.scope.outputs.media_matrix }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
@@ -60,6 +61,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
+          # Include the PR merge commit and its base parent.
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -70,7 +73,12 @@ jobs:
         id: scope
         env:
           SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
-        run: python3 scripts/release_platforms.py plan --platforms "$SELECTED_OS" --github-output
+          PR_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        run: |
+          if [[ -n "$PR_BASE" ]]; then
+            SELECTED_OS=$(python3 scripts/pr_platforms.py "$PR_BASE")
+          fi
+          python3 scripts/release_platforms.py plan --platforms "$SELECTED_OS" --github-output
       - name: Check out the selected application source
         if: inputs.ref != '' && inputs.ref != github.sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -400,5 +408,5 @@ jobs:
       - name: Require every selected test and build job
         env:
           RESULTS: ${{ toJSON(needs) }}
-          SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
+          SELECTED_OS: ${{ needs.quality.outputs.platforms }}
         run: python3 scripts/release_platforms.py verify-ci --platforms "$SELECTED_OS" --results "$RESULTS"
