@@ -212,6 +212,25 @@ pub struct CinlumEngine {
     profile_session: std::sync::Mutex<ProfileSession>,
 }
 
+fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> PlexClient {
+    let storage = Arc::clone(storage);
+    client.with_linked_member(move |server| {
+        let current = storage
+            .get_server_for_profile(&server.id, &server.profile_id)
+            .ok()?;
+        if ProgressOwner::from(&current) != ProgressOwner::from(server)
+            || current.access_token != server.access_token
+        {
+            return None;
+        }
+        storage
+            .server_link(&current)
+            .ok()
+            .flatten()
+            .map(|(_, _, member)| member)
+    })
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl CinlumEngine {
     #[uniffi::constructor]
@@ -224,8 +243,8 @@ impl CinlumEngine {
 
         Ok(Arc::new(Self {
             downloads: DownloadManager::new(storage.clone()),
+            plex: linked_plex_client(PlexClient::new(client_id.clone()), &storage),
             storage,
-            plex: PlexClient::new(client_id.clone()),
             jellyfin: JellyfinClient::new(client_id),
             explore: ExploreClient::new(),
             watch_together: WatchTogetherService::new(),
@@ -470,10 +489,10 @@ impl CinlumEngine {
                         .update_server_route(&server, &old, &old_alternates);
                 }
                 server.is_online = true;
-            } else if let Some(temporary) = self.confirmed_numeric_server(&server).await {
-                return temporary;
             } else {
-                server.is_online = false;
+                // Reachability is not permission for later calls. Preserve the
+                // alias and saved candidates throughout this metadata operation.
+                server.is_online = self.plex.confirmed_numeric_base(&server).await.is_some();
             }
         }
         server
@@ -3165,7 +3184,7 @@ impl CinlumEngine {
             let member = self.plex_session(&server).ok().flatten();
             resolved.base_url = self
                 .plex
-                .session_part_route(&server, &detail.versions, session, member.as_deref())
+                .session_part_route(&resolved, &detail.versions, session, member.as_deref())
                 .await
                 .ok_or_else(|| CinlumError::Protocol {
                     message: "The current playback route or edition is no longer available.".into(),
@@ -3655,14 +3674,13 @@ impl CinlumEngine {
         Ok(replay)
     }
 
-    /// Never store a temporary route or append it to the saved candidates.
-    /// Each request must first recheck the linked member's current listing.
-    async fn confirmed_numeric_server(
+    /// Restrict a single history delivery to its freshly confirmed route.
+    /// Multi-request metadata loads must retain the original server instead.
+    async fn confirmed_numeric_watch_server(
         &self,
         server: &ServerConnection,
     ) -> Option<ServerConnection> {
-        let member = self.plex_session(server).ok()??;
-        let base_url = self.plex.confirmed_numeric_base(server, &member).await?;
+        let base_url = self.plex.confirmed_numeric_base(server).await?;
         Some(ServerConnection {
             base_url,
             alternate_urls: vec![],
@@ -3684,7 +3702,7 @@ impl CinlumEngine {
             message: format!("Could not verify a route to {}.", server.name),
         };
         let temporary = self
-            .confirmed_numeric_server(server)
+            .confirmed_numeric_watch_server(server)
             .await
             .ok_or_else(unavailable)?;
         // The account lookup can race a new sign-in. Leave the journal and
@@ -3926,18 +3944,17 @@ mod home_tests {
         );
     }
 
-    #[tokio::test]
-    async fn linked_numeric_watch_delivery_rechecks_permission_for_live_writes_and_replay() {
-        use crate::clients::plex::read_fixture_headers;
-        use std::cell::{Cell, RefCell};
-
-        let dir = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn linked_numeric_fixture(
+        dir: &tempfile::TempDir,
+        listener: &TcpListener,
+        alias: &str,
+        numeric: &str,
+    ) -> (Arc<CinlumEngine>, ServerConnection) {
         let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
-        Arc::get_mut(&mut engine).unwrap().plex =
-            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
-        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
-        let numeric = "http://10.20.30.40:32400";
+        Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap())),
+            &engine.storage,
+        );
         let mut saved = server(alias.into(), "plex-linked-test");
         saved.alternate_urls = vec![numeric.into()];
         let profile = engine.active_profile().unwrap();
@@ -3953,6 +3970,123 @@ mod home_tests {
                 expected_revision: None,
             })
             .unwrap();
+        (engine, saved)
+    }
+
+    #[tokio::test]
+    async fn linked_numeric_library_rechecks_each_page_before_metadata_delivery() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let query = LibraryQuery {
+            server_id: saved.id.clone(),
+            library_id: "1".into(),
+            sort_by: "title".into(),
+            sort_descending: false,
+            unwatched_only: false,
+            favorites_only: false,
+            genre: None,
+            year: None,
+            letter: None,
+            folder_mode: false,
+            folder_id: None,
+            offset: 0,
+            limit: 2000,
+        };
+        for change in ["require_https", "withdraw", "identity", "unchanged"] {
+            let pages = Cell::new(0);
+            let rechecks = Cell::new(0);
+            let identities = Cell::new(0);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let url = request.split_whitespace().nth(1).unwrap();
+                    let later = pages.get() > 0;
+                    let response = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                        if later {
+                            rechecks.set(rechecks.get() + 1);
+                        }
+                        let mut connections = vec![serde_json::json!({"uri":alias})];
+                        if !later || change != "withdraw" {
+                            connections.push(
+                                serde_json::json!({"uri":numeric,"local":true,"relay":false}),
+                            );
+                        }
+                        serde_json::json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                            "httpsRequired":later && change=="require_https","connections":connections}])
+                    } else if url == format!("{numeric}/identity") {
+                        if later {
+                            identities.set(identities.get() + 1);
+                        }
+                        let machine = if later && change == "identity" {
+                            "different"
+                        } else {
+                            "test"
+                        };
+                        serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
+                    } else {
+                        assert!(url.starts_with(&format!("{numeric}/library/sections/1/all?")));
+                        assert!(
+                            !later || change == "unchanged",
+                            "unauthorized second page after {change}"
+                        );
+                        let index = pages.get();
+                        pages.set(index + 1);
+                        let first =
+                            serde_json::json!({"type":"movie","ratingKey":"1","title":"One"});
+                        let second =
+                            serde_json::json!({"type":"movie","ratingKey":"2","title":"Two"});
+                        let rows = match index {
+                            0 => vec![first],
+                            1 => vec![second],
+                            2 => vec![first, second],
+                            _ => panic!("unexpected library page"),
+                        };
+                        serde_json::json!({"MediaContainer":{"totalSize":2,"Metadata":rows}})
+                    };
+                    let body = response.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = engine.get_complete_library(query.clone()) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric library fixture timed out"),
+            };
+            if change == "unchanged" {
+                assert_eq!(result.unwrap().items.len(), 2);
+                // Page two and the final page boundary check both revalidate.
+                assert_eq!((pages.get(), rechecks.get(), identities.get()), (3, 2, 2));
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+                assert_eq!((pages.get(), rechecks.get()), (1, 1));
+                assert_eq!(identities.get(), i32::from(change == "identity"));
+            }
+        }
+        let stored = engine.storage.get_server(&saved.id).unwrap();
+        assert_eq!(stored.base_url, saved.base_url);
+        assert_eq!(stored.alternate_urls, saved.alternate_urls);
+    }
+
+    #[tokio::test]
+    async fn linked_numeric_watch_delivery_rechecks_permission_for_live_writes_and_replay() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::cell::{Cell, RefCell};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
         let required = Cell::new(false);
         let advertised = Cell::new(true);
         let machine = Cell::new("test");

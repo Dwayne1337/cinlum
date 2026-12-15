@@ -33,7 +33,10 @@ impl PlaybackResources {
     }
 }
 
+type LinkedMember = dyn Fn(&ServerConnection) -> Option<String> + Send + Sync;
+
 pub struct PlexClient {
+    linked_member: Option<Box<LinkedMember>>,
     http: Client,
     write_http: Client,
     external_http: Client,
@@ -62,6 +65,7 @@ impl PlexClient {
             .build()
             .expect("external resource HTTP client");
         Self {
+            linked_member: None,
             http,
             write_http,
             external_http,
@@ -69,6 +73,14 @@ impl PlexClient {
             connections: ConnectionCache::default(),
             account_base: "https://plex.tv".into(),
         }
+    }
+
+    pub(crate) fn with_linked_member(
+        mut self,
+        lookup: impl Fn(&ServerConnection) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.linked_member = Some(Box::new(lookup));
+        self
     }
 
     #[cfg(test)]
@@ -479,7 +491,12 @@ impl PlexClient {
     }
 
     async fn verified_base(&self, server: &ServerConnection) -> Result<String> {
-        self.resolve_working_url(server)
+        if let Some(base) = self.resolve_working_url(server).await {
+            return Ok(base);
+        }
+        // A temporary numeric address must never enter the ordinary route
+        // cache. Reconfirm it for each request, including subsequent pages.
+        self.confirmed_numeric_base(server)
             .await
             .ok_or_else(|| CinlumError::Network {
                 message: format!("Could not verify a route to {}.", server.name),
@@ -500,13 +517,15 @@ impl PlexClient {
         path: &str,
     ) -> Result<(Value, ServerConnection)> {
         let (json, base_url) = self.get_json_with_route(server, path).await?;
-        Ok((
-            json,
-            ServerConnection {
-                base_url,
-                ..server.clone()
-            },
-        ))
+        let mut resolved = server.clone();
+        if resolved.base_url != base_url {
+            // Keep the original alias for any subsequent request on this copy.
+            resolved.alternate_urls.retain(|url| url != &base_url);
+            resolved
+                .alternate_urls
+                .push(std::mem::replace(&mut resolved.base_url, base_url));
+        }
+        Ok((json, resolved))
     }
 
     async fn get_json_with_route(

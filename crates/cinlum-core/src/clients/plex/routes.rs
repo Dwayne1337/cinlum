@@ -326,11 +326,7 @@ impl PlexClient {
 
     /// A separately advertised numeric route can still be the only working
     /// metadata path. Resolve legacy ambiguity without persisting the result.
-    pub(crate) async fn confirmed_numeric_base(
-        &self,
-        server: &ServerConnection,
-        member: &str,
-    ) -> Option<String> {
+    pub(crate) async fn confirmed_numeric_base(&self, server: &ServerConnection) -> Option<String> {
         let ambiguous = ambiguous_numeric_routes(server);
         let stored: Vec<_> = std::iter::once(&server.base_url)
             .chain(&server.alternate_urls)
@@ -339,14 +335,18 @@ impl PlexClient {
         if stored.is_empty() {
             return None;
         }
-        let resource = self.current_resource(server, member).await?;
+        let lookup = self.linked_member.as_ref()?;
+        let member = lookup(server)?;
+        let resource = self.current_resource(server, &member).await?;
         // Intersect the complete listing first. Only the identity probes
         // for the remaining saved candidates are subject to MAX_ROUTES.
         let routes: Vec<_> = advertised_routes(&resource)
             .into_iter()
             .filter(|url| stored.iter().any(|r| same_route(r, url)))
             .collect();
-        self.probe_urls(&routes, &server.machine_id).await
+        let route = self.probe_urls(&routes, &server.machine_id).await?;
+        // A changed link while waiting for the network retires this decision.
+        (lookup(server)? == member).then_some(route)
     }
 
     async fn numeric_playback_routes(
@@ -389,6 +389,7 @@ impl PlexClient {
         None
     }
 
+    /// The base must be the route that just served the refreshed edition.
     pub(crate) async fn session_part_route(
         &self,
         server: &ServerConnection,
@@ -408,16 +409,21 @@ impl PlexClient {
                     .is_some_and(|value| !value.contains(['&', '#']))
             })
         };
-        if let Some(route) = connection_routes(server).into_iter().find(matches) {
-            return Some(route);
+        if matches(&server.base_url) {
+            // Includes separately advertised numeric routes freshly confirmed
+            // for this metadata read, even when no alias can be synthesized.
+            return Some(server.base_url.clone());
         }
-        let route = self
-            .numeric_playback_routes(server, member)
-            .await
-            .into_iter()
-            .find(matches)?;
+        let route = match connection_routes(server).into_iter().find(matches) {
+            Some(route) => route,
+            None => self
+                .numeric_playback_routes(server, member)
+                .await
+                .into_iter()
+                .find(matches)?,
+        };
         // The account listing can outlive a LAN address assignment. Recheck
-        // the machine before binding new resources to a generated route.
+        // the machine before binding new resources to a different route.
         self.probe_identity(&route, &server.machine_id)
             .await
             .then_some(route)
