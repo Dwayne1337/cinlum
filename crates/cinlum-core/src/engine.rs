@@ -4611,6 +4611,8 @@ mod home_tests {
         enum Part {
             Error,
             Byte,
+            WrongRange,
+            MissingRange,
             Full,
             Empty,
             Html,
@@ -4664,7 +4666,9 @@ mod home_tests {
                         count.fetch_add(1, Ordering::SeqCst);
                         match part {
                             Error => ("500 Internal Server Error", "failed".into(), "text/plain"),
-                            Byte => ("206 Partial Content", "x".into(), "video/mp4"),
+                            Byte | WrongRange | MissingRange => {
+                                ("206 Partial Content", "x".into(), "video/mp4")
+                            }
                             Full => ("200 OK", "movie".into(), "application/octet-stream"),
                             Empty => ("200 OK", String::new(), "video/mp4"),
                             Html => (
@@ -4675,7 +4679,11 @@ mod home_tests {
                         }
                     };
                     let range = if code == "206 Partial Content" {
-                        "Content-Range: bytes 0-0/1234\r\n"
+                        match part {
+                            WrongRange => "Content-Range: bytes 1-1/1234\r\n",
+                            MissingRange => "",
+                            _ => "Content-Range: bytes 0-0/1234\r\n",
+                        }
                     } else {
                         ""
                     };
@@ -4691,6 +4699,10 @@ mod home_tests {
             (Error, "test", Byte, true, 1),
             (Error, "test", Full, true, 1),
             (Byte, "test", Byte, false, 0),
+            (WrongRange, "test", Byte, true, 1),
+            (MissingRange, "test", Byte, true, 1),
+            (Error, "test", WrongRange, false, 1),
+            (Error, "test", MissingRange, false, 1),
             (Error, "other", Byte, false, 0),
             (Error, "test", Empty, false, 1),
             (Error, "test", Html, false, 1),
@@ -4701,6 +4713,7 @@ mod home_tests {
             let dir = tempfile::tempdir().unwrap();
             let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
             let mut connection = server(base.clone(), "plex");
+            connection.user_id = Some("viewer".into());
             connection.alternate_urls = vec![other.clone()];
             if switch {
                 connection.alternate_urls.push(later);
@@ -4783,7 +4796,34 @@ mod home_tests {
                 tracks[2].external_url,
                 session.subtitle_streams[2].external_url
             );
+            let mut rotated = connection.clone();
+            rotated.access_token = "new-session".into();
+            engine.add_manual_server(rotated.clone()).unwrap();
+            let updated = engine
+                .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                .await
+                .unwrap();
+            let updated_tracks = &updated.versions[1].streams;
+            assert_eq!(
+                updated_tracks[0].external_url,
+                Some(format!("{expected}/captions?X-Plex-Token=new-session"))
+            );
+            assert_eq!(updated_tracks[2].external_url, tracks[2].external_url);
             let mut unrelated = session.clone();
+            unrelated.stream_url = session.stream_url.replace("edition=2", "edition=3");
+            assert!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .await
+                    .is_err()
+            );
+            unrelated.stream_url = format!("{}&extra=1", session.stream_url);
+            assert!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .await
+                    .is_err()
+            );
             unrelated.stream_url = "https://unknown.example/parts/second".into();
             assert!(
                 engine
@@ -4791,6 +4831,14 @@ mod home_tests {
                     .await
                     .is_err()
             );
+            rotated.user_id = Some("different-viewer".into());
+            engine.add_manual_server(rotated).unwrap();
+            assert!(matches!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .await,
+                Err(CinlumError::Auth { .. })
+            ));
             assert_eq!(session.resume_position_ms, 42000);
             assert_eq!(session.progress_owner, Some((&connection).into()));
             assert_eq!(engine.storage.get_server("plex").unwrap().base_url, base);

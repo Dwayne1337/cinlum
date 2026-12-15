@@ -459,7 +459,7 @@ impl PlexClient {
         {
             return url.clone();
         }
-        let urls = routes::connection_routes(server);
+        let urls = routes::metadata_routes(server);
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
         result
@@ -3299,7 +3299,10 @@ pub(crate) async fn read_fixture_headers(
 #[cfg(test)]
 pub(crate) async fn serve_test_identity(listener: &tokio::net::TcpListener, id: &str) {
     use tokio::io::AsyncWriteExt;
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("expected a Plex identity probe")
+        .unwrap();
     let request = read_fixture_headers(&mut socket).await;
     assert!(request.starts_with("GET /identity "));
     let body = serde_json::json!({"MediaContainer":{"machineIdentifier":id}}).to_string();

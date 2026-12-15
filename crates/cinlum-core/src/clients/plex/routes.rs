@@ -21,6 +21,10 @@ fn server_url(route: &str) -> Option<Url> {
     .then_some(url)
 }
 
+fn same_route(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
 fn plex_lan_ip(url: &Url) -> Option<Ipv4Addr> {
     let (encoded, certificate) = url
         .host_str()?
@@ -58,7 +62,7 @@ fn ranked_routes(mut routes: Vec<(bool, u8, String)>, base: Option<&str>) -> Vec
     let remote = routes.iter().position(|(_, rank, _)| *rank != 0);
     let known = routes
         .iter()
-        .position(|(_, _, route)| Some(route.as_str()) == base);
+        .position(|(_, _, route)| base.is_some_and(|base| same_route(route, base)));
     let mut budget = MAX_ROUTES
         - usize::from(remote.is_some())
         - usize::from(known.is_some() && known != remote);
@@ -121,6 +125,20 @@ pub(super) fn connection_routes(server: &ServerConnection) -> Vec<String> {
     ranked_routes(ranked, Some(&server.base_url))
 }
 
+/// Identity alone does not establish that an alternate serves metadata.
+/// Prefer the last working base within its transport. Discovery and file
+/// recovery keep their own LAN preference, and HTTPS remains first.
+pub(super) fn metadata_routes(server: &ServerConnection) -> Vec<String> {
+    let mut routes = connection_routes(server);
+    routes.sort_by_key(|route| {
+        (
+            server_url(route).is_some_and(|url| url.scheme() == "http"),
+            !same_route(route, &server.base_url),
+        )
+    });
+    routes
+}
+
 // Older development builds could save a generated route and its source
 // together. Require fresh evidence for that pair on a linked account.
 fn ambiguous_numeric_routes(server: &ServerConnection) -> std::collections::HashSet<String> {
@@ -160,14 +178,36 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String>
         .filter(|c| c["local"].as_bool() == Some(true) && c["relay"].as_bool() == Some(false))
         .filter_map(|c| {
             let uri = c["uri"].as_str()?;
-            if !advertised.iter().any(|r| r == uri) {
+            if !advertised.iter().any(|r| same_route(r, uri)) {
                 return None;
             }
             numeric_route(c, uri)
         })
-        .filter(|url| !advertised.contains(url))
+        .filter(|url| !advertised.iter().any(|r| same_route(r, url)))
         .take(MAX_ROUTES)
         .collect()
+}
+
+fn starts_at_zero(value: &str) -> bool {
+    let Some((unit, range)) = value.split_once(' ') else {
+        return false;
+    };
+    let Some((interval, total)) = range.split_once('/') else {
+        return false;
+    };
+    let Some((start, end)) = interval.split_once('-') else {
+        return false;
+    };
+    let decimal = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    unit.eq_ignore_ascii_case("bytes")
+        && decimal(start) == Some(0)
+        && decimal(end)
+            .is_some_and(|last| total == "*" || decimal(total).is_some_and(|length| last < length))
 }
 
 impl PlexClient {
@@ -227,11 +267,20 @@ impl PlexClient {
         else {
             return false;
         };
-        if !matches!(
-            response.status(),
-            StatusCode::OK | StatusCode::PARTIAL_CONTENT
-        ) {
-            return false;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::PARTIAL_CONTENT => {
+                let mut ranges = response.headers().get_all(header::CONTENT_RANGE).iter();
+                if !ranges
+                    .next()
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(starts_at_zero)
+                    || ranges.next().is_some()
+                {
+                    return false;
+                }
+            }
+            _ => return false,
         }
         // A proxy can answer a file request with a successful login or error page.
         if let Some(kind) = response
@@ -285,11 +334,7 @@ impl PlexClient {
         let resource = self.current_resource(server, member).await?;
         let routes: Vec<_> = advertised_routes(&resource)
             .into_iter()
-            .filter(|url| {
-                stored
-                    .iter()
-                    .any(|r| r.trim_end_matches('/') == url.trim_end_matches('/'))
-            })
+            .filter(|url| stored.iter().any(|r| same_route(r, url)))
             .collect();
         self.probe_urls(&routes, &server.machine_id).await
     }
@@ -343,8 +388,15 @@ impl PlexClient {
     ) -> Option<String> {
         let edition = versions.iter().find(|v| v.id == session.version_id)?;
         let matches = |base: &String| {
-            version_part_url(base, edition, &server.access_token)
-                .is_ok_and(|url| url == session.stream_url)
+            // The generated part URL always ends in the encoded token value.
+            // Compare every other component exactly, including provider query
+            // parameters, without depending on a previous sign-in's token.
+            version_part_url(base, edition, "").is_ok_and(|prefix| {
+                session
+                    .stream_url
+                    .strip_prefix(&prefix)
+                    .is_some_and(|value| !value.contains(['&', '#']))
+            })
         };
         if let Some(route) = connection_routes(server).into_iter().find(matches) {
             return Some(route);
@@ -444,6 +496,25 @@ mod tests {
     }
 
     #[test]
+    fn partial_response_must_describe_the_start_of_the_file() {
+        for range in ["bytes 0-0/1234", "bytes 0-99/*", "BYTES 0-2/3"] {
+            assert!(starts_at_zero(range), "{range}");
+        }
+        for range in [
+            "",
+            "bytes 1-1/1234",
+            "bytes 0-0/0",
+            "bytes */0",
+            "bytes 0-3/3",
+            "bytes 0-2/",
+            "other 0-0/1",
+            "bytes 0-0/1, 1-1/2",
+        ] {
+            assert!(!starts_at_zero(range), "{range}");
+        }
+    }
+
+    #[test]
     fn bounded_route_set_retains_public_and_last_working_paths() {
         let local =
             (1..=16).map(|id| format!("https://10-20-30-{id}.certificate.plex.direct:32400"));
@@ -488,6 +559,17 @@ mod tests {
                             "connections":[connection]});
         assert_eq!(
             numeric_fallbacks(&allowed, &server),
+            ["http://10.20.30.40:32400"]
+        );
+        let mut slash = allowed.clone();
+        slash["connections"][0]["uri"] = json!(format!("{}/", server.base_url));
+        assert_eq!(
+            numeric_fallbacks(&slash, &server),
+            ["http://10.20.30.40:32400"]
+        );
+        let saved_slash = fixture(&format!("{}/", server.base_url), vec![]);
+        assert_eq!(
+            numeric_fallbacks(&allowed, &saved_slash),
             ["http://10.20.30.40:32400"]
         );
         for required in [Value::Null, json!(true)] {
@@ -538,7 +620,11 @@ mod tests {
         assert_eq!(connection_routes(&server), [local]);
         for required in [false, true] {
             let response = async {
-                let (mut socket, _) = listing.accept().await.unwrap();
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listing.accept())
+                        .await
+                        .expect("expected a fresh resource lookup")
+                        .unwrap();
                 let request = super::super::read_fixture_headers(&mut socket).await;
                 assert!(request.starts_with("GET /api/v2/resources?"));
                 let body =
@@ -562,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_recovers_lan_priority_and_deduplicates_before_limiting() {
+    fn metadata_keeps_saved_https_while_recovery_prefers_local_and_deduplicates() {
         let local = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
         let public = "https://public.example";
@@ -573,6 +659,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(connection_routes(&server), [local, public, numeric]);
+        assert_eq!(metadata_routes(&server), [public, local, numeric]);
+        assert_eq!(
+            metadata_routes(&fixture(numeric, vec![local.into()])),
+            [local, numeric]
+        );
         server
             .alternate_urls
             .extend((0..20).map(|id| format!("https://remote-{id}.example")));
