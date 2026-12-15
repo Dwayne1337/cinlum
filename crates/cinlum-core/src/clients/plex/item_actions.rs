@@ -320,7 +320,19 @@ impl PlexClient {
             }
             action => {
                 let suffix = action.write_path(&server.machine_id, id)?;
-                let route = self.verified_base(server).await?;
+                let route = if let Action::Optimize { playlist, .. } = &action {
+                    // The destination may have changed while confirmation was open.
+                    let (jobs, route) = self
+                        .get_json_with_route(server, "/playlists?type=42")
+                        .await?;
+                    let rows = plex_container_rows(jobs, "Metadata")?;
+                    if optimization_playlist(&rows)? != playlist {
+                        return Err(invalid());
+                    }
+                    route
+                } else {
+                    self.verified_base(server).await?
+                };
                 let response = self
                     .write_http
                     .put(format!("{}{suffix}", route.trim_end_matches('/')))

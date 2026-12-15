@@ -3386,6 +3386,37 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn optimization_writes_only_to_the_still_current_background_playlist() {
+        let read = "GET /playlists?type=42 ";
+        let (server, task) = plex_responses(vec![
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistType":"video"}]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"8","playlistType":"backgroundProcessing"}]}}"#),
+            (read, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistType":"backgroundProcessing"}]}}"#),
+            ("PUT /playlists/7/items?", "200 OK", ""),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let job = item_actions::Action::Optimize {
+            profile: "Mobile".into(),
+            title: "Movie".into(),
+            playlist: "7".into(),
+            tag: "5".into(),
+            section: "films-001".into(),
+        };
+        for _ in 0..3 {
+            assert!(matches!(
+                client.item_action(&server, "42", job.clone()).await,
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        assert!(matches!(
+            client.item_action(&server, "42", job).await,
+            Ok(item_actions::Outcome::Updated)
+        ));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn browse_search_and_guide_artwork_follow_the_serving_route() {
         let (mut server, task) = plex_responses(vec![
             ("GET /library/sections ", "200 OK", r#"{"MediaContainer":{"Directory":[{"key":"1","art":"/section"}]}}"#),
