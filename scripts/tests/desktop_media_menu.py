@@ -22,7 +22,7 @@ class PlexFixture(BaseHTTPRequestHandler):
                      duration=7200000, viewOffset=6950000, guid="plex://movie/testfixture",
                      librarySectionID=1, librarySectionUUID="films-001")
         url = urlsplit(self.path)
-        if url.path in ("/queue.mp4", "/invalid.mp4"):
+        if url.path in ("/queue.mp4", "/other.mp4", "/invalid.mp4"):
             self.server.stream_requested.set()
             assert self.server.allow_stream.wait(10)
             if url.path == "/invalid.mp4":
@@ -47,8 +47,8 @@ class PlexFixture(BaseHTTPRequestHandler):
                 Part=[dict(id=1, key="/queue.mp4", Stream=[])])])
         if url.path in ("/library/metadata/43", "/library/metadata/44"):
             movie["ratingKey"] = url.path.rsplit("/", 1)[1]
-            if movie["ratingKey"] == "43":
-                movie["Media"][0]["Part"][0]["key"] = "/invalid.mp4"
+            movie["Media"][0]["Part"][0]["key"] = (
+                "/invalid.mp4" if movie["ratingKey"] == "43" else "/other.mp4")
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
@@ -320,24 +320,31 @@ def exercise_native_open(client, server, root):
     after = resumed["playback"]["confirmed_position_ms"]
     assert after >= before - 200, (before, after)
 
-    # Remove a valid title while its paused player is waiting for media bytes.
-    client.command("fixture_queue_next", queued="44")
-    server.stream_requested.clear()
-    server.allow_stream.clear()
-    try:
-        client.command("play_queued")
-        assert server.stream_requested.wait(10), "Queued open never reached libmpv"
-        client.command("remove_queued")
-    finally:
-        server.allow_stream.set()
-    cancelled = client.wait(lambda s: not s["playback"]["transitioning"]
-                            and s["playback"]["is_playing"], "cancelled queued open")
-    assert cancelled["playback"]["item_id"] == "42" and cancelled["queued_videos"] == 2
-    assert cancelled["playback"]["renderer"] == playing["playback"]["renderer"]
+    # The two titles have distinct URLs. Check the actual libmpv source,
+    # including while the replacement is still waiting for its first bytes.
+    for action, remaining in [("remove_queued", 2), ("clear_queue", 0)]:
+        client.command("fixture_queue_next", queued="44")
+        server.stream_requested.clear()
+        server.allow_stream.clear()
+        try:
+            client.command("play_queued")
+            assert server.stream_requested.wait(10), "Queued open never reached libmpv"
+            paused = client.state()["playback"]
+            assert paused["transitioning"] and paused["native_stream_matches"], paused
+            client.command(action)
+        finally:
+            server.allow_stream.set()
+        cancelled = client.wait(lambda s: not s["playback"]["transitioning"]
+                                and s["playback"]["is_playing"]
+                                and (s["playback"]["confirmed_position_ms"] or 0) > paused["position_ms"],
+                                f"{action} during native open")
+        video = cancelled["playback"]
+        assert video["item_id"] == "42" and cancelled["queued_videos"] == remaining
+        assert video["native_stream_matches"] and video["renderer"] == playing["playback"]["renderer"]
 
     # Hold metadata, before the queued player's native open even exists.
     server.blocked_detail = "/library/metadata/44"
-    for action, remaining in [("remove_queued", 2), ("clear_queue", 0)]:
+    for action in ("remove_queued", "clear_queue"):
         client.command("fixture_queue_next", queued="44")
         server.detail_requested.clear()
         server.stream_requested.clear()
@@ -352,7 +359,7 @@ def exercise_native_open(client, server, root):
                                   and s["playback"]["is_playing"]
                                   and s["playback"]["position_ms"] > paused["position_ms"],
                                   f"{action} before metadata arrives", timeout=3)
-            assert resumed["queued_videos"] == remaining
+            assert resumed["queued_videos"] == 0
             assert resumed["playback"]["renderer"] == playing["playback"]["renderer"]
         finally:
             server.allow_detail.set()

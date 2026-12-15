@@ -251,6 +251,8 @@ fn attach_debug_bridge(cx: &mut App) {
                         "server_id": video.item.server_id,
                         "next_item_id": video.session.next_item.as_ref().map(|i| &i.id),
                         "renderer": video.player.as_ref().map(|p| Arc::as_ptr(p) as usize),
+                        "native_stream_matches": video.player.as_ref().is_some_and(|p|
+                            p.get_string("path").as_deref() == Some(video.session.stream_url.as_str())),
                         "transitioning": video.transitioning,
                         "has_frame": video.current_frame.is_some(),
                         "menu_trigger": video.menu_trigger,

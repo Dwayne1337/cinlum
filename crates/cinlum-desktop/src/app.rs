@@ -3982,8 +3982,7 @@ impl CinlumApp {
             return;
         };
         if opening.launch.was_removed(&self.video_queue) {
-            self.opening_video = None;
-            self.resume_previous_video();
+            self.cancel_opening_video();
             cx.notify();
             return;
         }
@@ -4082,7 +4081,13 @@ impl CinlumApp {
                 }
             }
         }
-        self.resume_after_failed_transition();
+        // Removing a queue entry is intentional. Use the same native rollback
+        // as a rejected open, without showing a playback failure.
+        if opening.launch.was_removed(&self.video_queue) {
+            self.resume_previous_video();
+        } else {
+            self.resume_after_failed_transition();
+        }
     }
 
     fn activate_video(
