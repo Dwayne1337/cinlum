@@ -1416,7 +1416,12 @@ impl CinlumEngine {
         item_id: String,
         download_key: String,
     ) -> Result<()> {
-        let server = self.media_server(&server_id).await?;
+        let server = self.storage.get_server(&server_id)?;
+        if server.server_type != ServerType::Plex {
+            return Err(CinlumError::InvalidInput {
+                message: "Online subtitle installation requires a Plex server.".into(),
+            });
+        }
         self.plex
             .download_subtitle(&server, &item_id, &download_key)
             .await
@@ -4083,7 +4088,7 @@ mod home_tests {
     }
 
     #[tokio::test]
-    async fn linked_owner_writes_never_use_the_numeric_media_fallback() {
+    async fn linked_owner_and_subtitle_writes_never_use_the_numeric_media_fallback() {
         use crate::clients::plex::read_fixture_headers;
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4112,6 +4117,9 @@ mod home_tests {
                     .admin_scan_library(id.clone(), "1".into(), true)
                     .await,
                 engine.admin_empty_trash(id.clone(), "1".into()).await,
+                engine
+                    .download_online_subtitle(id.clone(), "1".into(), "subtitle".into())
+                    .await,
                 engine
                     .admin_run_maintenance(id.clone(), "optimize".into())
                     .await,

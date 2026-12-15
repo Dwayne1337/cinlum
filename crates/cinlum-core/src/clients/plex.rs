@@ -504,8 +504,8 @@ impl PlexClient {
     }
 
     // A media route (including a cached HTTP success) cannot authorize
-    // administration. Manual servers retain their configured transport.
-    async fn owner_write_base(&self, server: &ServerConnection) -> Result<String> {
+    // administration or subtitle installation. Manual servers retain their configured transport.
+    async fn server_write_base(&self, server: &ServerConnection) -> Result<String> {
         if server.id.starts_with("plex-") {
             let urls = routes::owner_routes(server);
             return self
@@ -513,7 +513,7 @@ impl PlexClient {
                 .await
                 .ok_or_else(|| CinlumError::Network {
                     message: format!(
-                        "Plex owner changes require a verified HTTPS connection to {}.",
+                        "Plex server changes require a verified HTTPS connection to {}.",
                         server.name
                     ),
                 });
@@ -1571,7 +1571,7 @@ impl PlexClient {
         item_id: &str,
         download_key: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}/subtitles?key={}",
@@ -1595,7 +1595,7 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditFields,
     ) -> Result<()> {
-        let route = self.owner_write_base(server).await?;
+        let route = self.server_write_base(server).await?;
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
             let current = self
@@ -2143,7 +2143,7 @@ impl PlexClient {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let route = self.owner_write_base(server).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!(
             "{}/status/sessions/terminate?sessionId={}&reason={}",
@@ -2296,7 +2296,7 @@ impl PlexClient {
         library_id: &str,
         force_metadata: bool,
     ) -> Result<()> {
-        let route = self.owner_write_base(server).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = if force_metadata {
             format!("{}/library/sections/{}/refresh?force=1", base, library_id)
@@ -2313,7 +2313,7 @@ impl PlexClient {
     }
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
-        let route = self.owner_write_base(server).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         let response = self
@@ -2331,7 +2331,7 @@ impl PlexClient {
         server: &ServerConnection,
         action: &str,
     ) -> Result<()> {
-        let route = self.owner_write_base(server).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let path = match action {
             "optimize" => "/butler/OptimizeDatabase",

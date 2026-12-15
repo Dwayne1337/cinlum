@@ -22,7 +22,7 @@ Plex discovery prefers HTTPS and checks the expected machine identifier. For met
 
 If Plex separately advertises the numeric address alongside the matching `plex.direct` name, Cinlum can also use it for metadata, progress, and watched changes when ordinary routes fail. Each such request, including each library page, requires a fresh listing that still advertises the address and permits HTTP, followed by a matching machine identity check. Unconfirmed history stays queued for retry. When desktop subtitle refresh needs a different route from the one that served the metadata, Cinlum checks the target machine again before rebuilding relative resource URLs.
 
-On Plex servers linked through account discovery, terminating sessions, scanning libraries, emptying trash, running maintenance and editing metadata require a verified HTTPS route. If none is available, Cinlum stops before sending the change. These operations never use the temporary numeric fallback. Manually configured servers retain their configured transport.
+On Plex servers linked through account discovery, terminating sessions, scanning libraries, emptying trash, running maintenance, editing metadata and installing subtitles require a verified HTTPS route. If none is available, Cinlum stops before sending the change. These operations never use the temporary numeric fallback. Manually configured servers retain their configured transport.
 
 HTTP is unencrypted. Set **Secure connections** to **Required** before starting playback to prevent new numeric fallbacks. Restart active playback after changing that setting. Refresh the linked account to replace saved addresses advertised by Plex.
 
