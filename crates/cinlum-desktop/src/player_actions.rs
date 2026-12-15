@@ -1100,6 +1100,7 @@ impl CinlumApp {
         let sid = v.item.server_id.clone();
         let iid = v.item.id.clone();
         let playback = v.session.clone();
+        let plex_part = v.plex_part.clone();
         let key = subtitle.download_key;
         let refresh_only = v.video_requests.needs_refresh(&key);
         let engine = Arc::clone(&self.engine);
@@ -1131,7 +1132,7 @@ impl CinlumApp {
                 if !accepted.unwrap_or(false) { return; }
             }
             let result = tk.spawn(async move {
-                let detail = engine.refresh_playback_detail(sid,iid,&playback).await?;
+                let detail = engine.refresh_playback_detail(sid,iid,&playback,plex_part.as_ref()).await?;
                 edition_subtitles(&detail.versions,&playback.version_id)
             }).await;
             let _ = weak.update(cx, |app,cx| {

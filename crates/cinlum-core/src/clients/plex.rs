@@ -11,6 +11,7 @@ use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
 mod live;
 mod routes;
+pub use routes::PlexPlaybackPart;
 
 /// Keep provider keys alongside parsed tracks until direct play chooses
 /// a route. Absolute keys are opaque even if they contain Plex parameters.

@@ -3135,15 +3135,20 @@ impl CinlumEngine {
                     &session,
                     playback_member.as_deref(),
                 )
-                .await
+                .await?
         {
-            // A part probe says nothing about the HLS transcoder. Keep
-            // the original fallback while rebuilding generated resources.
+            // Never hand the original numeric URL to the HLS player after
+            // recovery. A newly withdrawn base is no longer authoritative.
+            let keep_hls = !self
+                .plex
+                .requires_numeric_confirmation(&server, &resolved.base_url);
             resolved.base_url = route;
             resources.bind(&mut detail, &resolved);
             let mut recovered =
                 self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
-            recovered.hls_stream_url = session.hls_stream_url;
+            if keep_hls {
+                recovered.hls_stream_url = session.hls_stream_url;
+            }
             session = recovered;
         }
 
@@ -3198,6 +3203,7 @@ impl CinlumEngine {
         server_id: String,
         item_id: String,
         session: &PlaybackSessionInfo,
+        prepared: Option<&crate::clients::plex::PlexPlaybackPart>,
     ) -> Result<MediaDetail> {
         let server = self.media_server(&server_id).await?;
         if session.progress_owner.as_ref() != Some(&ProgressOwner::from(&server)) {
@@ -3219,9 +3225,14 @@ impl CinlumEngine {
                     message: "Plex returned a different title during subtitle refresh.".into(),
                 });
             }
+            let part = prepared
+                .filter(|part| part.matches(&item_id, session, &detail.versions))
+                .ok_or_else(|| CinlumError::Protocol {
+                    message: "The playing Plex edition or part has changed.".into(),
+                })?;
             resolved.base_url = self
                 .plex
-                .session_part_route(&resolved, &detail.versions, session, member.as_deref())
+                .session_part_route(&resolved, part, member.as_deref())
                 .await
                 .ok_or_else(|| CinlumError::Protocol {
                     message: "The current playback route or edition is no longer available.".into(),
@@ -4059,7 +4070,7 @@ mod home_tests {
         };
         let route = tokio::select! {
             _ = provider => unreachable!(),
-            route = engine.plex.resolve_direct_play_route(&saved, alias, &edition, &session, Some("member")) => route,
+            route = engine.plex.resolve_direct_play_route(&saved, alias, &edition, &session, Some("member")) => route.unwrap(),
             _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("file probe did not complete"),
         };
         assert_eq!(route.as_deref(), Some(numeric));
@@ -5184,11 +5195,19 @@ mod home_tests {
                             "application/json",
                         )
                     } else if path.starts_with("/library/metadata/movie?") {
+                        let key = if request
+                            .to_ascii_lowercase()
+                            .contains("x-plex-token: new-session")
+                        {
+                            "/new/locator?signature=renewed"
+                        } else {
+                            "/parts/second?edition=2"
+                        };
                         ("200 OK", serde_json::json!({"MediaContainer":{"Metadata":[{
                             "ratingKey":"movie","type":"movie","title":"Film","viewOffset":42000,
                             "Chapter":[{"thumb":"/chapter"},{"thumb":signed}],
                             "Media":[{"id":1,"Part":[{"id":1,"key":"/parts/first"}]},
-                                {"id":2,"Part":[{"id":2,"key":"/parts/second?edition=2","Stream":[
+                                {"id":2,"Part":[{"id":2,"key":key,"Stream":[
                                     {"streamType":3,"key":"/captions"},
                                     {"streamType":3,"key":"https://cdn.example/captions.vtt"},
                                     {"streamType":3,"key":signed}
@@ -5273,7 +5292,7 @@ mod home_tests {
                     .unwrap();
             }
             assert_eq!(first_count.load(Ordering::SeqCst), 0);
-            let (_, session) = engine
+            let (prepared, session) = engine
                 .prepare_video_playback(
                     "plex".into(),
                     "movie".into(),
@@ -5282,6 +5301,17 @@ mod home_tests {
                 )
                 .await
                 .unwrap();
+            let versions = prepared.unwrap().versions;
+            let capture = |session: &PlaybackSessionInfo| {
+                crate::clients::plex::PlexPlaybackPart::capture("movie", &versions, session)
+            };
+            let part = capture(&session).unwrap();
+            let mut changed = versions.clone();
+            changed[1].part_key = Some("/new/path?signature=rotated".into());
+            assert!(part.matches("movie", &session, &changed));
+            changed[1].part_id = "other".into();
+            assert!(!part.matches("movie", &session, &changed));
+            assert!(!part.matches("other", &session, &versions));
             let expected = if switch { &other } else { &base };
             assert!(
                 session
@@ -5322,7 +5352,7 @@ mod home_tests {
                 session.subtitle_streams[2].external_url
             );
             let refreshed = engine
-                .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                 .await
                 .unwrap();
             let tracks = &refreshed.versions[1].streams;
@@ -5338,7 +5368,7 @@ mod home_tests {
             rotated.access_token = "new-session".into();
             engine.add_manual_server(rotated.clone()).unwrap();
             let updated = engine
-                .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                 .await
                 .unwrap();
             let updated_tracks = &updated.versions[1].streams;
@@ -5351,7 +5381,7 @@ mod home_tests {
             if switch {
                 let _ = second.await;
                 let fallback = engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                     .await
                     .unwrap();
                 let fallback_tracks = &fallback.versions[1].streams;
@@ -5366,7 +5396,7 @@ mod home_tests {
                 rotated.alternate_urls.clear();
                 engine.add_manual_server(rotated.clone()).unwrap();
                 let removed = engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                     .await
                     .unwrap();
                 assert_eq!(
@@ -5378,21 +5408,36 @@ mod home_tests {
             unrelated.stream_url = session.stream_url.replace("edition=2", "edition=3");
             assert!(
                 engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
                     .await
                     .is_err()
             );
             unrelated.stream_url = format!("{}&extra=1", session.stream_url);
             assert!(
                 engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
                     .await
                     .is_err()
             );
             unrelated.stream_url = "https://unknown.example/parts/second".into();
             assert!(
                 engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .refresh_playback_detail(
+                        "plex".into(),
+                        "movie".into(),
+                        &unrelated,
+                        capture(&unrelated).as_ref()
+                    )
                     .await
                     .is_err()
             );
@@ -5400,7 +5445,7 @@ mod home_tests {
             engine.add_manual_server(rotated).unwrap();
             assert!(matches!(
                 engine
-                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session, Some(&part))
                     .await,
                 Err(CinlumError::Auth { .. })
             ));

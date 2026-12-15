@@ -3622,7 +3622,18 @@ impl CinlumApp {
                             Ok(player) => (Some(player), None),
                             Err(error) => (None, Some(error.to_string())),
                         };
+                        let plex_part = detail
+                            .as_ref()
+                            .filter(|d| d.item.server_type == ServerType::Plex)
+                            .and_then(|d| {
+                                cinlum_core::clients::plex::PlexPlaybackPart::capture(
+                                    &d.item.id,
+                                    &d.versions,
+                                    &session,
+                                )
+                            });
                         let video = ActiveVideoState {
+                            plex_part,
                             reopening: false,
                             pending_publication: None,
                             room_media,

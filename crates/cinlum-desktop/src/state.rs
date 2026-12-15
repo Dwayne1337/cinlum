@@ -791,6 +791,7 @@ pub fn replacement_cancellations(
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
+    pub plex_part: Option<cinlum_core::clients::plex::PlexPlaybackPart>,
     pub reopening: bool,
     pub pending_publication: Option<RoomPublication>,
     pub quality: cinlum_core::TranscodeQuality,
