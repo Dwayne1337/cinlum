@@ -236,10 +236,15 @@ pub fn render_video_player(
                 && !v.sleep_at_end
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms))
-                && v.session.next_item.is_some()
+                && (this.video_queue.front().is_some() || v.session.next_item.is_some())
                 && this.can_advance_video(),
             |el| {
-                let next = v.session.next_item.as_ref().unwrap().clone();
+                let next = this
+                    .video_queue
+                    .front()
+                    .or(v.session.next_item.as_ref())
+                    .unwrap()
+                    .clone();
                 el.child(
                     div()
                         .absolute()
@@ -1056,18 +1061,21 @@ pub fn render_video_player(
                                     ))
                                 },
                             )
-                            .when(v.session.next_item.is_some(), |el| {
-                                el.child(hud_icon_button(
-                                    this,
-                                    "hud-next-episode",
-                                    "icons/skip-forward.svg",
-                                    None,
-                                    false,
-                                    p,
-                                    |app, window, cx| app.video_step_episode(1, window, cx),
-                                    cx,
-                                ))
-                            })
+                            .when(
+                                this.video_queue.front().is_some() || v.session.next_item.is_some(),
+                                |el| {
+                                    el.child(hud_icon_button(
+                                        this,
+                                        "hud-next-episode",
+                                        "icons/skip-forward.svg",
+                                        None,
+                                        false,
+                                        p,
+                                        |app, window, cx| app.video_step_episode(1, window, cx),
+                                        cx,
+                                    ))
+                                },
+                            )
                             .child(
                                 div()
                                     .flex_none()

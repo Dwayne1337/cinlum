@@ -858,6 +858,10 @@ pub struct CinlumApp {
 
     pub selection: Destination,
     pub hovered_media_card: Option<String>,
+    pub media_menu: Option<views::media_menu::Menu>,
+    pub video_queue: std::collections::VecDeque<MediaItem>,
+    pub party_selection: Option<MediaItem>,
+    pub watchlist_filter: Option<MediaType>,
     pub nav_history: crate::state::NavigationHistory,
     pub admin_tab: AdminTab,
     pub settings_tab: SettingsTab,
@@ -1163,6 +1167,10 @@ impl CinlumApp {
             main_window: window.window_handle(),
             selection: Destination::Home,
             hovered_media_card: None,
+            media_menu: None,
+            video_queue: Default::default(),
+            party_selection: None,
+            watchlist_filter: None,
             nav_history: Default::default(),
             admin_tab: AdminTab::NowPlaying,
             settings_tab: SettingsTab::General,
@@ -1672,7 +1680,11 @@ impl CinlumApp {
                     && !v.sleep_at_end
                     && !v.next_up_cancelled
                 {
-                    play_next = v.session.next_item.clone();
+                    play_next = self
+                        .video_queue
+                        .front()
+                        .cloned()
+                        .or_else(|| v.session.next_item.clone());
                 }
             }
 
@@ -1943,6 +1955,10 @@ impl CinlumApp {
     // ---- Navigation ----
 
     pub fn navigate(&mut self, dest: Destination, cx: &mut Context<Self>) {
+        self.media_menu = None;
+        if dest != Destination::WatchTogether {
+            self.party_selection = None;
+        }
         self.show_pairing = false;
         if let Destination::ServerControls { server_id } = &dest {
             if !self.can_manage_server(server_id) {
@@ -3054,29 +3070,71 @@ impl CinlumApp {
         {
             return;
         }
+        let catalog = self.catalog_for_media(item);
+        if let Some(item) = catalog {
+            let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
+            self.catalog_views
+                .entry(key.clone())
+                .or_insert_with(|| crate::state::CatalogViewState::new(item));
+            self.detail_view.catalog_key = Some(key);
+            if !self.secondary.explore_loaded {
+                self.load_explore(cx);
+            }
+        }
+    }
+
+    pub fn catalog_for_media(&self, item: &MediaItem) -> Option<cinlum_core::CatalogItem> {
+        if !matches!(item.media_type, MediaType::Movie | MediaType::Show) {
+            return None;
+        }
+        let prefix = if item.media_type == MediaType::Show {
+            "plex://show/"
+        } else {
+            "plex://movie/"
+        };
+        let discover_id = item
+            .external_ids
+            .plex_guid
+            .as_deref()
+            .and_then(|guid| guid.strip_prefix(prefix))
+            .filter(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            });
         let existing = self
             .secondary
             .explore_rows
             .iter()
             .flat_map(|r| &r.items)
             .find(|c| {
-                c.source == cinlum_core::CatalogSource::PlexDiscover
+                if c.source != cinlum_core::CatalogSource::PlexDiscover
+                    || c.media_type != item.media_type
+                {
+                    return false;
+                }
+                if let Some(id) = discover_id {
+                    return c.id == id;
+                }
+                // A title/year match alone is too weak to change someone's Watchlist.
+                let a = &c.external_ids;
+                let b = &item.external_ids;
+                [(&a.imdb, &b.imdb), (&a.tmdb, &b.tmdb), (&a.tvdb, &b.tvdb)]
+                    .iter()
+                    .any(|(x, y)| x.as_ref().is_some_and(|id| !id.is_empty()) && x == y)
                     && cinlum_core::services::versions::matches_title(
                         c.media_type,
-                        &c.external_ids,
+                        a,
                         &c.title,
                         c.year,
                         item,
                     )
             })
             .cloned();
-        let catalog = existing.or_else(|| {
-            let guid = item.external_ids.plex_guid.as_deref()?;
-            if !guid.starts_with("plex://") {
-                return None;
-            }
+        existing.or_else(|| {
             Some(cinlum_core::CatalogItem {
-                id: guid.rsplit('/').next()?.into(),
+                id: discover_id?.into(),
                 source: cinlum_core::CatalogSource::PlexDiscover,
                 media_type: item.media_type,
                 title: item.title.clone(),
@@ -3090,17 +3148,7 @@ impl CinlumApp {
                 seerr_status: None,
                 matched_local_items: vec![],
             })
-        });
-        if let Some(item) = catalog {
-            let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
-            self.catalog_views
-                .entry(key.clone())
-                .or_insert_with(|| crate::state::CatalogViewState::new(item));
-            self.detail_view.catalog_key = Some(key);
-            if !self.secondary.explore_loaded {
-                self.load_explore(cx);
-            }
-        }
+        })
     }
 
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
@@ -3142,6 +3190,10 @@ impl CinlumApp {
 
     pub fn toggle_watched(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         let next = !item.is_watched;
+        self.set_watched(item, next, cx);
+    }
+
+    pub fn set_watched(&mut self, item: MediaItem, next: bool, cx: &mut Context<Self>) {
         let engine = Arc::clone(&self.engine);
         let Some(owner) = self.active_profile.as_ref().and_then(|profile| {
             crate::state::mutation_owner(&self.servers, &profile.id, &item.server_id)
@@ -3910,6 +3962,15 @@ impl CinlumApp {
             self.engine.clear_discord_presence();
         }
 
+        // Consume an explicit queue entry only after a successful activation.
+        if self
+            .video_queue
+            .front()
+            .is_some_and(|next| crate::state::same_video_item(next, &video.item))
+        {
+            self.video_queue.pop_front();
+        }
+        self.media_menu = None;
         video.current_frame = previous_frame;
         self.active_video = Some(video);
         if let Some(quality) = activated_quality {
@@ -4796,6 +4857,14 @@ impl CinlumApp {
                         }) {
                             view.detail.item.in_watchlist = add;
                         }
+                        app.toast = Some(
+                            if add {
+                                "Added to Watchlist"
+                            } else {
+                                "Removed from Watchlist"
+                            }
+                            .into(),
+                        );
                         app.secondary.update_watchlist(item);
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
@@ -6334,6 +6403,14 @@ impl CinlumApp {
             cx.notify();
             return;
         }
+        self.video_queue.retain(|i| i.server_id != server_id);
+        if self
+            .party_selection
+            .as_ref()
+            .is_some_and(|i| i.server_id == server_id)
+        {
+            self.party_selection = None;
+        }
         self.server_home_snapshots.remove(&server_id);
         self.library_cache.remove_server(&server_id);
         if self.library_view.server_id == server_id {
@@ -6348,6 +6425,10 @@ impl CinlumApp {
     }
 
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
+        self.media_menu = None;
+        self.video_queue.clear();
+        self.party_selection = None;
+        self.watchlist_filter = None;
         self.profile_generation = self.profile_generation.wrapping_add(1);
         self.watch_replay.next = None;
         self.server_home_snapshots.clear();
@@ -6977,6 +7058,11 @@ impl CinlumApp {
             return;
         }
         let ks = &event.keystroke;
+        if self.media_menu.is_some() {
+            views::media_menu::handle_key(self, &ks.key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "tab"
             && !ks.modifiers.control
             && !ks.modifiers.platform
@@ -7334,6 +7420,9 @@ impl Focusable for CinlumApp {
 
 impl Render for CinlumApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.modal.is_some() || self.profile_loading {
+            self.media_menu = None;
+        }
         let p = palette_for_window(&self.settings, window);
         set_palette(cx, p);
         #[cfg(target_os = "macos")]
@@ -7477,6 +7566,10 @@ impl Render for CinlumApp {
             .when_some(views::settings::render_modal(self, p, cx), |el, modal| {
                 el.child(modal)
             })
+            .when_some(
+                views::media_menu::render(self, p, window, cx),
+                |el, menu| el.child(gpui::deferred(menu).with_priority(5)),
+            )
             .child(velorra::window_resize_handles(window))
     }
 }

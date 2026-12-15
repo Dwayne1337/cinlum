@@ -358,13 +358,18 @@ pub fn render_search(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) 
 }
 
 pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
-    let items = this
+    let mut items = this
         .secondary
         .explore_rows
         .iter()
         .filter(|row| row.id == "plex-watchlist")
         .flat_map(|row| row.items.iter())
         .collect::<Vec<_>>();
+    let total = items.len();
+    items.retain(|i| {
+        this.watchlist_filter
+            .is_none_or(|kind| i.media_type == kind)
+    });
     let mut page = div()
         .id("watchlist-scroll")
         .size_full()
@@ -391,7 +396,11 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                             |header| {
                                 header.child(
                                     div().text_size(px(13.0)).text_color(p.text_muted).child(
-                                        SharedString::from(format!("{} saved titles", items.len())),
+                                        SharedString::from(format!(
+                                            "{} saved {} · Plex",
+                                            total,
+                                            if total == 1 { "title" } else { "titles" }
+                                        )),
                                     ),
                                 )
                             },
@@ -406,16 +415,92 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 )),
         );
     if let Some(error) = &this.secondary.explore_error {
+        page = page.child(super::retry_banner(
+            error.clone(),
+            CinlumApp::load_explore,
+            p,
+            cx,
+        ));
+    }
+    if total > 0 {
         page = page.child(
-            div()
-                .text_color(p.text_muted)
-                .child(SharedString::from(error.clone())),
+            div().flex_none().flex().gap_2().children(
+                [
+                    ("all-saved", "All", None),
+                    ("saved-films", "Movies", Some(cinlum_core::MediaType::Movie)),
+                    (
+                        "saved-shows",
+                        "TV Shows",
+                        Some(cinlum_core::MediaType::Show),
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, kind)| {
+                    super::library::toggle_chip(
+                        id,
+                        label,
+                        this.watchlist_filter == kind,
+                        p,
+                        move |app, _, cx| {
+                            app.watchlist_filter = kind;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                }),
+            ),
         );
     }
     if items.is_empty() && this.secondary.explore_error.is_none() {
-        page = page.child(div().py(px(48.0)).text_color(p.text_muted)
-            .child(if this.secondary.explore_loading { "Loading your watchlist…" }
-                else if !this.servers.iter().any(|s| s.server_type == cinlum_core::ServerType::Plex) { "Connect a Plex server to use Watchlist." } else { "Your watchlist is empty. Save titles from Search or a title’s details to find them here." }));
+        let has_plex = this
+            .servers
+            .iter()
+            .any(|s| s.server_type == cinlum_core::ServerType::Plex);
+        let message = if this.secondary.explore_loading {
+            "Loading your watchlist…"
+        } else if total > 0 {
+            "No saved titles in this category."
+        } else if !has_plex {
+            "Connect Plex to sync your watchlist."
+        } else {
+            "Right-click a movie or show and choose Add to Watchlist."
+        };
+        page = page.child(
+            div()
+                .flex_none()
+                .py(px(56.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(super::icon_svg("icons/bookmark.svg", 32., p.accent))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(p.text_muted)
+                        .child(message),
+                )
+                .when(!this.secondary.explore_loading && total == 0, |el| {
+                    el.child(secondary_button(
+                        "watchlist-find",
+                        if has_plex {
+                            "Find titles"
+                        } else {
+                            "Connect a server"
+                        },
+                        p,
+                        move |app, _, cx| {
+                            if has_plex {
+                                app.navigate(crate::state::Destination::Search, cx)
+                            } else {
+                                app.open_add_server(cx)
+                            }
+                        },
+                        cx,
+                    ))
+                }),
+        );
     } else if !items.is_empty() {
         page = page.child(
             div()

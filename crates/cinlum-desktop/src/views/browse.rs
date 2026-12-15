@@ -168,6 +168,10 @@ pub fn catalog_card(
     let target = item.clone();
     div()
         .id(SharedString::from(id))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            super::media_menu::for_catalog(item, cx),
+        )
         .w(px(156.0))
         .flex_none()
         .flex()
@@ -179,6 +183,7 @@ pub fn catalog_card(
         })
         .child(
             div()
+                .relative()
                 .w(px(156.0))
                 .h(px(234.0))
                 .rounded(px(10.0))
@@ -200,6 +205,21 @@ pub fn catalog_card(
                         .justify_center()
                         .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
                         .into_any_element(),
+                })
+                .when(item.in_watchlist, |poster| {
+                    poster.child(
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .left(px(8.))
+                            .size(px(26.))
+                            .rounded_full()
+                            .bg(p.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
+                    )
                 }),
         )
         .child(
