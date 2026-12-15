@@ -1259,7 +1259,7 @@ impl CinlumEngine {
                     )
                     .await
             } else if is_watched && duration_ms.is_none() {
-                self.send_watched(&server, &item_id, true).await
+                self.send_watched(&server, &item_id, true, None).await
             } else {
                 // A recovered position is a checkpoint, even above the
                 // watched threshold. It cannot end a newer live session.
@@ -2484,16 +2484,33 @@ impl CinlumEngine {
             pending,
         } = change;
         let _write = self.watch_writer().await?;
-        let server = self.mutation_server(&owner)?;
-        self.recover_watched_change(&server, &owner, &item_id)
-            .await?;
-        let server = self.mutation_server(&owner)?;
-        self.storage
-            .journal_watched_change(&owner, &item_id, watched, pending)?;
-        if let Err(error) = self.send_watched(&server, &item_id, watched).await {
+        let mut server = self.mutation_server(&owner)?;
+        let journal = || {
+            self.storage
+                .journal_watched_change(&owner, &item_id, watched, pending)
+        };
+        if !journal()? {
+            // Recover uncertain delivery or finish accepted cleanup before
+            // replacing that boundary. Unsent edits were superseded above.
+            self.recover_watched_change(&server, &owner, &item_id)
+                .await?;
+            server = self.mutation_server(&owner)?;
+            if !journal()? {
+                return Err(CinlumError::Storage {
+                    message: "A previous watched change is still pending.".into(),
+                });
+            }
+        }
+        if let Err(error) = self
+            .send_watched(&server, &item_id, watched, Some(&owner))
+            .await
+        {
             // The provider may have committed the write before the reply
             // was lost. Keep the boundary until replay settles that request.
-            if !matches!(error, CinlumError::Network { .. }) {
+            if !matches!(
+                error,
+                CinlumError::Network { .. } | CinlumError::Storage { .. }
+            ) {
                 self.storage.reject_manual_request(&owner, &item_id)?;
             }
             return Err(error);
@@ -2511,8 +2528,13 @@ impl CinlumEngine {
         item: &str,
     ) -> Result<bool> {
         if let Some((watched, pending, accepted)) = self.storage.manual_watch_change(owner, item)? {
-            if !accepted && let Err(error) = self.send_watched(server, item, watched).await {
-                if matches!(error, CinlumError::Network { .. }) {
+            if !accepted
+                && let Err(error) = self.send_watched(server, item, watched, Some(owner)).await
+            {
+                if matches!(
+                    error,
+                    CinlumError::Network { .. } | CinlumError::Storage { .. }
+                ) {
                     return Err(error);
                 }
                 // A definite rejection retires only the manual request. Let
@@ -3719,10 +3741,22 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
         watched: bool,
+        manual: Option<&ProgressOwner>,
     ) -> Result<()> {
+        let before_send = || {
+            if let Some(owner) = manual {
+                self.storage.mark_watch_attempt(owner, item_id)?;
+            }
+            Ok(())
+        };
         match server.server_type {
-            ServerType::Plex => self.plex.set_watched(server, item_id, watched).await,
+            ServerType::Plex => {
+                self.plex
+                    .set_watched_after_route(server, item_id, watched, before_send)
+                    .await
+            }
             ServerType::Jellyfin | ServerType::Emby => {
+                before_send()?;
                 self.jellyfin.set_watched(server, item_id, watched).await
             }
         }?;
@@ -3929,6 +3963,11 @@ mod home_tests {
         // Even a legacy ID without the discovery prefix is account-linked.
         let mut saved = server(alias.into(), "legacy-linked-test");
         saved.alternate_urls = vec![numeric.into()];
+        let saved = store_linked_server(&engine, &saved);
+        (engine, saved)
+    }
+
+    fn store_linked_server(engine: &CinlumEngine, saved: &ServerConnection) -> ServerConnection {
         let profile = engine.active_profile().unwrap();
         engine
             .storage
@@ -3938,13 +3977,12 @@ mod home_tests {
                 member: &profile,
                 account_token: "account",
                 member_token: "member",
-                servers: std::slice::from_ref(&saved),
+                servers: std::slice::from_ref(saved),
                 expected_revision: None,
             })
             .unwrap();
         // Committing the link assigns the provider user ID used by history.
-        let saved = engine.storage.get_server(&saved.id).unwrap();
-        (engine, saved)
+        engine.storage.get_server(&saved.id).unwrap()
     }
 
     #[tokio::test]
@@ -4212,6 +4250,87 @@ mod home_tests {
     }
 
     #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_history_https_proxy_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let port: u16 = std::env::var("CINLUM_TEST_TLS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let open = || {
+            let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            Arc::get_mut(&mut engine).unwrap().plex =
+                linked_plex_client(PlexClient::with_fixture_certificate(&cert), &engine.storage);
+            engine
+        };
+        let engine = open();
+        let mut saved =
+            store_linked_server(&engine, &server("http://127.0.0.1:1".into(), "fixture"));
+        let owner = ProgressOwner::from(&saved);
+        let old = engine
+            .storage
+            .stage_watch_timeline(&owner, "42", 22, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .set_watched(saved.id.clone(), "42".into(), false)
+                .await
+                .is_err()
+        );
+        drop(engine);
+        let engine = open();
+        assert!(
+            engine
+                .set_watched(saved.id.clone(), "42".into(), true)
+                .await
+                .is_err()
+        );
+        saved.alternate_urls = vec![format!("https://127.0.0.1:{port}")];
+        store_linked_server(&engine, &saved);
+        // Identity works. A proxy 404 then an unmarked redirect must
+        // preserve the attempted choice and the checkpoint it supersedes.
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert!(
+            engine
+                .set_watched(saved.id.clone(), "42".into(), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(old)
+        );
+        drop(engine);
+        let engine = open();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            None
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            None
+        );
+        // A direct rejection identified by the expected Plex machine
+        // does retire the request.
+        assert!(matches!(
+            engine
+                .set_watched(saved.id.clone(), "42".into(), false)
+                .await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn linked_history_stays_pending_without_https_even_if_http_is_advertised() {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4258,6 +4377,22 @@ mod home_tests {
                 assert_eq!(
                     engine.storage.item_watch_update_id(&saved, item).unwrap(),
                     Some(old)
+                );
+                // No authenticated request was sent. The second choice
+                // replaces both the earlier intent and its checkpoint ID.
+                let next = engine
+                    .storage
+                    .stage_watch_timeline(&owner, item, 44, false, Some(100))
+                    .unwrap();
+                assert!(
+                    engine
+                        .set_watched(saved.id.clone(), item.into(), !watched)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    engine.storage.manual_watch_change(&owner, item).unwrap(),
+                    Some((!watched, Some(next), false))
                 );
             }
             assert_eq!(

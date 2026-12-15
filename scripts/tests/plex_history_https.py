@@ -1,0 +1,64 @@
+"""Exercise linked Plex history replay through an isolated loopback TLS proxy."""
+
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+
+class Proxy(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        body = b""
+        if url.path == "/identity":
+            body = b'{"MediaContainer":{"machineIdentifier":"test"}}'
+            self.send_response(200)
+        else:
+            self.server.writes.append((url.path, parse_qs(url.query).get("key")))
+            status = [404, 302, 204, 403][len(self.server.writes) - 1]
+            self.send_response(status)
+            if status == 403:
+                self.send_header("X-Plex-Machine-Identifier", "test")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as directory:
+        cert = Path(directory) / "cert.pem"
+        key = Path(directory) / "key.pem"
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", key, "-out", cert,
+        ], check=True, stderr=subprocess.PIPE)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        with HTTPServer(("127.0.0.1", 0), Proxy) as server:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.writes = []
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run([
+                    "cargo", "test", "--locked", "--profile", "ci", "-p", "cinlum-core",
+                    "--lib", "linked_history_https_proxy_replay", "--", "--ignored",
+                ], cwd=Path(__file__).resolve().parents[2], check=True,
+                    env=dict(os.environ, CINLUM_TEST_TLS_CERT=str(cert),
+                             CINLUM_TEST_TLS_PORT=str(server.server_port)))
+            finally:
+                server.shutdown()
+                thread.join()
+            assert server.writes == [("/:/scrobble", ["42"])] * 3 + [("/:/unscrobble", ["42"])]
+
+
+if __name__ == "__main__":
+    main()

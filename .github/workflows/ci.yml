@@ -145,6 +145,9 @@ jobs:
         run: |
           cargo test --workspace --locked --profile ci
           cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+      - name: Test Plex history replay through a local HTTPS proxy
+        if: runner.os == 'Linux'
+        run: python3 scripts/tests/plex_history_https.py
       - name: Build and verify Unix release bundle
         if: runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh

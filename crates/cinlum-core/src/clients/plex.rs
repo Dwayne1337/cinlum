@@ -109,6 +109,18 @@ impl PlexClient {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_fixture_certificate(cert: &[u8]) -> Self {
+        let mut client = Self::new("loopback-test".into());
+        (client.http, client.write_http) = super::http_policy::provider_clients(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(3))
+                .tls_certs_only([reqwest::Certificate::from_pem(cert).unwrap()])
+        });
+        client
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_fixture_proxy(proxy: &str) -> Self {
         // Keep both advertised numeric addresses and Plex Direct aliases
         // inside the loopback fixture, without DNS or LAN connections.
@@ -557,7 +569,7 @@ impl PlexClient {
 
     // A media endpoint's self-reported identity cannot settle a durable
     // history entry. Leave it queued if the linked server has no HTTPS route.
-    async fn history_base(&self, server: &ServerConnection) -> Result<String> {
+    async fn history_base(&self, server: &ServerConnection) -> Result<(String, bool)> {
         let unavailable = || CinlumError::Network {
             message: format!(
                 "Plex history is waiting for a verified connection to {}. Linked servers require HTTPS.",
@@ -574,6 +586,7 @@ impl PlexClient {
         self.cached_route(server, scope)
             .await
             .filter(|_| self.route_link_current(server, member.as_deref()))
+            .map(|route| (route, member.is_some()))
             .ok_or_else(unavailable)
     }
 
@@ -1564,7 +1577,7 @@ impl PlexClient {
         state: &str,
         updated: Option<i64>,
     ) -> Result<()> {
-        let route = self.history_base(server).await?;
+        let (route, _) = self.history_base(server).await?;
         let base = route.trim_end_matches('/');
         let item = urlencoding(item_id);
         let state = urlencoding(state);
@@ -1589,19 +1602,48 @@ impl PlexClient {
         item_id: &str,
         watched: bool,
     ) -> Result<()> {
-        let route = self.history_base(server).await?;
+        self.set_watched_after_route(server, item_id, watched, || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn set_watched_after_route(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+        watched: bool,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let (route, linked) = self.history_base(server).await?;
         let base = route.trim_end_matches('/');
         let endpoint = if watched { "scrobble" } else { "unscrobble" };
         let url = format!(
             "{}/:/{}?identifier=com.plexapp.plugins.library&key={}",
             base, endpoint, item_id
         );
+        before_send()?;
         let response = self
             .write_http
             .get(&url)
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
+        // A reverse proxy may serve /identity but refuse the history path.
+        // An unmarked refusal cannot release an older checkpoint.
+        let status = response.status();
+        if linked && (status.is_client_error() || status.is_redirection()) {
+            let headers = response.headers();
+            let from_plex = match headers.get("x-plex-machine-identifier") {
+                Some(id) => id.as_bytes() == server.machine_id.as_bytes(),
+                None => headers.get("x-plex-protocol").is_some_and(|v| v == "1.0"),
+            };
+            if status.is_redirection() || !from_plex {
+                return Err(CinlumError::Network {
+                    message: format!(
+                        "Plex did not confirm the watched change ({status}). It remains queued for sync."
+                    ),
+                });
+            }
+        }
         super::http_policy::confirmed_watch_write(response)
     }
 

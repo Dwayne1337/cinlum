@@ -307,6 +307,7 @@ impl Storage {
                 server_id TEXT NOT NULL, account TEXT NOT NULL, item_id TEXT NOT NULL,
                 watched INTEGER NOT NULL, checkpoint_id INTEGER,
                 accepted INTEGER NOT NULL DEFAULT 0,
+                attempted INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(profile_id,server_id,account,item_id)
             );
 
@@ -362,6 +363,13 @@ impl Storage {
         }
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS watch_latest ON offline_watch_queue(profile_id,server_id,item_id,account)",[])?;
 
+        // A pre-migration journal row may already have reached the provider.
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manual_watch_changes') WHERE name='attempted')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE manual_watch_changes ADD COLUMN attempted INTEGER NOT NULL DEFAULT 1", [])?;
+        }
         // A server and its Home cache belong to an authenticated profile.
         let server_pk_columns: i64 = conn.query_row(
             "SELECT count(*) FROM pragma_table_info('servers') WHERE pk > 0",
@@ -2170,12 +2178,30 @@ impl Storage {
         item: &str,
         watched: bool,
         pending: Option<i64>,
-    ) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id)
-             VALUES(?1,?2,?3,?4,?5,?6)",
+    ) -> Result<bool> {
+        // Only a request known never to have left this client can be
+        // replaced. Move its checkpoint boundary to the latest button press.
+        Ok(self.conn.lock().unwrap().execute(
+            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id,attempted)
+             VALUES(?1,?2,?3,?4,?5,?6,0)
+             ON CONFLICT(profile_id,server_id,account,item_id) DO UPDATE SET
+                 watched=excluded.watched,checkpoint_id=excluded.checkpoint_id
+             WHERE attempted=0 AND accepted=0",
             params![owner.profile_id,owner.server_id,owner.account,item,watched,pending],
+        )? == 1)
+    }
+
+    pub(crate) fn mark_watch_attempt(&self, owner: &ProgressOwner, item: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE manual_watch_changes SET attempted=1
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4 AND accepted=0",
+            params![owner.profile_id, owner.server_id, owner.account, item],
         )?;
+        if changed != 1 {
+            return Err(CinlumError::Storage {
+                message: "The pending watched change is no longer available.".into(),
+            });
+        }
         Ok(())
     }
 
@@ -2469,6 +2495,35 @@ fn hash_pin(pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn pre_migration_manual_changes_are_never_treated_as_unsent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database_path(dir.path());
+        let owner = ProgressOwner {
+            profile_id: "default".into(),
+            server_id: "s".into(),
+            account: "a".into(),
+        };
+        {
+            let storage = Storage::open(&db).unwrap();
+            storage.conn.lock().unwrap().execute_batch(
+                "ALTER TABLE manual_watch_changes DROP COLUMN attempted;
+                 INSERT INTO manual_watch_changes(profile_id, server_id, account, item_id, watched, checkpoint_id)
+                 VALUES ('default', 's', 'a', '42', 1, 123);"
+            ).unwrap();
+        }
+        let storage = Storage::open(&db).unwrap();
+        assert!(
+            !storage
+                .journal_watched_change(&owner, "42", false, None)
+                .unwrap()
+        );
+        assert_eq!(
+            storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(123), false))
+        );
+    }
 
     fn open_concurrently(path: &Path) {
         let ready = std::sync::Barrier::new(4);

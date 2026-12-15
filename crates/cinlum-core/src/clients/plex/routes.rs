@@ -1353,7 +1353,10 @@ mod tests {
             *slot.lock().await = Some((std::time::Instant::now(), Some(route.into())));
         }
         assert_eq!(client.verified_base(&server).await.unwrap(), http);
-        assert_eq!(client.history_base(&server).await.unwrap(), https);
+        assert_eq!(
+            client.history_base(&server).await.unwrap(),
+            (https.to_owned(), true)
+        );
         let unlinked = client.with_linked_member(|_| {
             Err(crate::CinlumError::Network {
                 message: "retired".into(),
