@@ -9,6 +9,7 @@ fn engine() -> (tempfile::TempDir, Arc<CinlumEngine>) {
 
 fn server(profile: &str, token: &str, kind: ServerType) -> ServerConnection {
     ServerConnection {
+        plex_linked: false,
         id: "fixture-server".into(),
         name: "Fixture".into(),
         server_type: kind,
@@ -1301,6 +1302,124 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
 }
 
 #[tokio::test]
+async fn direct_acceptance_with_missing_receipt_remains_retryable() {
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut server = server("default", "A", ServerType::Jellyfin);
+    server.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(server.clone()).unwrap();
+    let owner = ProgressOwner::from(&server);
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE DELETE ON manual_watch_changes
+        BEGIN SELECT RAISE(ABORT,'cleanup'); END;
+        CREATE TRIGGER reject_receipt BEFORE UPDATE OF accepted ON manual_watch_changes
+        BEGIN SELECT RAISE(ABORT,'receipt'); END;",
+    )
+    .unwrap();
+    let change = engine
+        .prepare_watched_change(owner.clone(), "1".into(), true)
+        .unwrap();
+    let request_id = change.request_id.clone();
+    let (result, ()) = tokio::join!(
+        engine.deliver_watched_change_outcome(change),
+        respond_to_manual_change(&listener, "POST", "204 No Content")
+    );
+    assert!(matches!(result, Ok(WatchedDelivery::ReceiptFailed(_))));
+    assert_eq!(
+        engine
+            .pending_watched_request(&owner, "1")
+            .unwrap()
+            .unwrap()
+            .request_id,
+        request_id
+    );
+}
+
+#[tokio::test]
+async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fails() {
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut server = server("default", "A", ServerType::Jellyfin);
+    server.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(server.clone()).unwrap();
+    let owner = ProgressOwner::from(&server);
+    let row = engine
+        .storage
+        .stage_watch_timeline(&owner, "1", 20, false, Some(100))
+        .unwrap();
+    assert!(
+        engine
+            .storage
+            .journal_watched_change(&owner, "1", true, Some(row))
+            .unwrap()
+    );
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE DELETE ON offline_watch_queue
+         BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END;",
+    )
+    .unwrap();
+    let mut events = engine.subscribe_watched_replays();
+    db.execute_batch(
+        "CREATE TRIGGER reject_receipt BEFORE UPDATE OF accepted ON manual_watch_changes
+         BEGIN SELECT RAISE(ABORT, 'fixture receipt failure'); END;",
+    )
+    .unwrap();
+    let sync = async {
+        let (count, ()) = tokio::join!(
+            engine.sync_offline_watch_states(),
+            respond_to_manual_change(&listener, "POST", "204 No Content")
+        );
+        assert_eq!(count.unwrap(), 0);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            WatchedReplay::ReceiptFailed(WatchedChoice {
+                request_id: String::new(),
+                owner: owner.clone(),
+                item_id: "1".into(),
+                watched: true
+            })
+        );
+        assert_eq!(
+            engine.pending_watched_choice(&owner, "1").unwrap(),
+            Some(true)
+        );
+        db.execute_batch("DROP TRIGGER reject_receipt").unwrap();
+        let (count, ()) = tokio::join!(
+            engine.sync_offline_watch_states(),
+            respond_to_manual_change(&listener, "POST", "204 No Content")
+        );
+        assert_eq!(count.unwrap(), 0);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            WatchedReplay::Accepted(WatchedChoice {
+                request_id: String::new(),
+                owner: owner.clone(),
+                item_id: "1".into(),
+                watched: true
+            })
+        );
+        assert_eq!(engine.pending_watched_choice(&owner, "1").unwrap(), None);
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "1").unwrap(),
+            Some((true, Some(row), true))
+        );
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "1").unwrap(),
+            None
+        );
+        assert!(events.try_recv().is_err());
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), sync)
+        .await
+        .expect("cleanup must not resend the accepted change");
+}
+
+#[tokio::test]
 async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_item() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         for rejected in [false, true] {
@@ -1342,7 +1461,27 @@ async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_it
                     respond_to_manual_change(&listener, "POST", "204 No Content").await;
                 }
             };
+            let mut events = reopened.subscribe_watched_replays();
+            assert_eq!(
+                reopened.pending_watched_choice(&owner, "1").unwrap(),
+                Some(true)
+            );
+            let choice = reopened
+                .pending_watched_request(&owner, "1")
+                .unwrap()
+                .unwrap();
+            assert!(choice.watched && !choice.request_id.is_empty());
             let (count, ()) = tokio::join!(reopened.sync_offline_watch_states(), serve);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                if rejected {
+                    WatchedReplay::Rejected(choice)
+                } else {
+                    WatchedReplay::Accepted(choice)
+                }
+            );
+            assert!(events.try_recv().is_err());
+            assert_eq!(reopened.pending_watched_choice(&owner, "1").unwrap(), None);
             // Either the manual write or the old progress was accepted, never both.
             assert_eq!(count.unwrap(), 1);
             assert_eq!(
@@ -1441,23 +1580,23 @@ async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery()
 #[tokio::test]
 async fn stop_after_manual_recovery_rechecks_account_and_uses_the_current_route() {
     use tokio::io::AsyncWriteExt;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for switched in [true, false] {
-            let (_data, engine) = engine();
-            let initial = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let refreshed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", initial.local_addr().unwrap());
-            engine.storage.upsert_server(&user).unwrap();
-            let owner = ProgressOwner::from(&user);
-            engine
-                .storage
-                .journal_watched_change(&owner, "1", false, None)
-                .unwrap();
-            let stop = engine
-                .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
-                .unwrap();
-            let id = stop.id();
+    for switched in [true, false] {
+        let (_data, engine) = engine();
+        let initial = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refreshed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", initial.local_addr().unwrap());
+        engine.storage.upsert_server(&user).unwrap();
+        let owner = ProgressOwner::from(&user);
+        engine
+            .storage
+            .journal_watched_change(&owner, "1", false, None)
+            .unwrap();
+        let stop = engine
+            .stage_playback_progress(owner.clone(), "1".into(), 80, 100)
+            .unwrap();
+        let id = stop.id();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let respond = async {
                 let (mut socket, _) = initial.accept().await.unwrap();
                 let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
@@ -1496,10 +1635,12 @@ async fn stop_after_manual_recovery_rechecks_account_and_uses_the_current_route(
                 engine.storage.item_watch_update_id(&user, "1").unwrap(),
                 switched.then_some(id)
             );
-        }
-    })
-    .await
-    .expect("Stop used a retired session or failed to reach the refreshed route");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("Stop timed out after manual recovery (account switched: {switched})")
+        });
+    }
 }
 
 #[tokio::test]

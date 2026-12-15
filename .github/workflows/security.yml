@@ -19,19 +19,32 @@ jobs:
     name: Audit locked Rust dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      AUDIT_VERSION: '0.23.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - name: Install pinned audit toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Restore pinned audit binary
+        id: audit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/audit/bin/cargo-audit
+          key: cargo-audit-ubuntu-24.04-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.AUDIT_VERSION }}
       - name: Install pinned audit tool
-        env:
-          RUSTUP_TOOLCHAIN: '1.100.1'
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo install cargo-audit --version 0.23.0 --locked
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version "=$AUDIT_VERSION" --locked --root "$RUNNER_TEMP/audit"
       - name: Check advisories for the exact lockfile
-        run: cargo audit
+        run: |
+          export PATH="$RUNNER_TEMP/audit/bin:$PATH"
+          test -x "$RUNNER_TEMP/audit/bin/cargo-audit"
+          version="$("$RUNNER_TEMP/audit/bin/cargo-audit" --version)"
+          test "${version##* }" = "$AUDIT_VERSION"
+          cargo audit
 
   android-advisories:
     name: Audit resolved Android dependencies

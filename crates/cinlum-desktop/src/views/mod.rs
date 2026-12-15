@@ -4,6 +4,7 @@ pub mod detail;
 pub mod floating_player;
 pub mod home;
 pub mod library;
+pub mod media_menu;
 pub mod mini_player;
 pub mod player;
 pub mod player_settings;
@@ -189,8 +190,33 @@ fn media_card(
     (card, hovered)
 }
 
+/// GPUI masks child paint to a rectangle. Keep both ends inside the
+/// straight section of the rounded card and clear of the hover stroke.
+fn card_progress(ratio: f32, radius: f32, p: Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(6.))
+        .left(px(radius))
+        .right(px(radius))
+        .h(px(4.))
+        .rounded_full()
+        .bg(rgba(0x000000B0))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .w(gpui::relative(ratio.clamp(0., 1.)))
+                .bg(p.accent),
+        )
+}
+
 /// Keep hover feedback on the artwork: accent outline and one white play control.
-fn media_hover_overlay(item: &MediaItem, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+fn media_hover_overlay(
+    item: &MediaItem,
+    radius: f32,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
     let item = item.clone();
     velorra::HoverOverlay::new(
         "media-hover-fade",
@@ -213,6 +239,7 @@ fn media_hover_overlay(item: &MediaItem, p: Palette, cx: &mut Context<CinlumApp>
                     })),
             ),
     )
+    .radius(radius)
     .border_color(p.accent)
     .into_any_element()
 }
@@ -278,7 +305,8 @@ fn poster_card_inner(
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
     let (card, hovered) = media_card(this, elem_id, cx);
-    card.w(px(width))
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
+        .w(px(width))
         .flex_none()
         .flex()
         .flex_col()
@@ -328,7 +356,7 @@ fn poster_card_inner(
                 })
                 .when(
                     hovered && !is_folder && item.media_type != cinlum_core::MediaType::Playlist,
-                    |el| el.child(media_hover_overlay(item, p, cx)),
+                    |el| el.child(media_hover_overlay(item, 11., p, cx)),
                 )
                 // Top-right crisp vector watched badge
                 .when(item.is_watched, |el| {
@@ -348,18 +376,7 @@ fn poster_card_inner(
                     )
                 })
                 // Bottom progress bar
-                .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(4.0))
-                            .bg(rgba(0x000000B0))
-                            .child(div().h_full().w(px(width * ratio)).bg(p.accent)),
-                    )
-                }),
+                .when_some(progress, |el, ratio| el.child(card_progress(ratio, 11., p))),
         )
         .child(
             // Definite widths are essential inside an intrinsic horizontal scroller:
@@ -432,7 +449,8 @@ pub fn landscape_card(
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
     let (card, hovered) = media_card(this, elem_id, cx);
-    card.w(px(width))
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
+        .w(px(width))
         .flex_none()
         .flex()
         .flex_col()
@@ -464,19 +482,10 @@ pub fn landscape_card(
                 .when_some(art_img, |el, image| {
                     el.child(div().absolute().inset_0().size_full().child(image))
                 })
-                .when(hovered, |el| el.child(media_hover_overlay(item, p, cx)))
-                .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(4.0))
-                            .bg(rgba(0x000000B0))
-                            .child(div().h_full().w(px(width * ratio)).bg(p.accent)),
-                    )
-                }),
+                .when(hovered, |el| {
+                    el.child(media_hover_overlay(item, 12., p, cx))
+                })
+                .when_some(progress, |el, ratio| el.child(card_progress(ratio, 12., p))),
         )
         .child(
             // Definite widths are essential inside an intrinsic horizontal scroller:

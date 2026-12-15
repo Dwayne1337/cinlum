@@ -1,3 +1,4 @@
+use crate::clients::plex::item_actions::MetadataScope;
 use crate::error::{CinlumError, Result};
 use crate::models::{
     AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, ProgressOwner, RecentWatchRoom,
@@ -20,6 +21,17 @@ type StoredProfileRow = (
 /// Queue ID, server ID, item ID, playback position and watched state.
 pub type OfflineWatchEntry = (i64, String, String, i64, bool);
 
+// The previous reader recognizes only bare digests. Keep the two kinds
+// of Plex registration distinct even when all other identifiers match.
+const LINKED_PLEX_ACCOUNT: &str = "linked-plex:";
+const MANUAL_PLEX_ACCOUNT: &str = "manual-plex:";
+
+fn account_digest(kind: ServerType, machine: &str, identity: (&str, &str)) -> String {
+    let bytes =
+        serde_json::to_vec(&(kind, machine, identity)).expect("serializable watch identity");
+    crate::encoding::hex_lower(&Sha256::digest(bytes))
+}
+
 pub(crate) fn watch_account(server: &ServerConnection) -> String {
     // A verified provider user survives token refresh. A connection without a
     // user ID is scoped to the current credential generation.
@@ -27,9 +39,109 @@ pub(crate) fn watch_account(server: &ServerConnection) -> String {
         Some(id) => ("user", id),
         None => ("connection", server.access_token.as_str()),
     };
-    let bytes = serde_json::to_vec(&(server.server_type, &server.machine_id, identity))
-        .expect("serializable watch identity");
-    crate::encoding::hex_lower(&Sha256::digest(bytes))
+    let digest = account_digest(server.server_type, &server.machine_id, identity);
+    if server.server_type == ServerType::Plex && server.plex_linked {
+        format!("{LINKED_PLEX_ACCOUNT}{digest}")
+    } else if server.server_type == ServerType::Plex && identity.0 == "user" {
+        format!("{MANUAL_PLEX_ACCOUNT}{digest}")
+    } else {
+        digest
+    }
+}
+
+// Classify bare digests once, using the registration present at upgrade.
+// Never claim anonymous rows, broken links or later sign-ins.
+fn migrate_plex_accounts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? != 0 {
+        return Ok(());
+    }
+    let mut registrations = tx.prepare(
+        "SELECT s.profile_id, s.id, s.machine_id, s.user_id, s.linked_owner IS NOT NULL
+         FROM servers s LEFT JOIN plex_links l ON l.profile_id=s.profile_id
+          AND l.owner_id=s.linked_owner AND l.member_id=s.user_id
+         WHERE s.server_type='plex' AND trim(s.user_id)<>''
+           AND (s.linked_owner IS NULL OR (l.member_id IS NOT NULL AND trim(s.machine_id)<>''))",
+    )?;
+    let mut rows = registrations.query([])?;
+    while let Some(row) = rows.next()? {
+        let profile: String = row.get(0)?;
+        let server: String = row.get(1)?;
+        let machine: String = row.get(2)?;
+        let member: String = row.get(3)?;
+        let old = account_digest(ServerType::Plex, &machine, ("user", &member));
+        let prefix = if row.get::<_, bool>(4)? {
+            LINKED_PLEX_ACCOUNT
+        } else {
+            MANUAL_PLEX_ACCOUNT
+        };
+        let new = format!("{prefix}{old}");
+        for (table, column) in [
+            ("offline_watch_queue", "account"),
+            ("manual_watch_changes", "account"),
+            ("downloads", "progress_account"),
+        ] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET {column}=?4
+                WHERE profile_id=?1 AND server_id=?2 AND {column}=?3"
+                ),
+                params![profile, server, old, new],
+            )?;
+        }
+    }
+    tx.pragma_update(None, "user_version", 1)?;
+    Ok(())
+}
+
+// The previous binary ignores user_version and stages both kinds of
+// history with INSERT before delivery. Refuse a parallel bare-key history
+// for the same item while a scoped change or checkpoint is outstanding.
+// Matching the digest also avoids blocking a different provider or member
+// that reused the server ID.
+fn guard_plex_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    for table in ["offline_watch_queue", "manual_watch_changes"] {
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS guard_legacy_{table}
+             BEFORE INSERT ON {table}
+             WHEN length(NEW.account)=64 AND EXISTS (
+                 SELECT 1 FROM offline_watch_queue
+                 WHERE profile_id=NEW.profile_id AND server_id=NEW.server_id AND item_id=NEW.item_id
+                   AND account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.account, '{MANUAL_PLEX_ACCOUNT}' || NEW.account)
+                 UNION ALL
+                 SELECT 1 FROM manual_watch_changes
+                 WHERE profile_id=NEW.profile_id AND server_id=NEW.server_id AND item_id=NEW.item_id
+                   AND account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.account, '{MANUAL_PLEX_ACCOUNT}' || NEW.account)
+             )
+             BEGIN
+                 SELECT RAISE(ABORT, 'Pending Plex history requires a newer Cinlum version.');
+             END;"
+        ))?;
+    }
+    Ok(())
+}
+
+pub(crate) struct WatchRequest {
+    pub request_id: String,
+    pub watched: bool,
+    pub checkpoint: Option<i64>,
+    pub accepted: bool,
+}
+
+/// The server accepted a watched change. A recorded receipt prevents
+/// resending it even if the previous checkpoint still needs cleanup.
+#[derive(Debug)]
+pub(crate) enum WatchReceipt {
+    Complete,
+    CleanupPending(CinlumError),
+}
+
+impl WatchReceipt {
+    pub(crate) fn cleanup_result(self) -> Result<()> {
+        match self {
+            Self::Complete => Ok(()),
+            Self::CleanupPending(error) => Err(error),
+        }
+    }
 }
 
 pub struct PlexLinkUpdate<'a> {
@@ -68,21 +180,59 @@ pub(crate) fn scoped_download_id(
 }
 
 pub(crate) fn account_download_id(edition_id: &str, owner: &ProgressOwner) -> String {
+    download_id_for_account(edition_id, &owner.account)
+}
+
+fn download_id_for_account(edition_id: &str, account: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(edition_id.as_bytes());
-    hash.update(owner.account.as_bytes());
+    hash.update(account.as_bytes());
     format!(
         "download-v3:{}",
         crate::encoding::hex_lower(&hash.finalize())
     )
 }
 
+// A disconnected server could not be classified at upgrade. Only an
+// explicit retry can adopt its old bare digest, never another scoped key.
+pub(crate) fn legacy_plex_download_owner(saved: &ProgressOwner, current: &ProgressOwner) -> bool {
+    saved.profile_id == current.profile_id
+        && saved.server_id == current.server_id
+        && current
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| current.account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+            == Some(saved.account.as_str())
+}
+
+// Completed media may be played across registration modes, but its
+// progress owner, partial transfers and write authority never cross over.
+fn same_plex_viewer(saved: &ProgressOwner, current: &ProgressOwner) -> bool {
+    fn digest(account: &str) -> Option<&str> {
+        account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+    }
+    saved.profile_id == current.profile_id
+        && saved.server_id == current.server_id
+        && digest(&saved.account).is_some_and(|id| Some(id) == digest(&current.account))
+}
+
 pub(crate) fn matches_download_edition(row: &DownloadItem, edition_id: &str) -> bool {
-    row.id == edition_id
-        || row
-            .progress_owner
-            .as_ref()
-            .is_some_and(|owner| row.id == account_download_id(edition_id, owner))
+    if row.id == edition_id {
+        return true;
+    }
+    let Some(owner) = &row.progress_owner else {
+        return false;
+    };
+    // Existing files and resume records keep their original IDs. New files
+    // use the full owner so linked and manual editions cannot collide.
+    row.id == account_download_id(edition_id, owner)
+        || owner
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| owner.account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+            .is_some_and(|old| row.id == download_id_for_account(edition_id, old))
 }
 
 /// Apple platforms supply their own accessible Application Support or Caches root.
@@ -195,6 +345,7 @@ impl DownloadRegistry<'_> {
 }
 
 pub struct Storage {
+    plex_lock_dir: Option<PathBuf>,
     download_lock_dir: Option<PathBuf>,
     download_claims: Mutex<HashMap<String, Weak<DownloadClaim>>>,
     conn: Mutex<Connection>,
@@ -206,8 +357,8 @@ impl Storage {
             std::fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(db_path.as_ref())?;
-        let download_lock_dir = if db.path().is_some_and(|path| !path.is_empty()) {
-            Some(std::fs::canonicalize(db_path)?.with_added_extension("download-locks"))
+        let database = if db.path().is_some_and(|path| !path.is_empty()) {
+            Some(std::fs::canonicalize(db_path)?)
         } else {
             None
         };
@@ -306,8 +457,20 @@ impl Storage {
                 server_id TEXT NOT NULL, account TEXT NOT NULL, item_id TEXT NOT NULL,
                 watched INTEGER NOT NULL, checkpoint_id INTEGER,
                 accepted INTEGER NOT NULL DEFAULT 0,
+                attempted INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(profile_id,server_id,account,item_id)
             );
+
+            CREATE TABLE IF NOT EXISTS plex_match_checks (
+                attempt INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_key TEXT NOT NULL,
+                guid_hash TEXT,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS plex_match_rejections (
+                attempt INTEGER PRIMARY KEY
+            );
+            CREATE INDEX IF NOT EXISTS plex_match_latest ON plex_match_checks(item_key, attempt);
 
             CREATE TABLE IF NOT EXISTS scoped_track_prefs (
                 profile_id TEXT NOT NULL,
@@ -361,6 +524,19 @@ impl Storage {
         }
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS watch_latest ON offline_watch_queue(profile_id,server_id,item_id,account)",[])?;
 
+        // A pre-migration journal row may already have reached the provider.
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manual_watch_changes') WHERE name='attempted')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE manual_watch_changes ADD COLUMN attempted INTEGER NOT NULL DEFAULT 1", [])?;
+        }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('manual_watch_changes') WHERE name='request_id')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE manual_watch_changes ADD COLUMN request_id TEXT NOT NULL DEFAULT ''", [])?;
+        }
         // A server and its Home cache belong to an authenticated profile.
         let server_pk_columns: i64 = conn.query_row(
             "SELECT count(*) FROM pragma_table_info('servers') WHERE pk > 0",
@@ -527,9 +703,26 @@ impl Storage {
         // Linked Plex server IDs already scope owner, Home member and machine.
         // Persist that stable scope for connections written before this migration.
         conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
+        migrate_plex_accounts(&conn)?;
+        // A pre-upgrade worker can still own the transfer. Preserve its
+        // progress writes without letting its cached bare digest undo migration.
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS preserve_plex_download_owner
+             AFTER UPDATE OF progress_account ON downloads
+             WHEN length(NEW.progress_account)=64
+               AND OLD.progress_account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.progress_account,
+                                            '{MANUAL_PLEX_ACCOUNT}' || NEW.progress_account)
+             BEGIN
+               UPDATE downloads SET progress_account=OLD.progress_account WHERE id=NEW.id;
+             END;"
+        ))?;
+        guard_plex_history(&conn)?;
         conn.commit()?;
         let storage = Self {
-            download_lock_dir,
+            plex_lock_dir: database
+                .as_ref()
+                .map(|path| path.with_added_extension("plex-locks")),
+            download_lock_dir: database.map(|path| path.with_added_extension("download-locks")),
             download_claims: Mutex::default(),
             conn: Mutex::new(db),
         };
@@ -762,13 +955,18 @@ impl Storage {
         for row in self.list_downloads(profile_id)? {
             registry.require_idle(&row.id)?;
         }
-        self.delete_retired_profile(profile_id, &registry)
+        self.delete_retired_profile(
+            profile_id,
+            &registry,
+            self.plex_link_lock(profile_id, true)?,
+        )
     }
 
     pub(crate) fn delete_retired_profile(
         &self,
         profile_id: &str,
         registry: &DownloadRegistry<'_>,
+        _link: Option<File>,
     ) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
         let mut db = self.conn.lock().unwrap();
@@ -1134,13 +1332,151 @@ impl Storage {
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        Self::invalidate_library_refreshes(&tx, profile_id, server_id)?;
+        Self::expire_library_pages(&tx, profile_id, server_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Keep an earlier uncertainty while another request is in flight.
+    // Rejection removes only that attempt, even across engine instances.
+    pub(crate) fn begin_plex_match(
+        &self,
+        scope: &MetadataScope,
+        item: &str,
+        guid_hash: Option<&str>,
+    ) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO plex_match_checks(item_key, guid_hash) VALUES(?1, ?2)",
+            params![scope.item_key(item), guid_hash],
+        )?;
+        let attempt = tx.last_insert_rowid();
+        // Plex can apply the request even if this process never receives
+        // its response. Commit the guard and expire pre-write reads together.
+        Self::expire_plex_pages(&tx, scope)?;
+        tx.commit()?;
+        Ok(attempt)
+    }
+
+    pub(crate) fn reject_plex_match(&self, attempt: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if conn
+            .execute("DELETE FROM plex_match_checks WHERE attempt=?1", [attempt])
+            .is_err()
+        {
+            // Keep the rejection durable even when cleanup cannot delete the row.
+            conn.execute(
+                "INSERT OR IGNORE INTO plex_match_rejections VALUES(?1)",
+                [attempt],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_plex_match(&self, attempt: i64, confirmed: bool) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        // A successful retry says nothing about when Plex will apply an
+        // earlier unanswered request. Only relax the check if the entire
+        // history is confirmed. Otherwise the latest intent stays binding,
+        // including an Unmatch with no eligible Watchlist target.
+        if confirmed {
+            tx.execute(
+                "UPDATE plex_match_checks SET confirmed=1, guid_hash=NULL
+                 WHERE attempt=?1 AND NOT EXISTS (
+                     SELECT 1 FROM plex_match_checks AS prior
+                     WHERE prior.item_key=plex_match_checks.item_key
+                       AND prior.attempt < ?1 AND prior.confirmed=0 AND prior.attempt NOT IN (SELECT attempt FROM plex_match_rejections)
+                 )",
+                [attempt],
+            )?;
+        }
+        // The surviving row now carries any earlier uncertainty. A late
+        // completion cannot modify a newer intent or restore an old one.
+        tx.execute(
+            "DELETE FROM plex_match_checks WHERE attempt < ?1 AND item_key=(
+                SELECT item_key FROM plex_match_checks WHERE attempt=?1)",
+            [attempt],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn plex_match_check(
+        &self,
+        key: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        Ok(self.plex_match_revision(key)?.map(|(_, check)| check))
+    }
+
+    pub(crate) fn plex_match_revision(
+        &self,
+        key: &str,
+    ) -> Result<Option<(i64, crate::clients::plex::item_actions::CatalogCheck)>> {
+        use crate::clients::plex::item_actions::CatalogCheck;
+        let conn = self.conn.lock().unwrap();
+        // Retry only local cleanup. Never repeat the rejected provider request.
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM plex_match_rejections)", [], |r| r.get::<_,bool>(0))?
+            && conn.execute("DELETE FROM plex_match_checks WHERE attempt IN (SELECT attempt FROM plex_match_rejections)", []).is_ok() {
+            let _ = conn.execute("DELETE FROM plex_match_rejections WHERE attempt NOT IN (SELECT attempt FROM plex_match_checks)", []);
+        }
+        let check = conn.query_row(
+            "SELECT attempt, confirmed, guid_hash FROM plex_match_checks
+             WHERE item_key=?1 AND attempt NOT IN (SELECT attempt FROM plex_match_rejections) ORDER BY attempt DESC LIMIT 1",
+            [key],
+            |row| {
+                let check = if row.get::<_, bool>(1)? {
+                    CatalogCheck::FreshLookup
+                } else if let Some(hash) = row.get(2)? {
+                    CatalogCheck::AwaitingMatch(hash)
+                } else {
+                    CatalogCheck::AwaitingUnmatch
+                };
+                Ok((row.get(0)?, check))
+            },
+        );
+        Ok(check.optional()?)
+    }
+
+    // Matches belong to the machine. Only invalidate freshness and outstanding
+    // refreshes here. Each connection must fetch its own authorized contents.
+    pub(crate) fn expire_plex_metadata(&self, server: &ServerConnection) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::expire_plex_pages(&tx, &MetadataScope::for_server(server))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn expire_plex_pages(tx: &Connection, scope: &MetadataScope) -> Result<()> {
+        let machine = match scope {
+            MetadataScope::Machine(machine) => machine,
+            MetadataScope::Connection(owner) => {
+                return Self::expire_library_pages(tx, &owner.profile_id, &owner.server_id);
+            }
+        };
+        let connections = tx
+            .prepare(
+                "SELECT profile_id, id FROM servers WHERE server_type='plex' AND machine_id=?1",
+            )?
+            .query_map([machine], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (profile, id) in connections {
+            Self::expire_library_pages(tx, &profile, &id)?;
+        }
+        Ok(())
+    }
+
+    fn expire_library_pages(tx: &Connection, profile_id: &str, server_id: &str) -> Result<()> {
+        Self::invalidate_library_refreshes(tx, profile_id, server_id)?;
         tx.execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -1182,6 +1518,75 @@ impl Storage {
         )?)
     }
 
+    // A linked HTTP file probe pins the local credentials for its short
+    // request. Writers fail fast instead of holding SQLite or a UI thread
+    // across network I/O. Lock files remain stable across engine instances.
+    pub(crate) fn plex_link_lock(&self, profile: &str, exclusive: bool) -> Result<Option<File>> {
+        let Some(dir) = &self.plex_lock_dir else {
+            // In-memory storage has no shared engine or playback client.
+            return Ok(None);
+        };
+        std::fs::create_dir_all(dir)?;
+        let name = crate::encoding::hex_lower(&Sha256::digest(profile.as_bytes()));
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(name))?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match lock {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CinlumError::Network {
+                message:
+                    "Plex is checking playback or changing accounts. Please retry in a moment."
+                        .into(),
+            }),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Distinguish an explicitly manual connection from a stale or broken link
+    /// in one read. Server IDs are caller supplied and carry no transport policy.
+    pub(crate) fn plex_route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let link = conn
+            .query_row(
+                "SELECT s.linked_owner, l.member_token FROM servers s
+             LEFT JOIN plex_links l ON l.profile_id=s.profile_id AND l.owner_id=s.linked_owner
+                AND l.member_id=s.user_id
+             WHERE s.profile_id=?1 AND s.id=?2 AND s.server_type='plex'
+               AND s.machine_id=?3 AND s.access_token=?4 AND s.user_id IS ?5",
+                params![
+                    server.profile_id,
+                    server.id,
+                    server.machine_id,
+                    server.access_token,
+                    server.user_id
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match link {
+            Some((None, None)) if !server.plex_linked => Ok(None),
+            Some((Some(_), Some(member))) if server.plex_linked && !member.is_empty() => {
+                Ok(Some(member))
+            }
+            _ => Err(CinlumError::Network {
+                message: "Plex connection changed. Refresh the server and try again.".into(),
+            }),
+        }
+    }
+
     pub fn server_link(
         &self,
         server: &ServerConnection,
@@ -1202,6 +1607,7 @@ impl Storage {
             servers,
             expected_revision,
         } = update;
+        let _link = self.plex_link_lock(local, true)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let active: bool = tx.query_row(
@@ -1283,7 +1689,7 @@ impl Storage {
             ServerType::Emby => "emby",
         };
         let alt_json = serde_json::to_string(&server.alternate_urls)?;
-        conn.execute(
+        let changed = conn.execute(
             "INSERT INTO servers (id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id, profile_id) DO UPDATE SET
@@ -1295,7 +1701,8 @@ impl Storage {
                 user_id = excluded.user_id,
                 machine_id = excluded.machine_id,
                 is_owned = excluded.is_owned,
-                profile_id = excluded.profile_id",
+                profile_id = excluded.profile_id
+             WHERE servers.linked_owner IS NULL",
             params![
                 server.id,
                 server.name,
@@ -1309,13 +1716,18 @@ impl Storage {
                 server.profile_id
             ],
         )?;
+        if changed == 0 {
+            return Err(CinlumError::InvalidInput {
+                message: "This server is linked to a Plex account. Disconnect it before adding it manually.".into(),
+            });
+        }
         Ok(())
     }
 
     pub fn list_servers(&self, profile_id: &str) -> Result<Vec<ServerConnection>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id
+            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id, linked_owner IS NOT NULL
              FROM servers WHERE profile_id = ?1 ORDER BY name ASC",
         )?;
         let rows = stmt
@@ -1330,6 +1742,7 @@ impl Storage {
                 let alternate_urls: Vec<String> =
                     serde_json::from_str(&alt_json).unwrap_or_default();
                 Ok(ServerConnection {
+                    plex_linked: r.get(10)?,
                     id: r.get(0)?,
                     name: r.get(1)?,
                     server_type,
@@ -1359,7 +1772,7 @@ impl Storage {
     ) -> Result<ServerConnection> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id
+            "SELECT id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id, linked_owner IS NOT NULL
              FROM servers WHERE id = ?1 AND profile_id = ?2",
             params![server_id,profile_id],
             |r| {
@@ -1373,6 +1786,7 @@ impl Storage {
                 let alternate_urls: Vec<String> =
                     serde_json::from_str(&alt_json).unwrap_or_default();
                 Ok(ServerConnection {
+                    plex_linked: r.get(10)?,
                     id: r.get(0)?,
                     name: r.get(1)?,
                     server_type,
@@ -1400,6 +1814,12 @@ impl Storage {
             conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
                 row.get(0)
             })?;
+        let linked: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM servers WHERE profile_id=?1 AND id=?2 AND linked_owner IS NOT NULL)",
+            params![profile_id,server_id], |row| row.get(0))?;
+        let _link = linked
+            .then(|| self.plex_link_lock(&profile_id, true))
+            .transpose()?;
         Self::invalidate_library_refreshes(&conn, &profile_id, server_id)?;
         conn.execute(
             "DELETE FROM library_cache WHERE server_id=?1 AND profile_id=?2",
@@ -1703,6 +2123,17 @@ impl Storage {
         item_id: &str,
         version_id: Option<&str>,
     ) -> Result<Option<DownloadItem>> {
+        self.completed_copy(profile_id, server_id, item_id, version_id, true)
+    }
+
+    pub(crate) fn completed_copy(
+        &self,
+        profile_id: &str,
+        server_id: &str,
+        item_id: &str,
+        version_id: Option<&str>,
+        allow_ownerless: bool,
+    ) -> Result<Option<DownloadItem>> {
         let selected =
             version_id.map(|version| scoped_download_id(profile_id, server_id, item_id, version));
         let current = match self.get_server_for_profile(server_id, profile_id) {
@@ -1710,17 +2141,41 @@ impl Storage {
             Err(CinlumError::NotFound { .. }) => None,
             Err(error) => return Err(error),
         };
-        Ok(self.list_downloads(profile_id)?.into_iter().filter(|d| {
-            d.server_id == server_id
-                && d.item_id == item_id
-                && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now)
-                && selected.as_ref().is_none_or(|id| matches_download_edition(d, id))
-                && d.status == DownloadStatus::Completed
-                && d.local_path
-                    .as_ref()
-                    .map(|p| Path::new(p).is_file())
-                    .unwrap_or(false)
-        }).min_by_key(|row| row.progress_owner.is_none()))
+        let eligible = |row: &DownloadItem| match (&row.progress_owner, &current) {
+            (None, _) => allow_ownerless,
+            (Some(_), None) => true,
+            (Some(saved), Some(now)) => {
+                saved == now
+                    || legacy_plex_download_owner(saved, now)
+                    || (allow_ownerless && same_plex_viewer(saved, now))
+            }
+        };
+        let mut copy = self
+            .list_downloads(profile_id)?
+            .into_iter()
+            .filter(|row| {
+                row.server_id == server_id
+                    && row.item_id == item_id
+                    && row.status == DownloadStatus::Completed
+                    && eligible(row)
+                    && selected
+                        .as_ref()
+                        .is_none_or(|id| matches_download_edition(row, id))
+                    && row
+                        .local_path
+                        .as_ref()
+                        .is_some_and(|p| Path::new(p).is_file())
+            })
+            .min_by_key(|row| (row.progress_owner.is_none(), row.progress_owner != current));
+        // Eligibility is evaluated before stripping the history owner. Neither
+        // a legacy file nor a peer registration can assign playback history.
+        if let Some(row) = &mut copy
+            && current.is_some()
+            && row.progress_owner != current
+        {
+            row.progress_owner = None;
+        }
+        Ok(copy)
     }
 
     pub(crate) fn shared_download_path(&self, id: &str, path: &str) -> Result<bool> {
@@ -2077,20 +2532,109 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn pending_in_other_plex_mode(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        before: Option<i64>,
+    ) -> Result<bool> {
+        Self::peer_history_pending(&self.conn.lock().unwrap(), owner, item, before)
+    }
+
+    fn peer_history_pending(
+        conn: &Connection,
+        owner: &ProgressOwner,
+        item: &str,
+        before: Option<i64>,
+    ) -> Result<bool> {
+        // The delivery lock also covers the other registration mode. Both
+        // modes can update the same Plex item, but neither may send, discard
+        // or claim a pending edit from the other registration.
+        let peer = owner
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .map(|digest| format!("{MANUAL_PLEX_ACCOUNT}{digest}"))
+            .or_else(|| {
+                owner
+                    .account
+                    .strip_prefix(MANUAL_PLEX_ACCOUNT)
+                    .map(|digest| format!("{LINKED_PLEX_ACCOUNT}{digest}"))
+            });
+        if let Some(account) = peer {
+            // Compare both queues in one snapshot. AUTOINCREMENT orders
+            // checkpoints across registrations. Only the newer one waits.
+            return Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4
+                 AND (?5 IS NULL OR id < ?5)
+                 AND NOT EXISTS (SELECT 1 FROM manual_watch_changes AS receipt
+                    WHERE receipt.profile_id=?1 AND receipt.server_id=?2 AND receipt.account=?3
+                    AND receipt.item_id=?4 AND receipt.accepted=1
+                    AND receipt.checkpoint_id=offline_watch_queue.id)
+                 UNION ALL SELECT 1 FROM manual_watch_changes
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4 AND accepted=0)",
+                params![owner.profile_id, owner.server_id, account, item, before],
+                |row| row.get::<_, bool>(0),
+            )?);
+        }
+        Ok(false)
+    }
+
     // The delivery lock serializes manual requests across processes. Checkpoints
     // are still free to replace one another while the provider request is in flight.
+    #[cfg(test)]
     pub(crate) fn journal_watched_change(
         &self,
         owner: &ProgressOwner,
         item: &str,
         watched: bool,
         pending: Option<i64>,
-    ) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![owner.profile_id,owner.server_id,owner.account,item,watched,pending],
+    ) -> Result<bool> {
+        self.journal_watch_request(owner, item, watched, pending, "")
+    }
+
+    pub(crate) fn journal_watch_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        watched: bool,
+        pending: Option<i64>,
+        request_id: &str,
+    ) -> Result<bool> {
+        // Staging a playback stop does not take the delivery lock. Serialize
+        // its commit against both the peer lookup and this journal write.
+        let mut connection = self.conn.lock().unwrap();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::peer_history_pending(&tx, owner, item, None)? {
+            return Err(CinlumError::InvalidInput {
+                message: "This title has unsynced history on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
+            });
+        }
+        // Only a request known never to have left this client can be
+        // replaced. Move its checkpoint boundary to the latest button press.
+        let written = tx.execute(
+            "INSERT INTO manual_watch_changes(profile_id,server_id,account,item_id,watched,checkpoint_id,attempted,request_id)
+             VALUES(?1,?2,?3,?4,?5,?6,0,?7)
+             ON CONFLICT(profile_id,server_id,account,item_id) DO UPDATE SET
+                 watched=excluded.watched,checkpoint_id=excluded.checkpoint_id,request_id=excluded.request_id
+             WHERE attempted=0 AND accepted=0",
+            params![owner.profile_id,owner.server_id,owner.account,item,watched,pending,request_id],
         )?;
+        tx.commit()?;
+        Ok(written == 1)
+    }
+
+    pub(crate) fn mark_watch_attempt(&self, owner: &ProgressOwner, item: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE manual_watch_changes SET attempted=1
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4 AND accepted=0",
+            params![owner.profile_id, owner.server_id, owner.account, item],
+        )?;
+        if changed != 1 {
+            return Err(CinlumError::Storage {
+                message: "The pending watched change is no longer available.".into(),
+            });
+        }
         Ok(())
     }
 
@@ -2113,22 +2657,39 @@ impl Storage {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(crate) fn watch_request(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+    ) -> Result<Option<WatchRequest>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT request_id,watched,checkpoint_id,accepted FROM manual_watch_changes
+             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
+                params![owner.profile_id, owner.server_id, owner.account, item],
+                |row| {
+                    Ok(WatchRequest {
+                        request_id: row.get(0)?,
+                        watched: row.get(1)?,
+                        checkpoint: row.get(2)?,
+                        accepted: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub(crate) fn manual_watch_change(
         &self,
         owner: &ProgressOwner,
         item: &str,
     ) -> Result<Option<(bool, Option<i64>, bool)>> {
         Ok(self
-            .conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT watched,checkpoint_id,accepted FROM manual_watch_changes
-             WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4",
-                params![owner.profile_id, owner.server_id, owner.account, item],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?)
+            .watch_request(owner, item)?
+            .map(|row| (row.watched, row.checkpoint, row.accepted)))
     }
 
     pub(crate) fn reject_manual_request(&self, owner: &ProgressOwner, item: &str) -> Result<()> {
@@ -2145,7 +2706,7 @@ impl Storage {
         owner: &ProgressOwner,
         item: &str,
         pending: Option<i64>,
-    ) -> Result<()> {
+    ) -> Result<WatchReceipt> {
         let mut conn = self.conn.lock().unwrap();
         let mut finish = |defer: bool| -> Result<()> {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2184,9 +2745,13 @@ impl Storage {
         };
         // If even the receipt fails, the original durable record remains
         // available for idempotent retry after restart.
-        finish(false).inspect_err(|_| {
-            let _ = finish(true);
-        })
+        match finish(false) {
+            Ok(()) => Ok(WatchReceipt::Complete),
+            Err(error) => {
+                finish(true)?;
+                Ok(WatchReceipt::CleanupPending(error))
+            }
+        }
     }
 
     pub(crate) fn watch_entry_matches(&self, id: i64, server: &ServerConnection) -> Result<bool> {
@@ -2384,6 +2949,133 @@ fn hash_pin(pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn failed_library_expiry_rolls_back_the_match_guard() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Connection(ProgressOwner {
+            profile_id: "default".into(),
+            server_id: "local".into(),
+            account: "member".into(),
+        });
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_expiry BEFORE INSERT ON library_revisions
+             BEGIN SELECT RAISE(ABORT, 'fixture cache failure'); END;",
+            )
+            .unwrap();
+        assert!(storage.begin_plex_match(&scope, "42", None).is_err());
+        assert_eq!(
+            storage.plex_match_check(&scope.item_key("42")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn rejected_match_cleanup_retries_without_hiding_the_prior_check() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Machine("shared".into());
+        let key = scope.item_key("film");
+        let prior = storage
+            .begin_plex_match(&scope, "film", Some("old"))
+            .unwrap();
+        let rejected = storage.begin_plex_match(&scope, "film", None).unwrap();
+        storage.conn.lock().unwrap().execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON plex_match_checks BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        storage.reject_plex_match(rejected).unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER blocked")
+            .unwrap();
+        assert_eq!(storage.plex_match_revision(&key).unwrap().unwrap().0, prior);
+        assert_eq!(
+            storage
+                .conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn uncertain_plex_match_retires_only_older_attempts_for_the_same_item() {
+        use crate::clients::plex::item_actions::CatalogCheck;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.db");
+        let first = Storage::open(&path).unwrap();
+        let second = Storage::open(&path).unwrap();
+        let scope = MetadataScope::Machine("fixture".into());
+        let key = scope.item_key("item");
+        first.begin_plex_match(&scope, "other", None).unwrap();
+        let old = first.begin_plex_match(&scope, "item", None).unwrap();
+        let current = second
+            .begin_plex_match(&scope, "item", Some("selected"))
+            .unwrap();
+        let newest = first.begin_plex_match(&scope, "item", None).unwrap();
+        second.finish_plex_match(current, false).unwrap();
+        first.finish_plex_match(old, true).unwrap();
+        assert!(matches!(
+            first.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::AwaitingUnmatch)
+        ));
+        first.reject_plex_match(newest).unwrap();
+        assert!(
+            matches!(second.plex_match_check(&key).unwrap(), Some(CatalogCheck::AwaitingMatch(hash)) if hash == "selected")
+        );
+        assert!(
+            first
+                .plex_match_check(&scope.item_key("other"))
+                .unwrap()
+                .is_some()
+        );
+        let remaining: i64 = first
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 2);
+    }
+
+    #[test]
+    fn pre_migration_manual_changes_are_never_treated_as_unsent() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database_path(dir.path());
+        let owner = ProgressOwner {
+            profile_id: "default".into(),
+            server_id: "s".into(),
+            account: "a".into(),
+        };
+        {
+            let storage = Storage::open(&db).unwrap();
+            storage.conn.lock().unwrap().execute_batch(
+                "ALTER TABLE manual_watch_changes DROP COLUMN attempted;
+                 INSERT INTO manual_watch_changes(profile_id, server_id, account, item_id, watched, checkpoint_id)
+                 VALUES ('default', 's', 'a', '42', 1, 123);"
+            ).unwrap();
+        }
+        let storage = Storage::open(&db).unwrap();
+        assert!(
+            !storage
+                .journal_watched_change(&owner, "42", false, None)
+                .unwrap()
+        );
+        assert_eq!(
+            storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(123), false))
+        );
+    }
 
     fn open_concurrently(path: &Path) {
         let ready = std::sync::Barrier::new(4);

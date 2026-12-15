@@ -100,6 +100,7 @@ fn render_detail_view(
     let local = !item.server_id.is_empty();
     let target = dv.playback_target(item);
     let item_for_watched = item.clone();
+    let (watched_label, next_watched) = dv.watched_action(item.is_watched);
     let item_for_fav = item.clone();
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
@@ -140,18 +141,22 @@ fn render_detail_view(
                     cx,
                 ))
             })
-            .child(secondary_icon_button(
-                "detail-watched",
-                Some("icons/check.svg"),
-                if item.is_watched {
-                    "Watched"
-                } else {
-                    "Mark Watched"
-                },
-                p,
-                move |app, _, cx| app.toggle_watched(item_for_watched.clone(), cx),
-                cx,
-            ))
+            .child(if dv.waiting_for_watch_choice() {
+                div()
+                    .text_color(p.text_muted)
+                    .child("Checking watched status…")
+                    .into_any_element()
+            } else {
+                secondary_icon_button(
+                    "detail-watched",
+                    Some("icons/check.svg"),
+                    watched_label,
+                    p,
+                    move |app, _, cx| app.set_watched(item_for_watched.clone(), next_watched, cx),
+                    cx,
+                )
+                .into_any_element()
+            })
             .child(secondary_icon_button(
                 "detail-fav",
                 Some("icons/heart.svg"),
@@ -908,6 +913,10 @@ fn render_episode_row(
 
     div()
         .id(detail_row_id(index, &ep.server_id, &ep.id))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            super::media_menu::for_item(ep, cx),
+        )
         .w_full()
         .flex_none()
         .p(px(12.0))
@@ -950,16 +959,7 @@ fn render_episode_row(
                         .into_any_element(),
                 })
                 .when_some(progress, |el, ratio| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(3.5))
-                            .bg(rgba(0x000000AA))
-                            .child(div().h_full().w(px(152.0 * ratio)).bg(p.accent)),
-                    )
+                    el.child(super::card_progress(ratio, 9., p))
                 }),
         )
         .child(

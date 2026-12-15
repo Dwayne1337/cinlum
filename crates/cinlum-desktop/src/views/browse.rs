@@ -167,70 +167,92 @@ pub fn catalog_card(
         .and_then(|u| this.image_for_url(u, cx));
     let target = item.clone();
     let (card, hovered) = super::media_card(this, format!("{id}::{}", item.id).into(), cx);
-    card.w(px(156.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(7.0))
-        .cursor_pointer()
-        .on_activate(p, cx, move |app, _, cx| {
-            app.open_catalog(target.clone(), cx)
-        })
-        .child(
-            div()
-                .relative()
-                .w(px(156.0))
-                .h(px(234.0))
-                .rounded(px(10.0))
-                .overflow_hidden()
-                .bg(p.surface)
-                .child(match poster {
-                    Some(image) => img(image)
-                        .size_full()
-                        .rounded(px(10.0))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
-                    None => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
-                        .into_any_element(),
-                })
-                .when(hovered, |el| {
-                    el.child(
-                        velorra::HoverOverlay::new("catalog-hover-fade", div())
-                            .radius(10.0)
-                            .border_color(p.accent),
+    card.on_mouse_down(
+        gpui::MouseButton::Right,
+        super::media_menu::for_catalog(item, cx),
+    )
+    .w(px(156.0))
+    .flex_none()
+    .flex()
+    .flex_col()
+    .gap(px(7.0))
+    .cursor_pointer()
+    .on_activate(p, cx, move |app, _, cx| {
+        app.open_catalog(target.clone(), cx)
+    })
+    .child(
+        div()
+            .relative()
+            .w(px(156.0))
+            .h(px(234.0))
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .bg(p.surface)
+            .child(match poster {
+                Some(image) => img(image)
+                    .size_full()
+                    .rounded(px(10.0))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
+                    .into_any_element(),
+            })
+            .when(
+                this.secondary.watchlist_membership(item) == Some(true),
+                |poster| {
+                    poster.child(
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .left(px(8.))
+                            .size(px(26.))
+                            .rounded_full()
+                            .bg(p.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
                     )
-                }),
-        )
-        .child(
-            div()
-                .w(px(156.0))
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(p.text)
-                .line_clamp(2)
-                .child(SharedString::from(item.title.clone())),
-        )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.text_muted)
-                .child(SharedString::from(format!(
-                    "{}{}",
-                    if item.media_type == MediaType::Show {
-                        "TV show"
-                    } else {
-                        "Movie"
-                    },
-                    item.year.map(|y| format!(" · {y}")).unwrap_or_default()
-                ))),
-        )
-        .into_any_element()
+                },
+            )
+            .when(hovered, |el| {
+                el.child(
+                    velorra::HoverOverlay::new("catalog-hover-fade", div())
+                        .radius(10.0)
+                        .border_color(p.accent),
+                )
+            }),
+    )
+    .child(
+        div()
+            .w(px(156.0))
+            .text_size(px(13.0))
+            .line_height(px(19.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(p.text)
+            .line_clamp(2)
+            .child(SharedString::from(item.title.clone())),
+    )
+    .child(
+        div()
+            .text_size(px(11.5))
+            .text_color(p.text_muted)
+            .child(SharedString::from(format!(
+                "{}{}",
+                if item.media_type == MediaType::Show {
+                    "TV show"
+                } else {
+                    "Movie"
+                },
+                item.year.map(|y| format!(" · {y}")).unwrap_or_default()
+            ))),
+    )
+    .into_any_element()
 }
 
 pub fn catalog_grid(
@@ -471,22 +493,61 @@ pub fn catalog_actions(
         && let Some(profile) = this.active_profile.as_ref().map(|p| p.id.clone())
     {
         let key = key.to_string();
+        let busy = view.watchlist_busy;
+        // A standalone Discover card is independent of the last local detail.
+        let association = if allow_request {
+            None
+        } else {
+            this.detail_view.watchlist_association.clone()
+        };
+        let target = if association.is_some() {
+            this.detail_view
+                .watchlist_target
+                .as_ref()
+                .filter(|t| t.id == item.id && t.media_type == item.media_type)
+        } else {
+            Some(item)
+        }
+        .cloned();
+        let member = association.as_ref().map(|a| a.member());
+        let generation = this.secondary.member_generation;
+        let membership = this.secondary.watchlist_membership_for(item, member);
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
-            Some(if item.in_watchlist {
+            Some(if membership == Some(true) {
                 "icons/check.svg"
             } else {
-                "icons/plus.svg"
+                "icons/bookmark.svg"
             }),
-            if view.watchlist_busy {
-                "Updating…"
-            } else if item.in_watchlist {
-                "In Watchlist"
-            } else {
-                "Add to Watchlist"
+            match membership {
+                _ if busy => "Updating…",
+                Some(true) => "In Watchlist",
+                Some(false) => "Add to Watchlist",
+                None if this.secondary.watchlist_loading_for(member) => "Checking Watchlist…",
+                None => "Retry Watchlist",
             },
             p,
-            move |app, _, cx| app.toggle_catalog_watchlist(key.clone(), profile.clone(), cx),
+            move |app, _, cx| {
+                if busy
+                    || app.secondary.member_generation != generation
+                    || (!allow_request && app.detail_view.catalog_key.as_ref() != Some(&key))
+                {
+                    return;
+                }
+                if let Some(saved) = membership {
+                    let Some(target) = target.clone() else { return };
+                    app.toggle_catalog_watchlist(
+                        target,
+                        profile.clone(),
+                        saved,
+                        association.clone(),
+                        cx,
+                    )
+                } else {
+                    app.load_watchlist(association.clone(), cx);
+                    cx.notify();
+                }
+            },
             cx,
         ));
     }
