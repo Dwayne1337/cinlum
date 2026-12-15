@@ -15,6 +15,48 @@ pub fn set_window_controls_visible(window: &gpui::Window, visible: bool) {
     );
 }
 
+/// Share GPUI's platform so mouse movement restores the cursor through its normal input path.
+pub struct PlayerCursor(pub Rc<dyn gpui::Platform>);
+impl gpui::Global for PlayerCursor {}
+
+pub fn hide_idle_player_cursor(window: &gpui::Window, cx: &App) {
+    if pointer_over_window(window) {
+        cx.global::<PlayerCursor>()
+            .0
+            .hide_cursor_until_mouse_moves();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pointer_over_window(window: &gpui::Window) -> bool {
+    window.is_window_hovered()
+}
+
+// GPUI reports keyboard focus as hover on macOS, even with the pointer outside the app.
+#[cfg(target_os = "macos")]
+fn pointer_over_window(window: &gpui::Window) -> bool {
+    use objc2::MainThreadOnly;
+    use objc2_app_kit::{NSEvent, NSView, NSWindow};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: GPUI owns the live AppKit view for this borrow on the UI thread.
+    let view = unsafe { &*handle.ns_view.cast::<NSView>().as_ptr() };
+    view.window().is_some_and(|native| {
+        native.windowNumber()
+            == NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                NSEvent::mouseLocation(),
+                0,
+                view.mtm(),
+            )
+    })
+}
+
 type OpenResult = Result<WindowHandle<CinlumApp>, String>;
 #[derive(Default)]
 struct OpeningWindow {

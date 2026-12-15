@@ -155,7 +155,9 @@ fn main() {
     });
 
     let windows = DesktopWindows::new(engine, image_cache, tokio_rt.handle().clone());
-    let app = gpui_platform::application().with_assets(assets::cinlum_assets());
+    let platform = gpui_platform::current_platform(false);
+    let app =
+        gpui::Application::with_platform(platform.clone()).with_assets(assets::cinlum_assets());
     let url_context: Rc<RefCell<Option<gpui::AsyncApp>>> = Rc::new(RefCell::new(None));
     let url_windows = windows.clone();
     let urls_cx = Rc::clone(&url_context);
@@ -176,6 +178,7 @@ fn main() {
     });
 
     app.run(move |cx: &mut App| {
+        cx.set_global(lifecycle::PlayerCursor(platform));
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         theme::register_inter(cx);
 
