@@ -38,6 +38,11 @@ struct QuickAttempt {
     secret: String,
 }
 
+fn watchlist_member_key(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::encoding::hex_lower(&Sha256::digest(token.as_bytes()))
+}
+
 fn changed_plex_match() -> CinlumError {
     CinlumError::InvalidInput {
         message: "The Plex match changed. Reopen the title before editing your Watchlist.".into(),
@@ -1581,20 +1586,10 @@ impl CinlumEngine {
     }
 
     pub async fn get_explore_result(&self) -> Result<ExploreResult> {
-        let (settings, servers) = self.discovery_sources()?;
-        let profile_token = servers
-            .iter()
-            .find(|s| s.server_type == ServerType::Plex)
-            .map(|s| self.plex_session(s))
-            .transpose()?
-            .flatten();
-        let plex_token = profile_token.as_deref().or_else(|| {
-            servers
-                .iter()
-                .find(|s| s.server_type == ServerType::Plex)
-                .map(|s| s.access_token.as_str())
-        });
-        Ok(self.explore.get_explore_result(&settings, plex_token).await)
+        let profile = self.storage.active_profile()?.id;
+        self.explore_with_member(&profile)
+            .await
+            .map(|(_, result)| result)
     }
 
     pub async fn search_catalog(&self, query: String) -> Result<Vec<CatalogItem>> {
@@ -2672,33 +2667,15 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<(WatchlistAssociation, String)> {
-        use sha2::{Digest, Sha256};
         let key = MetadataScope::for_server(server).item_key(item_id);
         let token = self.watchlist_token(server)?;
-        let primary = self
-            .storage
-            .list_servers(&server.profile_id)?
-            .into_iter()
-            .find(|s| s.server_type == ServerType::Plex);
-        // Servers linked to the same member share a Watchlist even when
-        // Plex issues different server tokens. Keep member tokens out of UI state.
-        let other_watchlist = if let Some(first) = primary
-            && first.id != server.id
-            && self.watchlist_token(&first)? != token
-        {
-            Some(crate::encoding::hex_lower(&Sha256::digest(
-                token.as_bytes(),
-            )))
-        } else {
-            None
-        };
         Ok((
             WatchlistAssociation {
                 owner: server.into(),
                 item_id: item_id.into(),
                 revision: self.storage.plex_match_revision(&key)?,
                 key,
-                other_watchlist,
+                member: watchlist_member_key(&token),
             },
             token,
         ))
@@ -2747,15 +2724,39 @@ impl CinlumEngine {
             .transpose()
     }
 
+    pub fn explore_member(&self, profile_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .primary_watchlist_token(profile_id)?
+            .as_deref()
+            .map(watchlist_member_key))
+    }
+
+    /// Derive the cache owner from the same member token used by this request.
+    pub async fn explore_with_member(
+        &self,
+        profile_id: &str,
+    ) -> Result<(Option<String>, ExploreResult)> {
+        self.require_active_profile(profile_id)?;
+        let settings = self.storage.get_settings(profile_id)?;
+        let token = self.primary_watchlist_token(profile_id)?;
+        let member = token.as_deref().map(watchlist_member_key);
+        let result = self
+            .explore
+            .get_explore_result(&settings, token.as_deref())
+            .await;
+        Ok((member, result))
+    }
+
     pub async fn toggle_resolved_watchlist(
         &self,
         profile_id: String,
         target: &CatalogItem,
         add: bool,
-        association: Option<WatchlistAssociation>,
+        association: Option<&WatchlistAssociation>,
+        member: &str,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
-        let token = if let Some(expected) = &association {
+        let token = if let Some(expected) = association {
             let (server, token) = self.watchlist_server(&profile_id, expected)?;
             if expected.needs_lookup() {
                 // Plex may apply an older request after a retry without
@@ -2772,10 +2773,14 @@ impl CinlumEngine {
                 token
             }
         } else {
-            return self
-                .toggle_watchlist_for_profile(profile_id, target.id.clone(), add)
-                .await;
+            self.primary_watchlist_token(&profile_id)?
+                .ok_or_else(changed_plex_match)?
         };
+        if watchlist_member_key(&token) != member {
+            return Err(CinlumError::Auth {
+                message: "The Plex member changed. Refresh Watchlist and try again.".into(),
+            });
+        }
         self.explore
             .toggle_plex_watchlist(&token, &target.id, add)
             .await

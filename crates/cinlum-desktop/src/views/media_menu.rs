@@ -274,14 +274,11 @@ impl Menu {
             .item
             .as_ref()
             .is_some_and(|i| app.plex_metadata_pending(i));
-        let other = self
-            .association
-            .as_ref()
-            .and_then(WatchlistAssociation::other_watchlist);
+        let member = self.association.as_ref().map(WatchlistAssociation::member);
         if updating {
             rows.push(Row::note("Updating Plex metadata…"));
         } else if self.catalog_lookup.is_some()
-            || (self.catalog.is_some() && app.secondary.watchlist_loading_for(other))
+            || (self.catalog.is_some() && app.secondary.watchlist_loading_for(member))
         {
             rows.push(Row::note("Checking Watchlist…"));
         } else if let Some(c) = self
@@ -295,7 +292,7 @@ impl Menu {
                 .is_some_and(|view| view.watchlist_busy)
             {
                 rows.push(Row::note("Updating Watchlist…"));
-            } else if let Some(exists) = app.secondary.watchlist_membership_for(c, other) {
+            } else if let Some(exists) = app.secondary.watchlist_membership_for(c, member) {
                 let series = self.item.as_ref().is_some_and(|i| {
                     matches!(i.media_type, MediaType::Episode | MediaType::Season)
                 });
@@ -571,11 +568,8 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
             let Some(catalog) = menu.catalog else {
                 return;
             };
-            let other = menu
-                .association
-                .as_ref()
-                .and_then(WatchlistAssociation::other_watchlist);
-            if app.secondary.watchlist_membership_for(&catalog, other) != Some(!add) {
+            let member = menu.association.as_ref().map(WatchlistAssociation::member);
+            if app.secondary.watchlist_membership_for(&catalog, member) != Some(!add) {
                 return;
             }
             let key = catalog_key(&catalog);

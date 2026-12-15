@@ -58,13 +58,13 @@ pub struct WatchlistAssociation {
     pub(crate) item_id: String,
     pub(crate) key: String,
     pub(crate) revision: Option<(i64, CatalogCheck)>,
-    pub(crate) other_watchlist: Option<String>,
+    pub(crate) member: String,
 }
 
 impl WatchlistAssociation {
-    /// Opaque in-memory key for an account other than the Explore member.
-    pub fn other_watchlist(&self) -> Option<&str> {
-        self.other_watchlist.as_deref()
+    /// Opaque in-memory key, independent of which member currently owns Explore.
+    pub fn member(&self) -> &str {
+        &self.member
     }
 
     pub fn needs_lookup(&self) -> bool {

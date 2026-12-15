@@ -187,7 +187,10 @@ impl ExploreClient {
     async fn plex_discover_trending(&self, token: &str) -> Result<Vec<CatalogItem>> {
         self.plex_catalog_feed(
             token,
-            "https://discover.provider.plex.tv/hubs/sections/home/trending?count=25",
+            &format!(
+                "{}/hubs/sections/home/trending?count=25",
+                self.watchlist_base
+            ),
             false,
         )
         .await

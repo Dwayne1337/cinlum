@@ -528,6 +528,19 @@ def exercise(launch, server):
     client.command("home")
     client.command("secondary_click", x=366, y=209)
     assert "Remove from Watchlist" not in menu_with("Add to Watchlist")["actions"]
+    dismiss()
+
+    # Insert another member first in Explore's order, then disconnect it.
+    # The remaining member's read fails through the disabled HTTPS proxy.
+    client.command("fixture_server", server=dict(connection, name="A first member"))
+    client.wait(lambda s: s["server_count"] == 2, "two Watchlist members")
+    client.command("fixture_watchlist", items=[dict(saved, id="shared")])
+    client.command("fixture_disconnect")
+    client.wait(lambda s: s["server_count"] == 1 and s["continue_watching"], "member promoted")
+    client.command("secondary_click", x=366, y=209)
+    assert "Remove from Watchlist" not in menu_with("Retry Watchlist")["actions"]
+    client.command("fixture_watchlist", items=[])
+    assert "Remove from Watchlist" not in menu_with("Add to Watchlist")["actions"]
     return client
 
 

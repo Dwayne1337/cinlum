@@ -141,7 +141,15 @@ async fn fixture() -> Fixture {
                         "guid":if legacy {Some("com.plexapp.agents.imdb://tt100")} else {None},
                         "Guid":[{"id":"imdb://tt100"},{"id":"tmdb://123"}]}]}})
                 } else if path.starts_with("/library/sections/watchlist/all?") {
-                    json!({"MediaContainer":{"size":0,"totalSize":0}})
+                    if token == "second" {
+                        json!({"MediaContainer":{"size":1,"totalSize":1,"Metadata":[
+                            {"ratingKey":"current","type":"movie","title":"Film"}
+                        ]}})
+                    } else {
+                        json!({"MediaContainer":{"size":0,"totalSize":0}})
+                    }
+                } else if path.starts_with("/hubs/sections/home/trending?") {
+                    json!({"MediaContainer":{"size":0}})
                 } else if path == "/library/sections" {
                     json!({"MediaContainer":{"Directory":[]}})
                 } else if path == "/api/v2/home/users/restricted/2" {
@@ -641,21 +649,22 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
     let association = engine
         .plex_watchlist_association(&servers[1], "42")
         .unwrap();
-    assert!(
-        engine
-            .plex_watchlist_association(&servers[0], "42")
-            .unwrap()
-            .other_watchlist()
-            .is_none()
+    let first = engine
+        .plex_watchlist_association(&servers[0], "42")
+        .unwrap();
+    assert_eq!(
+        engine.explore_member(&profile).unwrap().as_deref(),
+        Some(first.member())
     );
-    assert!(association.other_watchlist().is_some());
+    assert_ne!(association.member(), first.member());
     fixture.requests.lock().unwrap().clear();
-    assert!(
-        engine
-            .watchlist_for_association(&association)
-            .await
-            .unwrap()
-            .is_empty()
+    let saved = engine
+        .watchlist_for_association(&association)
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.contains(&(MediaType::Movie, "current".into())),
+        selected == "second"
     );
     assert_eq!(
         *fixture.requests.lock().unwrap(),
@@ -672,7 +681,8 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
                 profile.clone(),
                 &discover_movie("current"),
                 add,
-                Some(association.clone()),
+                Some(&association),
+                association.member(),
             )
             .await
             .unwrap();
@@ -681,14 +691,59 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
         .toggle_watchlist_for_profile(profile.clone(), "global".into(), true)
         .await
         .unwrap();
-    engine.remove_server(servers[1].id.clone()).unwrap();
+    let saved_in = |feed: &ExploreResult| {
+        assert!(feed.failed_row_ids.is_empty());
+        feed.rows.iter().any(|row| {
+            row.id == "plex-watchlist" && row.items.iter().any(|item| item.id == "current")
+        })
+    };
+    let (a, before) = engine.explore_with_member(&profile).await.unwrap();
+    assert_eq!(a.as_deref(), Some(first.member()));
+    assert_eq!(saved_in(&before), primary == "second");
+    engine.remove_server(servers[0].id.clone()).unwrap();
+    let (b, after) = engine.explore_with_member(&profile).await.unwrap();
+    assert_eq!(b.as_deref(), Some(association.member()));
+    assert_eq!(saved_in(&after), selected == "second");
+    assert_ne!(saved_in(&before), saved_in(&after));
+    assert_eq!(
+        engine
+            .plex_watchlist_association(&servers[1], "42")
+            .unwrap(),
+        association
+    );
     assert!(
         engine
-            .toggle_resolved_watchlist(profile, &discover_movie("current"), true, Some(association))
+            .toggle_resolved_watchlist(
+                profile.clone(),
+                &discover_movie("current"),
+                true,
+                None,
+                first.member()
+            )
             .await
             .is_err()
     );
-    let writes = fixture.requests.lock().unwrap().clone();
+    engine.remove_server(servers[1].id.clone()).unwrap();
+    assert!(
+        engine
+            .toggle_resolved_watchlist(
+                profile,
+                &discover_movie("current"),
+                true,
+                Some(&association),
+                association.member()
+            )
+            .await
+            .is_err()
+    );
+    let writes: Vec<_> = fixture
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.starts_with("/actions/"))
+        .cloned()
+        .collect();
     assert_eq!(
         writes,
         [
@@ -751,7 +806,8 @@ async fn fresh_watchlist_lookup_requires_matching_external_ids_without_a_discove
                         profile.clone(),
                         &target,
                         add,
-                        Some(association.clone()),
+                        Some(&association),
+                        association.member(),
                     )
                     .await;
                 assert_eq!(result.is_ok(), allowed, "{id} {imdb:?} {tmdb:?}");
@@ -818,7 +874,8 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
                     profile.clone(),
                     &discover_movie(id),
                     add,
-                    Some(association.clone()),
+                    Some(&association),
+                    association.member(),
                 )
                 .await;
             assert_eq!(result.is_ok(), id == "current");

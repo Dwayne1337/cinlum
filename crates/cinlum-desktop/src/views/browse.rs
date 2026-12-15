@@ -509,8 +509,9 @@ pub fn catalog_actions(
             Some(item)
         }
         .cloned();
-        let other = association.as_ref().and_then(|a| a.other_watchlist());
-        let membership = this.secondary.watchlist_membership_for(item, other);
+        let member = association.as_ref().map(|a| a.member());
+        let generation = this.secondary.member_generation;
+        let membership = this.secondary.watchlist_membership_for(item, member);
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
             Some(if membership == Some(true) {
@@ -522,12 +523,15 @@ pub fn catalog_actions(
                 _ if busy => "Updating…",
                 Some(true) => "In Watchlist",
                 Some(false) => "Add to Watchlist",
-                None if this.secondary.watchlist_loading_for(other) => "Checking Watchlist…",
+                None if this.secondary.watchlist_loading_for(member) => "Checking Watchlist…",
                 None => "Retry Watchlist",
             },
             p,
             move |app, _, cx| {
-                if busy || (!allow_request && app.detail_view.catalog_key.as_ref() != Some(&key)) {
+                if busy
+                    || app.secondary.member_generation != generation
+                    || (!allow_request && app.detail_view.catalog_key.as_ref() != Some(&key))
+                {
                     return;
                 }
                 if let Some(saved) = membership {

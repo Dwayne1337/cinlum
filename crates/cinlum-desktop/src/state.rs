@@ -1696,6 +1696,8 @@ pub struct SecondaryData {
     pub explore_rows: Vec<CatalogRow>,
     // Explore belongs to the profile's first Plex member. Other members
     // need only their own membership IDs for local Library actions.
+    pub(crate) explore_member: Option<String>,
+    pub(crate) member_generation: u64,
     pub(crate) other_watchlists: HashMap<String, HashSet<(cinlum_core::MediaType, String)>>,
     pub(crate) loading_watchlists: HashSet<String>,
     // Only changes confirmed during the single in-flight Explore read.
@@ -1931,8 +1933,31 @@ impl SecondaryData {
         true
     }
 
+    pub fn set_explore_member(&mut self, member: Option<String>) -> bool {
+        if self.explore_member == member {
+            return false;
+        }
+        self.explore_member = member;
+        self.member_generation = self.member_generation.wrapping_add(1);
+        self.explore_rows
+            .retain(|row| row.source != cinlum_core::CatalogSource::PlexDiscover);
+        self.explore_loaded = false;
+        self.explore_loading = false;
+        self.explore_error = None;
+        self.suggestions_failed = false;
+        self.watchlist_changes.clear();
+        self.watchlist_removals.clear();
+        self.other_watchlists.clear();
+        self.loading_watchlists.clear();
+        true
+    }
+
+    pub fn secondary_member<'a>(&self, account: Option<&'a str>) -> Option<&'a str> {
+        account.filter(|key| Some(*key) != self.explore_member.as_deref())
+    }
+
     pub fn watchlist_loading_for(&self, account: Option<&str>) -> bool {
-        match account {
+        match self.secondary_member(account) {
             Some(key) => self.loading_watchlists.contains(key),
             None => self.explore_loading && !self.explore_loaded,
         }
@@ -1943,7 +1968,7 @@ impl SecondaryData {
         item: &CatalogItem,
         account: Option<&str>,
     ) -> Option<bool> {
-        match account {
+        match self.secondary_member(account) {
             Some(key) => self
                 .other_watchlists
                 .get(key)
@@ -2016,11 +2041,11 @@ impl SecondaryData {
 
     pub fn finish_explore(
         &mut self,
-        started_config: u64,
+        started: (u64, u64),
         current_config: u64,
         response: Result<cinlum_core::ExploreResult, String>,
     ) -> Option<HashSet<String>> {
-        if started_config != current_config {
+        if started != (self.member_generation, current_config) {
             return None;
         }
         self.explore_loading = false;
@@ -2090,7 +2115,7 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
         ..Default::default()
     };
     let mut data = SecondaryData::default();
-    data.finish_explore(1, 1, Ok(feed("A")));
+    data.finish_explore((0, 1), 1, Ok(feed("A")));
     assert!(data.explore_loaded);
     data.explore_loading = true;
     data.invalidate_seerr();
@@ -2098,15 +2123,18 @@ fn seerr_switch_and_disconnect_retire_trending_rows_and_late_explore_results() {
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
     data.explore_loading = true;
-    assert!(data.finish_explore(1, 2, Ok(feed("A"))).is_none());
-    assert!(data.finish_explore(1, 2, Err("stale".into())).is_none());
+    assert!(data.finish_explore((0, 1), 2, Ok(feed("A"))).is_none());
+    assert!(
+        data.finish_explore((0, 1), 2, Err("stale".into()))
+            .is_none()
+    );
     assert!(data.explore_loading && data.explore_error.is_none() && !data.suggestions_failed);
     assert_eq!(data.explore_rows.len(), 1);
-    data.finish_explore(2, 2, Ok(feed("B")));
+    data.finish_explore((0, 2), 2, Ok(feed("B")));
     assert!(data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows[1].title, "B");
     data.invalidate_seerr();
-    data.finish_explore(2, 3, Ok(feed("B")));
+    data.finish_explore((0, 2), 3, Ok(feed("B")));
     assert!(!data.explore_loaded && !data.explore_loading);
     assert_eq!(data.explore_rows.len(), 1);
     assert_eq!(data.explore_rows[0].id, WATCHLIST);
@@ -2163,6 +2191,62 @@ fn old_catalog_success_and_failure_leave_the_replacement_search_running() {
 }
 
 #[test]
+fn changing_explore_member_retires_membership_and_pending_watchlist_reads() {
+    let item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let saved = cinlum_core::ExploreResult {
+        configured: true,
+        rows: vec![CatalogRow {
+            id: WATCHLIST.into(),
+            title: "Watchlist".into(),
+            source: item.source,
+            items: vec![item.clone()],
+        }],
+        ..Default::default()
+    };
+    let mut data = SecondaryData::default();
+    assert!(data.set_explore_member(Some("first".into())));
+    let old = (data.member_generation, 1);
+    data.finish_explore(old, 1, Ok(saved.clone()));
+    assert!(!data.set_explore_member(Some("first".into())));
+    assert!(data.explore_loaded);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("first")),
+        Some(true)
+    );
+    data.explore_loading = true;
+    data.update_watchlist(CatalogItem {
+        id: "removed".into(),
+        in_watchlist: false,
+        ..item.clone()
+    });
+    data.loading_watchlists.insert("second".into());
+    assert!(data.set_explore_member(Some("second".into())));
+    assert!(!data.explore_loaded && !data.explore_loading);
+    assert!(data.watchlist_changes.is_empty() && data.watchlist_removals.is_empty());
+    assert!(data.loading_watchlists.is_empty());
+    assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+    data.explore_loading = true;
+    let new = (data.member_generation, 1);
+    data.finish_explore(old, 1, Ok(saved.clone()));
+    assert!(data.explore_loading);
+    data.finish_explore(new, 1, Ok(Default::default()));
+    data.finish_explore(old, 1, Err("retired".into()));
+    assert!(data.explore_error.is_none());
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    // Switching back cannot resurrect a read from the first visit.
+    data.set_explore_member(Some("first".into()));
+    data.finish_explore(old, 1, Ok(saved));
+    assert!(!data.explore_loaded);
+}
+
+#[test]
 fn secondary_watchlist_edits_do_not_change_explore_or_another_member() {
     let mut data = SecondaryData::default();
     let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
@@ -2216,7 +2300,7 @@ fn watchlist_removals_outlive_failed_reads_until_readded_or_refreshed() {
     assert_eq!(data.watchlist_membership(&item), Some(true));
     item.in_watchlist = false;
     data.update_watchlist(item.clone());
-    data.finish_explore(1, 1, Err("offline".into()));
+    data.finish_explore((0, 1), 1, Err("offline".into()));
     assert_eq!(data.watchlist_membership(&item), Some(false));
     let mut other = item.clone();
     other.media_type = cinlum_core::MediaType::Show;
@@ -2234,7 +2318,7 @@ fn watchlist_removals_outlive_failed_reads_until_readded_or_refreshed() {
     data.explore_loading = true;
     item.in_watchlist = false;
     data.update_watchlist(item.clone());
-    data.finish_explore(1, 1, Ok(saved.clone()));
+    data.finish_explore((0, 1), 1, Ok(saved.clone()));
     data.invalidate_seerr();
     data.accept_explore(failed);
     assert_eq!(data.watchlist_membership(&item), Some(false));
@@ -2290,7 +2374,7 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     data.update_watchlist(b);
     c.in_watchlist = false;
     data.update_watchlist(c);
-    let ids = data.finish_explore(1, 1, Ok(stale)).unwrap();
+    let ids = data.finish_explore((0, 1), 1, Ok(stale)).unwrap();
     assert_eq!(ids, HashSet::from(["a".into(), "b".into()]));
     assert_eq!(data.explore_rows[0].items.len(), 2);
     assert!(data.accept_explore(empty).unwrap().is_empty());

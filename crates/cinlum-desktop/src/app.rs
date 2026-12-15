@@ -1889,6 +1889,12 @@ impl CinlumApp {
             self.active_profile = self.engine.active_profile().ok();
         }
 
+        if self.sync_explore_member() {
+            self.refresh_visible_explore(cx);
+            if self.detail_view.catalog_key.is_some() {
+                self.load_watchlist(self.detail_view.watchlist_association.clone(), cx);
+            }
+        }
         let refresh = self.home_refresh.start(self.servers.len());
         if self.servers.is_empty() {
             self.libraries.clear();
@@ -5202,20 +5208,39 @@ impl CinlumApp {
         true
     }
 
+    fn sync_explore_member(&mut self) -> bool {
+        let member = self
+            .active_profile
+            .as_ref()
+            .and_then(|profile| self.engine.explore_member(&profile.id).ok().flatten());
+        if !self.secondary.set_explore_member(member) {
+            return false;
+        }
+        for view in self
+            .catalog_views
+            .values_mut()
+            .filter(|v| v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover)
+        {
+            view.detail.item.in_watchlist = false;
+        }
+        true
+    }
+
     pub(crate) fn load_watchlist(
         &mut self,
         association: Option<WatchlistAssociation>,
         cx: &mut Context<Self>,
     ) {
-        let Some((association, key)) = association.and_then(|association| {
-            let key = association.other_watchlist()?.to_owned();
-            Some((association, key))
-        }) else {
+        self.sync_explore_member();
+        let Some(association) =
+            association.filter(|a| self.secondary.secondary_member(Some(a.member())).is_some())
+        else {
             if !self.secondary.explore_loaded {
                 self.load_explore(cx);
             }
             return;
         };
+        let key = association.member().to_owned();
         if self.secondary.other_watchlists.contains_key(&key)
             || !self.secondary.loading_watchlists.insert(key.clone())
         {
@@ -5224,12 +5249,15 @@ impl CinlumApp {
         let engine = self.engine.clone();
         let tk = self.tokio.clone();
         let generation = self.profile_generation;
+        let member_generation = self.secondary.member_generation;
         cx.spawn(async move |weak, cx| {
             let result = tk
                 .spawn(async move { engine.watchlist_for_association(&association).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != generation {
+                if app.profile_generation != generation
+                    || app.secondary.member_generation != member_generation
+                {
                     return;
                 }
                 app.secondary.loading_watchlists.remove(&key);
@@ -5255,18 +5283,27 @@ impl CinlumApp {
         if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
             return;
         }
+        if self.sync_explore_member() {
+            self.load_watchlist(association, cx);
+            cx.notify();
+            return;
+        }
         let key = views::media_menu::catalog_key(&item);
-        let other = association
+        let Some(member) = association
             .as_ref()
-            .and_then(WatchlistAssociation::other_watchlist)
-            .map(str::to_owned);
+            .map(WatchlistAssociation::member)
+            .or(self.secondary.explore_member.as_deref())
+            .map(str::to_owned)
+        else {
+            return;
+        };
         let Some(view) = self.catalog_views.get_mut(&key) else {
             return;
         };
         if view.watchlist_busy
             || self
                 .secondary
-                .watchlist_membership_for(&view.detail.item, other.as_deref())
+                .watchlist_membership_for(&item, Some(&member))
                 != Some(saved)
         {
             return;
@@ -5279,11 +5316,18 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let generation = self.profile_generation;
         let submitted = profile.clone();
+        let submitted_member = member.clone();
         cx.spawn(async move |weak, cx| {
             let response = tk
                 .spawn(async move {
                     engine
-                        .toggle_resolved_watchlist(submitted, &target, add, association)
+                        .toggle_resolved_watchlist(
+                            submitted,
+                            &target,
+                            add,
+                            association.as_ref(),
+                            &submitted_member,
+                        )
                         .await
                 })
                 .await;
@@ -5307,8 +5351,8 @@ impl CinlumApp {
                             }
                             .into(),
                         );
-                        if let Some(key) = other {
-                            app.secondary.update_other_watchlist(&key, &item);
+                        if app.secondary.explore_member.as_deref() != Some(&member) {
+                            app.secondary.update_other_watchlist(&member, &item);
                         } else {
                             for view in app.catalog_views.values_mut().filter(|v| {
                                 v.detail.item.id == item.id && v.detail.item.source == item.source
@@ -5370,6 +5414,10 @@ impl CinlumApp {
     }
 
     pub fn load_explore(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self.active_profile.as_ref().map(|p| p.id.clone()) else {
+            return;
+        };
+        self.sync_explore_member();
         if self.secondary.explore_loading {
             return;
         }
@@ -5377,25 +5425,41 @@ impl CinlumApp {
         self.secondary.explore_error = None;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let profile = self.active_profile.as_ref().map(|p| p.id.clone());
         let generation = self.profile_generation;
-        let config = self.seerr_requests.generation;
+        let started = (
+            self.secondary.member_generation,
+            self.seerr_requests.generation,
+        );
         cx.spawn(async move |weak, cx| {
+            let submitted = profile.clone();
             let response = tk
-                .spawn(async move { engine.get_explore_result().await })
+                .spawn(async move { engine.explore_with_member(&submitted).await })
                 .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != generation
-                    || app.active_profile.as_ref().map(|p| p.id.clone()) != profile
+                    || app.active_profile.as_ref().map(|p| &p.id) != Some(&profile)
+                    || app.secondary.member_generation != started.0
                 {
+                    return;
+                }
+                if app.sync_explore_member() {
+                    app.load_explore(cx);
+                    cx.notify();
                     return;
                 }
                 let result = response
                     .map_err(|e| e.to_string())
-                    .and_then(|result| result.map_err(|e| e.to_string()));
+                    .and_then(|result| result.map_err(|e| e.to_string()))
+                    .and_then(|(member, feed)| {
+                        if member == app.secondary.explore_member {
+                            Ok(feed)
+                        } else {
+                            Err("Plex member changed. Try again.".into())
+                        }
+                    });
                 if let Some(ids) =
                     app.secondary
-                        .finish_explore(config, app.seerr_requests.generation, result)
+                        .finish_explore(started, app.seerr_requests.generation, result)
                 {
                     for view in app.catalog_views.values_mut().filter(|v| {
                         v.detail.item.source == cinlum_core::CatalogSource::PlexDiscover
