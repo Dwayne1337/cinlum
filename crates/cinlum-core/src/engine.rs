@@ -3973,6 +3973,15 @@ mod home_tests {
                     let mut connections = vec![
                         serde_json::json!({"uri":alias,"local":true,"relay":false,"address":"10.20.30.40","port":32400}),
                     ];
+                    // Unrelated higher-ranked routes must not consume the saved
+                    // numeric candidate's confirmation budget.
+                    connections.extend(
+                        (0..10).map(
+                            |i| serde_json::json!({"uri":format!("https://remote-{i}.invalid")}),
+                        ),
+                    );
+                    connections
+                        .push(serde_json::json!({"uri":"http://10.20.30.41:32400","local":true}));
                     if advertised.get() {
                         connections.push(serde_json::json!({"uri":format!("{numeric}/"),"local":true,"relay":false}));
                     }
