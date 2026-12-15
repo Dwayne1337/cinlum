@@ -18,11 +18,12 @@ use gpui::{
 };
 use std::rc::Rc;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Action {
     Details,
     Play,
     Watchlist(bool),
+    RetryWatchlist,
     Together,
     Share,
     Queue(bool),
@@ -73,7 +74,7 @@ pub struct Menu {
     owner: Option<ProgressOwner>,
     position: Point<Pixels>,
     panel: Option<Vec<Row>>,
-    selected: Option<usize>,
+    selected: Option<(usize, Action)>,
     scroll: ScrollHandle,
     scrollbar: velorra::ScrollbarState,
     request: Rc<()>,
@@ -202,14 +203,11 @@ fn web_link(machine: &str, id: &str) -> Option<String> {
         "https://app.plex.tv/desktop/#!/server/{machine}/details?key=%2Flibrary%2Fmetadata%2F{id}"
     ))
 }
-fn saved(app: &CinlumApp, catalog: &CatalogItem) -> bool {
-    app.secondary
-        .explore_rows
-        .iter()
-        .filter(|r| r.id == "plex-watchlist")
-        .flat_map(|r| &r.items)
-        .any(|c| c.id == catalog.id && c.media_type == catalog.media_type)
+fn selected_index(selected: &Option<(usize, Action)>, rows: &[Row]) -> Option<usize> {
+    let (index, action) = selected.as_ref()?;
+    (rows.get(*index)?.action == *action).then_some(*index)
 }
+
 fn catalog_key(c: &CatalogItem) -> String {
     format!("{:?}:{:?}:{}", c.source, c.media_type, c.id)
 }
@@ -263,22 +261,34 @@ impl Menu {
             .as_ref()
             .filter(|c| c.source == CatalogSource::PlexDiscover && !c.id.is_empty())
         {
-            let exists = saved(app, c);
-            let series = self
-                .item
-                .as_ref()
-                .is_some_and(|i| matches!(i.media_type, MediaType::Episode | MediaType::Season));
-            let label = match (exists, series) {
-                (true, true) => "Remove Series from Watchlist",
-                (false, true) => "Add Series to Watchlist",
-                (true, false) => "Remove from Watchlist",
-                (false, false) => "Add to Watchlist",
-            };
-            rows.push(Row::new(
-                "icons/bookmark.svg",
-                label,
-                Action::Watchlist(!exists),
-            ));
+            if app
+                .catalog_views
+                .get(&catalog_key(c))
+                .is_some_and(|view| view.watchlist_busy)
+            {
+                rows.push(Row::note("Updating Watchlist…"));
+            } else if let Some(exists) = app.secondary.watchlist_membership(c) {
+                let series = self.item.as_ref().is_some_and(|i| {
+                    matches!(i.media_type, MediaType::Episode | MediaType::Season)
+                });
+                let label = match (exists, series) {
+                    (true, true) => "Remove Series from Watchlist",
+                    (false, true) => "Add Series to Watchlist",
+                    (true, false) => "Remove from Watchlist",
+                    (false, false) => "Add to Watchlist",
+                };
+                rows.push(Row::new(
+                    "icons/bookmark.svg",
+                    label,
+                    Action::Watchlist(!exists),
+                ));
+            } else {
+                rows.push(Row::new(
+                    "icons/bookmark.svg",
+                    "Retry Watchlist",
+                    Action::RetryWatchlist,
+                ));
+            }
         } else if self.item.as_ref().is_some_and(|i| {
             i.server_type == ServerType::Plex
                 && matches!(
@@ -518,11 +528,15 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
             }
         }
         Action::Library(server, id) => app.open_detail(server, id, cx),
+        Action::RetryWatchlist => {
+            app.media_menu = Some(menu);
+            app.load_explore(cx);
+        }
         Action::Watchlist(add) => {
             let Some(mut catalog) = menu.catalog else {
                 return;
             };
-            if saved(app, &catalog) == add {
+            if app.secondary.watchlist_membership(&catalog) != Some(!add) {
                 return;
             }
             let key = catalog_key(&catalog);
@@ -533,7 +547,7 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
                 .or_insert_with(|| CatalogViewState::new(catalog));
             if !view.watchlist_busy {
                 view.detail.item.in_watchlist = !add;
-                app.toggle_catalog_watchlist(key, profile, cx);
+                app.toggle_catalog_watchlist(key, profile, !add, cx);
             }
         }
         Action::Copy(link) => {
@@ -937,7 +951,7 @@ pub fn handle_key(
         return;
     };
     let rows = menu.rows(app);
-    let selected = menu.selected;
+    let selected = selected_index(&menu.selected, &rows);
     match key {
         "escape" => app.media_menu = None,
         "left" if menu.panel.is_some() => choose(app, Action::Back, window, cx),
@@ -956,7 +970,7 @@ pub fn handle_key(
                 .find(|i| !matches!(rows[*i].action, Action::Note))
             {
                 let menu = app.media_menu.as_mut().unwrap();
-                menu.selected = Some(index);
+                menu.selected = Some((index, rows[index].action.clone()));
                 menu.scroll.scroll_to_item(index);
             }
         }
@@ -976,7 +990,7 @@ fn fit(cursor: f32, extent: f32, available: f32) -> (f32, f32) {
 }
 
 pub fn render(
-    app: &CinlumApp,
+    app: &mut CinlumApp,
     p: Palette,
     window: &Window,
     cx: &mut Context<CinlumApp>,
@@ -986,6 +1000,11 @@ pub fn render(
         return None;
     }
     let rows = menu.rows(app);
+    let selected_index = selected_index(&menu.selected, &rows);
+    let menu = app.media_menu.as_mut()?;
+    if selected_index.is_none() {
+        menu.selected = None;
+    }
     let size = window.viewport_size();
     let (x, w) = fit(
         menu.position.x.into(),
@@ -1013,7 +1032,7 @@ pub fn render(
         .flex()
         .flex_col()
         .children(rows.into_iter().enumerate().map(|(index, row)| {
-            let selected = menu.selected == Some(index);
+            let selected = selected_index == Some(index);
             let block = div().flex_none().when(row.divider, |d| {
                 d.mt(px(4.)).pt(px(4.)).border_t_1().border_color(p.border)
             });
@@ -1170,6 +1189,22 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selection_expires_when_arguments_change_or_the_row_disappears() {
+        let selection = Some((0, Action::Watchlist(false)));
+        let row = |action| Row::new("", "Watchlist", action);
+        assert_eq!(
+            selected_index(&selection, &[row(Action::Watchlist(false))]),
+            Some(0)
+        );
+        assert_eq!(
+            selected_index(&selection, &[row(Action::Watchlist(true))]),
+            None
+        );
+        assert_eq!(selected_index(&selection, &[Row::note("Updating")]), None);
+        assert_eq!(selected_index(&selection, &[]), None);
+    }
+
     #[test]
     fn menu_stays_inside_short_and_narrow_viewports() {
         for (cursor, extent, available) in [

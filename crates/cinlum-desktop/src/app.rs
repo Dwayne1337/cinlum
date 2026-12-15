@@ -4694,16 +4694,10 @@ impl CinlumApp {
     pub fn open_catalog(&mut self, mut item: cinlum_core::CatalogItem, cx: &mut Context<Self>) {
         let key = format!("{:?}:{:?}:{}", item.source, item.media_type, item.id);
         if item.source == cinlum_core::CatalogSource::PlexDiscover {
-            let saved = self
-                .secondary
-                .explore_rows
-                .iter()
-                .filter(|r| r.id == "plex-watchlist")
-                .any(|r| r.items.iter().any(|entry| entry.id == item.id));
-            if self.secondary.explore_loaded || saved {
+            if let Some(saved) = self.secondary.watchlist_membership(&item) {
                 item.in_watchlist = saved;
-            } else if let Some(view) = self.catalog_views.get(&key) {
-                item.in_watchlist = view.detail.item.in_watchlist;
+            } else {
+                self.load_explore(cx);
             }
         }
         if let Some(view) = self
@@ -4822,6 +4816,7 @@ impl CinlumApp {
         &mut self,
         key: String,
         profile: String,
+        saved: bool,
         cx: &mut Context<Self>,
     ) {
         if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
@@ -4830,11 +4825,13 @@ impl CinlumApp {
         let Some(view) = self.catalog_views.get_mut(&key) else {
             return;
         };
-        if view.watchlist_busy {
+        if view.watchlist_busy
+            || self.secondary.watchlist_membership(&view.detail.item) != Some(saved)
+        {
             return;
         }
         view.watchlist_busy = true;
-        let add = !view.detail.item.in_watchlist;
+        let add = !saved;
         let id = view.detail.item.id.clone();
         let mut item = view.detail.item.clone();
         cx.notify();

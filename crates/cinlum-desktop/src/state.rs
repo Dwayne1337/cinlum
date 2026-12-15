@@ -1764,6 +1764,21 @@ impl SecondaryData {
         true
     }
 
+    /// Recommendations carry a placeholder flag. Only the profile's saved
+    /// row or a successful empty read can establish membership.
+    pub fn watchlist_membership(&self, item: &CatalogItem) -> Option<bool> {
+        if item.source != cinlum_core::CatalogSource::PlexDiscover {
+            return Some(item.in_watchlist);
+        }
+        let saved = self
+            .explore_rows
+            .iter()
+            .filter(|row| row.id == WATCHLIST)
+            .flat_map(|row| &row.items)
+            .any(|entry| entry.id == item.id && entry.media_type == item.media_type);
+        (saved || self.explore_loaded).then_some(saved)
+    }
+
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         if self.explore_loading {
             self.watchlist_changes.retain(|entry| entry.id != item.id);
@@ -1950,7 +1965,11 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     };
     assert!(data.accept_explore(failed.clone()).is_none());
     assert!(!data.explore_loaded && data.explore_error.is_some());
+    let mut recommendation = item.clone();
+    recommendation.in_watchlist = false;
+    assert_eq!(data.watchlist_membership(&recommendation), None);
     data.update_watchlist(item);
+    assert_eq!(data.watchlist_membership(&recommendation), Some(true));
     let loaded = cinlum_core::ExploreResult {
         rows: data.explore_rows.clone(),
         configured: true,
@@ -1982,6 +2001,14 @@ fn watchlist_failure_keeps_saved_titles_and_successful_empty_clears_them() {
     assert_eq!(data.explore_rows[0].items.len(), 2);
     assert!(data.accept_explore(empty).unwrap().is_empty());
     assert!(data.explore_error.is_none() && data.explore_rows.is_empty());
+    assert_eq!(data.watchlist_membership(&recommendation), Some(false));
+    recommendation.in_watchlist = true;
+    data.update_watchlist(recommendation.clone());
+    assert_eq!(data.watchlist_membership(&recommendation), Some(true));
+    let mut removed = recommendation.clone();
+    removed.in_watchlist = false;
+    data.update_watchlist(removed);
+    assert_eq!(data.watchlist_membership(&recommendation), Some(false));
 }
 
 #[derive(Clone, Debug)]

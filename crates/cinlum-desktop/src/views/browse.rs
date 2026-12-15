@@ -206,21 +206,24 @@ pub fn catalog_card(
                         .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
                         .into_any_element(),
                 })
-                .when(item.in_watchlist, |poster| {
-                    poster.child(
-                        div()
-                            .absolute()
-                            .top(px(8.))
-                            .left(px(8.))
-                            .size(px(26.))
-                            .rounded_full()
-                            .bg(p.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
-                    )
-                }),
+                .when(
+                    this.secondary.watchlist_membership(item) == Some(true),
+                    |poster| {
+                        poster.child(
+                            div()
+                                .absolute()
+                                .top(px(8.))
+                                .left(px(8.))
+                                .size(px(26.))
+                                .rounded_full()
+                                .bg(p.accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
+                        )
+                    },
+                ),
         )
         .child(
             div()
@@ -490,22 +493,34 @@ pub fn catalog_actions(
         && let Some(profile) = this.active_profile.as_ref().map(|p| p.id.clone())
     {
         let key = key.to_string();
+        let membership = this.secondary.watchlist_membership(item);
+        let busy = view.watchlist_busy;
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
-            Some(if item.in_watchlist {
+            Some(if membership == Some(true) {
                 "icons/check.svg"
             } else {
-                "icons/plus.svg"
+                "icons/bookmark.svg"
             }),
-            if view.watchlist_busy {
-                "Updating…"
-            } else if item.in_watchlist {
-                "In Watchlist"
-            } else {
-                "Add to Watchlist"
+            match membership {
+                _ if busy => "Updating…",
+                Some(true) => "In Watchlist",
+                Some(false) => "Add to Watchlist",
+                None if this.secondary.explore_loading => "Checking Watchlist…",
+                None => "Retry Watchlist",
             },
             p,
-            move |app, _, cx| app.toggle_catalog_watchlist(key.clone(), profile.clone(), cx),
+            move |app, _, cx| {
+                if busy {
+                    return;
+                }
+                if let Some(saved) = membership {
+                    app.toggle_catalog_watchlist(key.clone(), profile.clone(), saved, cx)
+                } else {
+                    app.load_explore(cx);
+                    cx.notify();
+                }
+            },
             cx,
         ));
     }
