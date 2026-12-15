@@ -1134,13 +1134,41 @@ impl Storage {
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        Self::invalidate_library_refreshes(&tx, profile_id, server_id)?;
+        Self::expire_library_pages(&tx, profile_id, server_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Matches belong to the machine. Only invalidate freshness and outstanding
+    // refreshes here. Each connection must fetch its own authorized contents.
+    pub(crate) fn expire_plex_metadata(&self, server: &ServerConnection) -> Result<()> {
+        if server.machine_id.trim().is_empty() {
+            return self.expire_library_cache(&server.id, &server.profile_id);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let connections = tx
+            .prepare(
+                "SELECT profile_id, id FROM servers WHERE server_type='plex' AND machine_id=?1",
+            )?
+            .query_map([&server.machine_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (profile, id) in connections {
+            Self::expire_library_pages(&tx, &profile, &id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn expire_library_pages(tx: &Connection, profile_id: &str, server_id: &str) -> Result<()> {
+        Self::invalidate_library_refreshes(tx, profile_id, server_id)?;
         tx.execute(
             "UPDATE library_cache SET saved_at=0
             WHERE server_id=?1 AND profile_id=?2",
             params![server_id, profile_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 

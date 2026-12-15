@@ -117,7 +117,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn unconfirmed_plex_rematch_expires_only_the_affected_library_after_restart() {
+    async fn unconfirmed_plex_rematch_expires_only_connections_to_the_same_machine_after_restart() {
         use crate::clients::plex::{
             item_actions::Action, read_fixture_headers, serve_test_identity,
         };
@@ -132,14 +132,22 @@ mod tests {
         plex.is_owned = true;
         engine.add_manual_server(plex.clone()).unwrap();
         let scope = LibraryCacheScope::new(&plex, &query(), false);
-        let other = LibraryCacheScope {
-            server_id: "other".into(),
-            ..scope.clone()
-        };
+        let mut shared = plex.clone();
+        shared.id = "guest".into();
+        shared.user_id = Some("guest".into());
+        shared.is_owned = false;
+        engine.add_manual_server(shared.clone()).unwrap();
+        let shared = LibraryCacheScope::new(&shared, &query(), false);
+        let mut other = plex.clone();
+        other.id = "other".into();
+        other.machine_id = "different-machine".into();
+        engine.add_manual_server(other.clone()).unwrap();
+        let other = LibraryCacheScope::new(&other, &query(), false);
         let now = now_seconds();
-        for key in [&scope, &other] {
+        for key in [&scope, &shared, &other] {
             engine.save_cached_library(key, &empty(), now).unwrap();
         }
+        let shared_revision = engine.library_cache_revision(&shared);
         let revision = engine.library_cache_revision(&scope);
         let ticket = engine
             .reserve_library_refresh(&scope, revision)
@@ -176,6 +184,8 @@ mod tests {
         let reopened = open();
         let saved = |key| reopened.get_cached_library(key).unwrap().unwrap().saved_at;
         assert!(!is_fresh(saved(&scope), now));
+        assert!(!is_fresh(saved(&shared), now));
+        assert!(reopened.library_cache_revision(&shared) > shared_revision);
         assert!(is_fresh(saved(&other), now));
     }
 

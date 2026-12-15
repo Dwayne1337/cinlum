@@ -2666,15 +2666,19 @@ impl CinlumEngine {
         let result = self.plex.item_action(&server, &item_id, action).await;
         // Plex may have applied the match before the response failed. Keep the
         // offline page, but retire its freshness and any pre-write refreshes.
-        if matches!(
+        let updated = matches!(
             result,
             Ok(crate::clients::plex::item_actions::Outcome::Updated)
-        ) || (metadata_write
-            && matches!(
-                result,
-                Err(CinlumError::Network { .. } | CinlumError::Protocol { .. })
-            ))
+        );
+        if metadata_write
+            && (updated
+                || matches!(
+                    result,
+                    Err(CinlumError::Network { .. } | CinlumError::Protocol { .. })
+                ))
         {
+            let _ = self.storage.expire_plex_metadata(&server);
+        } else if updated {
             let _ = self
                 .storage
                 .expire_library_cache(&server.id, &server.profile_id);
