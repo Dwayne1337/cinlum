@@ -118,8 +118,18 @@ mod tests {
     }
     #[tokio::test]
     async fn unconfirmed_plex_rematch_expires_only_connections_to_the_same_machine_after_restart() {
+        check_rematch_invalidation("503 Service Unavailable", false).await;
+    }
+
+    #[tokio::test]
+    async fn plex_rematch_expires_cached_pages_even_when_journal_finalization_fails() {
+        check_rematch_invalidation("200 OK", true).await;
+        check_rematch_invalidation("503 Service Unavailable", true).await;
+    }
+
+    async fn check_rematch_invalidation(status: &str, fail_journal: bool) {
         use crate::clients::plex::{
-            item_actions::{Action, MetadataScope},
+            item_actions::{Action, MetadataScope, Outcome},
             read_fixture_headers, serve_test_identity,
         };
         use tokio::{io::AsyncWriteExt, net::TcpListener};
@@ -156,12 +166,36 @@ mod tests {
             .reserve_library_refresh(&scope, revision)
             .unwrap()
             .unwrap();
+        if fail_journal {
+            let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+            // The pre-dispatch insert must succeed. Fail only the final
+            // transaction, including cleanup after an uncertain response.
+            db.execute_batch(
+                "CREATE TRIGGER fail_plex_finish BEFORE UPDATE ON plex_match_checks
+                 BEGIN SELECT RAISE(ABORT, 'fixture finalization failure'); END;
+                 CREATE TRIGGER fail_plex_cleanup BEFORE DELETE ON plex_match_checks
+                 BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END;",
+            )
+            .unwrap();
+            let key = shared_machine.item_key("42");
+            db.execute(
+                "INSERT INTO plex_match_checks(item_key,confirmed) VALUES(?1,1)",
+                [&key],
+            )
+            .unwrap();
+        }
         let serve = async {
             serve_test_identity(&listener, "machine").await;
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_fixture_headers(&mut socket).await;
             assert!(request.starts_with("PUT /library/metadata/42/match?"));
-            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            socket
+                .write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
         };
         let action = Action::Match {
             guid: "plex://movie/new".into(),
@@ -173,9 +207,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(
-            matches!(result, Err(crate::CinlumError::Network { message }) if message.contains("503"))
-        );
+        if status == "200 OK" {
+            assert!(matches!(result, Ok(Outcome::Updated)));
+        } else {
+            assert!(
+                matches!(result, Err(crate::CinlumError::Network { message }) if message.contains("503"))
+            );
+        }
         assert!(
             engine
                 .save_cached_library_if_current(&scope, &empty(), now, revision, ticket)

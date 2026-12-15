@@ -423,8 +423,13 @@ impl PlexClient {
                     Ok(reply) => Self::require_success(reply),
                     Err(error) => Err(error.into()),
                 };
-                if let Some(attempt) = attempt {
-                    storage.finish_plex_match(attempt, result.is_ok())?;
+                // The pre-dispatch guard survives a failed transaction. Keep
+                // the provider result so the engine still expires stale pages
+                // and callers do not retry an already successful write.
+                if let Some(attempt) = attempt
+                    && let Err(error) = storage.finish_plex_match(attempt, result.is_ok())
+                {
+                    tracing::warn!(%error, "Could not finalize the Plex match check");
                 }
                 result?;
                 Ok(Outcome::Updated)
