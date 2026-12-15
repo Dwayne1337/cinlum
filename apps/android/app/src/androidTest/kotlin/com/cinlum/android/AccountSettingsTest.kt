@@ -14,6 +14,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,7 +64,7 @@ class AccountSettingsTest {
         }
         val slider = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
         for (requested in listOf(2f, 1.5f)) {
-            slider.performSemanticsAction(SemanticsActions.SetProgress) { it(requested) }
+            slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(requested)) }
             compose.onNodeWithText("Reset").assertIsNotEnabled()
             compose.runOnIdle {
                 assertEquals(requested.toDouble(), writes.last(), 0.001)
