@@ -261,19 +261,23 @@ def default_revision(api: GitHub) -> str:
     return commit_sha(api.request("GET", "commits/" + quote(branch, safe=""))["sha"])
 
 
+def decode_file(content: dict, name: str) -> str:
+    """Require a complete UTF-8 file from GitHub's repository contents API."""
+    if not isinstance(content, dict) or content.get("type") != "file" or content.get("encoding") != "base64":
+        raise ValueError(f"{name} must be a complete, ordinary UTF-8 file")
+    encoded = content.get("content")
+    if not isinstance(encoded, str):
+        raise ValueError(f"Missing {name} content")
+    raw = base64.b64decode("".join(encoded.split()), validate=True)
+    if content.get("size") != len(raw):
+        raise ValueError(f"{name} was truncated")
+    return raw.decode("utf-8")
+
+
 def read_policy(api: GitHub, revision: str) -> dict[str, str]:
     # The ref comes only from the repository's live default branch, never the PR.
     endpoint = "contents/.github/VOUCHED.td?" + urlencode({"ref": commit_sha(revision)})
-    content = api.request("GET", endpoint)
-    if content.get("type") != "file" or content.get("encoding") != "base64":
-        raise ValueError("VOUCHED.td must be a complete, ordinary UTF-8 file")
-    encoded = content.get("content")
-    if not isinstance(encoded, str):
-        raise ValueError("Missing VOUCHED.td content")
-    raw = base64.b64decode("".join(encoded.split()), validate=True)
-    if content.get("size") != len(raw):
-        raise ValueError("VOUCHED.td was truncated")
-    return parse_vouched(raw.decode("utf-8"))
+    return parse_vouched(decode_file(api.request("GET", endpoint), "VOUCHED.td"))
 
 
 def author_status(api: GitHub, login: str, registry: dict[str, str]) -> str:

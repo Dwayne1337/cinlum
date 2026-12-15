@@ -13,7 +13,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from pr_metadata import IncompleteDiscovery, workflow_pulls, write_plan
+from pr_metadata import IncompleteDiscovery, decode_file, workflow_pulls, write_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = frozenset({
@@ -31,8 +31,8 @@ def number(value):
     return int(value)
 
 
-def read_catalog(path=ROOT / ".github/labels.json"):
-    entries = json.loads(path.read_text(encoding="utf-8"))
+def parse_catalog(text):
+    entries = json.loads(text)
     if not isinstance(entries, list) or not entries:
         raise ValueError("Label catalog must be a nonempty array")
     names = set()
@@ -287,7 +287,11 @@ def main():
     args = parser.parse_args()
     api = GitHub(args.repository)
     if args.sync_labels:
-        print(f"Synchronized {sync_catalog(api, read_catalog())} label definitions.")
+        # The catalog job holds the writer lock. Omit ref so GitHub serves the
+        # current default branch even when an older workflow is rerun.
+        content = api.request("GET", "/contents/.github/labels.json")
+        entries = parse_catalog(decode_file(content, "labels.json"))
+        print(f"Synchronized {sync_catalog(api, entries)} label definitions.")
         return
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     incomplete = False

@@ -1,6 +1,6 @@
+import base64
 import contextlib
 import copy
-from functools import partial
 import io
 import importlib.util
 import json
@@ -461,32 +461,59 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(triage.event_targets("issues", payload), [7])
 
     def test_catalog_is_complete_and_valid(self):
-        labels = triage.read_catalog()
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
         self.assertTrue(triage.STATES.issubset({entry["name"] for entry in labels}))
         self.assertEqual(len(labels), len({entry["name"].casefold() for entry in labels}))
 
+    @staticmethod
+    def catalog_response(entries):
+        raw = json.dumps(entries).encode()
+        return {"type": "file", "encoding": "base64", "size": len(raw),
+                "content": base64.encodebytes(raw).decode()}
+
+    def test_catalog_rerun_uses_current_default_branch_data_with_pinned_helper(self):
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
+        updated = dict(labels[0], color="abcdef", description="Updated on main")
+        current = [updated, *labels[1:]]
+        api = mock.Mock(spec=triage.GitHub)
+        api.request.return_value = self.catalog_response(current)
+        api.pages.side_effect = [labels, current]
+        with mock.patch.object(triage, "GitHub", return_value=api), \
+                mock.patch.object(triage.sys, "argv", ["github_triage.py", "--sync-labels"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            triage.main()
+            triage.main()  # A delayed rerun must leave the newer definitions alone.
+        read = mock.call("GET", "/contents/.github/labels.json")
+        update = mock.call("PATCH", "/labels/" + triage.quote(updated["name"], safe=""),
+                           {"new_name": updated["name"], "color": "abcdef", "description": "Updated on main"})
+        self.assertEqual(api.request.call_args_list, [read, update, read])
+
     def test_sync_validates_the_entire_catalog_before_any_api_write(self):
-        labels = triage.read_catalog()
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
         api = mock.Mock(spec=triage.GitHub)
         api.pages.return_value = []
         with mock.patch.object(triage, "GitHub", return_value=api), \
                 mock.patch.object(triage.sys, "argv", ["github_triage.py", "--sync-labels"]), \
-                contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "labels.json"
-            for changed in (
-                labels + [dict(labels[0])],
-                [dict(labels[0], color="not-a-color")] + labels[1:],
-                [dict(labels[0], description="x" * 101)] + labels[1:],
-                [entry for entry in labels if entry["name"] != "needs-dwayne"],
+                contextlib.redirect_stdout(io.StringIO()):
+            valid = self.catalog_response(labels)
+            for response in (
+                dict(valid, size=valid["size"] + 1), dict(valid, encoding="none"),
+                self.catalog_response(labels + [dict(labels[0])]),
+                self.catalog_response([dict(labels[0], color="not-a-color")] + labels[1:]),
+                self.catalog_response([dict(labels[0], description="x" * 101)] + labels[1:]),
+                self.catalog_response([entry for entry in labels if entry["name"] != "needs-dwayne"]),
             ):
-                path.write_text(json.dumps(changed), encoding="utf-8")
-                with mock.patch.object(triage, "read_catalog", partial(triage.read_catalog, path)), \
-                        self.assertRaises(ValueError):
+                api.request.return_value = response
+                with self.assertRaises(ValueError):
                     triage.main()
-                api.request.assert_not_called()
+                api.request.assert_called_once_with("GET", "/contents/.github/labels.json")
+                api.pages.assert_not_called()
+                api.reset_mock()
 
+            api.request.return_value = valid
             triage.main()
-            self.assertEqual(api.request.call_args_list, [mock.call("POST", "/labels", entry) for entry in labels])
+            self.assertEqual(api.request.call_args_list, [mock.call("GET", "/contents/.github/labels.json")] +
+                             [mock.call("POST", "/labels", entry) for entry in labels])
 
     def test_repository_cannot_inject_an_api_host_or_path(self):
         for repository in ("https://attacker.invalid/repo", "owner/repo/../../user", "-H X:y", "o/r?x=1"):

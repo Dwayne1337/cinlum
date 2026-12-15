@@ -114,7 +114,10 @@ are independent, so resolving one does not erase another outstanding question.
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
 changes to the catalog. Reopening an item reconciles its current labels and
-assignees. Catalog synchronization has a separate queue. Each issue or PR
+assignees. Catalog synchronization has a separate queue. Once the job holds
+the lock, it reads and validates the current default branch’s label definitions.
+This also applies to reruns that include this helper. If the read or
+validation fails, the job stops before changing any definitions. Each issue or PR
 has its own reconciliation job, so pending PR refreshes cannot replace an
 issue-routing job. After each label change, the workflow reads the current
 decision again. If cleanup removed a newly
@@ -222,8 +225,9 @@ superseded commit cannot select the new head.
 A read-only job resolves matching item numbers before any writer is queued.
 If a page of open PRs fails to load during a notification, matches from
 earlier pages still proceed. **Report incomplete PR discovery** marks that
-run failed. Rerun the affected workflow to scan again, or use a manual
-refresh with a specific PR number to bypass the listing.
+run failed. Choose **Re-run all jobs** to repeat the scan. Rerunning only
+the failed report reuses the original scan. A manual refresh with a specific
+PR number bypasses the listing.
 
 If several PRs share a head, each gets a separate job. Size, Vouch and triage
 each serialize writes by item number across event, manual and scheduled runs.
