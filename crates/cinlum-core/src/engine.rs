@@ -3170,8 +3170,8 @@ impl CinlumEngine {
             .map(|(detail, _, _)| detail)
     }
 
-    /// Refresh tracks without abandoning a direct-play recovery route. The
-    /// caller's URL can only select a known route for the same account and part.
+    /// Prefer the playing route for tracks, with the fresh metadata route
+    /// as a fallback for the same account, title and edition.
     pub async fn refresh_playback_detail(
         &self,
         server_id: String,
@@ -3184,10 +3184,20 @@ impl CinlumEngine {
                 message: "Playback account changed.".into(),
             });
         }
+        let direct_plex = server.server_type == ServerType::Plex && session.is_direct_play;
+        let member = if direct_plex {
+            self.plex.route_member(&server)?
+        } else {
+            None
+        };
         let (mut detail, mut resolved, resources) =
             self.playback_detail_for_server(&server, &item_id).await?;
-        if server.server_type == ServerType::Plex && session.is_direct_play {
-            let member = self.plex_session(&server).ok().flatten();
+        if direct_plex {
+            if detail.item.id != item_id {
+                return Err(CinlumError::Protocol {
+                    message: "Plex returned a different title during subtitle refresh.".into(),
+                });
+            }
             resolved.base_url = self
                 .plex
                 .session_part_route(&resolved, &detail.versions, session, member.as_deref())
@@ -5118,6 +5128,21 @@ mod home_tests {
                 Some(format!("{expected}/captions?X-Plex-Token=new-session"))
             );
             assert_eq!(updated_tracks[2].external_url, tracks[2].external_url);
+            second.abort();
+            if switch {
+                let _ = second.await;
+                let fallback = engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .await
+                    .unwrap();
+                let fallback_tracks = &fallback.versions[1].streams;
+                assert_eq!(
+                    fallback_tracks[0].external_url,
+                    Some(format!("{base}/captions?X-Plex-Token=new-session"))
+                );
+                assert_eq!(fallback_tracks[1].external_url, tracks[1].external_url);
+                assert_eq!(fallback_tracks[2].external_url, tracks[2].external_url);
+            }
             let mut unrelated = session.clone();
             unrelated.stream_url = session.stream_url.replace("edition=2", "edition=3");
             assert!(
@@ -5156,7 +5181,6 @@ mod home_tests {
             assert_eq!(unused_count.load(Ordering::SeqCst), 0);
             unused.abort();
             first.abort();
-            second.abort();
         }
     }
 

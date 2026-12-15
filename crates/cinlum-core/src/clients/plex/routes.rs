@@ -464,38 +464,45 @@ impl PlexClient {
                     .is_some_and(|value| !value.contains(['&', '#']))
             })
         };
-        if matches(&server.base_url) {
-            // Includes separately advertised numeric routes freshly confirmed
-            // for this metadata read, even when no alias can be synthesized.
-            return Some(server.base_url.clone());
+        let metadata = &server.base_url;
+        if matches(metadata) {
+            return self
+                .route_link_current(server, member)
+                .then(|| metadata.clone());
         }
         let saved = saved_routes(server, member.is_some())
             .into_iter()
             .find(matches);
-        let route = if let Some(route) = saved {
-            route
+        let candidate = if saved.is_some() {
+            saved
         } else {
-            // A numeric address advertised in its own right need not have
-            // enough alias fields to synthesize it. Only consider addresses
-            // that are both saved and still advertised, or independently
-            // meet the stricter derivation rules.
-            let resource = self.current_resource(server, member?).await?;
-            let stored = saved_numeric_routes(server);
-            advertised_routes(&resource)
-                .into_iter()
-                .filter(|url| stored.contains(url.trim_end_matches('/')))
-                .find(matches)
-                .or_else(|| {
-                    numeric_fallbacks(&resource, server)
+            // Recognizing the original part is separate from permission to
+            // reuse its HTTP address. An unrelated session must still fail.
+            let member = member?;
+            if !ambiguous_numeric_routes(server).iter().any(matches) {
+                return None;
+            }
+            self.current_resource(server, member)
+                .await
+                .and_then(|resource| {
+                    let stored = saved_numeric_routes(server);
+                    advertised_routes(&resource)
                         .into_iter()
+                        .filter(|url| stored.contains(url.trim_end_matches('/')))
                         .find(matches)
-                })?
+                        .or_else(|| {
+                            numeric_fallbacks(&resource, server)
+                                .into_iter()
+                                .find(matches)
+                        })
+                })
         };
-        // The account listing can outlive a LAN address assignment. Recheck
-        // the machine before binding new resources to a different route.
-        if !self.probe_identity(&route, &server.machine_id).await {
-            return None;
-        }
+        // External subtitles can use the verified route that just returned
+        // this edition even if the original media endpoint is now offline.
+        let route = match candidate {
+            Some(route) if self.probe_identity(&route, &server.machine_id).await => route,
+            _ => metadata.clone(),
+        };
         self.route_link_current(server, member).then_some(route)
     }
 
@@ -842,7 +849,12 @@ mod tests {
             })
             .await
             .expect("saved subtitle route fixture timed out");
-            assert_eq!(result.as_deref(), (machine == "m").then_some(active));
+            let expected = if machine == "m" {
+                active
+            } else {
+                &server.base_url
+            };
+            assert_eq!(result.as_deref(), Some(expected));
         }
     }
 
@@ -897,7 +909,7 @@ mod tests {
             };
             assert_eq!(
                 route.as_deref().map(|r| r.trim_end_matches('/')),
-                (case == "available").then_some(numeric)
+                Some(if case == "available" { numeric } else { alias })
             );
         }
     }
@@ -964,7 +976,12 @@ mod tests {
             })
             .await
             .expect("subtitle refresh fixture timed out");
-            assert_eq!(result.as_deref(), (machine == "m").then_some(numeric));
+            let expected = if machine == "m" {
+                numeric
+            } else {
+                &server.base_url
+            };
+            assert_eq!(result.as_deref(), Some(expected));
         }
     }
 
