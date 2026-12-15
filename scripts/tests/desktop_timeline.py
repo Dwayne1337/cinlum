@@ -30,6 +30,16 @@ def main(binary):
         x, y, width, height = state['playback']['timeline_bounds']
         y += height / 2
 
+        # A window exit can leave the timeline as the last mouse position.
+        # Let the real inactivity timer fire without sending a hover-out event.
+        client.command('move', x=x + width / 2, y=y)
+        client.wait(lambda s: s['playback']['seek_preview_ms'] is not None, 'seek preview', timeout=2)
+        hidden = client.wait(lambda s: not s['playback']['show_controls'], 'idle controls', timeout=8)
+        assert hidden['playback']['seek_preview_ms'] is None, 'seek preview outlived controls'
+        client.command('player_controls')
+        shown = client.wait(lambda s: s['playback']['show_controls'], 'restored controls')
+        assert shown['playback']['seek_preview_ms'] is None, 'stale preview returned with controls'
+
         def check_seek(fraction):
             target = 180_000 * fraction
 
