@@ -414,6 +414,7 @@ class TriageTests(unittest.TestCase):
         def pages(path):
             if path == "/pulls?state=open":
                 yield from pulls
+                raise RuntimeError("private API response from next page")
             if path == "/issues/10/events":
                 raise OSError("history read failed")
 
@@ -430,7 +431,7 @@ class TriageTests(unittest.TestCase):
                     mock.patch.object(triage.sys, "argv", ["triage", "--plan"]), \
                     contextlib.redirect_stderr(io.StringIO()) as errors:
                 triage.main()
-            self.assertEqual(output.read_text().splitlines(), ["numbers=[8]", "failed=[7, 9, 10]"])
+            self.assertEqual(output.read_text().splitlines(), ["numbers=[8]", "incomplete=true", "failed=[7, 9, 10]"])
             self.assertNotIn("private API response", errors.getvalue())
             self.assertEqual(api.request.call_count, 5)
         workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text()

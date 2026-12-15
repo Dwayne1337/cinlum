@@ -13,7 +13,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from pr_metadata import workflow_pulls, write_plan
+from pr_metadata import IncompleteDiscovery, workflow_pulls, write_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = frozenset({
@@ -290,11 +290,18 @@ def main():
         print(f"Synchronized {sync_catalog(api, read_catalog())} label definitions.")
         return
     event_path = os.environ.get("GITHUB_EVENT_PATH")
+    incomplete = False
     if args.item is not None:
         targets = [args.item]
     elif event_path:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-        targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number, api=api)
+        try:
+            targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number, api=api)
+        except IncompleteDiscovery as error:
+            if not args.plan:
+                raise
+            targets = error.matches
+            incomplete = True
     else:
         targets = [number(args.number)] if args.number else None
     if targets is None:
@@ -305,7 +312,7 @@ def main():
         failed = []
         if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
             targets, failed = notification_plan(api, targets)
-        write_plan(targets)
+        write_plan(targets, incomplete=incomplete)
         if failed:
             # Report independently so a partial read never blocks healthy writers.
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

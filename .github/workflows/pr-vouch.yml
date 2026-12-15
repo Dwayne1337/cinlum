@@ -40,6 +40,7 @@ jobs:
       pull-requests: read
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
+      incomplete: ${{ steps.targets.outputs.incomplete }}
     steps:
       # Match the exact default branch before pinning the helper to this workflow.
       - name: Verify default branch
@@ -57,6 +58,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/pr_metadata.py vouch --plan
+
+  discovery:
+    name: Report incomplete PR discovery
+    needs: select
+    if: needs.select.outputs.incomplete == 'true'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Could not finish listing open PRs. Verified matches can proceed. Retry the workflow to discover missing PRs."
+          exit 1
 
   label:
     name: Classify PR author trust

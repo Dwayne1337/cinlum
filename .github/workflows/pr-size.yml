@@ -30,6 +30,7 @@ jobs:
       pull-requests: read
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
+      incomplete: ${{ steps.targets.outputs.incomplete }}
       revision: ${{ steps.trusted.outputs.commit }}
     steps:
       # A size sweep can start on any branch. Only a default-branch
@@ -79,6 +80,18 @@ jobs:
           else
             python3 scripts/pr_metadata.py size --plan
           fi
+
+  discovery:
+    name: Report incomplete PR discovery
+    needs: select
+    if: needs.select.outputs.incomplete == 'true'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Could not finish listing open PRs. Verified matches can proceed. Retry the workflow to discover missing PRs."
+          exit 1
 
   label:
     name: Classify effective PR size

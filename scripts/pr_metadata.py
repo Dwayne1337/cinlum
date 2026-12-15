@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -165,6 +166,14 @@ def sync_family(api: GitHub, number: int, family: tuple[str, ...], chosen: str) 
                     raise
 
 
+class IncompleteDiscovery(RuntimeError):
+    """Only live head matches from successfully read pages may proceed."""
+
+    def __init__(self, matches: list[int]):
+        super().__init__("Could not finish listing open PRs")
+        self.matches = matches
+
+
 def workflow_pulls(event: dict, open_pulls) -> list[int]:
     """Resolve the notification against live PR heads, including fork PRs.
 
@@ -180,10 +189,21 @@ def workflow_pulls(event: dict, open_pulls) -> list[int]:
     repository = (run.get("head_repository") or {}).get("id")
     if not repository or not run.get("head_branch"):
         return []
-    return [positive_number(pr["number"]) for pr in open_pulls
-            if pr["state"] == "open" and pr["head"]["sha"] == sha
-            and pr["head"]["ref"] == run["head_branch"]
-            and (pr["head"].get("repo") or {}).get("id") == repository]
+    matches = []
+    pulls = iter(open_pulls)
+    while True:
+        try:
+            pr = next(pulls)
+        except StopIteration:
+            return matches
+        except (OSError, RuntimeError, HTTPException, ValueError) as error:
+            # A failed page says nothing about matches on previous pages.
+            # Keep validation outside this handler so malformed targets still fail.
+            raise IncompleteDiscovery(matches) from error
+        if (pr["state"] == "open" and pr["head"]["sha"] == sha
+                and pr["head"]["ref"] == run["head_branch"]
+                and (pr["head"].get("repo") or {}).get("id") == repository):
+            matches.append(positive_number(pr["number"]))
 
 
 def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
@@ -455,13 +475,15 @@ def label_size(api: GitHub, number: int, definitions: dict[str, dict], inspect=i
     raise RuntimeError(f"PR #{number}: head/base kept changing; retry the size calculation")
 
 
-def write_plan(numbers) -> None:
+def write_plan(numbers, *, incomplete=False) -> None:
     """Pass only unique, positive item numbers to the write-job matrix."""
     selected = sorted({positive_number(value) for value in numbers})
     if len(selected) > 256:
         raise ValueError("This refresh exceeds GitHub's 256-job matrix limit. Use targeted refreshes.")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print("numbers=" + json.dumps(selected), file=output)
+        if incomplete:
+            print("incomplete=true", file=output)
 
 
 def main() -> None:
@@ -477,7 +499,13 @@ def main() -> None:
         selected = [args.number]
     else:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+        try:
+            selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+        except IncompleteDiscovery as error:
+            if not args.plan:
+                raise
+            write_plan(error.matches, incomplete=True)
+            return
         if args.plan:
             write_plan(selected)
             return

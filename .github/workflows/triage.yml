@@ -72,6 +72,7 @@ jobs:
       issues: read
     outputs:
       numbers: ${{ steps.targets.outputs.numbers }}
+      incomplete: ${{ steps.targets.outputs.incomplete }}
       failed: ${{ steps.targets.outputs.failed }}
     steps:
       # Match the exact default branch before pinning the helper to this workflow.
@@ -91,6 +92,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ITEM_NUMBER: ${{ inputs.number }}
         run: python3 scripts/github_triage.py --plan --number "$ITEM_NUMBER"
+
+  discovery:
+    name: Report incomplete PR discovery
+    needs: select
+    if: needs.select.outputs.incomplete == 'true'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Could not finish listing open PRs. Verified matches can proceed. Retry the workflow to discover missing PRs."
+          exit 1
 
   report:
     name: Report incomplete triage reads

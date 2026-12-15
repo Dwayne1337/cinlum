@@ -336,7 +336,7 @@ class LabelOperations(unittest.TestCase):
     def test_size_workflow_bootstraps_only_before_default_branch_installation(self):
         workflow = (ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
         targets = workflow.split("      - id: targets\n", 1)[1]
-        command = textwrap.dedent(targets.split("        run: |\n", 1)[1].split("\n  label:", 1)[0])
+        command = textwrap.dedent(targets.split("        run: |\n", 1)[1].split("\n  discovery:", 1)[0])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
@@ -433,6 +433,48 @@ class LabelOperations(unittest.TestCase):
         event["workflow_run"]["head_sha"] = "topic"
         with self.assertRaises(ValueError):
             META.targets(api, "workflow_run", event, "size")
+
+    def test_notification_page_failures_keep_only_verified_matches_and_report_incomplete(self):
+        head = {"sha": HEAD, "ref": "topic", "repo": {"id": 2}}
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": head["repo"], "pull_requests": [{"number": 99}]}}
+        first = [{"number": n, "state": "open", "head": head if n in (1, 5) else dict(head, sha=BASE)}
+                 for n in range(1, 101)]
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps(event))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "example/project", "GH_TOKEN": "fixture"}
+            for mode in ("size", "vouch"):
+                for pages, expected in (([], []), ([first], [1, 5])):
+                    output.write_text("")
+                    failure = META.ApiError(503, "pulls")
+                    with self.subTest(mode=mode, matches=expected), patch.dict(os.environ, env, clear=True), \
+                            patch.object(META.sys, "argv", ["pr_metadata", mode, "--plan"]), \
+                            patch.object(META.GitHub, "request", side_effect=[*pages, failure]) as request:
+                        META.main()
+                        self.assertEqual(output.read_text().splitlines(),
+                                         [f"numbers={expected}", "incomplete=true"])
+                        self.assertEqual([call.args for call in request.call_args_list],
+                                         [("GET", f"pulls?state=open&per_page=100&page={n}")
+                                          for n in range(1, len(pages) + 2)])
+        with self.assertRaises(ValueError):
+            META.workflow_pulls(event, [first[0], dict(first[0], number=-1)])
+
+    def test_discovery_failure_reporting_is_independent_of_all_writers(self):
+        for name in ("pr-size", "pr-vouch", "triage"):
+            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+            selector, rest = workflow.split("\n  discovery:\n")
+            self.assertIn("incomplete: ${{ steps.targets.outputs.incomplete }}", selector)
+            report, writer = rest.split("\n  triage:" if name == "triage" else "\n  label:")
+            self.assertIn("if: needs.select.outputs.incomplete == 'true'", report)
+            self.assertIn("permissions: {}", report)
+            self.assertIn("exit 1", report)
+            self.assertIn("needs: [catalog, select]" if name == "triage" else "needs: select", writer)
+            self.assertNotIn("discovery", writer)
 
     def test_plan_selects_all_matching_pr_numbers_once_and_writer_cannot_fan_out(self):
         api = FakeGitHub()

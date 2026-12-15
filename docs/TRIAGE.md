@@ -220,6 +220,11 @@ where GitHub omits the associated PR number. An outdated notification for a
 superseded commit cannot select the new head.
 
 A read-only job resolves matching item numbers before any writer is queued.
+If a page of open PRs fails to load during a notification, matches from
+earlier pages still proceed. **Report incomplete PR discovery** marks that
+run failed. Rerun the affected workflow to scan again, or use a manual
+refresh with a specific PR number to bypass the listing.
+
 If several PRs share a head, each gets a separate job. Size, Vouch and triage
 each serialize writes by item number across event, manual and scheduled runs.
 A newer pending refresh for the same item and label family can replace an older
