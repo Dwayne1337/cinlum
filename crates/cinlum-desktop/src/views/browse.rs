@@ -154,32 +154,6 @@ pub fn person_card(
         .into_any_element()
 }
 
-// Catalog titles open details and may not be playable on a connected server.
-fn catalog_hover_overlay(p: Palette) -> impl IntoElement {
-    velorra::HoverOverlay::new(
-        "catalog-hover-fade",
-        div()
-            .size_full()
-            .rounded(px(8.0))
-            .bg(gpui::rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(4.0))
-            .text_size(px(14.0))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(gpui::rgb(0xFFFFFF))
-            .child("Details")
-            .child(icon_svg(
-                "icons/chevron-right.svg",
-                16.0,
-                gpui::rgb(0xFFFFFF),
-            )),
-    )
-    .radius(10.0)
-    .border_color(p.accent)
-}
-
 pub fn catalog_card(
     this: &CinlumApp,
     item: &CatalogItem,
@@ -224,7 +198,13 @@ pub fn catalog_card(
                         .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
                         .into_any_element(),
                 })
-                .when(hovered, |el| el.child(catalog_hover_overlay(p))),
+                .when(hovered, |el| {
+                    el.child(
+                        velorra::HoverOverlay::new("catalog-hover-fade", div())
+                            .radius(10.0)
+                            .border_color(p.accent),
+                    )
+                }),
         )
         .child(
             div()
