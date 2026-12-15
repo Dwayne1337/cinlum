@@ -595,9 +595,6 @@ impl MpvPlayer {
         set_opt("hdr-compute-peak", "auto");
         set_opt("keep-open", "yes");
         set_opt("idle", "yes");
-        set_opt("cache", "yes");
-        set_opt("demuxer-max-bytes", "150MiB");
-        set_opt("demuxer-max-back-bytes", "50MiB");
         set_opt("sub-auto", "fuzzy");
         set_opt("sub-ass", "yes");
         set_opt("embeddedfonts", "yes");
@@ -949,7 +946,6 @@ impl MpvPlayer {
         set_opt("vo", "null");
         set_opt("keep-open", "yes");
         set_opt("idle", "yes");
-        set_opt("cache", "yes");
         set_opt("ytdl", "no");
         set_opt("terminal", "no");
         set_opt("clipboard-backends", "");
@@ -1530,6 +1526,14 @@ fn apply_playback_options(
     session: &PlaybackSessionInfo,
     settings: &AppSettings,
 ) {
+    // A renderer can survive multiple streams. Restore mpv's default time
+    // horizon on Automatic so the previous stream's target cannot carry over.
+    let seconds = cinlum_core::cache_ahead_seconds(settings.cache_ahead).unwrap_or(3_600_000);
+    set_opt("cache", "yes");
+    set_opt("cache-secs", &seconds.to_string());
+    set_opt("demuxer-max-bytes", "150MiB");
+    set_opt("demuxer-max-back-bytes", "50MiB");
+
     // Core authenticates each provider URL. mpv's global headers would
     // also apply to redirects, sidecar subtitles and nested resources.
     let resume_ms = session.resume_position_ms;
@@ -1657,15 +1661,10 @@ mod transition_tests {
         player.stop_immediately();
     }
 
-    #[test]
-    #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
-    fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
-        use std::{
-            process::Command,
-            time::{Duration, Instant},
-        };
-        let path =
-            std::env::temp_dir().join(format!("cinlum-audio-stop-{}.wav", std::process::id()));
+    fn audio_fixture(seconds: &str) -> (tempfile::TempDir, PlaybackSessionInfo) {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
         assert!(
             Command::new("ffmpeg")
                 .args([
@@ -1676,7 +1675,7 @@ mod transition_tests {
                     "-i",
                     "anullsrc=r=48000:cl=stereo",
                     "-t",
-                    "8",
+                    seconds,
                     "-y"
                 ])
                 .arg(&path)
@@ -1701,6 +1700,91 @@ mod transition_tests {
             next_item: None,
             scrub_bif_url: None,
         };
+        (dir, session)
+    }
+
+    #[test]
+    #[ignore = "requires local ffmpeg and libmpv; exercises real demuxer buffers"]
+    fn cache_ahead_bounds_read_ahead_and_releases_players_after_seeking() {
+        use cinlum_core::{CacheAhead, cache_ahead_seconds};
+        use std::time::{Duration, Instant};
+
+        let (_dir, session) = audio_fixture("420");
+        for target in [
+            CacheAhead::FiveMinutes,
+            CacheAhead::ThirtySeconds,
+            CacheAhead::TwoMinutes,
+            CacheAhead::OneMinute,
+        ]
+        .into_iter()
+        .cycle()
+        .take(24)
+        {
+            let settings = AppSettings {
+                cache_ahead: target,
+                ..Default::default()
+            };
+            let player = MpvPlayer::start_audio(&session, &settings).unwrap();
+            let expected = i64::from(cache_ahead_seconds(target).unwrap()) * 1000;
+            let wait_for_buffer = |position| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let stats = player.poll_stats();
+                    assert!(stats.error.is_none(), "{stats:?}");
+                    if stats.current_time_ms > position
+                        && stats.cache_duration_ms >= expected - 1000
+                    {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "{target:?}: {stats:?}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                let actual = player.poll_stats().cache_duration_ms;
+                assert!((actual - expected).abs() < 1500, "{target:?}: {actual} ms");
+            };
+            wait_for_buffer(0);
+            player.command(&["seek", "90", "absolute+exact"]);
+            wait_for_buffer(89_000);
+            assert_eq!(
+                player.get_double("options/demuxer-max-bytes"),
+                Some(150.0 * 1024.0 * 1024.0)
+            );
+            assert_eq!(
+                player.get_double("options/demuxer-max-back-bytes"),
+                Some(50.0 * 1024.0 * 1024.0)
+            );
+            // Force a cache miss with a smaller budget. 2 MiB holds about
+            // 11 seconds of stereo 48 kHz PCM, below even the shortest preset.
+            player.try_set_string("demuxer-max-bytes", "2MiB").unwrap();
+            player.command(&["seek", "405", "absolute+exact"]);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let stats = player.poll_stats();
+                if stats.current_time_ms > 404_000 && stats.cache_duration_ms > 8000 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let settled = player.poll_stats();
+                    assert!(
+                        (8000..12_000).contains(&settled.cache_duration_ms),
+                        "{settled:?}"
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{stats:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            player.stop_immediately();
+            let weak = Arc::downgrade(&player);
+            drop(player);
+            assert!(weak.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
+    fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
+        use std::time::{Duration, Instant};
+        let (_dir, session) = audio_fixture("8");
         let player = MpvPlayer::start_audio(&session, &AppSettings::default()).unwrap();
         assert!(
             player
@@ -1728,7 +1812,6 @@ mod transition_tests {
             "a surviving Arc must not keep emitting audio"
         );
         drop(retained);
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1896,12 +1979,14 @@ mod transition_tests {
         assert!((player.get_double("speed").unwrap() - 1.25).abs() < 0.01);
         let passthrough = AppSettings {
             audio_passthrough: true,
+            cache_ahead: cinlum_core::CacheAhead::TwoMinutes,
             ..settings.clone()
         };
         player
             .load_video(&first, &passthrough, None, None, None, false)
             .unwrap();
         wait_for_color(false);
+        assert_eq!(player.get_double("options/cache-secs"), Some(120.0));
         assert!(player.passthrough_enabled.load(Ordering::Acquire));
         player.passthrough_enabled.store(false, Ordering::Release);
         player
@@ -1915,6 +2000,7 @@ mod transition_tests {
             .unwrap();
         assert!(!player.passthrough_enabled.load(Ordering::Acquire));
         assert_eq!(player.get_string("audio-spdif").as_deref(), Some(""));
+        assert_eq!(player.get_double("options/cache-secs"), Some(3_600_000.0));
         let deadline = Instant::now() + Duration::from_secs(5);
         while player.poll_stats().error.is_none() {
             assert!(Instant::now() < deadline);

@@ -1,6 +1,6 @@
 use cinlum_core::{
-    AdminUserAccessUpdate, AppSettings, AudioChannelLimit, PlaybackDefaults, SkipMode, ThemeMode,
-    TranscodeQuality, VideoFit,
+    AdminUserAccessUpdate, AppSettings, AudioChannelLimit, CacheAhead, PlaybackDefaults, SkipMode,
+    ThemeMode, TranscodeQuality, VideoFit,
 };
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px, rgba};
 
@@ -611,6 +611,25 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                                 SettingValue::Quality(TranscodeQuality::P240Kbps320),
                             ),
                         ],
+                        p,
+                        cx,
+                    ),
+                    p,
+                ),
+                setting_row(
+                    "Buffer Ahead",
+                    "How far to read ahead on the next play. High bitrates may reach the memory limit sooner.",
+                    setting_select(
+                        this,
+                        "cache-ahead",
+                        cache_label(s.cache_ahead),
+                        [
+                            CacheAhead::Automatic,
+                            CacheAhead::ThirtySeconds,
+                            CacheAhead::OneMinute,
+                            CacheAhead::TwoMinutes,
+                            CacheAhead::FiveMinutes,
+                        ].into_iter().map(|v| (cache_label(v), SettingValue::CacheAhead(v))).collect(),
                         p,
                         cx,
                     ),
@@ -2607,6 +2626,7 @@ fn modal_shell(
 #[derive(Clone, Copy)]
 enum SettingValue {
     Quality(TranscodeQuality),
+    CacheAhead(CacheAhead),
     Channels(AudioChannelLimit),
     Intro(SkipMode),
     Recap(SkipMode),
@@ -2620,6 +2640,7 @@ enum SettingValue {
 impl SettingValue {
     fn apply(self, settings: &mut AppSettings) {
         match self {
+            Self::CacheAhead(v) => settings.cache_ahead = v,
             Self::Quality(v) => settings.transcode_quality = v,
             Self::Channels(v) => settings.audio_channel_limit = v,
             Self::Intro(v) => {
@@ -2636,6 +2657,16 @@ impl SettingValue {
             Self::SubtitleColor(v) => settings.subtitle_color_hex = v.into(),
             Self::Shader(v) => settings.shader_preset = v.into(),
         }
+    }
+}
+
+fn cache_label(target: CacheAhead) -> &'static str {
+    match target {
+        CacheAhead::Automatic => "Automatic",
+        CacheAhead::ThirtySeconds => "30 seconds",
+        CacheAhead::OneMinute => "1 minute",
+        CacheAhead::TwoMinutes => "2 minutes",
+        CacheAhead::FiveMinutes => "5 minutes",
     }
 }
 
