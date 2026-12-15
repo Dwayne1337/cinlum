@@ -864,6 +864,7 @@ pub struct CinlumApp {
     pub selection: Destination,
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
+    changed_plex_items: HashSet<(String, String)>,
     pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
     pub watchlist_filter: Option<MediaType>,
@@ -1174,6 +1175,7 @@ impl CinlumApp {
             selection: Destination::Home,
             hovered_media_card: None,
             media_menu: None,
+            changed_plex_items: Default::default(),
             video_queue: Default::default(),
             party_selection: None,
             watchlist_filter: None,
@@ -3104,6 +3106,21 @@ impl CinlumApp {
         }
     }
 
+    pub(crate) fn menu_catalog_for_media(
+        &self,
+        item: &MediaItem,
+    ) -> Option<cinlum_core::CatalogItem> {
+        // Home, search and queue cards can outlive a rematch. Resolve the
+        // current overview instead of trusting a retained card's Discover ID.
+        if self
+            .changed_plex_items
+            .contains(&(item.server_id.clone(), item.id.clone()))
+        {
+            return None;
+        }
+        self.catalog_for_media(item)
+    }
+
     pub fn catalog_for_media(&self, item: &MediaItem) -> Option<cinlum_core::CatalogItem> {
         if !matches!(item.media_type, MediaType::Movie | MediaType::Show) {
             return None;
@@ -3280,6 +3297,20 @@ impl CinlumApp {
         metadata_changed: bool,
         cx: &mut Context<Self>,
     ) {
+        if metadata_changed {
+            if matches!(item.media_type, MediaType::Movie | MediaType::Show) {
+                self.changed_plex_items
+                    .insert((item.server_id.clone(), item.id.clone()));
+            }
+            if self
+                .media_menu
+                .as_ref()
+                .is_some_and(|menu| menu.depends_on(item))
+            {
+                // Dropping the lookup handle also invalidates late responses.
+                self.media_menu = None;
+            }
+        }
         self.detail_cache
             .remove(&(item.server_id.clone(), item.id.clone()));
         if metadata_changed
@@ -6615,6 +6646,8 @@ impl CinlumApp {
             return;
         }
         self.video_queue.remove_server(&server_id);
+        self.changed_plex_items
+            .retain(|(server, _)| server != &server_id);
         if self
             .party_selection
             .as_ref()
@@ -6637,6 +6670,7 @@ impl CinlumApp {
 
     fn reset_profile_state(&mut self, cx: &mut Context<Self>) {
         self.media_menu = None;
+        self.changed_plex_items.clear();
         self.video_queue.clear();
         self.party_selection = None;
         self.watchlist_filter = None;

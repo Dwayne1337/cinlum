@@ -52,6 +52,7 @@ class PlexFixture(BaseHTTPRequestHandler):
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
+        detail_title, detail_guid = self.server.detail_title, self.server.detail_guid
         if url.path == self.server.blocked_detail and not self.server.allow_detail.is_set():
             self.server.detail_requested.set()
             assert self.server.allow_detail.wait(10)
@@ -60,8 +61,7 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/identity": dict(machineIdentifier="menu-fixture"),
             "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
                                     title="Continue Watching", Metadata=[movie])]),
-            "/library/metadata/42": dict(Metadata=[dict(movie, title=self.server.detail_title,
-                                                      guid=self.server.detail_guid)]),
+            "/library/metadata/42": dict(Metadata=[dict(movie, title=detail_title, guid=detail_guid)]),
             "/library/metadata/43": dict(Metadata=[movie]),
             "/library/metadata/44": dict(Metadata=[movie]),
             "/library/sections": dict(size=0, Directory=[]),
@@ -116,7 +116,9 @@ def exercise(client, server):
 
     def open_menu():
         client.command("secondary_click", x=366, y=209)
-        menu = menu_with("Remove from Watchlist")
+        current = server.detail_guid.rsplit("/", 1)[1]
+        menu = menu_with("Remove from Watchlist" if current == saved["id"] else "Add to Watchlist")
+        assert menu["catalog_id"] == current
         assert not client.state()["has_active_video"]
         return menu
 
@@ -183,10 +185,19 @@ def exercise(client, server):
 
     matched_detail("Menu Fixture", "testfixture")
     client.command("home")
+    server.allow_match.clear()
     choose_from_bottom("Fix Match…")
     for action in ["Film (2026)", "Confirm"]:
         choose_from_bottom(action, submenu=True)
-    client.wait(lambda s: s["toast"] == "Metadata match updated", "Fix Match")
+    try:
+        assert server.match_requested.wait(5)
+        assert open_menu()["catalog_id"] == "testfixture"
+    finally:
+        server.allow_match.set()
+    client.wait(lambda s: s["toast"] == "Metadata match updated" and not s["media_menu"],
+                "Fix Match retired the reopened menu")
+    assert open_menu()["catalog_id"] == "movie", "stale Home card supplied the previous ID"
+    dismiss()
     client.command("back")
     matched_detail("Matched Film", "movie")
 
@@ -213,6 +224,29 @@ def exercise(client, server):
         finally:
             server.allow_detail.set()
         matched_detail(title, "replacement")
+
+    # A lookup started by a replacement menu may return after another match.
+    client.command("home")
+    server.match_guid = "plex://movie/latest"
+    server.match_requested.clear()
+    server.allow_match.clear()
+    choose_from_bottom("Fix Match…")
+    for action in ["Film (2026)", "Confirm"]:
+        choose_from_bottom(action, submenu=True)
+    assert server.match_requested.wait(5)
+    server.detail_requested.clear()
+    server.allow_detail.clear()
+    try:
+        client.command("secondary_click", x=366, y=209)
+        assert server.detail_requested.wait(5)
+        assert menu_with("View Details")["catalog_id"] is None
+        server.allow_match.set()
+        client.wait(lambda s: not s["media_menu"], "retire the pending catalog lookup")
+    finally:
+        server.allow_match.set()
+        server.allow_detail.set()
+    assert open_menu()["catalog_id"] == "latest"
+    dismiss()
 
     client.command("fixture_watchlist", items=[saved], show=True)
     for x, kind in [(458, "Show"), (370, "Movie"), (310, None)]:

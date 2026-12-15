@@ -91,7 +91,7 @@ pub fn for_item(
         open(
             app,
             Some(item.clone()),
-            app.catalog_for_media(&item),
+            app.menu_catalog_for_media(&item),
             event.position,
             window,
             cx,
@@ -212,6 +212,15 @@ fn catalog_key(c: &CatalogItem) -> String {
     format!("{:?}:{:?}:{}", c.source, c.media_type, c.id)
 }
 impl Menu {
+    pub(crate) fn depends_on(&self, changed: &MediaItem) -> bool {
+        self.item.as_ref().is_some_and(|item| {
+            item.server_id == changed.server_id
+                && (item.id == changed.id
+                    || item.parent_id.as_ref() == Some(&changed.id)
+                    || item.grandparent_id.as_ref() == Some(&changed.id))
+        })
+    }
+
     #[cfg(feature = "debug-bridge")]
     pub(crate) fn debug_state(&self, app: &CinlumApp) -> serde_json::Value {
         let bounds = self.scroll.bounds();
@@ -223,6 +232,7 @@ impl Menu {
             .collect::<Vec<_>>();
         serde_json::json!({
             "actions": actions,
+            "catalog_id": self.catalog.as_ref().map(|item| &item.id),
             "x": f32::from(bounds.origin.x), "y": f32::from(bounds.origin.y),
             "height": f32::from(bounds.size.height), "overflow": f32::from(self.scroll.max_offset().y)
         })
