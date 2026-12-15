@@ -12,7 +12,7 @@ Security fixes target the latest stable version on main. Nightly builds are deve
 
 ## Trust boundaries
 
-Cinlum connects to user-configured media servers and handles their access tokens and media responses. HTTP server and media URLs remain supported, including discovered servers and hostnames reached through a private VPN. Cinlum does not enforce HTTPS or restrict HTTP to a static list of LAN addresses. The platform transport exceptions preserve this compatibility; they are not a security boundary.
+Cinlum connects to user-configured media servers and handles their access tokens and media responses. HTTP server and media URLs remain supported, including discovered servers and hostnames reached through a private VPN. Cinlum does not require HTTPS for all media traffic or restrict HTTP to a static list of LAN addresses. The platform transport exceptions preserve this compatibility; they are not a security boundary.
 
 HTTP does not encrypt credentials, access tokens, or media. Use HTTPS for connections across untrusted networks, or a trusted encrypted VPN to your server. Configure only servers you trust. A server may supply additional artwork and playback URLs, so its trust extends beyond the initially entered address. A future stricter connection policy needs to cover the shared Rust clients and native playback/image loaders together; changing an Apple or Android manifest alone would not provide that policy.
 
@@ -21,6 +21,8 @@ Shared Rust provider/API and download clients reject redirects that change the o
 Plex discovery prefers HTTPS and checks the expected machine identifier. For metadata and watch history, Cinlum first tries the saved base if it passes the route and identity checks, even when it uses HTTP. HTTPS takes priority among alternatives. Cinlum does not immediately resend a failed history write on another route. After a direct file fails, Cinlum checks other advertised routes in preference order. Only identity checks run in parallel. If no advertised route serves the file, a linked account can try a temporary numeric HTTP address. A fresh Plex account response must permit HTTP and confirm the same server, local non-relay connection, private IPv4 address and port as the saved `plex.direct` address. Cinlum never saves this generated address as a server route.
 
 If Plex separately advertises the numeric address alongside the matching `plex.direct` name, Cinlum can also use it for metadata, progress, and watched changes when ordinary routes fail. Each such request, including each library page, requires a fresh listing that still advertises the address and permits HTTP, followed by a matching machine identity check. Unconfirmed history stays queued for retry. When desktop subtitle refresh needs a different route from the one that served the metadata, Cinlum checks the target machine again before rebuilding relative resource URLs.
+
+On Plex servers linked through account discovery, terminating sessions, scanning libraries, emptying trash, running maintenance and editing metadata require a verified HTTPS route. If none is available, Cinlum stops before sending the change. These operations never use the temporary numeric fallback. Manually configured servers retain their configured transport.
 
 HTTP is unencrypted. Set **Secure connections** to **Required** before starting playback to prevent new numeric fallbacks. Restart active playback after changing that setting. Refresh the linked account to replace saved addresses advertised by Plex.
 

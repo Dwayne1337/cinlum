@@ -503,6 +503,28 @@ impl PlexClient {
             })
     }
 
+    // A media route (including a cached HTTP success) cannot authorize
+    // administration. Manual servers retain their configured transport.
+    async fn owner_write_base(&self, server: &ServerConnection) -> Result<String> {
+        if server.id.starts_with("plex-") {
+            let urls = routes::owner_routes(server);
+            return self
+                .probe_urls(&urls, &server.machine_id)
+                .await
+                .ok_or_else(|| CinlumError::Network {
+                    message: format!(
+                        "Plex owner changes require a verified HTTPS connection to {}.",
+                        server.name
+                    ),
+                });
+        }
+        self.resolve_working_url(server)
+            .await
+            .ok_or_else(|| CinlumError::Network {
+                message: format!("Could not verify a route to {}.", server.name),
+            })
+    }
+
     async fn get_json(&self, server: &ServerConnection, path: &str) -> Result<Value> {
         self.get_json_with_route(server, path)
             .await
@@ -534,6 +556,16 @@ impl PlexClient {
         path: &str,
     ) -> Result<(Value, String)> {
         let base = self.verified_base(server).await?;
+        let json = self.get_json_at(server, &base, path).await?;
+        Ok((json, base))
+    }
+
+    async fn get_json_at(
+        &self,
+        server: &ServerConnection,
+        base: &str,
+        path: &str,
+    ) -> Result<Value> {
         if !path.starts_with('/') {
             return Err(CinlumError::Protocol {
                 message: "Expected a Plex server path.".into(),
@@ -556,7 +588,7 @@ impl PlexClient {
                 ),
             });
         }
-        Ok((response.error_for_status()?.json().await?, base))
+        Ok(response.error_for_status()?.json().await?)
     }
 
     pub fn resource_url(server: &ServerConnection, path: Option<&str>) -> Option<String> {
@@ -1563,11 +1595,13 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditFields,
     ) -> Result<()> {
+        let route = self.owner_write_base(server).await?;
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
             let current = self
-                .get_json(
+                .get_json_at(
                     server,
+                    &route,
                     &format!("/library/metadata/{}", urlencoding(item_id)),
                 )
                 .await?;
@@ -1611,7 +1645,6 @@ impl PlexClient {
         if qs.len() == 1 {
             return Ok(());
         }
-        let route = self.verified_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}?{}",
@@ -2110,7 +2143,7 @@ impl PlexClient {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.owner_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!(
             "{}/status/sessions/terminate?sessionId={}&reason={}",
@@ -2263,7 +2296,7 @@ impl PlexClient {
         library_id: &str,
         force_metadata: bool,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.owner_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = if force_metadata {
             format!("{}/library/sections/{}/refresh?force=1", base, library_id)
@@ -2280,7 +2313,7 @@ impl PlexClient {
     }
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.owner_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         let response = self
@@ -2298,7 +2331,7 @@ impl PlexClient {
         server: &ServerConnection,
         action: &str,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.owner_write_base(server).await?;
         let base = route.trim_end_matches('/');
         let path = match action {
             "optimize" => "/butler/OptimizeDatabase",

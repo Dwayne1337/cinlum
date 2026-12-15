@@ -1450,7 +1450,7 @@ impl CinlumEngine {
         item_id: String,
         payload: MetadataEditFields,
     ) -> Result<()> {
-        let server = self.media_server(&server_id).await?;
+        let server = self.storage.get_server(&server_id)?;
         match server.server_type {
             ServerType::Plex => self.plex.edit_metadata(&server, &item_id, &payload).await,
             _ => Err(CinlumError::InvalidInput {
@@ -2284,13 +2284,18 @@ impl CinlumEngine {
 
     // ---- Plex Server Admin ----
 
-    async fn admin_server(&self, server_id: &str) -> Result<ServerConnection> {
+    fn owned_plex_server(&self, server_id: &str) -> Result<ServerConnection> {
         let server = self.storage.get_server(server_id)?;
         if server.server_type != ServerType::Plex || !server.is_owned {
             return Err(CinlumError::Auth {
                 message: "Server administration requires a Plex server owner account.".into(),
             });
         }
+        Ok(server)
+    }
+
+    async fn admin_server(&self, server_id: &str) -> Result<ServerConnection> {
+        let server = self.owned_plex_server(server_id)?;
         let server = self.ensure_reachable_server(server).await;
         if !server.is_online {
             return Err(CinlumError::Network {
@@ -2323,7 +2328,7 @@ impl CinlumEngine {
         session_id: String,
         reason: String,
     ) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex
             .terminate_session(&server, &session_id, &reason)
             .await
@@ -2426,19 +2431,19 @@ impl CinlumEngine {
         library_id: String,
         force_metadata: bool,
     ) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex
             .scan_library(&server, &library_id, force_metadata)
             .await
     }
 
     pub async fn admin_empty_trash(&self, server_id: String, library_id: String) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex.empty_trash(&server, &library_id).await
     }
 
     pub async fn admin_run_maintenance(&self, server_id: String, action: String) -> Result<()> {
-        let server = self.admin_server(&server_id).await?;
+        let server = self.owned_plex_server(&server_id)?;
         self.plex.run_server_maintenance(&server, &action).await
     }
 }
@@ -4075,6 +4080,56 @@ mod home_tests {
         let stored = engine.storage.get_server(&saved.id).unwrap();
         assert_eq!(stored.base_url, saved.base_url);
         assert_eq!(stored.alternate_urls, saved.alternate_urls);
+    }
+
+    #[tokio::test]
+    async fn linked_owner_writes_never_use_the_numeric_media_fallback() {
+        use crate::clients::plex::read_fixture_headers;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let provider = async {
+            // Only the HTTPS alias can be tried. Neither account discovery nor
+            // an HTTP server request belongs to these operations.
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("CONNECT 10-20-30-40.certificate.plex.direct:32400 "));
+                socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        };
+        let exercise = async {
+            let id = &saved.id;
+            let edit =
+                serde_json::from_value(serde_json::json!({"title":"Film","genres":[]})).unwrap();
+            for result in [
+                engine
+                    .admin_terminate_session(id.clone(), "a".into(), "test".into())
+                    .await,
+                engine
+                    .admin_scan_library(id.clone(), "1".into(), true)
+                    .await,
+                engine.admin_empty_trash(id.clone(), "1".into()).await,
+                engine
+                    .admin_run_maintenance(id.clone(), "optimize".into())
+                    .await,
+                engine
+                    .edit_metadata_fields(id.clone(), "1".into(), edit)
+                    .await,
+            ] {
+                assert!(
+                    matches!(result, Err(CinlumError::Network { message }) if message.contains("HTTPS"))
+                );
+            }
+            assert_eq!(engine.storage.get_server(id).unwrap().base_url, alias);
+        };
+        tokio::select! {
+            _ = exercise => {}
+            _ = provider => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("owner route fixture timed out"),
+        }
     }
 
     #[tokio::test]

@@ -147,6 +147,13 @@ pub(super) fn metadata_routes(server: &ServerConnection) -> Vec<String> {
     routes
 }
 
+pub(super) fn owner_routes(server: &ServerConnection) -> Vec<String> {
+    let mut routes = saved_routes(server);
+    routes.retain(|route| server_url(route).is_some_and(|url| url.scheme() == "https"));
+    routes.sort_by_key(|route| !same_route(route, &server.base_url));
+    routes
+}
+
 // Older development builds could save a generated route and its source
 // together. Require fresh evidence for that pair on a linked account.
 fn ambiguous_numeric_routes(server: &ServerConnection) -> std::collections::HashSet<String> {
@@ -886,6 +893,18 @@ mod tests {
         .await
         .expect("metadata fixture timed out");
         assert_eq!(result.unwrap().1, public);
+    }
+
+    #[test]
+    fn linked_owner_routes_exclude_saved_http_even_when_it_serves_metadata() {
+        let http = "http://10.0.0.1:32400";
+        let https = "https://public.invalid";
+        let mut server = fixture(http, vec![https.into()]);
+        server.id = "plex-scoped-m".into();
+        assert_eq!(metadata_routes(&server), [http, https]);
+        assert_eq!(owner_routes(&server), [https]);
+        server.alternate_urls.clear();
+        assert!(owner_routes(&server).is_empty());
     }
 
     #[test]
