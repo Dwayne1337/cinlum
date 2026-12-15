@@ -940,7 +940,7 @@ Their original repositories provide their source, license, and attribution.
 
 ## Complete Android dependency inventory
 
-The locked runtime and test graphs resolve **142 Android components**.
+The locked runtime and test graphs resolve **143 Android components**.
 A `runtime` row is part of the release classpath; `tests` marks a test-only component.
 POM license declarations and embedded JAR/AAR notices are preserved under `licenses/android/`.
 
@@ -1030,6 +1030,7 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.media3:media3-container` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media3:media3-database` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media3:media3-datasource` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-datasource-okhttp` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media3:media3-decoder` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media3:media3-exoplayer` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media3:media3-exoplayer-hls` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |

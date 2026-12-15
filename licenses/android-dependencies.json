@@ -3197,6 +3197,43 @@
     {
       "artifacts": [
         {
+          "filename": "media3-datasource-okhttp-1.8.0.aar",
+          "sha256": "f93f9f3fc32af9526c30466591435dfffc24171652221e716537d36a743def9e"
+        }
+      ],
+      "group": "androidx.media3",
+      "homepage": null,
+      "id": "androidx.media3:media3-datasource-okhttp:1.8.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "media3-datasource-okhttp",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/6c8eb70a74c0a7fdbcda28ed6dc82a873b37f6ab63bd6f18a454851ca86c10ce.txt",
+          "sha256": "6c8eb70a74c0a7fdbcda28ed6dc82a873b37f6ab63bd6f18a454851ca86c10ce",
+          "source_filename": "media3-datasource-okhttp-1.8.0.pom"
+        }
+      ],
+      "version": "1.8.0"
+    },
+    {
+      "artifacts": [
+        {
           "filename": "media3-decoder-1.8.0.aar",
           "sha256": "ffa96597c2418de39d6b24975c788d3aa4bdab00fb89e6b5b22aef2a49a919e8"
         }

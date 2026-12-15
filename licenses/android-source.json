@@ -863,6 +863,19 @@
     {
       "artifacts": [
         {
+          "filename": "media3-datasource-okhttp-1.8.0.aar",
+          "sha256": "f93f9f3fc32af9526c30466591435dfffc24171652221e716537d36a743def9e"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-datasource-okhttp:1.8.0",
+      "sources": [
+        "maven:androidx.media3:media3-datasource-okhttp:1.8.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
           "filename": "media3-datasource-1.8.0.aar",
           "sha256": "9bb676ab1f259b822b30f00755879c6111d7e88466622f9041d588fc7aeb6915"
         }
@@ -1852,6 +1865,15 @@
       "sha256": "1baca4ff0a32e76d08b92ed5d33e0278aa34a9e9c537edbc2fd39573e8ec46a3",
       "source_files": 7,
       "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.8.0/media3-database-1.8.0-sources.jar"
+    },
+    {
+      "bytes": 6273,
+      "id": "maven:androidx.media3:media3-datasource-okhttp:1.8.0",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-datasource-okhttp/1.8.0/media3-datasource-okhttp-1.8.0-sources.jar",
+      "sha256": "ea1fd7dfbab7083901ba902f0ee87a6984e838be955bd44fcde1bf2d99e3fa29",
+      "source_files": 2,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.8.0/media3-datasource-okhttp-1.8.0-sources.jar"
     },
     {
       "bytes": 137571,

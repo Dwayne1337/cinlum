@@ -18,6 +18,8 @@ HTTP does not encrypt credentials, access tokens, or media. Use HTTPS for connec
 
 Shared Rust provider/API and download clients reject redirects that change the original scheme, host, or effective port, keeping their authentication headers on that origin. Use the server's canonical address when it redirects elsewhere. External lyric URLs are fetched without the media-server token. This targeted credential policy does not enforce HTTPS or replace the separate transport behavior of native playback and image loaders.
 
+Android playback scopes provider headers to the original stream's scheme, host and effective port. This applies to each HTTP exchange, including HLS resources and redirects. External subtitle requests remain independent. Other origins can still serve media using their own signed URLs. The player rejects URLs that copy a provider token into a query value on a different origin and does not follow redirects between HTTP and HTTPS.
+
 The optional developer debug bridge is excluded from production packages.
 
 Pull-request CI uses read-only repository tokens and no release secrets. Release signing credentials are restricted to scheduled or manually dispatched release jobs using reviewed main history. Stable promotion is always manual and validates a published nightly's exact commit, manifest, and complete asset set. All released assets identify their source commit and include SHA-256 checksums. The standard build attestation identifies the release workflow revision; an additional signed Cinlum release predicate identifies the selected application commit and source nightly. Third-party runtime components, including a separately installed desktop libmpv, must be updated by their own package manager or distribution process.

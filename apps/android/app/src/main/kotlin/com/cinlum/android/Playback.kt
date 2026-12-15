@@ -31,7 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -189,13 +189,8 @@ private fun PlayerScreen(
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val player = remember(session, lifecycle) {
-                val headers = session.headers.associate { it.key to it.value }
-                // Core supplies complete subtitle URLs, which can point to another host.
-                // Keep the session headers on media requests only.
-                val subtitles = session.subtitleStreams.mapNotNull { it.externalUrl }.toSet()
-                val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(context)) { request ->
-                    if (request.uri.toString() in subtitles) request else request.withAdditionalHeaders(headers)
-                }
+                val http = OkHttpDataSource.Factory(session.playbackHttpClient())
+                val data = DefaultDataSource.Factory(context, http)
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true)
