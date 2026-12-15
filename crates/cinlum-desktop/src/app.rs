@@ -427,19 +427,40 @@ fn is_watch_notice(toast: Option<&str>) -> bool {
     matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WatchNoticeCheck {
+    Queued,
+    Lagged,
+    Terminal(bool),
+}
+
 // A failed read is inconclusive. Keep the result with this notice only,
 // and never retire a matching choice that is still in the journal.
 fn reconcile_watch_notice(
     notice: &mut Option<WatchedChoice>,
     toast: &mut Option<String>,
-    result: &mut Option<(WatchedChoice, bool)>,
+    result: &mut Option<(WatchedChoice, WatchNoticeCheck)>,
     pending: cinlum_core::error::Result<Option<bool>>,
 ) {
     let Ok(pending) = pending else { return };
-    if let Some((choice, accepted)) = result.take()
-        && pending != Some(choice.watched)
-    {
+    let Some((choice, check)) = result.take() else {
+        return;
+    };
+    if notice.as_ref() != Some(&choice) {
+        return;
+    }
+    if pending == Some(choice.watched) {
+        if check == WatchNoticeCheck::Queued {
+            *toast = Some(WATCH_QUEUED.into());
+        }
+    } else if let WatchNoticeCheck::Terminal(accepted) = check {
         settle_watch_notice(notice, toast, &choice, accepted);
+    } else {
+        // After lag we know only that this choice is no longer pending.
+        *notice = None;
+        if is_watch_notice(toast.as_deref()) {
+            *toast = None;
+        }
     }
 }
 
@@ -476,10 +497,10 @@ fn replay_settles_only_the_matching_watch_notice() {
         item_id: "movie".into(),
         watched: true,
     };
-    for accepted in [true, false] {
-        let mut notice = Some(choice.clone());
-        let mut toast = Some(WATCH_QUEUED.to_owned());
-        let mut deferred = Some((choice.clone(), accepted));
+    let mut notice = Some(choice.clone());
+    let mut toast = None;
+    for check in [WatchNoticeCheck::Queued, WatchNoticeCheck::Lagged] {
+        let mut deferred = Some((choice.clone(), check));
         reconcile_watch_notice(
             &mut notice,
             &mut toast,
@@ -488,7 +509,34 @@ fn replay_settles_only_the_matching_watch_notice() {
                 message: "busy".into(),
             }),
         );
-        assert_eq!(deferred, Some((choice.clone(), accepted)));
+        assert!(deferred.is_some());
+        let queued = toast.is_none();
+        reconcile_watch_notice(
+            &mut notice,
+            &mut toast,
+            &mut deferred,
+            Ok(queued.then_some(true)),
+        );
+        assert_eq!(toast.as_deref(), queued.then_some(WATCH_QUEUED));
+        assert_eq!(notice.is_some(), queued);
+        assert!(deferred.is_none());
+    }
+    for accepted in [true, false] {
+        let mut notice = Some(choice.clone());
+        let mut toast = Some(WATCH_QUEUED.to_owned());
+        let mut deferred = Some((choice.clone(), WatchNoticeCheck::Terminal(accepted)));
+        reconcile_watch_notice(
+            &mut notice,
+            &mut toast,
+            &mut deferred,
+            Err(cinlum_core::CinlumError::Storage {
+                message: "busy".into(),
+            }),
+        );
+        assert_eq!(
+            deferred,
+            Some((choice.clone(), WatchNoticeCheck::Terminal(accepted)))
+        );
         assert_eq!(toast.as_deref(), Some(WATCH_QUEUED));
         reconcile_watch_notice(&mut notice, &mut toast, &mut deferred, Ok(Some(true)));
         assert!(deferred.is_none());
@@ -506,12 +554,12 @@ fn replay_settles_only_the_matching_watch_notice() {
                 ..choice.clone()
             },
         ] {
-            deferred = Some((unrelated, accepted));
+            deferred = Some((unrelated, WatchNoticeCheck::Terminal(accepted)));
             reconcile_watch_notice(&mut notice, &mut toast, &mut deferred, Ok(None));
             assert_eq!(toast.as_deref(), Some(WATCH_QUEUED));
         }
         toast = Some(WATCH_RECEIPT_FAILED.to_owned());
-        deferred = Some((choice.clone(), accepted));
+        deferred = Some((choice.clone(), WatchNoticeCheck::Terminal(accepted)));
         reconcile_watch_notice(&mut notice, &mut toast, &mut deferred, Ok(None));
         assert!(notice.is_none());
         assert!(
@@ -974,7 +1022,7 @@ pub struct CinlumApp {
     watch_replay: WatchReplay,
     watched_replays: tokio::sync::broadcast::Receiver<WatchedReplay>,
     queued_watch_notice: Option<WatchedChoice>,
-    deferred_watch_result: Option<(WatchedChoice, bool)>,
+    deferred_watch_result: Option<(WatchedChoice, WatchNoticeCheck)>,
     pub focus_handle: FocusHandle,
     pub version_picker_focus: FocusHandle,
     pub first_version_focus: FocusHandle,
@@ -1465,7 +1513,11 @@ impl CinlumApp {
         self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
         self.poll_remote(cx);
-        self.refresh_watched_replays(cx);
+        // Suspend periodic polling during a switch. A direct completion still
+        // drains older deliveries for its verified owner before confirmation.
+        if !self.profile_loading {
+            self.refresh_watched_replays(cx);
+        }
         let now = Instant::now();
         if !self.profile_loading
             && !self.servers.is_empty()
@@ -3281,6 +3333,14 @@ impl CinlumApp {
                 match res {
                     Ok(Ok(season_detail)) => {
                         if app.detail_view.season_needs_retry(&season_detail.children) {
+                            app.detail_cache
+                                .remove(&(server_id.clone(), app.detail_view.item_id.clone()));
+                            if !matches!(app.selection, Destination::MediaDetail { .. }) {
+                                app.detail_reads = Default::default();
+                                app.detail_view.defer_watched_refresh(true, true);
+                                return;
+                            }
+                            app.retry_full_detail(cx);
                             app.select_season(server_id, season_id, cx);
                             return;
                         }
@@ -3317,9 +3377,6 @@ impl CinlumApp {
 
     fn refresh_watched_replays(&mut self, cx: &mut Context<Self>) {
         use tokio::sync::broadcast::error::TryRecvError;
-        if self.profile_loading {
-            return;
-        }
         if self.detail_view.retry_pending_watch {
             let previous = self.detail_view.pending_watched;
             self.reload_pending_watched();
@@ -3382,7 +3439,8 @@ impl CinlumApp {
                             self.toast = Some(WATCH_RECEIPT_FAILED.into());
                         }
                     } else if self.queued_watch_notice.as_ref() == Some(&choice) {
-                        self.deferred_watch_result = Some((choice.clone(), accepted));
+                        self.deferred_watch_result =
+                            Some((choice.clone(), WatchNoticeCheck::Terminal(accepted)));
                         reconcile_watch_notice(
                             &mut self.queued_watch_notice,
                             &mut self.toast,
@@ -3412,11 +3470,13 @@ impl CinlumApp {
                     if !accepted {
                         continue;
                     }
-                    refresh_detail |= self.detail_view.server_id == owner.server_id
-                        && self.detail_view.item_id == item;
-                    refresh_season |= self
+                    let affects_season = self
                         .detail_view
                         .replay_affects_season(&owner.server_id, &item);
+                    refresh_season |= affects_season;
+                    refresh_detail |= affects_season
+                        || (self.detail_view.server_id == owner.server_id
+                            && self.detail_view.item_id == item);
                     self.detail_cache.remove(&(owner.server_id.clone(), item));
                     servers.insert(owner.server_id);
                 }
@@ -3425,13 +3485,18 @@ impl CinlumApp {
                     // Re-read current data without applying cross-profile values.
                     self.detail_cache.clear();
                     self.reload_pending_watched();
-                    if let Some(choice) = &self.queued_watch_notice
-                        && self
+                    if let Some(choice) = &self.queued_watch_notice {
+                        let pending = self
                             .engine
-                            .pending_watched_choice(&choice.owner, &choice.item_id)
-                            .is_ok_and(|pending| pending != Some(choice.watched))
-                    {
-                        self.clear_watch_notice();
+                            .pending_watched_choice(&choice.owner, &choice.item_id);
+                        self.deferred_watch_result =
+                            Some((choice.clone(), WatchNoticeCheck::Lagged));
+                        reconcile_watch_notice(
+                            &mut self.queued_watch_notice,
+                            &mut self.toast,
+                            &mut self.deferred_watch_result,
+                            pending,
+                        );
                     }
                     servers.extend(self.servers.iter().map(|server| server.id.clone()));
                     refresh_detail = true;
@@ -3442,6 +3507,12 @@ impl CinlumApp {
         }
         if servers.is_empty() {
             return;
+        }
+        if refresh_detail {
+            self.detail_cache.remove(&(
+                self.detail_view.server_id.clone(),
+                self.detail_view.item_id.clone(),
+            ));
         }
         if (refresh_detail || refresh_season)
             && !matches!(self.selection, Destination::MediaDetail { .. })
@@ -3529,14 +3600,21 @@ impl CinlumApp {
                 let warning = match result {
                     Ok(WatchedOutcome::Accepted(warning)) => warning,
                     Ok(WatchedOutcome::Queued) => {
-                        if saved.is_ok_and(|value| value == Some(next)) {
-                            app.deferred_watch_result = None;
-                            app.queued_watch_notice = Some(WatchedChoice {
+                        if saved.is_err() || matches!(saved, Ok(Some(value)) if value == next) {
+                            let choice = WatchedChoice {
                                 owner,
                                 item_id: item.id,
                                 watched: next,
-                            });
-                            app.toast = Some(WATCH_QUEUED.into());
+                            };
+                            app.clear_watch_notice();
+                            app.queued_watch_notice = Some(choice.clone());
+                            app.deferred_watch_result = Some((choice, WatchNoticeCheck::Queued));
+                            reconcile_watch_notice(
+                                &mut app.queued_watch_notice,
+                                &mut app.toast,
+                                &mut app.deferred_watch_result,
+                                saved,
+                            );
                         }
                         cx.notify();
                         return;

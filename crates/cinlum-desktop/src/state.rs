@@ -3503,7 +3503,10 @@ mod tests {
         fresh.apply(&mut metadata);
         assert!(!metadata.is_watched);
         reads.confirm_watched(&mut visible, "s", "movie", false);
-        stale.apply(&mut visible);
+        let mut stale_response = search_item("movie");
+        stale_response.is_watched = true;
+        stale.apply(&mut stale_response);
+        assert!(!stale_response.is_watched);
         assert!(!visible.is_watched);
     }
 
