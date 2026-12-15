@@ -73,6 +73,27 @@ internal fun PlaybackSessionInfo.playerItem(url: String): PlayerItem {
 
 // A late session response may attach this observer after ON_STOP. Lifecycle only
 // delivers onStart once the owner is started, including when already visible.
+internal fun playbackSources(
+    session: PlaybackSessionInfo,
+    serverType: ServerType,
+    prepare: (String, Long, okhttp3.OkHttpClient) -> Unit,
+    play: () -> Unit,
+    pause: () -> Unit
+): PlaybackSources {
+    val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }
+    val fallback = alternate?.let { url ->
+        // Plex can otherwise remux the same unsupported track into HLS.
+        if (serverType == ServerType.PLEX) {
+            url.replace("&directStream=1&", "&directStream=0&")
+                .replace("&directStreamAudio=1&", "&directStreamAudio=0&")
+        } else url
+    }
+    return PlaybackSources(session.streamUrl, session.resumePositionMs, fallback, { url, position ->
+        val plexFallback = serverType == ServerType.PLEX && url != session.streamUrl
+        prepare(url, position, session.playbackHttpClient(plexFallback))
+    }, play, pause)
+}
+
 internal class PlaybackSources(
     private val initial: String,
     private val resumePosition: Long,
@@ -201,22 +222,13 @@ private fun PlayerScreen(
                     send = model.progress::submit)
             }
             DisposableEffect(player) {
-                val alternate = session.hlsStreamUrl?.takeIf { it != session.streamUrl }
-                val fallback = alternate?.let { url ->
-                    // Plex can otherwise remux the same unsupported track into HLS.
-                    if (item.serverType == ServerType.PLEX) {
-                        url.replace("&directStream=1&", "&directStream=0&")
-                            .replace("&directStreamAudio=1&", "&directStreamAudio=0&")
-                    } else url
-                }
-                fun prepare(url: String, position: Long) {
-                    val plexFallback = item.serverType == ServerType.PLEX && url != session.streamUrl
-                    val http = OkHttpDataSource.Factory(session.playbackHttpClient(plexFallback))
+                fun prepare(url: String, position: Long, client: okhttp3.OkHttpClient) {
+                    val http = OkHttpDataSource.Factory(client)
                     val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
                     player.setMediaSource(factory.createMediaSource(session.playerItem(url)), position)
                     player.prepare()
                 }
-                val sources = PlaybackSources(session.streamUrl, session.resumePositionMs, fallback,
+                val sources = playbackSources(session, item.serverType,
                     ::prepare, player::play, player::pause)
                 fun recover() {
                     if (!sources.recover(player.currentPosition)) {
