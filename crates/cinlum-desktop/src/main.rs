@@ -403,6 +403,13 @@ fn attach_debug_bridge(cx: &mut App) {
                         app.engine.add_manual_server(server).map_err(|e|e.to_string())?;
                         app.refresh_all(cx);
                     }
+                    "fixture_disconnect" => {
+                        let fixture = app.servers.iter().find(|s| {
+                            s.id == "menu" && s.machine_id == "menu-fixture"
+                                && s.base_url.starts_with("http://127.0.0.1:")
+                        }).ok_or("Missing local menu fixture")?;
+                        app.remove_server(fixture.id.clone(), cx);
+                    }
                     "home" => app.navigate(state::Destination::Home, cx),
                     "discover" => {
                         app.search_input

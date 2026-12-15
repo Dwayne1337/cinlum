@@ -6728,13 +6728,16 @@ impl CinlumApp {
             return;
         }
         self.video_queue.remove_server(&server_id);
-        let profile = self.active_profile.as_ref().map(|p| &p.id);
-        let keep = |owner: &ProgressOwner| {
-            owner.server_id != server_id || Some(&owner.profile_id) != profile
-        };
-        self.changed_plex_items.retain(|(owner, _)| keep(owner));
-        self.pending_plex_metadata
-            .retain(|(owner, _), _| keep(owner));
+        // Disconnecting cannot cancel a write already sent to Plex. Keep
+        // pending requests and fresh-lookup markers for the same owner on
+        // reconnect. Retire views keyed only by server and item IDs.
+        self.media_menu = None;
+        self.detail_cache
+            .retain(|(server, _), _| server != &server_id);
+        if self.detail_view.server_id == server_id {
+            self.detail_reads = Default::default();
+            self.detail_view = Default::default();
+        }
         if self
             .party_selection
             .as_ref()

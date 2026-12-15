@@ -101,10 +101,11 @@ class PlexFixture(BaseHTTPRequestHandler):
 
 
 def exercise(client, server):
-    client.command("fixture_server", server=dict(
+    connection = dict(
         id="menu", name="Menu Fixture", server_type="Plex", machine_id="menu-fixture",
         base_url=f"http://127.0.0.1:{server.server_port}", alternate_urls=[],
-        access_token="fixture", user_id=None, is_owned=True, is_online=True, profile_id="default"))
+        access_token="fixture", user_id="viewer", is_owned=True, is_online=True, profile_id="default")
+    client.command("fixture_server", server=connection)
     saved = dict(id="testfixture", source="PlexDiscover", media_type="Movie", title="Menu Fixture",
                  external_ids={}, in_watchlist=True, matched_local_items=[])
     client.wait(lambda s: s["continue_watching"], "Continue Watching")
@@ -300,36 +301,46 @@ def exercise(client, server):
     client.command("library", server_id="menu", library_id="1")
     client.wait(lambda s: s["library"]["first_title"] == before, "initial Library page")
     client.command("home")
-    server.match_guid = "plex://movie/returned"
-    server.match_title = "Matched After Return"
-    server.match_requested.clear()
-    server.allow_match.clear()
-    choose_from_bottom("Fix Match…")
-    for action in ["Film (2026)", "Confirm"]:
-        choose_from_bottom(action, submenu=True)
-    try:
-        assert server.match_requested.wait(5)
-        client.command("fixture_switch_profile")
-        client.wait(lambda s: s["profile_id"] not in (None, "default") and not s["modal"],
-                    "switch to guest")
-        client.command("fixture_switch_profile", original=True)
-        client.wait(lambda s: s["profile_id"] == "default" and not s["modal"]
-                    and s["continue_watching"], "return to original profile")
-        client.command("fixture_watchlist", items=[saved])
-        pending_menu()
+    for target in ["returned", "reconnected"]:
+        before = server.detail_title
+        server.match_guid = f"plex://movie/{target}"
+        server.match_title = f"Matched {target}"
+        server.match_requested.clear()
+        server.allow_match.clear()
+        choose_from_bottom("Fix Match…")
+        for action in ["Film (2026)", "Confirm"]:
+            choose_from_bottom(action, submenu=True)
+        try:
+            assert server.match_requested.wait(5)
+            if target == "returned":
+                client.command("fixture_switch_profile")
+                client.wait(lambda s: s["profile_id"] not in (None, "default") and not s["modal"],
+                            "switch to guest")
+                client.command("fixture_switch_profile", original=True)
+            else:
+                # The same verified account reconnects with a new token. Its
+                # new Library read still sees the title from before the write.
+                client.command("fixture_disconnect")
+                client.wait(lambda s: not s["server_count"] and not s["continue_watching"],
+                            "disconnect Plex")
+                client.command("fixture_server", server=dict(connection, access_token="renewed"))
+            client.wait(lambda s: s["profile_id"] == "default" and not s["modal"]
+                        and s["continue_watching"], f"Home after {target}")
+            client.command("fixture_watchlist", items=[saved])
+            pending_menu()
+            dismiss()
+            client.command("library", server_id="menu", library_id="1")
+            page = client.wait(lambda s: s["library"]["first_title"] == before
+                               and not s["library"]["refreshing"], f"Library during {target}")
+            assert page["library"]["from_cache"] == (target == "returned")
+            assert page["library"]["first_metadata_pending"]
+        finally:
+            server.allow_match.set()
+        client.wait(lambda s: s["library"]["first_title"] == server.match_title
+                    and not s["library"]["first_metadata_pending"], f"Library after {target}")
+        client.command("home")
+        assert open_menu()["catalog_id"] == target
         dismiss()
-        client.command("library", server_id="menu", library_id="1")
-        cached = client.wait(lambda s: s["library"]["first_title"] == before
-                             and s["library"]["from_cache"] and not s["library"]["refreshing"],
-                             "cached Library page during rematch")
-        assert cached["library"]["first_metadata_pending"]
-    finally:
-        server.allow_match.set()
-    client.wait(lambda s: s["library"]["first_title"] == server.match_title
-                and not s["library"]["first_metadata_pending"], "refreshed Library after return")
-    client.command("home")
-    assert open_menu()["catalog_id"] == "returned"
-    dismiss()
     choose_from_bottom("Add to Queue")
     client.wait(lambda s: s["queued_videos"] == 1, "restore queue after profile switch")
 
