@@ -26,8 +26,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Manual runs, reruns and release calls have a private group, including while pending.
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
+      (inputs.ref || github.run_attempt != 1) && github.run_id ||
+      github.event.pull_request.number ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) ||
+      github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -144,7 +150,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: desktop-${{ matrix.runner }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
@@ -197,7 +203,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: media-${{ matrix.runner }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test generated media fixtures with real libmpv
         run: bash scripts/ci/github-media.sh
       - name: Preserve playback test results and runtime versions
@@ -236,7 +242,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Build native libraries and execute XCTest
         id: first
         env:
@@ -288,7 +294,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-device-${{ matrix.platform }}
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test tvOS icon generation with AppKit
         if: matrix.platform == 'tvOS'
         run: |
@@ -329,7 +335,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-all-abis
-          cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Test JNI host bindings, lint and build release
         working-directory: apps/android
         run: ./gradlew --no-daemon --info --stacktrace :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
@@ -373,8 +379,8 @@ jobs:
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: android-emulator-${{ matrix.api }}
-          cache-on-failure: true
+          key: android-emulator-x86_64
+          save-if: ${{ matrix.api == 36 && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
       - name: Enable hardware acceleration
         run: |
           sudo chmod a+rw /dev/kvm

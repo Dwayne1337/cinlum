@@ -28,6 +28,12 @@ An aggregate **All supported platforms passed** check fails if a required job fa
 
 For a partial nightly, the aggregate verifies the selected CI scope and requires unselected jobs to be skipped. macOS selects Apple silicon and Intel desktop checks plus macOS playback tests; Linux selects x64 and ARM64 plus Linux playback tests. Windows selects its x64 desktop checks, and Android selects its build/lint/unit and emulator jobs. Apple mobile simulator and unsigned device checks run when the full platform set is selected. Shared source, version, dependency and security checks remain required for every selection.
 
+## Runner and cache usage
+
+New pushes supersede older automatic runs on main. New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns and release calls use their own run IDs so they can finish independently.
+
+Platform jobs restore Rust dependencies on every run. Only successful jobs on pushes to main save these caches. Both Android emulator jobs build the same x86_64 Rust target, so API 36 writes the shared entry. The RustSec job caches only its pinned executable by runner, architecture, toolchain and tool version. It verifies the executable version and checks the lockfile against current advisories on every run.
+
 ## Evidence and isolation
 
 iPhone and iPad run sequentially on one runner, sharing the iOS simulator library, generated Swift bindings and Xcode build directory. Each family has a separate XCTest summary and result bundle. The iPad step rebuilds if the first build did not signal readiness. Device and tvOS targets compile independently.
