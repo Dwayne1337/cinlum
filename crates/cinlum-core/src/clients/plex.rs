@@ -3387,7 +3387,7 @@ mod detail_loading_tests {
 
     #[tokio::test]
     async fn rejected_plex_matches_restore_the_previous_catalog_check() {
-        use item_actions::{Action, CatalogCheck, MetadataScope, Outcome};
+        use item_actions::{Action, MetadataScope, Outcome};
 
         let rematch = "PUT /library/metadata/42/match?";
         let unmatch = "PUT /library/metadata/42/unmatch ";
@@ -3435,7 +3435,62 @@ mod detail_loading_tests {
         assert!(submit(Action::Unmatch).await.is_err());
         assert!(!check().unwrap().allows(Some("plex://movie/b")));
         assert!(matches!(submit(change("d")).await, Ok(Outcome::Updated)));
-        assert!(matches!(check(), Some(CatalogCheck::FreshLookup)));
+        let retry = check().unwrap();
+        assert!(retry.allows(Some("plex://movie/d")));
+        assert!(!retry.allows(Some("plex://movie/b")));
+        assert!(!retry.allows(None));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn confirmed_retry_rejects_a_late_plex_match_even_after_restart() {
+        use item_actions::{Action, MetadataScope, Outcome};
+
+        let rematch = "PUT /library/metadata/42/match?";
+        let (server, task) = plex_responses(vec![
+            (rematch, "202 Accepted", ""),
+            (rematch, "200 OK", ""),
+            (rematch, "200 OK", ""),
+            ("PUT /library/metadata/42/unmatch ", "200 OK", ""),
+        ])
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::storage::Storage::open(dir.path().join("matches.db")).unwrap();
+        let key = MetadataScope::for_server(&server).item_key("42");
+        let client = PlexClient::new("test".into());
+        let change = |id| Action::Match {
+            guid: format!("plex://movie/{id}"),
+            name: "Film".into(),
+        };
+        let storage = open();
+        assert!(matches!(
+            client
+                .item_action(&server, "42", change("late"), &storage)
+                .await,
+            Err(CinlumError::Protocol { .. })
+        ));
+        for id in ["retry", "latest"] {
+            assert!(matches!(
+                client
+                    .item_action(&server, "42", change(id), &storage)
+                    .await,
+                Ok(Outcome::Updated)
+            ));
+            let check = open().plex_match_check(&key).unwrap().unwrap();
+            assert!(check.allows(Some(&format!("plex://movie/{id}"))));
+            assert!(!check.allows(Some("plex://movie/late")));
+            assert!(!check.allows(None));
+        }
+        assert!(matches!(
+            client
+                .item_action(&server, "42", Action::Unmatch, &storage)
+                .await,
+            Ok(Outcome::Updated)
+        ));
+        drop(storage);
+        let check = open().plex_match_check(&key).unwrap().unwrap();
+        assert!(!check.allows(Some("plex://movie/late")));
+        assert!(!check.allows(Some("plex://movie/latest")));
         task.await.unwrap();
     }
 

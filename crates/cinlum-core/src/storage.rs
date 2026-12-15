@@ -1169,21 +1169,28 @@ impl Storage {
     pub(crate) fn finish_plex_match(&self, attempt: i64, confirmed: bool) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        // Only a rejection can restore the previous check. Once the outcome
-        // is confirmed or uncertain, discard older attempts for this item.
-        // A late completion must never retire a newer intent.
-        tx.execute(
-            "DELETE FROM plex_match_checks WHERE attempt < ?1 AND item_key=(
-            SELECT item_key FROM plex_match_checks WHERE attempt=?1)",
-            [attempt],
-        )?;
+        // A successful retry says nothing about when Plex will apply an
+        // earlier unanswered request. Only relax the check if the entire
+        // history is confirmed. Otherwise the latest intent stays binding,
+        // including an Unmatch with no eligible Watchlist target.
         if confirmed {
-            // Retained cards still require a fresh lookup after a success.
             tx.execute(
-                "UPDATE plex_match_checks SET confirmed=1, guid_hash=NULL WHERE attempt=?1",
+                "UPDATE plex_match_checks SET confirmed=1, guid_hash=NULL
+                 WHERE attempt=?1 AND NOT EXISTS (
+                     SELECT 1 FROM plex_match_checks AS prior
+                     WHERE prior.item_key=plex_match_checks.item_key
+                       AND prior.attempt < ?1 AND prior.confirmed=0
+                 )",
                 [attempt],
             )?;
         }
+        // The surviving row now carries any earlier uncertainty. A late
+        // completion cannot modify a newer intent or restore an old one.
+        tx.execute(
+            "DELETE FROM plex_match_checks WHERE attempt < ?1 AND item_key=(
+                SELECT item_key FROM plex_match_checks WHERE attempt=?1)",
+            [attempt],
+        )?;
         tx.commit()?;
         Ok(())
     }
