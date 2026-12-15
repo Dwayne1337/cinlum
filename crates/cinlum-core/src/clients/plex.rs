@@ -479,16 +479,20 @@ impl PlexClient {
         if let Some(base) = self.confirmed_numeric_base(server, true).await {
             return Some(base);
         }
-        if let Some(base) = self.cached_ordinary_url(server).await {
+        if let Some(base) = self.cached_route(server, false).await {
             return Some(base);
         }
         self.confirmed_numeric_base(server, false).await
     }
 
-    async fn cached_ordinary_url(&self, server: &ServerConnection) -> Option<String> {
+    async fn cached_route(&self, server: &ServerConnection, https_only: bool) -> Option<String> {
         // Share connection checks between concurrent home/admin requests. A negative result
         // is cached briefly so an offline server cannot trigger dozens of timeout chains.
-        let key = plex_connection_key(server);
+        let mut key = plex_connection_key(server);
+        if https_only {
+            // A successful HTTP metadata request cannot authorize history writes.
+            key.insert_str(0, "https:");
+        }
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
         if let Some((checked, url)) = connection.as_ref()
@@ -496,7 +500,11 @@ impl PlexClient {
         {
             return url.clone();
         }
-        let urls = routes::metadata_routes(server);
+        let urls = if https_only {
+            routes::https_routes(server)
+        } else {
+            routes::metadata_routes(server)
+        };
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
         result
@@ -510,11 +518,32 @@ impl PlexClient {
             })
     }
 
+    // A media endpoint's self-reported identity cannot settle a durable
+    // history entry. Leave it queued if the linked server has no HTTPS route.
+    async fn history_base(&self, server: &ServerConnection) -> Result<String> {
+        if !server.id.starts_with("plex-") {
+            return self.verified_base(server).await;
+        }
+        self.cached_route(server, true)
+            .await
+            .filter(|_| {
+                self.linked_member
+                    .as_ref()
+                    .is_some_and(|lookup| lookup(server).is_some())
+            })
+            .ok_or_else(|| CinlumError::Network {
+                message: format!(
+                    "Plex history is waiting for a verified HTTPS connection to {}.",
+                    server.name
+                ),
+            })
+    }
+
     // A media route (including a cached HTTP success) cannot authorize
     // administration or subtitle installation. Manual servers retain their configured transport.
     async fn server_write_base(&self, server: &ServerConnection) -> Result<String> {
         if server.id.starts_with("plex-") {
-            let urls = routes::owner_routes(server);
+            let urls = routes::https_routes(server);
             return self
                 .probe_urls(&urls, &server.machine_id)
                 .await
@@ -1496,7 +1525,7 @@ impl PlexClient {
         state: &str,
         updated: Option<i64>,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.history_base(server).await?;
         let base = route.trim_end_matches('/');
         let item = urlencoding(item_id);
         let state = urlencoding(state);
@@ -1521,7 +1550,7 @@ impl PlexClient {
         item_id: &str,
         watched: bool,
     ) -> Result<()> {
-        let route = self.verified_base(server).await?;
+        let route = self.history_base(server).await?;
         let base = route.trim_end_matches('/');
         let endpoint = if watched { "scrobble" } else { "unscrobble" };
         let url = format!(
@@ -1534,26 +1563,6 @@ impl PlexClient {
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
-        // A proxy can serve /identity but refuse the history path. On a
-        // request-scoped numeric route a bare 4xx or redirect must not
-        // retire the user's journal and release an older checkpoint.
-        let status = response.status();
-        if (status.is_client_error() || status.is_redirection())
-            && Self::requires_numeric_confirmation(server, &route)
-        {
-            let headers = response.headers();
-            let plex_reply = match headers.get("x-plex-machine-identifier") {
-                Some(id) => id.as_bytes() == server.machine_id.as_bytes(),
-                None => headers.get("x-plex-protocol").is_some_and(|v| v == "1.0"),
-            };
-            if status.is_redirection() || !plex_reply {
-                return Err(CinlumError::Network {
-                    message: format!(
-                        "Plex did not confirm the watched change ({status}). It remains queued for sync."
-                    ),
-                });
-            }
-        }
         super::http_policy::confirmed_watch_write(response)
     }
 

@@ -4096,166 +4096,64 @@ mod home_tests {
     }
 
     #[tokio::test]
-    async fn linked_numeric_watch_delivery_rechecks_permission_for_live_writes_and_replay() {
-        use crate::clients::plex::read_fixture_headers;
-        use std::cell::{Cell, RefCell};
-
+    async fn linked_history_stays_pending_without_https_even_if_http_is_advertised() {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let alias = "https://10-20-30-40.certificate.plex.direct:32400";
         let numeric = "http://10.20.30.40:32400";
-        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
-        let required = Cell::new(false);
-        let advertised = Cell::new(true);
-        let machine = Cell::new("test");
-        let lookups = Cell::new(0);
-        let writes = RefCell::new(Vec::new());
-        let refusal = Cell::new(None::<&str>);
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, numeric, alias);
+        let owner = ProgressOwner::from(&saved);
         let provider = async {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let request = read_fixture_headers(&mut socket).await;
-                if request.starts_with("CONNECT ") {
-                    // The HTTPS alias is offline.
-                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-                    continue;
-                }
-                let url = request.split_whitespace().nth(1).unwrap();
-                let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
-                    lookups.set(lookups.get() + 1);
-                    let mut connections = vec![
-                        serde_json::json!({"uri":alias,"local":true,"relay":false,"address":"10.20.30.40","port":32400}),
-                    ];
-                    // Unrelated higher-ranked routes must not consume the saved
-                    // numeric candidate's confirmation budget.
-                    connections.extend(
-                        (0..10).map(
-                            |i| serde_json::json!({"uri":format!("https://remote-{i}.invalid")}),
-                        ),
-                    );
-                    connections
-                        .push(serde_json::json!({"uri":"http://10.20.30.41:32400","local":true}));
-                    if advertised.get() {
-                        connections.push(serde_json::json!({"uri":format!("{numeric}/"),"local":true,"relay":false}));
-                    }
-                    serde_json::json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
-                        "httpsRequired":required.get(),"connections":connections}]).to_string()
-                } else if url == format!("{numeric}/identity") {
-                    serde_json::json!({"MediaContainer":{"machineIdentifier":machine.get()}})
-                        .to_string()
-                } else {
-                    assert!(url.starts_with(&format!("{numeric}/:/")), "{url}");
-                    writes.borrow_mut().push(url.to_owned());
-                    if !url.contains("/:/timeline?")
-                        && let Some(headers) = refusal.get()
-                    {
-                        socket.write_all(format!("HTTP/1.1 {headers}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
-                        continue;
-                    }
-                    "{}".into()
-                };
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                // The HTTP endpoint must never receive a history request, so
+                // neither success nor refusal there can consume a journal row.
+                assert!(request.starts_with("CONNECT 10-20-30-40.certificate.plex.direct:32400 "));
+                socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
             }
         };
         let exercise = async {
-            let progress = |id: &str| {
-                engine.report_progress(saved.id.clone(), id.into(), 42, 100, "playing".into())
-            };
-            progress("live").await.unwrap();
             engine
-                .set_watched(saved.id.clone(), "manual".into(), true)
+                .report_progress(saved.id.clone(), "live".into(), 42, 100, "playing".into())
                 .await
                 .unwrap();
-            assert_eq!(writes.borrow().len(), 2);
-            assert!(writes.borrow()[0].contains("/:/timeline?ratingKey=live"));
-            assert!(writes.borrow()[1].contains("/:/scrobble?"));
-            assert_eq!(lookups.get(), 2);
-
-            required.set(true);
-            progress("queued").await.unwrap();
-            assert!(
-                engine
-                    .set_watched(saved.id.clone(), "pending".into(), false)
-                    .await
-                    .is_err()
-            );
-            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
-            required.set(false);
-            advertised.set(false);
-            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
-            advertised.set(true);
-            machine.set("different");
-            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
-            assert_eq!(writes.borrow().len(), 2);
-            machine.set("test");
-            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 2);
-            assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
-            assert_eq!(writes.borrow().len(), 4);
-            assert!(writes.borrow()[2].contains("/:/unscrobble?"));
-            assert!(writes.borrow()[3].contains("/:/timeline?ratingKey=queued"));
-            assert!(writes.borrow()[3].contains("offline=1"));
-            let owner = ProgressOwner::from(&saved);
-            for watched in [true, false] {
-                let item = "refused";
-                writes.borrow_mut().clear();
+            let live = engine
+                .storage
+                .item_watch_update_id(&saved, "live")
+                .unwrap()
+                .unwrap();
+            for (item, watched) in [("watched", true), ("unwatched", false)] {
                 let old = engine
                     .storage
                     .stage_watch_timeline(&owner, item, 22, false, Some(100))
                     .unwrap();
-                refusal.set(Some("403 Forbidden"));
                 let result = engine
                     .set_watched(saved.id.clone(), item.into(), watched)
                     .await;
-                assert!(matches!(result, Err(CinlumError::Network { .. })));
-                assert_eq!(writes.borrow().len(), 1);
-                for status in [
-                    "404 Not Found",
-                    "302 Found",
-                    "403 Forbidden\r\nX-Plex-Machine-Identifier: other",
-                ] {
-                    refusal.set(Some(status));
-                    assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
-                    assert_eq!(
-                        engine.storage.manual_watch_change(&owner, item).unwrap(),
-                        Some((watched, Some(old), false))
-                    );
-                    assert_eq!(
-                        engine.storage.item_watch_update_id(&saved, item).unwrap(),
-                        Some(old)
-                    );
-                }
                 assert!(
-                    writes
-                        .borrow()
-                        .iter()
-                        .all(|url| !url.contains("/:/timeline?"))
+                    matches!(result, Err(CinlumError::Network { message }) if message.contains("HTTPS"))
                 );
-                // A later success supersedes the older checkpoint. An explicit
-                // Plex rejection instead releases the checkpoint for replay.
-                refusal.set((!watched).then_some("403 Forbidden\r\nX-Plex-Protocol: 1.0"));
-                assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
-                assert_eq!(
-                    writes.borrow().last().unwrap().contains("/:/timeline?"),
-                    !watched
-                );
+                assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
                 assert_eq!(
                     engine.storage.manual_watch_change(&owner, item).unwrap(),
-                    None
+                    Some((watched, Some(old), false))
                 );
                 assert_eq!(
                     engine.storage.item_watch_update_id(&saved, item).unwrap(),
-                    None
+                    Some(old)
                 );
             }
-
-            let stored = engine.storage.get_server(&saved.id).unwrap();
-            assert_eq!(stored.base_url, saved.base_url);
-            assert_eq!(stored.alternate_urls, saved.alternate_urls);
+            assert_eq!(
+                engine.storage.item_watch_update_id(&saved, "live").unwrap(),
+                Some(live)
+            );
+            assert_eq!(engine.download_resume_position(owner, "live".into()), 42);
         };
         tokio::select! {
             _ = provider => unreachable!(),
             _ = exercise => {},
-            _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("numeric watch fixture timed out"),
+            _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("linked history fixture timed out"),
         }
     }
 
