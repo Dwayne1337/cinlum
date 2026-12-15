@@ -800,19 +800,16 @@ impl CinlumApp {
         let Some(v) = &mut self.active_video else {
             return;
         };
-        let Some(bounds) = *v.scrub_bounds.lock().unwrap() else {
+        let Some(position) = v.timeline_position_ms(x) else {
             return;
         };
-        let width: f32 = bounds.size.width.into();
-        let offset: f32 = (x - bounds.origin.x).into();
-        let position = (offset / width.max(1.0)).clamp(0.0, 1.0) as f64 * v.duration_ms as f64;
-        v.seek_preview_ms = Some(position as i64);
+        v.seek_preview_ms = Some(position);
         v.seek_preview_x = x.into();
         let Some(bif) = v.bif.clone() else {
             cx.notify();
             return;
         };
-        let (index, _) = bif.frame(position as i64);
+        let (index, _) = bif.frame(position);
         if v.bif_preview_index == Some(index) {
             cx.notify();
             return;
@@ -825,7 +822,7 @@ impl CinlumApp {
         let Some(mut request) = self.thumbnail_worker.submit(ThumbnailRequest {
             session: v.video_requests.session(),
             bif,
-            position: position as i64,
+            position,
             index,
         }) else {
             return;

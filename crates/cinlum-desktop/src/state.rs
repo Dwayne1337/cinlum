@@ -1063,6 +1063,16 @@ pub fn order_episode_queue(
 }
 
 impl ActiveVideoState {
+    pub fn timeline_position_ms(&self, x: Pixels) -> Option<i64> {
+        let bounds = (*self.scrub_bounds.lock().unwrap())?;
+        let width = f32::from(bounds.size.width);
+        if width <= 0.0 || self.duration_ms <= 0 {
+            return None;
+        }
+        let fraction = (f32::from(x - bounds.origin.x) / width).clamp(0.0, 1.0);
+        Some((f64::from(fraction) * self.duration_ms as f64) as i64)
+    }
+
     pub fn visible_skip(&self) -> Option<&ActiveSkipPrompt> {
         ActiveSkipPrompt::visible(self.active_skip.as_ref(), self.error.as_deref())
     }
