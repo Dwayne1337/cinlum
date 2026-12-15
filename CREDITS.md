@@ -608,7 +608,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [resvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/resvg-0.49.0/LICENSE-APACHE) |
 | [rgb](https://github.com/kornelski/rust-rgb) | 0.8.53 | MIT | [Texts](licenses/rust/rgb-0.8.53/LICENSE) |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC | [Texts](licenses/rust/ring-0.17.14/LICENSE) |
-| [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/roxmltree-0.21.2/LICENSE-APACHE) |
+| [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/roxmltree-0.21.3/LICENSE-APACHE) |
 | [rsqlite-vfs](https://github.com/Spxg/sqlite-wasm-rs) | 0.2.0 | MIT | [Texts](licenses/upstream/rsqlite-vfs-0.2.0/LICENSE) |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.44.0 | MIT | [Texts](licenses/rust/rusqlite-0.44.0/LICENSE) |
 | [rustc-demangle](https://github.com/rust-lang/rustc-demangle) | 0.1.28 | MIT/Apache-2.0 | [Texts](licenses/rust/rustc-demangle-0.1.28/LICENSE-APACHE) |
@@ -711,7 +711,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [tiny-skia-path](https://github.com/linebender/tiny-skia/tree/master/path) | 0.12.0 | BSD-3-Clause | [Texts](licenses/rust/tiny-skia-path-0.12.0/LICENSE) |
 | [tinystr](https://github.com/unicode-org/icu4x) | 0.8.5 | Unicode-3.0 | [Texts](licenses/rust/tinystr-0.8.5/LICENSE) |
 | [tinyvec](https://github.com/Lokathor/tinyvec) | 1.13.3 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/rust/tinyvec-1.13.3/LICENSE-APACHE.md) |
-| [tokio](https://github.com/tokio-rs/tokio) | 1.54.1 | MIT | [Texts](licenses/rust/tokio-1.54.1/LICENSE) |
+| [tokio](https://github.com/tokio-rs/tokio) | 1.54.2 | MIT | [Texts](licenses/rust/tokio-1.54.2/LICENSE) |
 | [tokio-macros](https://github.com/tokio-rs/tokio) | 2.7.2 | MIT | [Texts](licenses/rust/tokio-macros-2.7.2/LICENSE) |
 | [tokio-rustls](https://github.com/rustls/tokio-rustls) | 0.26.6 | MIT OR Apache-2.0 | [Texts](licenses/rust/tokio-rustls-0.26.6/LICENSE-APACHE) |
 | [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | 0.30.0 | MIT | [Texts](licenses/rust/tokio-tungstenite-0.30.0/LICENSE) |
