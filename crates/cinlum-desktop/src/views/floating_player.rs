@@ -153,7 +153,12 @@ impl FloatingPlayer {
                             })
                         });
                         if let Some((changed, frame, error, playing, zoom, fit, skip)) = snapshot {
-                            let controls = this.last_interaction.elapsed() < Duration::from_secs(2);
+                            let controls = !playing
+                                || error.is_some()
+                                || this.last_interaction.elapsed() < Duration::from_secs(2);
+                            if this.show_controls && !controls {
+                                crate::lifecycle::hide_idle_player_cursor(window, cx);
+                            }
                             if changed
                                 || this.skip != skip
                                 || this.error != error
@@ -306,51 +311,48 @@ impl Render for FloatingPlayer {
             )
         })
         // X11 drag uses bubbling; keep the parent hover live over controls.
-        .when(
-            self.show_controls || !self.playing || self.error.is_some(),
-            |el| {
-                el.when(self.error.is_none(), |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                PressIconButton::new(
-                                    "pip-play-pause",
-                                    if self.playing {
-                                        "icons/pause.svg"
-                                    } else {
-                                        "icons/play.svg"
-                                    },
-                                )
-                                .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                                .size(56.0)
-                                .icon_size(30.0)
-                                .on_press(cx.listener(
-                                    |this, _, window, cx| {
-                                        window.focus(&this.focus_handle, cx);
-                                        this.last_interaction = Instant::now();
-                                        this.app
-                                            .update(cx, |app, cx| app.video_toggle_play_pause(cx));
-                                    },
-                                )),
-                            ),
-                    )
-                })
-                .child(
-                    div().absolute().top(px(6.0)).right(px(6.0)).child(
-                        PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
+        .when(self.show_controls, |el| {
+            el.when(self.error.is_none(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            PressIconButton::new(
+                                "pip-play-pause",
+                                if self.playing {
+                                    "icons/pause.svg"
+                                } else {
+                                    "icons/play.svg"
+                                },
+                            )
                             .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                            .size(40.0)
-                            .icon_size(20.0)
-                            .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
-                    ),
+                            .size(56.0)
+                            .icon_size(30.0)
+                            .on_press(cx.listener(
+                                |this, _, window, cx| {
+                                    window.focus(&this.focus_handle, cx);
+                                    this.last_interaction = Instant::now();
+                                    this.app
+                                        .update(cx, |app, cx| app.video_toggle_play_pause(cx));
+                                },
+                            )),
+                        ),
                 )
-            },
-        )
+            })
+            .child(
+                div().absolute().top(px(6.0)).right(px(6.0)).child(
+                    PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
+                        .when(!cfg!(target_os = "linux"), |button| button.occlude())
+                        .size(40.0)
+                        .icon_size(20.0)
+                        .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
+                ),
+            )
+        })
         .when_some(
             self.skip.as_ref().filter(|_| self.error.is_none()),
             |el, (identity, skip)| {

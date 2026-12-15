@@ -2254,6 +2254,9 @@ impl CinlumApp {
                 && v.last_interaction.elapsed() >= Duration::from_millis(3200)
             {
                 v.show_controls = false;
+                if self.mini_player.is_none() && self.pip_window.is_none() && self.modal.is_none() {
+                    crate::lifecycle::hide_idle_player_cursor(window, cx);
+                }
                 hud_changed = true;
             }
             // Auto-clear OSD toast after expiry
