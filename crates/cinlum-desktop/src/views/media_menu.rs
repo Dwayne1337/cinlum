@@ -824,7 +824,7 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             return;
         }
         // Plex may apply a new match before the write response arrives.
-        app.begin_plex_metadata(&item, request.clone());
+        app.begin_plex_metadata(&item, &owner, request.clone());
     }
     if read {
         app.media_menu = Some(menu)

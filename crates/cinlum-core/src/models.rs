@@ -399,7 +399,7 @@ pub struct PreparedPlayback {
 
 /// Immutable history destination captured with the provider session. The
 /// account digest distinguishes replacement users without storing credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
 pub struct ProgressOwner {
     pub profile_id: String,
     pub server_id: String,

@@ -65,6 +65,8 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/library/metadata/43": dict(Metadata=[movie]),
             "/library/metadata/44": dict(Metadata=[movie]),
             "/library/sections": dict(size=0, Directory=[]),
+            "/library/sections/1/all": dict(size=1, totalSize=1, offset=0,
+                                            Metadata=[dict(movie, title=detail_title, guid=detail_guid)]),
             "/playlists": dict(Metadata=[dict(ratingKey="33", title="Road trip", playlistType="video")]),
             "/library/tags": dict(Tag=[dict(id=1, tag="Optimized for Mobile")]),
             "/library/sections/1/collections": dict(Metadata=[
@@ -291,6 +293,45 @@ def exercise(client, server):
         assert open_menu()["catalog_id"] == new_id
         dismiss()
     server.fail_reply = False
+
+    # Keep a fresh Library page on disk, then return to it while Plex is
+    # still processing Fix Match. Switching profiles drops the memory cache.
+    before = server.detail_title
+    client.command("library", server_id="menu", library_id="1")
+    client.wait(lambda s: s["library"]["first_title"] == before, "initial Library page")
+    client.command("home")
+    server.match_guid = "plex://movie/returned"
+    server.match_title = "Matched After Return"
+    server.match_requested.clear()
+    server.allow_match.clear()
+    choose_from_bottom("Fix Match…")
+    for action in ["Film (2026)", "Confirm"]:
+        choose_from_bottom(action, submenu=True)
+    try:
+        assert server.match_requested.wait(5)
+        client.command("fixture_switch_profile")
+        client.wait(lambda s: s["profile_id"] not in (None, "default") and not s["modal"],
+                    "switch to guest")
+        client.command("fixture_switch_profile", original=True)
+        client.wait(lambda s: s["profile_id"] == "default" and not s["modal"]
+                    and s["continue_watching"], "return to original profile")
+        client.command("fixture_watchlist", items=[saved])
+        pending_menu()
+        dismiss()
+        client.command("library", server_id="menu", library_id="1")
+        cached = client.wait(lambda s: s["library"]["first_title"] == before
+                             and s["library"]["from_cache"] and not s["library"]["refreshing"],
+                             "cached Library page during rematch")
+        assert cached["library"]["first_metadata_pending"]
+    finally:
+        server.allow_match.set()
+    client.wait(lambda s: s["library"]["first_title"] == server.match_title
+                and not s["library"]["first_metadata_pending"], "refreshed Library after return")
+    client.command("home")
+    assert open_menu()["catalog_id"] == "returned"
+    dismiss()
+    choose_from_bottom("Add to Queue")
+    client.wait(lambda s: s["queued_videos"] == 1, "restore queue after profile switch")
 
     client.command("fixture_watchlist", items=[saved], show=True)
     for x, kind in [(458, "Show"), (370, "Movie"), (310, None)]:

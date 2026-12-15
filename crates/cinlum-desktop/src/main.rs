@@ -275,6 +275,7 @@ fn attach_debug_bridge(cx: &mut App) {
                     "theme_mode": format!("{:?}", app.settings.theme_mode),
                     "modal": app.modal.as_ref().map(|m| format!("{m:?}")),
                     "deferred_plex_metadata": app.has_deferred_plex_metadata(),
+                    "profile_id": app.active_profile.as_ref().map(|p| &p.id),
                     "server_count": app.servers.len(),
                     "library_count": app.libraries.len(),
                     "libraries": app.libraries.iter().map(|library| json!({
@@ -282,6 +283,7 @@ fn attach_debug_bridge(cx: &mut App) {
                     })).collect::<Vec<_>>(),
                     "library": {
                         "loaded": app.library_view.items.len(), "total": app.library_view.total_count,
+                        "first_metadata_pending": app.library_view.items.get(0).is_some_and(|item| app.plex_metadata_pending(item)),
                         "cache_scope": app.library_cache_scope.as_ref().map(|scope| &scope.key),
                         "loading": app.library_view.is_loading,
                         "refreshing": app.library_view.is_refreshing,
@@ -531,6 +533,18 @@ fn attach_debug_bridge(cx: &mut App) {
                         "profile" => app.open_profile_chooser(cx),
                         other => return Err(format!("Unknown modal: `{other}`")),
                     },
+                    "fixture_switch_profile" => {
+                        app.open_profile_chooser(cx);
+                        let id = if cmd["original"] == true {
+                            "default".to_owned()
+                        } else if let Some(profile) = app.profiles.iter().find(|p| p.name == "Menu Fixture Guest") {
+                            profile.id.clone()
+                        } else {
+                            app.engine.create_profile("Menu Fixture Guest".into(), None, None, None)
+                                .map_err(|e| e.to_string())?.id
+                        };
+                        app.switch_profile(id, None, cx);
+                    }
                     "fixture_hold_profile_switch" => {
                         app.open_profile_chooser(cx);
                         app.profile_loading = true;
