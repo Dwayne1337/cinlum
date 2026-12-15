@@ -125,7 +125,7 @@ Review new licenses and source pins along with the dependency change. [CREDITS.m
 ## Version changes
 
 ~~~bash
-python3 scripts/version.py set 3.1.0
+python3 scripts/version.py set 1.1.0
 python3 scripts/version.py check
 ~~~
 
