@@ -231,6 +231,7 @@ jobs:
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      CODEC_SDK: ${{ matrix.platform == 'iOS' && 'iphonesimulator' || '' }}
     if: needs.plan.outputs.has_apple == 'true'
     strategy:
       fail-fast: false
@@ -255,6 +256,33 @@ jobs:
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+      - &apple-toolchain
+        name: Identify Xcode and iOS SDKs
+        id: xcode
+        shell: bash
+        run: |
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-build-version
+            xcrun --sdk iphonesimulator --show-sdk-build-version
+          } | shasum -a 256 | awk '{print "id=" $1}' >> "$GITHUB_OUTPUT"
+      - &apple-packages
+        name: Restore pinned Apple packages and generator archive
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &package-paths |
+            ${{ runner.temp }}/cinlum-apple-build/SourcePackages
+            ${{ runner.temp }}/cinlum-xcodegen/*.zip
+          key: apple-packages-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('apps/apple/project.yml', 'scripts/ci/github-xcodegen.sh') }}
+      - &apple-codecs
+        name: Restore supplemental iOS codec outputs
+        if: env.CODEC_SDK != ''
+        id: codecs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cinlum-apple-build/codecs
+          key: codecs-${{ env.CODEC_SDK }}-${{ runner.arch }}-${{ steps.xcode.outputs.id }}-${{ hashFiles('scripts/apple-codecs.py', 'apps/apple/project.yml') }}
       - name: Test tvOS icon generation with AppKit
         if: matrix.platform == 'tvOS'
         run: |
@@ -276,6 +304,19 @@ jobs:
           CINLUM_APPLE_DERIVED_DATA: ${{ runner.temp }}/simulator-derived-data
           CINLUM_REUSE_IOS_SIM: ${{ steps.first.outputs.ios_sim_ready }}
         run: bash scripts/ci/github-apple.sh iOS simulator iPad
+      - name: Save pinned Apple packages and generator archive
+        if: matrix.platform == 'iOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *package-paths
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - &save-codecs
+        name: Save supplemental iOS codec outputs
+        if: env.CODEC_SDK != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.codecs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cinlum-apple-build/codecs
+          key: ${{ steps.codecs.outputs.cache-primary-key }}
       - name: Preserve XCTest result bundles and build logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -290,15 +331,12 @@ jobs:
           retention-days: 7
 
   apple-device:
-    name: ${{ matrix.platform }} device compile
+    name: iOS and tvOS device compiles
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
+      CODEC_SDK: iphoneos
     if: needs.plan.outputs.has_apple == 'true' && needs.plan.outputs.fast == 'false'
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [iOS, tvOS]
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -310,17 +348,23 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: apple-device-${{ matrix.platform }}
+          key: apple-devices
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Compile device application without distribution credentials
-        env:
-          CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
-        run: bash scripts/ci/github-apple.sh "$CINLUM_TEST_PLATFORM" device
+      - *apple-toolchain
+      - *apple-packages
+      - *apple-codecs
+      - name: Compile unsigned iOS application
+        id: ios
+        run: bash scripts/ci/github-apple.sh iOS device
+      - name: Compile unsigned tvOS application
+        if: "!cancelled() && (steps.ios.outcome == 'success' || steps.ios.outcome == 'failure')"
+        run: bash scripts/ci/github-apple.sh tvOS device
+      - *save-codecs
       - name: Preserve device build log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apple-device-log-${{ matrix.platform }}
+          name: apple-device-logs
           path: target/apple-ci/**/*.log
           retention-days: 7
 
@@ -342,6 +386,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -394,6 +440,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: ${{ matrix.api != 36 || github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
