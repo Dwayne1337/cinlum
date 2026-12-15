@@ -3901,12 +3901,16 @@ mod home_tests {
         let plex = server("http://fixture.invalid".into(), "fixture");
         let capture = || reader.plex_watchlist_association(&plex, "42").unwrap();
         let initial = capture();
-        let different = writer.storage.begin_plex_match("unrelated", None).unwrap();
+        let scope = MetadataScope::for_server(&plex);
+        let different = writer
+            .storage
+            .begin_plex_match(&scope, "unrelated", None)
+            .unwrap();
         assert_eq!(capture(), initial);
         writer.storage.reject_plex_match(different).unwrap();
         let first = writer
             .storage
-            .begin_plex_match(&initial.key, Some("new"))
+            .begin_plex_match(&scope, "42", Some("new"))
             .unwrap();
         assert_ne!(capture(), initial);
         writer.storage.reject_plex_match(first).unwrap();
@@ -3915,7 +3919,7 @@ mod home_tests {
         let confirmed = || {
             let attempt = writer
                 .storage
-                .begin_plex_match(&initial.key, Some("selected"))
+                .begin_plex_match(&scope, "42", Some("selected"))
                 .unwrap();
             writer.storage.finish_plex_match(attempt, true).unwrap();
             capture()
@@ -3925,7 +3929,7 @@ mod home_tests {
         // Both are FreshLookup. The attempt number distinguishes them.
         assert_ne!(old, confirmed());
         let before_unmatch = capture();
-        writer.storage.begin_plex_match(&initial.key, None).unwrap();
+        writer.storage.begin_plex_match(&scope, "42", None).unwrap();
         assert_ne!(capture(), before_unmatch);
     }
 

@@ -1,3 +1,4 @@
+use crate::clients::plex::item_actions::MetadataScope;
 use crate::error::{CinlumError, Result};
 use crate::models::{
     AppSettings, DownloadItem, DownloadStatus, LinkedPlexAccount, ProgressOwner, RecentWatchRoom,
@@ -1149,13 +1150,24 @@ impl Storage {
 
     // Keep an earlier uncertainty while another request is in flight.
     // Rejection removes only that attempt, even across engine instances.
-    pub(crate) fn begin_plex_match(&self, key: &str, guid_hash: Option<&str>) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+    pub(crate) fn begin_plex_match(
+        &self,
+        scope: &MetadataScope,
+        item: &str,
+        guid_hash: Option<&str>,
+    ) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO plex_match_checks(item_key, guid_hash) VALUES(?1, ?2)",
-            params![key, guid_hash],
+            params![scope.item_key(item), guid_hash],
         )?;
-        Ok(conn.last_insert_rowid())
+        let attempt = tx.last_insert_rowid();
+        // Plex can apply the request even if this process never receives
+        // its response. Commit the guard and expire pre-write reads together.
+        Self::expire_plex_pages(&tx, scope)?;
+        tx.commit()?;
+        Ok(attempt)
     }
 
     pub(crate) fn reject_plex_match(&self, attempt: i64) -> Result<()> {
@@ -1229,23 +1241,31 @@ impl Storage {
     // Matches belong to the machine. Only invalidate freshness and outstanding
     // refreshes here. Each connection must fetch its own authorized contents.
     pub(crate) fn expire_plex_metadata(&self, server: &ServerConnection) -> Result<()> {
-        if server.machine_id.trim().is_empty() {
-            return self.expire_library_cache(&server.id, &server.profile_id);
-        }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::expire_plex_pages(&tx, &MetadataScope::for_server(server))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn expire_plex_pages(tx: &Connection, scope: &MetadataScope) -> Result<()> {
+        let machine = match scope {
+            MetadataScope::Machine(machine) => machine,
+            MetadataScope::Connection(owner) => {
+                return Self::expire_library_pages(tx, &owner.profile_id, &owner.server_id);
+            }
+        };
         let connections = tx
             .prepare(
                 "SELECT profile_id, id FROM servers WHERE server_type='plex' AND machine_id=?1",
             )?
-            .query_map([&server.machine_id], |row| {
+            .query_map([machine], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (profile, id) in connections {
-            Self::expire_library_pages(&tx, &profile, &id)?;
+            Self::expire_library_pages(tx, &profile, &id)?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -2501,6 +2521,30 @@ mod tests {
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
 
     #[test]
+    fn failed_library_expiry_rolls_back_the_match_guard() {
+        let storage = Storage::open(":memory:").unwrap();
+        let scope = MetadataScope::Connection(ProgressOwner {
+            profile_id: "default".into(),
+            server_id: "local".into(),
+            account: "member".into(),
+        });
+        storage
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_expiry BEFORE INSERT ON library_revisions
+             BEGIN SELECT RAISE(ABORT, 'fixture cache failure'); END;",
+            )
+            .unwrap();
+        assert!(storage.begin_plex_match(&scope, "42", None).is_err());
+        assert_eq!(
+            storage.plex_match_check(&scope.item_key("42")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn uncertain_plex_match_retires_only_older_attempts_for_the_same_item() {
         use crate::clients::plex::item_actions::CatalogCheck;
 
@@ -2508,21 +2552,30 @@ mod tests {
         let path = dir.path().join("matches.db");
         let first = Storage::open(&path).unwrap();
         let second = Storage::open(&path).unwrap();
-        first.begin_plex_match("other", None).unwrap();
-        let old = first.begin_plex_match("item", None).unwrap();
-        let current = second.begin_plex_match("item", Some("selected")).unwrap();
-        let newest = first.begin_plex_match("item", None).unwrap();
+        let scope = MetadataScope::Machine("fixture".into());
+        let key = scope.item_key("item");
+        first.begin_plex_match(&scope, "other", None).unwrap();
+        let old = first.begin_plex_match(&scope, "item", None).unwrap();
+        let current = second
+            .begin_plex_match(&scope, "item", Some("selected"))
+            .unwrap();
+        let newest = first.begin_plex_match(&scope, "item", None).unwrap();
         second.finish_plex_match(current, false).unwrap();
         first.finish_plex_match(old, true).unwrap();
         assert!(matches!(
-            first.plex_match_check("item").unwrap(),
+            first.plex_match_check(&key).unwrap(),
             Some(CatalogCheck::AwaitingUnmatch)
         ));
         first.reject_plex_match(newest).unwrap();
         assert!(
-            matches!(second.plex_match_check("item").unwrap(), Some(CatalogCheck::AwaitingMatch(hash)) if hash == "selected")
+            matches!(second.plex_match_check(&key).unwrap(), Some(CatalogCheck::AwaitingMatch(hash)) if hash == "selected")
         );
-        assert!(first.plex_match_check("other").unwrap().is_some());
+        assert!(
+            first
+                .plex_match_check(&scope.item_key("other"))
+                .unwrap()
+                .is_some()
+        );
         let remaining: i64 = first
             .conn
             .lock()

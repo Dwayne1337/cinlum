@@ -266,6 +266,21 @@ mod tests {
         plex.base_url = format!("http://{}", listener.local_addr().unwrap());
         plex.is_owned = true;
         engine.add_manual_server(plex.clone()).unwrap();
+        let mut guest = plex.clone();
+        guest.id = "guest".into();
+        guest.is_owned = false;
+        engine.add_manual_server(guest.clone()).unwrap();
+        let owner_page = LibraryCacheScope::new(&plex, &query(), false);
+        let guest_page = LibraryCacheScope::new(&guest, &query(), false);
+        let now = now_seconds();
+        for page in [&owner_page, &guest_page] {
+            engine.save_cached_library(page, &empty(), now).unwrap();
+        }
+        let revision = engine.library_cache_revision(&guest_page);
+        let ticket = engine
+            .reserve_library_refresh(&guest_page, revision)
+            .unwrap()
+            .unwrap();
         let mut write = Box::pin(engine.plex_item_action(
             (&plex).into(),
             "42".into(),
@@ -289,6 +304,18 @@ mod tests {
         drop(engine);
 
         let reopened = open();
+        for page in [&owner_page, &guest_page] {
+            assert!(!is_fresh(
+                reopened.get_cached_library(page).unwrap().unwrap().saved_at,
+                now
+            ));
+        }
+        assert!(
+            reopened
+                .save_cached_library_if_current(&guest_page, &empty(), now, revision, ticket)
+                .unwrap()
+                .is_none()
+        );
         let check = reopened
             .plex_match_check(&MetadataScope::for_server(&plex), "42")
             .unwrap()

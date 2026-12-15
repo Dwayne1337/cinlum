@@ -3500,13 +3500,16 @@ mod detail_loading_tests {
 
         let mut server = fixture_server("http://localhost".into());
         server.machine_id.clear();
-        let key = MetadataScope::for_server(&server).item_key("42");
+        let scope = MetadataScope::for_server(&server);
+        let key = scope.item_key("42");
         server.profile_id = "other".into();
         assert_ne!(key, MetadataScope::for_server(&server).item_key("42"));
 
         let storage = crate::storage::Storage::open(":memory:").unwrap();
-        let earlier = storage.begin_plex_match(&key, Some("earlier")).unwrap();
-        let newer = storage.begin_plex_match(&key, None).unwrap();
+        let earlier = storage
+            .begin_plex_match(&scope, "42", Some("earlier"))
+            .unwrap();
+        let newer = storage.begin_plex_match(&scope, "42", None).unwrap();
         storage.finish_plex_match(earlier, true).unwrap();
         assert!(matches!(
             storage.plex_match_check(&key).unwrap(),

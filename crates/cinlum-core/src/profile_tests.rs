@@ -776,10 +776,9 @@ async fn fresh_watchlist_lookup_requires_matching_external_ids_without_a_discove
         .unwrap();
     let server = engine.list_servers().unwrap().remove(0);
     for id in ["43", "44"] {
-        let key = MetadataScope::for_server(&server).item_key(id);
         let attempt = engine
             .storage
-            .begin_plex_match(&key, Some("confirmed"))
+            .begin_plex_match(&MetadataScope::for_server(&server), id, Some("confirmed"))
             .unwrap();
         engine.storage.finish_plex_match(attempt, true).unwrap();
         let association = engine.plex_watchlist_association(&server, id).unwrap();
@@ -847,12 +846,11 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
         .await
         .unwrap();
     let server = engine.list_servers().unwrap().remove(0);
-    let key = MetadataScope::for_server(&server).item_key("42");
     // The fixture always reports "current". After an uncertain request,
     // only a retry targeting that same title may change the Watchlist.
     engine
         .storage
-        .begin_plex_match(&key, Some("uncertain"))
+        .begin_plex_match(&MetadataScope::for_server(&server), "42", Some("uncertain"))
         .unwrap();
     for id in ["retry", "current"] {
         engine

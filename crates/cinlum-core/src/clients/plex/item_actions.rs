@@ -472,8 +472,7 @@ impl PlexClient {
                 // Commit the guard before dispatch. A crash, transport error,
                 // redirect or temporary refusal leaves it intact for restart.
                 let begin = |expected: Option<&str>| {
-                    storage
-                        .begin_plex_match(&MetadataScope::for_server(server).item_key(id), expected)
+                    storage.begin_plex_match(&MetadataScope::for_server(server), id, expected)
                 };
                 let attempt = match &action {
                     Action::Match { guid, .. } => Some(begin(Some(&guid_digest(guid)))?),
