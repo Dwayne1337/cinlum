@@ -44,6 +44,9 @@ impl PlexClient {
         let tuned = super::super::http_policy::confirmed_write(response)?
             .json::<Value>()
             .await?;
+        // The tune response can outlive the authorization for its POST.
+        // Pin the same mount again while constructing the playlist URL.
+        let _playlist = self.recheck_mount(&server).await?;
         live_playback(&server, channel, &tuned)
     }
 }

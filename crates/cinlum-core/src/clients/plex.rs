@@ -4015,41 +4015,69 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
-    async fn tune_stops_when_the_mapping_mount_loses_http_permission() {
-        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let server = fixture_server("http://10.20.30.40:32400".into());
-        let client =
-            PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()))
-                .with_linked_member(|_| Ok(Some("member".into())));
-        let provider = async {
-            for (prefix, body) in [
-                (
-                    "GET http://10.20.30.40:32400/identity ",
-                    r#"{"MediaContainer":{"machineIdentifier":"m"}}"#,
-                ),
-                (
-                    "GET http://10.20.30.40:32400/livetv/dvrs/3 ",
-                    r#"{"MediaContainer":{"ChannelMapping":[{"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}}"#,
-                ),
-                ("GET http://account.invalid/api/v2/resources?", "[]"),
-            ] {
-                let (mut socket, _) = proxy.accept().await.unwrap();
-                assert!(read_fixture_headers(&mut socket).await.starts_with(prefix));
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    async fn tune_rechecks_http_permission_before_post_and_playlist_handoff() {
+        use serde_json::json;
+        use std::cell::Cell;
+        for case in [
+            "missing",
+            "https_before_post",
+            "https_after_post",
+            "allowed",
+        ] {
+            let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let numeric = "http://10.20.30.40:32400";
+            let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+            let mut server = fixture_server(numeric.into());
+            server.alternate_urls.push(alias.into());
+            let client =
+                PlexClient::with_fixture_proxy(&format!("http://{}", proxy.local_addr().unwrap()))
+                    .with_linked_member(|_| Ok(Some("member".into())));
+            let mapped = Cell::new(false);
+            let posted = Cell::new(false);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = proxy.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    let body = if request.starts_with("GET http://account.invalid/api/v2/resources?") {
+                        if case == "missing" && mapped.get() {
+                            json!([])
+                        } else {
+                            let required = (case == "https_before_post" && mapped.get())
+                                || (case == "https_after_post" && posted.get());
+                            json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                                "httpsRequired":required,"connections":[{"uri":numeric},{"uri":alias}]}])
+                        }
+                    } else if request.starts_with(&format!("GET {numeric}/identity ")) {
+                        json!({"MediaContainer":{"machineIdentifier":"m"}})
+                    } else if request.starts_with(&format!("GET {numeric}/livetv/dvrs/3 ")) {
+                        mapped.set(true);
+                        json!({"MediaContainer":{"ChannelMapping":[{"channelKey":"guide","enabled":true,"deviceIdentifier":"2.1"}]}})
+                    } else {
+                        assert!(request.starts_with(&format!("POST {numeric}/livetv/dvrs/3/channels/2.1/tune?")));
+                        assert!(!posted.replace(true));
+                        json!({"MediaContainer":{"Metadata":[{"tuneStatus":"tuned","Media":[{"Part":[{"key":"/livetv/sessions/new/index.m3u8"}]}]}]}})
+                    }.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let channel = fixture_channel(&server);
+            let result = tokio::select! {
+                _ = provider => unreachable!(),
+                result = client.tune_channel(server, channel) => result,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("tune stalled: {case}"),
+            };
+            assert!(mapped.get());
+            assert_eq!(
+                posted.get(),
+                matches!(case, "https_after_post" | "allowed"),
+                "{case}"
+            );
+            if case == "allowed" {
+                assert!(result.unwrap().session.stream_url.starts_with(numeric));
+            } else {
+                assert!(matches!(result, Err(CinlumError::Network { .. })), "{case}");
             }
-        };
-        let channel = fixture_channel(&server);
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(client.tune_channel(server, channel), provider)
-        })
-        .await
-        .unwrap();
-        assert!(matches!(result, Err(CinlumError::Network { .. })));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(30), proxy.accept())
-                .await
-                .is_err()
-        );
+        }
     }
 
     #[tokio::test]

@@ -1583,7 +1583,7 @@ impl Storage {
                     serde_json::from_str(&alt_json).unwrap_or_default();
                 Ok(ServerConnection {
                     plex_linked: r.get(10)?,
-id: r.get(0)?,
+                    id: r.get(0)?,
                     name: r.get(1)?,
                     server_type,
                     base_url: r.get(3)?,
