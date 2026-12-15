@@ -348,7 +348,7 @@ internal fun PlayerOptions(
                         Text("Zoom  " + zoomLabel(zoom), Modifier.weight(1f))
                         TextButton(onClick = { onZoom(1f); onFit(VideoFit.FIT) }) { Text("Reset") }
                     }
-                    Slider(zoom, onZoom, valueRange = 0.5f..3f, steps = 49)
+                    ZoomSlider(zoom, onZoom)
                 }
             }
             item {
