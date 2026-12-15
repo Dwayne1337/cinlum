@@ -87,6 +87,67 @@ impl ActionControl for gpui::Stateful<gpui::Div> {}
 pub const PAGE_TOP_PADDING: f32 = 6.0;
 pub const PAGE_INSET: f32 = 28.0;
 
+/// Keep horizontal wheel input available to nested rows. GPUI otherwise
+/// maps pure horizontal gestures to vertical movement on a Y-only viewport.
+/// Velorra's scroll_area hides the viewport, so compose its scrollbar here.
+fn axis_scroll_area(
+    id: &'static str,
+    scroll: &gpui::ScrollHandle,
+    state: &velorra::ScrollbarState,
+    content: AnyElement,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(scroll)
+                .child(div().w_full().flex_none().child(content)),
+        )
+        .child(velorra::vertical_scrollbar(
+            format!("{id}-bar"),
+            scroll,
+            state,
+            p,
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// Give the scroll area a bounded viewport while letting wrapped content grow vertically.
+fn scroll_page(
+    this: &CinlumApp,
+    id: &'static str,
+    content: gpui::Div,
+    p: Palette,
+    cx: &mut Context<CinlumApp>,
+) -> AnyElement {
+    let content = content.into_any_element();
+    let area = match id {
+        "person-scroll" | "detail-scroll" => {
+            axis_scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx)
+        }
+        _ => velorra::scroll_area(id, &this.page_scroll, &this.page_scrollbar, content, p, cx),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(area)
+        .into_any_element()
+}
+
 fn page_title(title: impl Into<SharedString>, p: Palette) -> gpui::Div {
     div()
         .min_w(px(0.0))
@@ -145,6 +206,26 @@ pub fn profile_avatar(
                 .into_any_element(),
         })
         .into_any_element()
+}
+
+fn media_card(
+    this: &CinlumApp,
+    elem_id: SharedString,
+    cx: &mut Context<CinlumApp>,
+) -> (gpui::Stateful<gpui::Div>, bool) {
+    let hover_id = elem_id.to_string();
+    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
+    let card = div()
+        .id(elem_id)
+        .on_hover(cx.listener(move |app, over, _, cx| {
+            if *over {
+                app.hovered_media_card = Some(hover_id.clone());
+            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
+                app.hovered_media_card = None;
+            }
+            cx.notify();
+        }));
+    (card, hovered)
 }
 
 /// GPUI masks child paint to a rectangle. Keep both ends inside the
@@ -261,19 +342,8 @@ fn poster_card_inner(
 
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
         .w(px(width))
         .flex_none()
         .flex()
@@ -416,19 +486,8 @@ pub fn landscape_card(
     let item_clone = item.clone();
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
-    let hover_id = elem_id.to_string();
-    let hovered = this.hovered_media_card.as_deref() == Some(hover_id.as_str());
-    div()
-        .id(elem_id)
-        .on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
-        .on_hover(cx.listener(move |app, over, _, cx| {
-            if *over {
-                app.hovered_media_card = Some(hover_id.clone());
-            } else if app.hovered_media_card.as_ref() == Some(&hover_id) {
-                app.hovered_media_card = None;
-            }
-            cx.notify();
-        }))
+    let (card, hovered) = media_card(this, elem_id, cx);
+    card.on_mouse_down(gpui::MouseButton::Right, media_menu::for_item(item, cx))
         .w(px(width))
         .flex_none()
         .flex()

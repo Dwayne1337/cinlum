@@ -395,10 +395,8 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
         .map(|it| poster_card(this, it, "pl", 160.0, p, cx))
         .collect();
 
-    div()
-        .id("playlists-scroll")
-        .size_full()
-        .overflow_y_scroll()
+    let page = div()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -545,8 +543,8 @@ pub fn render_playlists(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     .children(cards)
                     .into_any_element()
             },
-        )
-        .into_any_element()
+        );
+    super::scroll_page(this, "playlists-scroll", page, p, cx)
 }
 
 pub(super) fn toggle_chip(

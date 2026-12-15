@@ -166,90 +166,93 @@ pub fn catalog_card(
         .as_deref()
         .and_then(|u| this.image_for_url(u, cx));
     let target = item.clone();
-    div()
-        .id(SharedString::from(id))
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            super::media_menu::for_catalog(item, cx),
-        )
-        .w(px(156.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(7.0))
-        .cursor_pointer()
-        .on_activate(p, cx, move |app, _, cx| {
-            app.open_catalog(target.clone(), cx)
-        })
-        .child(
-            div()
-                .relative()
-                .w(px(156.0))
-                .h(px(234.0))
-                .rounded(px(10.0))
-                .overflow_hidden()
-                .bg(p.surface)
-                .border_1()
-                .border_color(gpui::rgba(0x00000000))
-                .hover(|s| s.border_color(p.accent))
-                .child(match poster {
-                    Some(image) => img(image)
-                        .size_full()
-                        .rounded(px(10.0))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
-                    None => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
-                        .into_any_element(),
-                })
-                .when(
-                    this.secondary.watchlist_membership(item) == Some(true),
-                    |poster| {
-                        poster.child(
-                            div()
-                                .absolute()
-                                .top(px(8.))
-                                .left(px(8.))
-                                .size(px(26.))
-                                .rounded_full()
-                                .bg(p.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
-                        )
-                    },
-                ),
-        )
-        .child(
-            div()
-                .w(px(156.0))
-                .text_size(px(13.0))
-                .line_height(px(19.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(p.text)
-                .line_clamp(2)
-                .child(SharedString::from(item.title.clone())),
-        )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.text_muted)
-                .child(SharedString::from(format!(
-                    "{}{}",
-                    if item.media_type == MediaType::Show {
-                        "TV show"
-                    } else {
-                        "Movie"
-                    },
-                    item.year.map(|y| format!(" · {y}")).unwrap_or_default()
-                ))),
-        )
-        .into_any_element()
+    let (card, hovered) = super::media_card(this, format!("{id}::{}", item.id).into(), cx);
+    card.on_mouse_down(
+        gpui::MouseButton::Right,
+        super::media_menu::for_catalog(item, cx),
+    )
+    .w(px(156.0))
+    .flex_none()
+    .flex()
+    .flex_col()
+    .gap(px(7.0))
+    .cursor_pointer()
+    .on_activate(p, cx, move |app, _, cx| {
+        app.open_catalog(target.clone(), cx)
+    })
+    .child(
+        div()
+            .relative()
+            .w(px(156.0))
+            .h(px(234.0))
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .bg(p.surface)
+            .child(match poster {
+                Some(image) => img(image)
+                    .size_full()
+                    .rounded(px(10.0))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_svg("icons/film.svg", 28.0, p.text_subtle))
+                    .into_any_element(),
+            })
+            .when(
+                this.secondary.watchlist_membership(item) == Some(true),
+                |poster| {
+                    poster.child(
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .left(px(8.))
+                            .size(px(26.))
+                            .rounded_full()
+                            .bg(p.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon_svg("icons/bookmark.svg", 14., p.accent_text)),
+                    )
+                },
+            )
+            .when(hovered, |el| {
+                el.child(
+                    velorra::HoverOverlay::new("catalog-hover-fade", div())
+                        .radius(10.0)
+                        .border_color(p.accent),
+                )
+            }),
+    )
+    .child(
+        div()
+            .w(px(156.0))
+            .text_size(px(13.0))
+            .line_height(px(19.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(p.text)
+            .line_clamp(2)
+            .child(SharedString::from(item.title.clone())),
+    )
+    .child(
+        div()
+            .text_size(px(11.5))
+            .text_color(p.text_muted)
+            .child(SharedString::from(format!(
+                "{}{}",
+                if item.media_type == MediaType::Show {
+                    "TV show"
+                } else {
+                    "Movie"
+                },
+                item.year.map(|y| format!(" · {y}")).unwrap_or_default()
+            ))),
+    )
+    .into_any_element()
 }
 
 pub fn catalog_grid(
@@ -300,10 +303,7 @@ pub fn render_person(
         .as_deref()
         .and_then(|u| this.image_for_url(u, cx));
     let mut page = div()
-        .id("person-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
+        .w_full()
         .p(px(28.0))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -463,7 +463,7 @@ pub fn render_person(
                 .child("No matching titles in your connected libraries."),
         );
     }
-    page.into_any_element()
+    super::scroll_page(this, "person-scroll", page, p, cx)
 }
 
 pub fn render_catalog_detail(

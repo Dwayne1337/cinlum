@@ -371,9 +371,7 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
             .is_none_or(|kind| i.media_type == kind)
     });
     let mut page = div()
-        .id("watchlist-scroll")
-        .size_full()
-        .overflow_y_scroll()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -514,7 +512,7 @@ pub fn render_explore(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 })),
         );
     }
-    page.into_any_element()
+    super::scroll_page(this, "watchlist-scroll", page, p, cx)
 }
 
 fn channel_row_id(channel: &cinlum_core::LiveTvChannel) -> SharedString {
@@ -543,9 +541,7 @@ fn keyless_tuners_with_the_same_channel_have_distinct_rows() {
 
 pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let mut page = div()
-        .id("livetv-scroll")
-        .size_full()
-        .overflow_y_scroll()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -702,14 +698,12 @@ pub fn render_live_tv(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
         );
     }
 
-    page.into_any_element()
+    super::scroll_page(this, "livetv-scroll", page, p, cx)
 }
 
 pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
     let mut page = div()
-        .id("downloads-scroll")
-        .size_full()
-        .overflow_y_scroll()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -825,5 +819,5 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
         page = page.child(div().flex().flex_col().gap(px(10.0)).children(rows));
     }
 
-    page.into_any_element()
+    super::scroll_page(this, "downloads-scroll", page, p, cx)
 }

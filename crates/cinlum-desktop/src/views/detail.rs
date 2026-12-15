@@ -194,15 +194,7 @@ fn render_detail_view(
         actions = actions.child(super::browse::catalog_actions(this, key, !local, p, cx));
     }
 
-    let mut page = div()
-        .id("detail-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .restrict_scroll_to_axis()
-        .flex()
-        .flex_col()
-        .gap(px(24.0))
-        .pb(px(40.0));
+    let mut page = div().w_full().flex().flex_col().gap(px(24.0)).pb(px(40.0));
 
     // Hero backdrop with cinematic gradient
     page = page.child(
@@ -612,7 +604,7 @@ fn render_detail_view(
         )));
     }
 
-    page.into_any_element()
+    super::scroll_page(this, "detail-scroll", page, p, cx)
 }
 
 pub(crate) const RELATED_ROW_PREFIX: &str = "detail-related-";

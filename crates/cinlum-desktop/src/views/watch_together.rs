@@ -74,9 +74,7 @@ pub fn render_watch_together(
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
     let mut page = div()
-        .id("wt-scroll")
-        .size_full()
-        .overflow_y_scroll()
+        .w_full()
         .p(px(super::PAGE_INSET))
         .pt(px(super::PAGE_TOP_PADDING))
         .flex()
@@ -657,7 +655,7 @@ pub fn render_watch_together(
         }
     }
 
-    page.into_any_element()
+    super::scroll_page(this, "wt-scroll", page, p, cx)
 }
 
 // Use only the public origin and an opaque identifier for the destination.
