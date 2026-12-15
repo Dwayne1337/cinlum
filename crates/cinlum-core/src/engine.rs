@@ -3291,6 +3291,14 @@ impl CinlumEngine {
             })?),
             None => crate::services::versions::preferred_version(&detail.versions),
         };
+        if !for_playback
+            && resolved.plex_linked
+            && let Some(edition) = version
+        {
+            self.plex
+                .select_download_mount(&mut resolved, edition)
+                .await?;
+        }
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
@@ -3626,7 +3634,7 @@ impl CinlumEngine {
             (server, owner)
         };
         let server = self.reachable_media_server(server).await?;
-        let (detail, resolved, _) = self
+        let (detail, mut resolved, _) = self
             .playback_detail_for_server(&server, &row.item_id)
             .await?;
         if detail.item.id != row.item_id {
@@ -3650,6 +3658,14 @@ impl CinlumEngine {
             .ok_or_else(|| CinlumError::NotFound {
                 message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
             })?;
+        if mode == RetryMode::Restart
+            && resolved.plex_linked
+            && let Some(edition) = detail.versions.iter().find(|v| v.id == version)
+        {
+            self.plex
+                .select_download_mount(&mut resolved, edition)
+                .await?;
+        }
         let session = self.video_session(
             &resolved,
             &detail,
@@ -4769,8 +4785,7 @@ mod home_tests {
         };
         let exercise = async {
             let id = &saved.id;
-            let edit =
-                serde_json::from_value(serde_json::json!({"title":"Film","genres":[]})).unwrap();
+            let edit = serde_json::from_value(serde_json::json!({"title":"Film"})).unwrap();
             for result in [
                 engine
                     .admin_terminate_session(id.clone(), "a".into(), "test".into())
@@ -4800,6 +4815,62 @@ mod home_tests {
             _ = provider => unreachable!(),
             _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("owner route fixture timed out"),
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "run via python3 scripts/tests/plex_history_https.py for a disposable TLS endpoint"]
+    async fn linked_download_https_recovery() {
+        use serde_json::json;
+        let port = std::env::var("CINLUM_TEST_TLS_PORT").unwrap();
+        let cert = std::fs::read(std::env::var_os("CINLUM_TEST_TLS_CERT").unwrap()).unwrap();
+        let alternate = format!("https://127-0-0-1.fixture.plex.direct:{port}");
+        let original = "http://metadata.invalid";
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let mut engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        Arc::get_mut(&mut engine).unwrap().plex = linked_plex_client(
+            PlexClient::with_fixture_certificate(&cert, Some(&proxy)),
+            &engine.storage,
+        );
+        let mut saved = server(original.into(), "download");
+        saved.alternate_urls = vec![alternate.clone()];
+        let saved = store_linked_server(&engine, &saved);
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                let url = request.split_whitespace().nth(1).unwrap();
+                let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                    json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                        "httpsRequired":true,"connections":[{"uri":original},{"uri":alternate}]}])
+                } else if url == format!("{original}/identity") {
+                    json!({"MediaContainer":{"machineIdentifier":"test"}})
+                } else {
+                    assert!(url.starts_with(&format!("{original}/library/metadata/movie?")));
+                    json!({"MediaContainer":{"Metadata":[{"ratingKey":"movie","type":"movie","title":"Fixture",
+                        "Media":[{"id":1,"Part":[{"id":1,"key":"/wrong"}]},
+                                 {"id":2,"Part":[{"id":7,"key":"/download/7","Stream":[]}]}]}]}})
+                }.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let (_, session, _, source) = tokio::select! {
+            _ = provider => unreachable!(),
+            result = engine.prepare_video_source(saved.id.clone(), "movie".into(), Some("2".into()), TranscodeQuality::Original, false) => result.unwrap(),
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("download selection stalled"),
+        };
+        assert_eq!(session.version_id, "2");
+        assert!(
+            session
+                .stream_url
+                .starts_with(&format!("{alternate}/download/7?"))
+        );
+        assert_eq!(source.unwrap().base_url, alternate);
+        assert_eq!(
+            engine.storage.get_server(&saved.id).unwrap().base_url,
+            original
+        );
     }
 
     #[tokio::test]

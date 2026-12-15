@@ -1750,14 +1750,6 @@ impl PlexClient {
         if let Some(cr) = &payload.content_rating {
             qs.push(format!("contentRating.value={}", urlencoding(cr)));
         }
-        if qs.len() == 1 && payload.genres.is_none() {
-            return Ok(());
-        }
-        let route = if qs.len() > 1 {
-            Some(self.server_write_base(server).await?)
-        } else {
-            None
-        };
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
             let path = format!("/library/metadata/{}", urlencoding(item_id));
@@ -1780,7 +1772,10 @@ impl PlexClient {
             });
             }
         }
-        let Some(route) = route else { return Ok(()) };
+        if qs.len() == 1 {
+            return Ok(());
+        }
+        let route = self.server_write_base(server).await?;
         let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}?{}",

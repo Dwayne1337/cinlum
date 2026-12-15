@@ -36,6 +36,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.server.proxy_writes.append(url.path)
             self.send_response(204 if url.path == "/:/timeline" else 403)
             self.send_header("X-Plex-Machine-Identifier", "test")
+        elif url.path == "/download/7" and self.headers.get("Range") == "bytes=0-0":
+            body = b"x"
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 0-0/100")
         elif url.path == "/:/timeline":
             self.server.timelines.append(parse_qs(url.query).get("ratingKey"))
             self.send_response(204)
@@ -76,14 +80,14 @@ def main():
                 subprocess.run([
                     "cargo", "test", "--locked", "--profile", "ci", "-p", "cinlum-core",
                     "--lib", "--", "--ignored", "linked_history_https_proxy_replay",
-                    "linked_hls_https_recovery",
+                    "linked_hls_https_recovery", "linked_download_https_recovery",
                 ], cwd=Path(__file__).resolve().parents[2], check=True,
                     env=dict(os.environ, CINLUM_TEST_TLS_CERT=str(cert),
                              CINLUM_TEST_TLS_PORT=str(server.server_port)))
             finally:
                 server.shutdown()
                 thread.join()
-            assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 2, server.metadata_reads
+            assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 3, server.metadata_reads
             assert not server.proxy_writes
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",
