@@ -11,7 +11,18 @@ pub enum Action {
     Refresh,
     Analyze,
     Matches,
-    Match { guid: String, name: String },
+    OptimizationProfiles,
+    Optimize {
+        profile: String,
+        title: String,
+        playlist: String,
+        tag: String,
+        section: String,
+    },
+    Match {
+        guid: String,
+        name: String,
+    },
     Unmatch,
     History,
     Lists,
@@ -54,6 +65,42 @@ impl Action {
     fn write_path(&self, machine: &str, id: &str) -> Result<String> {
         let base = format!("/library/metadata/{}", key(id)?);
         Ok(match self {
+            Self::Optimize {
+                playlist,
+                tag,
+                title,
+                section,
+                ..
+            } => {
+                let uri = if section.is_empty() {
+                    format!(
+                        "library:///directory/{}",
+                        urlencoding(&format!("{base}/children"))
+                    )
+                } else {
+                    if !section
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    {
+                        return Err(invalid());
+                    }
+                    format!("library://{section}/item/{}", urlencoding(&base))
+                };
+                let params = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs([
+                        ("Item[type]", "42"),
+                        ("Item[title]", title.as_str()),
+                        ("Item[target]", ""),
+                        ("Item[targetTagID]", key(tag)?),
+                        ("Item[locationID]", "-1"),
+                        ("Item[Location][uri]", uri.as_str()),
+                        ("Item[Policy][scope]", "all"),
+                        ("Item[Policy][value]", "0"),
+                        ("Item[Policy][unwatched]", "0"),
+                    ])
+                    .finish();
+                format!("/playlists/{}/items?{params}", key(playlist)?)
+            }
             Self::Dismiss => format!("/actions/removeFromContinueWatching?ratingKey={id}"),
             Self::Refresh => format!("{base}/refresh"),
             Self::Analyze => format!("{base}/analyze"),
@@ -114,6 +161,57 @@ impl PlexClient {
         action.check(server)?;
         let path = format!("/library/metadata/{}", key(id)?);
         match action {
+            Action::OptimizationProfiles => {
+                // Plex stores optimizations in a special background-processing
+                // playlist. Never use a regular user playlist as a fallback.
+                let (jobs, tags, detail) = tokio::try_join!(
+                    self.get_json(server, "/playlists?type=42"),
+                    self.get_json(server, "/library/tags?type=42"),
+                    self.get_json(server, &path)
+                )?;
+                let jobs = plex_container_rows(jobs, "Metadata")?;
+                let [job] = jobs.as_slice() else {
+                    return Err(invalid());
+                };
+                let playlist = key(job["ratingKey"].as_str().ok_or_else(invalid)?)?;
+                let info = &detail["MediaContainer"];
+                let item = &info["Metadata"][0];
+                if item["ratingKey"] != id {
+                    return Err(invalid());
+                }
+                let title = item["title"].as_str().ok_or_else(invalid)?;
+                let section = match item["type"].as_str() {
+                    Some("show" | "season") => "",
+                    Some("movie" | "episode") => item["librarySectionUUID"]
+                        .as_str()
+                        .or_else(|| info["librarySectionUUID"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(invalid)?,
+                    _ => return Err(invalid()),
+                };
+                let profiles = plex_container_rows(tags, "Tag")?
+                    .into_iter()
+                    .filter_map(|row| {
+                        let profile = row["tag"].as_str()?.to_owned();
+                        let tag = row["id"]
+                            .as_u64()
+                            .map(|n| n.to_string())
+                            .or_else(|| row["id"].as_str().map(str::to_owned))?;
+                        key(&tag).ok()?;
+                        Some((
+                            profile.clone(),
+                            Action::Optimize {
+                                profile,
+                                title: title.to_owned(),
+                                playlist: playlist.into(),
+                                tag,
+                                section: section.into(),
+                            },
+                        ))
+                    })
+                    .collect();
+                Ok(Outcome::Choices(profiles))
+            }
             Action::History => {
                 let history = format!(
                     "/status/sessions/history/all?metadataItemID={id}&sort=viewedAt:desc&X-Plex-Container-Size=100"
@@ -209,6 +307,7 @@ mod tests {
             Action::Refresh,
             Action::Analyze,
             Action::Unmatch,
+            Action::OptimizationProfiles,
             Action::History,
             Action::Matches,
             Action::AddToCollection("4".into()),
@@ -262,6 +361,28 @@ mod tests {
             "/library/collections/4/items?uri=server%3A%2F%2Fabc%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F1"
         );
     }
+    #[test]
+    fn optimization_targets_the_item_not_the_database() {
+        let job = Action::Optimize {
+            profile: "Mobile".into(),
+            title: "One & Two".into(),
+            playlist: "7".into(),
+            tag: "5".into(),
+            section: "films-001".into(),
+        };
+        let path = job.write_path("server", "123").unwrap();
+        let (endpoint, query) = path.split_once('?').unwrap();
+        assert_eq!(endpoint, "/playlists/7/items");
+        let fields = url::form_urlencoded::parse(query.as_bytes())
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields["Item[title]"], "One & Two");
+        assert_eq!(fields["Item[targetTagID]"], "5");
+        assert_eq!(
+            fields["Item[Location][uri]"],
+            "library://films-001/item/%2Flibrary%2Fmetadata%2F123"
+        );
+    }
+
     #[test]
     fn only_editable_video_playlists_are_offered() {
         let rows = serde_json::json!([
