@@ -162,6 +162,7 @@ class ReleaseFlowTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/release_platforms.py"), "verify-ci",
              "--platforms", fields["platforms"], "--results", json.dumps(jobs)],
+            env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch"},
             capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

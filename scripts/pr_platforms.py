@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from release_platforms import ALL_OS
+from release_platforms import ALL_OS, PR_SCOPES
 
 ANDROID_FILES = {
     "scripts/android-dependencies.init.gradle", "scripts/ci/github-android-setup.sh",
@@ -54,23 +54,25 @@ def select(base: str, head: str = "HEAD") -> list[str]:
         elif path in ANDROID_FILES or path.startswith(
                 ("apps/android/", "licenses/android/", "licenses/android-upstream/")):
             scopes.add("android")
-        elif path.startswith("apps/apple/"):
+        elif path.startswith("apps/apple/") or path in {
+                "scripts/check-home-loading.sh", "scripts/tests/home_loading.swift"}:
             scopes.add("apple")
-        elif path.startswith(("crates/cinlum-desktop/src/", "crates/cinlum-desktop/tests/")):
+        elif (path.startswith(("crates/cinlum-desktop/src/", "crates/cinlum-desktop/tests/"))
+              or re.fullmatch(r"scripts/tests/desktop_[A-Za-z0-9_]+[.]py", path)):
             scopes.add("desktop")
+        elif path.startswith(("crates/cinlum-core/src/", "crates/cinlum-core/tests/")):
+            scopes.update(PR_SCOPES)
         else:
             return list(ALL_OS)
 
     if scopes == {"metadata"}:
         return ["metadata"]
     scopes.discard("metadata")
-    if scopes == {"desktop"}:
-        return ["macos", "windows", "linux"]
-    if scopes == {"apple"}:
-        return ["apple"]
-    if scopes in ({"android"}, {"android", "credits"}):
-        return ["android"]
-    return list(ALL_OS)
+    if "android" in scopes:
+        scopes.discard("credits")
+    if not scopes or "credits" in scopes:
+        return list(ALL_OS)
+    return [scope for scope in PR_SCOPES if scope in scopes]
 
 
 if __name__ == "__main__":

@@ -93,6 +93,20 @@ class SourceToolchain(unittest.TestCase):
 
 
 class WorkflowQueues(unittest.TestCase):
+    def test_full_ci_override_and_fast_job_boundaries(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        plan = workflow_job(ci, "plan")
+        self.assertIn("!contains(github.event.pull_request.labels.*.name, 'full-ci')", plan)
+        self.assertIn('if [[ -n "$PR_BASE" ]]', plan)
+        desktop = workflow_job(ci, "desktop")
+        self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
+        self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
+        self.assertIn("needs.plan.outputs.fast == 'false'", workflow_job(ci, "apple-device"))
+        self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
+        self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
+        self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
+                      "android, android-emulator]", workflow_job(ci, "required"))
+
     def test_release_downloads_require_matching_digests(self):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         downloads = re.findall(r"actions/download-artifact@(\w+).*?\n        with:\n((?:          [^\n]+\n)+)", release)
@@ -177,7 +191,7 @@ class WorkflowQueues(unittest.TestCase):
 
     def test_tvos_icon_regression_runs_on_macos(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = workflow_job(ci, "apple-device")
+        job = workflow_job(ci, "apple-simulator")
         self.assertIn("    runs-on: macos-", job)
         self.assertIn("        if: matrix.platform == 'tvOS'\n        run: |\n"
                       "          swift --version\n"

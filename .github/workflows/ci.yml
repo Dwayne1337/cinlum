@@ -57,6 +57,8 @@ jobs:
       rust_toolchain: ${{ steps.rust.outputs.channel }}
       platforms: ${{ steps.scope.outputs.platforms }}
       desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
+      fast: ${{ steps.scope.outputs.fast }}
+      android_apis: ${{ steps.scope.outputs.android_apis }}
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
       has_android: ${{ steps.scope.outputs.has_android }}
       has_apple: ${{ steps.scope.outputs.has_apple }}
@@ -77,7 +79,7 @@ jobs:
         id: scope
         env:
           SELECTED_OS: ${{ inputs.platforms || '["macos","windows","linux","android"]' }}
-          PR_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          PR_BASE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && github.event.pull_request.base.sha || '' }}
         run: |
           if [[ -n "$PR_BASE" ]]; then
             SELECTED_OS=$(python3 scripts/pr_platforms.py "$PR_BASE")
@@ -209,13 +211,14 @@ jobs:
           path: target/media-ci/
           retention-days: 7
       - name: Build and verify Unix release bundle
-        if: runner.os != 'Windows'
+        if: needs.plan.outputs.fast == 'false' && runner.os != 'Windows'
         run: bash scripts/ci/github-desktop.sh
       - name: Build and verify Windows release bundle
-        if: runner.os == 'Windows'
+        if: needs.plan.outputs.fast == 'false' && runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci/github-desktop.ps1
       - name: Preserve packaged CI build
+        if: needs.plan.outputs.fast == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-${{ matrix.runner }}
@@ -252,6 +255,11 @@ jobs:
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+      - name: Test tvOS icon generation with AppKit
+        if: matrix.platform == 'tvOS'
+        run: |
+          swift --version
+          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
       - name: Build native libraries and execute XCTest
         id: first
         env:
@@ -286,7 +294,7 @@ jobs:
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
-    if: needs.plan.outputs.has_apple == 'true'
+    if: needs.plan.outputs.has_apple == 'true' && needs.plan.outputs.fast == 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -304,11 +312,6 @@ jobs:
         with:
           key: apple-device-${{ matrix.platform }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Test tvOS icon generation with AppKit
-        if: matrix.platform == 'tvOS'
-        run: |
-          swift --version
-          python3 -m unittest discover -s scripts/tests -p 'test_generate_icons.py' -v
       - name: Compile device application without distribution credentials
         env:
           CINLUM_TEST_PLATFORM: ${{ matrix.platform }}
@@ -322,7 +325,7 @@ jobs:
           retention-days: 7
 
   android:
-    name: Android unit tests, lint and all release ABIs
+    name: Android unit tests and lint
     needs: plan
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
@@ -345,9 +348,16 @@ jobs:
         with:
           key: android-all-abis
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
-      - name: Test JNI host bindings, lint and build release
+      - name: Test JNI host bindings, lint and check release ABIs on full builds
         working-directory: apps/android
-        run: ./gradlew --no-daemon --info --stacktrace :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease
+        env:
+          FAST: ${{ needs.plan.outputs.fast }}
+        run: |
+          tasks=(:app:testDebugUnitTest :app:lintDebug)
+          if [[ "$FAST" != true ]]; then
+            tasks+=(:app:lintRelease :app:assembleRelease)
+          fi
+          ./gradlew --no-daemon --info --stacktrace "${tasks[@]}"
       - name: Verify that unit tests executed
         run: python3 scripts/ci/github-test-results.py junit apps/android/app/build/test-results
       - name: Verify Android dependency credits and locks
@@ -371,7 +381,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 36]
+        api: ${{ fromJSON(needs.plan.outputs.android_apis) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

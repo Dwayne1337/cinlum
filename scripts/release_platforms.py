@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-# Keep the release and CI desktop runner matrices identical.
+# Full CI and packaging use the same runner matrix.
 DESKTOP = (
     {"platform": "linux-x64", "runner": "ubuntu-24.04", "name": "Linux x64"},
     {"platform": "linux-arm64", "runner": "ubuntu-24.04-arm", "name": "Linux ARM64"},
@@ -16,6 +16,7 @@ DESKTOP = (
     {"platform": "macos-x64", "runner": "macos-15-intel", "name": "macOS Intel"},
 )
 ALL_OS = ("macos", "windows", "linux", "android")
+PR_SCOPES = ("desktop", "apple", "android")
 ALL_KINDS = {item["platform"] for item in DESKTOP} | {"android", "source"}
 OS_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux", "android": "Android"}
 DOWNLOAD_NAMES = {
@@ -73,45 +74,59 @@ def expected_kinds(data: dict) -> set[str]:
     ) | {"source"}
 
 
-def ci_selection(platforms: list[str]) -> list[str]:
-    # These scopes must never be accepted as release OS selections.
-    if platforms in (["metadata"], ["apple"]):
+def ci_selection(platforms: list[str], pull_request: bool) -> list[str]:
+    if not pull_request or platforms == list(ALL_OS):
+        return validate_platforms(platforms)
+    if platforms == ["metadata"]:
         return platforms
-    return validate_platforms(platforms)
+    if (not isinstance(platforms, list) or not platforms
+            or any(item not in PR_SCOPES for item in platforms)
+            or len(set(platforms)) != len(platforms)):
+        raise ValueError("Invalid PR scope")
+    return [item for item in PR_SCOPES if item in platforms]
 
 
-def plan(platforms: list[str]) -> dict:
-    selected = ci_selection(platforms)
-    desktop = [
-        {**item, "media": item["platform"] in ("linux-x64", "macos-arm64")}
-        for item in DESKTOP if item["platform"].split("-")[0] in selected
-    ]
+def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
+    selected = ci_selection(platforms, pull_request)
     full = selected == list(ALL_OS)
+    fast = pull_request and not full
+    desktop = []
+    for item in DESKTOP:
+        if fast:
+            if "desktop" not in selected or item["platform"] in ("linux-arm64", "macos-x64"):
+                continue
+        elif item["platform"].split("-")[0] not in selected:
+            continue
+        desktop.append({**item, "media": item["platform"] in ("linux-x64", "macos-arm64")})
     return {
         "desktop_matrix": {"include": desktop},
+        "android_apis": [36] if fast else [26, 36],
         "has_desktop": bool(desktop),
         "has_android": "android" in selected,
         "full": full,
-        "has_apple": full or selected == ["apple"],
+        "fast": fast,
+        "has_apple": full or "apple" in selected,
     }
 
 
-def required_ci_jobs(platforms: list[str]) -> set[str]:
-    scope = plan(platforms)
+def required_ci_jobs(platforms: list[str], *, pull_request: bool = False) -> set[str]:
+    scope = plan(platforms, pull_request=pull_request)
     required = {"dependency-audit", "plan", "quality"}
     if scope["has_desktop"]:
         required.add("desktop")
     if scope["has_apple"]:
-        required.update(("apple-simulator", "apple-device"))
+        required.add("apple-simulator")
+        if not scope["fast"]:
+            required.add("apple-device")
     if scope["has_android"]:
         required.update(("android", "android-emulator"))
     return required
 
 
-def verify_ci_results(platforms: list[str], jobs: dict) -> None:
+def verify_ci_results(platforms: list[str], jobs: dict, *, pull_request: bool = False) -> None:
     if set(jobs) != CI_JOBS:
         raise ValueError("CI job set differs from the expected platform gate")
-    required = required_ci_jobs(platforms)
+    required = required_ci_jobs(platforms, pull_request=pull_request)
     failures = [name for name, result in jobs.items()
                 if result.get("result") != ("success" if name in required else "skipped")]
     if failures:
@@ -134,17 +149,17 @@ def main() -> None:
     verify.add_argument("--platforms", required=True)
     verify.add_argument("--results", required=True)
     args = parser.parse_args()
-    validate = ci_selection if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else validate_platforms
-    selected = validate(json.loads(args.platforms))
+    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    selected = ci_selection(json.loads(args.platforms), pull_request)
     if args.command == "plan":
-        scope = plan(selected)
+        scope = plan(selected, pull_request=pull_request)
         if args.github_output:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
                 for key, value in {"platforms": selected, **scope}.items():
                     handle.write(f"{key}={output_value(value)}\n")
         print(json.dumps({"platforms": selected, **scope}, indent=2))
     else:
-        verify_ci_results(selected, json.loads(args.results))
+        verify_ci_results(selected, json.loads(args.results), pull_request=pull_request)
         print("Every required platform check passed; only unselected jobs were skipped.")
 
 
