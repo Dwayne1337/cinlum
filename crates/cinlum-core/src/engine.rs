@@ -2654,6 +2654,14 @@ impl CinlumEngine {
         Ok(())
     }
 
+    pub fn plex_match_check(
+        &self,
+        scope: &crate::clients::plex::item_actions::MetadataScope,
+        item_id: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        self.storage.plex_match_check(&scope.item_key(item_id))
+    }
+
     /// Desktop context actions use the account which produced the card.
     pub async fn plex_item_action(
         &self,
@@ -2663,7 +2671,10 @@ impl CinlumEngine {
     ) -> Result<crate::clients::plex::item_actions::Outcome> {
         let server = self.mutation_server(&owner)?;
         let metadata_write = action.changes_metadata();
-        let result = self.plex.item_action(&server, &item_id, action).await;
+        let result = self
+            .plex
+            .item_action(&server, &item_id, action, &self.storage)
+            .await;
         // Plex may have applied the match before the response failed. Keep the
         // offline page, but retire its freshness and any pre-write refreshes.
         let updated = matches!(

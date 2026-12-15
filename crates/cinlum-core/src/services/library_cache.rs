@@ -119,7 +119,8 @@ mod tests {
     #[tokio::test]
     async fn unconfirmed_plex_rematch_expires_only_connections_to_the_same_machine_after_restart() {
         use crate::clients::plex::{
-            item_actions::Action, read_fixture_headers, serve_test_identity,
+            item_actions::{Action, MetadataScope},
+            read_fixture_headers, serve_test_identity,
         };
         use tokio::{io::AsyncWriteExt, net::TcpListener};
 
@@ -137,11 +138,13 @@ mod tests {
         shared.user_id = Some("guest".into());
         shared.is_owned = false;
         engine.add_manual_server(shared.clone()).unwrap();
+        let shared_machine = MetadataScope::for_server(&shared);
         let shared = LibraryCacheScope::new(&shared, &query(), false);
         let mut other = plex.clone();
         other.id = "other".into();
         other.machine_id = "different-machine".into();
         engine.add_manual_server(other.clone()).unwrap();
+        let other_machine = MetadataScope::for_server(&other);
         let other = LibraryCacheScope::new(&other, &query(), false);
         let now = now_seconds();
         for key in [&scope, &shared, &other] {
@@ -187,6 +190,73 @@ mod tests {
         assert!(!is_fresh(saved(&shared), now));
         assert!(reopened.library_cache_revision(&shared) > shared_revision);
         assert!(is_fresh(saved(&other), now));
+        let check = reopened
+            .plex_match_check(&shared_machine, "42")
+            .unwrap()
+            .unwrap();
+        assert!(!check.allows(None));
+        assert!(!check.allows(Some("plex://show/new")));
+        assert!(check.allows(Some("plex://movie/new")));
+        assert!(!check.allows(Some("plex://movie/old")));
+        assert!(
+            reopened
+                .plex_match_check(&shared_machine, "43")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .plex_match_check(&other_machine, "42")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn plex_match_survives_exit_while_waiting_for_the_write_response() {
+        use crate::clients::plex::{
+            item_actions::{Action, MetadataScope},
+            read_fixture_headers, serve_test_identity,
+        };
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = || crate::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut plex = server();
+        plex.base_url = format!("http://{}", listener.local_addr().unwrap());
+        plex.is_owned = true;
+        engine.add_manual_server(plex.clone()).unwrap();
+        let mut write = Box::pin(engine.plex_item_action(
+            (&plex).into(),
+            "42".into(),
+            Action::Match {
+                guid: "plex://movie/new".into(),
+                name: "Film".into(),
+            },
+        ));
+        let receive = async {
+            serve_test_identity(&listener, "machine").await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_fixture_headers(&mut socket).await;
+            assert!(request.starts_with("PUT /library/metadata/42/match?"));
+            socket
+        };
+        let _unanswered = tokio::select! {
+            _ = &mut write => panic!("write finished before a reply"),
+            socket = tokio::time::timeout(std::time::Duration::from_secs(5), receive) => socket.unwrap(),
+        };
+        drop(write);
+        drop(engine);
+
+        let reopened = open();
+        let check = reopened
+            .plex_match_check(&MetadataScope::for_server(&plex), "42")
+            .unwrap()
+            .unwrap();
+        assert!(!check.allows(Some("plex://movie/old")));
+        assert!(check.allows(Some("plex://movie/new")));
     }
 
     #[tokio::test]

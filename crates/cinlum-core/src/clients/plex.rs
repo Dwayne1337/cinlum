@@ -3386,6 +3386,85 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn rejected_plex_matches_restore_the_previous_catalog_check() {
+        use item_actions::{Action, CatalogCheck, MetadataScope, Outcome};
+
+        let rematch = "PUT /library/metadata/42/match?";
+        let unmatch = "PUT /library/metadata/42/unmatch ";
+        let (server, task) = plex_responses(vec![
+            (rematch, "403 Forbidden", ""),
+            (rematch, "503 Service Unavailable", ""),
+            (rematch, "403 Forbidden", ""),
+            (unmatch, "403 Forbidden", ""),
+            ("PUT /library/metadata/42/refresh ", "200 OK", ""),
+            ("PUT /library/metadata/42/analyze ", "200 OK", ""),
+            (unmatch, "202 Accepted", ""),
+            (rematch, "200 OK", ""),
+        ])
+        .await;
+        let client = PlexClient::new("test".into());
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
+        let key = MetadataScope::for_server(&server).item_key("42");
+        let check = || storage.plex_match_check(&key).unwrap();
+        let submit = |action| client.item_action(&server, "42", action, &storage);
+        let change = |id| Action::Match {
+            guid: format!("plex://movie/{id}"),
+            name: "Film".into(),
+        };
+
+        assert!(matches!(
+            submit(change("a")).await,
+            Ok(Outcome::MatchRejected(403))
+        ));
+        assert!(check().is_none());
+        assert!(submit(change("b")).await.is_err());
+        for action in [
+            change("c"),
+            Action::Unmatch,
+            Action::Refresh,
+            Action::Analyze,
+        ] {
+            let rejection = matches!(action, Action::Match { .. } | Action::Unmatch);
+            let result = submit(action).await.unwrap();
+            assert_eq!(matches!(result, Outcome::MatchRejected(403)), rejection);
+            let pending = check().unwrap();
+            assert!(pending.allows(Some("plex://movie/b")));
+            assert!(!pending.allows(Some("plex://movie/a")));
+            assert!(!pending.allows(Some("plex://movie/c")));
+        }
+        assert!(submit(Action::Unmatch).await.is_err());
+        assert!(!check().unwrap().allows(Some("plex://movie/b")));
+        assert!(matches!(submit(change("d")).await, Ok(Outcome::Updated)));
+        assert!(matches!(check(), Some(CatalogCheck::FreshLookup)));
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn late_plex_match_completions_cannot_retire_a_newer_request() {
+        use item_actions::{CatalogCheck, MetadataScope};
+
+        let mut server = fixture_server("http://localhost".into());
+        server.machine_id.clear();
+        let key = MetadataScope::for_server(&server).item_key("42");
+        server.profile_id = "other".into();
+        assert_ne!(key, MetadataScope::for_server(&server).item_key("42"));
+
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
+        let earlier = storage.begin_plex_match(&key, Some("earlier")).unwrap();
+        let newer = storage.begin_plex_match(&key, None).unwrap();
+        storage.finish_plex_match(earlier, true).unwrap();
+        assert!(matches!(
+            storage.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::AwaitingUnmatch)
+        ));
+        storage.reject_plex_match(newer).unwrap();
+        assert!(matches!(
+            storage.plex_match_check(&key).unwrap(),
+            Some(CatalogCheck::FreshLookup)
+        ));
+    }
+
+    #[tokio::test]
     async fn optimization_writes_only_to_the_still_current_background_playlist() {
         let read = "GET /playlists?type=42 ";
         let (server, task) = plex_responses(vec![
@@ -3396,6 +3475,7 @@ mod detail_loading_tests {
             ("PUT /playlists/7/items?", "200 OK", ""),
         ]).await;
         let client = PlexClient::new("test".into());
+        let storage = crate::storage::Storage::open(":memory:").unwrap();
         let job = item_actions::Action::Optimize {
             profile: "Mobile".into(),
             title: "Movie".into(),
@@ -3405,12 +3485,14 @@ mod detail_loading_tests {
         };
         for _ in 0..3 {
             assert!(matches!(
-                client.item_action(&server, "42", job.clone()).await,
+                client
+                    .item_action(&server, "42", job.clone(), &storage)
+                    .await,
                 Err(CinlumError::InvalidInput { .. })
             ));
         }
         assert!(matches!(
-            client.item_action(&server, "42", job).await,
+            client.item_action(&server, "42", job, &storage).await,
             Ok(item_actions::Outcome::Updated)
         ));
         task.await.unwrap();

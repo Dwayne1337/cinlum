@@ -2,8 +2,54 @@
 //! the engine boundary. IDs from lists are validated again before a write.
 use super::{PlexClient, history_page, plex_container_rows, urlencoding};
 use crate::error::{CinlumError, Result};
-use crate::models::{ServerConnection, ServerType};
+use crate::models::{ProgressOwner, ServerConnection, ServerType};
+use crate::storage::Storage;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// Shared metadata invalidation does not grant permission to write.
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum MetadataScope {
+    Machine(String),
+    Connection(ProgressOwner),
+}
+
+impl MetadataScope {
+    pub fn for_server(server: &ServerConnection) -> Self {
+        if server.machine_id.trim().is_empty() {
+            Self::Connection(server.into())
+        } else {
+            Self::Machine(server.machine_id.clone())
+        }
+    }
+
+    pub(crate) fn item_key(&self, id: &str) -> String {
+        let bytes = serde_json::to_vec(&(self, id)).expect("serializable Plex metadata identity");
+        crate::encoding::hex_lower(&Sha256::digest(bytes))
+    }
+}
+
+/// A retained card needs fresh metadata. For an uncertain write the new
+/// association must also match the requested GUID. An unmatch has no target.
+pub enum CatalogCheck {
+    FreshLookup,
+    AwaitingMatch(String),
+    AwaitingUnmatch,
+}
+
+impl CatalogCheck {
+    pub fn allows(&self, guid: Option<&str>) -> bool {
+        match self {
+            Self::FreshLookup => true,
+            Self::AwaitingMatch(expected) => guid.is_some_and(|id| guid_digest(id) == *expected),
+            Self::AwaitingUnmatch => false,
+        }
+    }
+}
+
+fn guid_digest(guid: &str) -> String {
+    crate::encoding::hex_lower(&Sha256::digest(guid.as_bytes()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -32,6 +78,7 @@ pub enum Action {
 
 pub enum Outcome {
     Updated,
+    MatchRejected(u16),
     Choices {
         items: Vec<(String, Action)>,
         collections_unavailable: bool,
@@ -219,6 +266,7 @@ impl PlexClient {
         server: &ServerConnection,
         id: &str,
         action: Action,
+        storage: &Storage,
     ) -> Result<Outcome> {
         action.check(server)?;
         let path = format!("/library/metadata/{}", key(id)?);
@@ -340,14 +388,45 @@ impl PlexClient {
                 } else {
                     self.verified_base(server).await?
                 };
-                let response = self
+                let request = self
                     .write_http
                     .put(format!("{}{suffix}", route.trim_end_matches('/')))
                     .body("")
                     .headers(self.base_headers(Some(&server.access_token)))
-                    .send()
-                    .await?;
-                Self::require_success(response)?;
+                    .build()?;
+                // Commit the guard before dispatch. A crash, transport error,
+                // redirect or temporary refusal leaves it intact for restart.
+                let begin = |expected: Option<&str>| {
+                    storage
+                        .begin_plex_match(&MetadataScope::for_server(server).item_key(id), expected)
+                };
+                let attempt = match &action {
+                    Action::Match { guid, .. } => Some(begin(Some(&guid_digest(guid)))?),
+                    Action::Unmatch => Some(begin(None)?),
+                    _ => None,
+                };
+                let response = self.write_http.execute(request).await;
+                if let (Some(attempt), Ok(reply)) = (attempt, &response)
+                    && crate::clients::http_policy::write_rejected(reply.status())
+                {
+                    storage.reject_plex_match(attempt)?;
+                    return Ok(Outcome::MatchRejected(reply.status().as_u16()));
+                }
+                let result = match response {
+                    Ok(reply)
+                        if attempt.is_some() && reply.status() == reqwest::StatusCode::ACCEPTED =>
+                    {
+                        Err(CinlumError::Protocol {
+                            message: "Plex is still processing the metadata change.".into(),
+                        })
+                    }
+                    Ok(reply) => Self::require_success(reply),
+                    Err(error) => Err(error.into()),
+                };
+                if let Some(attempt) = attempt {
+                    storage.finish_plex_match(attempt, result.is_ok())?;
+                }
+                result?;
                 Ok(Outcome::Updated)
             }
         }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cinlum_core::clients::plex::item_actions::Action as PlexAction;
+use cinlum_core::clients::plex::item_actions::MetadataScope as PlexMetadataScope;
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
     LibrarySection, MediaItem, MediaStream, MediaType, ProgressOwner, SeerrRequestPayload,
@@ -198,78 +198,6 @@ fn rollback_only_retires_the_displayed_error_after_successful_open() {
     reopening = true;
     assert!(settle_reopen(&mut reopening, &mut error, false, false));
     assert!(error.is_none());
-}
-
-// A match belongs to a Plex machine and rating key. This identity is
-// used only to invalidate reads. A write still needs its original owner.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum PlexMetadataScope {
-    Machine(String),
-    Connection(ProgressOwner),
-}
-
-impl PlexMetadataScope {
-    fn for_server(server: &ServerConnection) -> Self {
-        if server.machine_id.trim().is_empty() {
-            Self::Connection(server.into())
-        } else {
-            Self::Machine(server.machine_id.clone())
-        }
-    }
-}
-
-// A failed response can arrive before Plex has committed the match. A fresh
-// overview alone then says nothing about whether the old GUID is still valid.
-#[derive(Default)]
-enum PlexCatalogCheck {
-    #[default]
-    FreshLookup,
-    AwaitingMatch(String),
-    AwaitingUnmatch,
-}
-
-impl PlexCatalogCheck {
-    fn finish(&mut self, action: &PlexAction, confirmed: bool) {
-        *self = match action {
-            PlexAction::Match { .. } | PlexAction::Unmatch if confirmed => Self::FreshLookup,
-            PlexAction::Match { guid, .. } => Self::AwaitingMatch(guid.clone()),
-            PlexAction::Unmatch => Self::AwaitingUnmatch,
-            // Refresh and Analyze do not confirm a previous match.
-            _ => return,
-        };
-    }
-
-    fn allows(&self, guid: Option<&str>) -> bool {
-        match self {
-            Self::FreshLookup => true,
-            Self::AwaitingMatch(expected) => guid == Some(expected.as_str()),
-            // An unmatch has no replacement Watchlist target.
-            Self::AwaitingUnmatch => false,
-        }
-    }
-}
-
-#[test]
-fn uncertain_match_requires_the_selected_guid_even_after_other_metadata_work() {
-    let mut check = PlexCatalogCheck::default();
-    let rematch = PlexAction::Match {
-        guid: "plex://show/new".into(),
-        name: "Series".into(),
-    };
-    check.finish(&rematch, false);
-    for action in [PlexAction::Analyze, PlexAction::Refresh] {
-        check.finish(&action, true);
-        assert!(!check.allows(None));
-        assert!(!check.allows(Some("plex://show/old")));
-        assert!(!check.allows(Some("plex://movie/new")));
-        assert!(check.allows(Some("plex://show/new")));
-        // A late pre-write response must still be rejected.
-        assert!(!check.allows(Some("plex://show/old")));
-    }
-    check.finish(&PlexAction::Unmatch, false);
-    assert!(!check.allows(Some("plex://show/new")));
-    check.finish(&rematch, true);
-    assert!(check.allows(Some("plex://show/new")));
 }
 
 struct PendingPlexMetadata {
@@ -943,7 +871,7 @@ pub struct CinlumApp {
     pub selection: Destination,
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
-    changed_plex_items: HashMap<(PlexMetadataScope, String), PlexCatalogCheck>,
+    changed_plex_items: HashSet<(PlexMetadataScope, String)>,
     pending_plex_metadata: HashMap<(ProgressOwner, String), PendingPlexMetadata>,
     pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
@@ -2825,12 +2753,7 @@ impl CinlumApp {
             item_id: item_id.clone(),
             is_loading: true,
             available_copies,
-            catalog_key: catalog_key.filter(|_| {
-                !self.plex_metadata_scope(&server_id).is_some_and(|scope| {
-                    self.changed_plex_items
-                        .contains_key(&(scope, item_id.clone()))
-                })
-            }),
+            catalog_key: catalog_key.filter(|_| !self.plex_needs_lookup(&server_id, &item_id)),
             detail: cached.or_else(|| {
                 preview.map(|item| cinlum_core::MediaDetail {
                     item,
@@ -3233,8 +3156,7 @@ impl CinlumApp {
         // through a different account. Always recheck their association.
         if matches!(item.media_type, MediaType::Movie | MediaType::Show) {
             self.changed_plex_items
-                .entry((scope.clone(), item.id.clone()))
-                .or_default();
+                .insert((scope.clone(), item.id.clone()));
         }
         if self.detail_view.item_id == item.id
             && self
@@ -3260,8 +3182,6 @@ impl CinlumApp {
         item: &MediaItem,
         owner: &ProgressOwner,
         request: &std::rc::Rc<()>,
-        action: &PlexAction,
-        confirmed: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = (owner.clone(), item.id.clone());
@@ -3270,14 +3190,6 @@ impl CinlumApp {
         };
         if !std::rc::Rc::ptr_eq(&active.request, request) {
             return false;
-        }
-        // Preserve the expected identity even when a profile switch defers
-        // or discards the initiating account's UI completion.
-        if let Some(check) = self
-            .changed_plex_items
-            .get_mut(&(active.scope.clone(), item.id.clone()))
-        {
-            check.finish(action, confirmed);
         }
         if self.profile_loading {
             active.deferred = true;
@@ -3319,20 +3231,20 @@ impl CinlumApp {
         self.refresh_all(cx);
     }
 
+    fn plex_needs_lookup(&self, server: &str, item: &str) -> bool {
+        self.plex_metadata_scope(server).is_some_and(|scope| {
+            !matches!(self.engine.plex_match_check(&scope, item), Ok(None))
+                || self.changed_plex_items.contains(&(scope, item.to_owned()))
+        })
+    }
+
     pub(crate) fn menu_catalog_for_media(
         &self,
         item: &MediaItem,
     ) -> Option<cinlum_core::CatalogItem> {
         // Home, search and queue cards can outlive a rematch. Resolve the
         // current overview instead of trusting a retained card's Discover ID.
-        if !self.changed_plex_items.is_empty()
-            && self
-                .plex_metadata_scope(&item.server_id)
-                .is_some_and(|scope| {
-                    self.changed_plex_items
-                        .contains_key(&(scope, item.id.clone()))
-                })
-        {
+        if self.plex_needs_lookup(&item.server_id, &item.id) {
             return None;
         }
         self.catalog_for_media(item)
@@ -3346,9 +3258,9 @@ impl CinlumApp {
         }
         // Check before matching via IMDb/TMDB/TVDB as well. A missing GUID
         // must not let other identifiers restore the previous association.
-        if item.server_type == ServerType::Plex && !self.changed_plex_items.is_empty() {
+        if item.server_type == ServerType::Plex {
             let scope = self.plex_metadata_scope(&item.server_id)?;
-            if let Some(check) = self.changed_plex_items.get(&(scope, item.id.clone()))
+            if let Some(check) = self.engine.plex_match_check(&scope, &item.id).ok()?
                 && !check.allows(item.external_ids.plex_guid.as_deref())
             {
                 return None;

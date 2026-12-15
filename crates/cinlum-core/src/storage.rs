@@ -309,6 +309,14 @@ impl Storage {
                 PRIMARY KEY(profile_id,server_id,account,item_id)
             );
 
+            CREATE TABLE IF NOT EXISTS plex_match_checks (
+                attempt INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_key TEXT NOT NULL,
+                guid_hash TEXT,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS plex_match_latest ON plex_match_checks(item_key, attempt);
+
             CREATE TABLE IF NOT EXISTS scoped_track_prefs (
                 profile_id TEXT NOT NULL,
                 item_key TEXT NOT NULL,
@@ -1137,6 +1145,70 @@ impl Storage {
         Self::expire_library_pages(&tx, profile_id, server_id)?;
         tx.commit()?;
         Ok(())
+    }
+
+    // Keep an earlier uncertainty while another request is in flight.
+    // Rejection removes only that attempt, even across engine instances.
+    pub(crate) fn begin_plex_match(&self, key: &str, guid_hash: Option<&str>) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO plex_match_checks(item_key, guid_hash) VALUES(?1, ?2)",
+            params![key, guid_hash],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub(crate) fn reject_plex_match(&self, attempt: i64) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM plex_match_checks WHERE attempt=?1", [attempt])?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_plex_match(&self, attempt: i64, confirmed: bool) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        // Only a rejection can restore the previous check. Once the outcome
+        // is confirmed or uncertain, discard older attempts for this item.
+        // A late completion must never retire a newer intent.
+        tx.execute(
+            "DELETE FROM plex_match_checks WHERE attempt < ?1 AND item_key=(
+            SELECT item_key FROM plex_match_checks WHERE attempt=?1)",
+            [attempt],
+        )?;
+        if confirmed {
+            // Retained cards still require a fresh lookup after a success.
+            tx.execute(
+                "UPDATE plex_match_checks SET confirmed=1, guid_hash=NULL WHERE attempt=?1",
+                [attempt],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn plex_match_check(
+        &self,
+        key: &str,
+    ) -> Result<Option<crate::clients::plex::item_actions::CatalogCheck>> {
+        use crate::clients::plex::item_actions::CatalogCheck;
+        let conn = self.conn.lock().unwrap();
+        let check = conn.query_row(
+            "SELECT confirmed, guid_hash FROM plex_match_checks
+             WHERE item_key=?1 ORDER BY attempt DESC LIMIT 1",
+            [key],
+            |row| {
+                Ok(if row.get::<_, bool>(0)? {
+                    CatalogCheck::FreshLookup
+                } else if let Some(hash) = row.get(1)? {
+                    CatalogCheck::AwaitingMatch(hash)
+                } else {
+                    CatalogCheck::AwaitingUnmatch
+                })
+            },
+        );
+        Ok(check.optional()?)
     }
 
     // Matches belong to the machine. Only invalidate freshness and outstanding
@@ -2412,6 +2484,40 @@ fn hash_pin(pin: &str) -> String {
 mod tests {
     use super::*;
     use crate::{LibraryPage, services::library_cache::LibraryCacheScope};
+
+    #[test]
+    fn uncertain_plex_match_retires_only_older_attempts_for_the_same_item() {
+        use crate::clients::plex::item_actions::CatalogCheck;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("matches.db");
+        let first = Storage::open(&path).unwrap();
+        let second = Storage::open(&path).unwrap();
+        first.begin_plex_match("other", None).unwrap();
+        let old = first.begin_plex_match("item", None).unwrap();
+        let current = second.begin_plex_match("item", Some("selected")).unwrap();
+        let newest = first.begin_plex_match("item", None).unwrap();
+        second.finish_plex_match(current, false).unwrap();
+        first.finish_plex_match(old, true).unwrap();
+        assert!(matches!(
+            first.plex_match_check("item").unwrap(),
+            Some(CatalogCheck::AwaitingUnmatch)
+        ));
+        first.reject_plex_match(newest).unwrap();
+        assert!(
+            matches!(second.plex_match_check("item").unwrap(), Some(CatalogCheck::AwaitingMatch(hash)) if hash == "selected")
+        );
+        assert!(first.plex_match_check("other").unwrap().is_some());
+        let remaining: i64 = first
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM plex_match_checks", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 2);
+    }
 
     fn open_concurrently(path: &Path) {
         let ready = std::sync::Barrier::new(4);

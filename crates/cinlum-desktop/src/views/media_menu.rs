@@ -836,16 +836,7 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             .spawn(async move { engine.plex_item_action(submitted, id, op).await })
             .await;
         let _ = weak.update(cx, |app, cx| {
-            if metadata_changed
-                && !app.finish_plex_metadata(
-                    &item,
-                    &owner,
-                    &request,
-                    &command,
-                    matches!(&result, Ok(Ok(Outcome::Updated))),
-                    cx,
-                )
-            {
+            if metadata_changed && !app.finish_plex_metadata(&item, &owner, &request, cx) {
                 return;
             }
             if app.profile_loading
@@ -867,6 +858,11 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             }
             let mut rows = vec![];
             match result {
+                Ok(Ok(Outcome::MatchRejected(status))) => {
+                    app.error_banner = Some(format!(
+                        "Plex rejected the metadata change (HTTP {status})."
+                    ));
+                }
                 Ok(Ok(Outcome::Updated)) => {
                     app.toast = Some(
                         match command {
