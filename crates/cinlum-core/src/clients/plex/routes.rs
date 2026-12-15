@@ -237,7 +237,7 @@ fn registered_urls(server: &ServerConnection) -> HashSet<Url> {
 // native session. No further network requests are needed during handoff.
 pub(crate) struct PlaybackRoute {
     pub(crate) base: String,
-    ordinary_routes: Option<HashSet<Url>>,
+    pub(crate) keep_hls: bool,
     _registration: Option<std::fs::File>,
 }
 
@@ -484,7 +484,7 @@ impl PlexClient {
         resource: Option<&Value>,
     ) -> crate::error::Result<PlaybackRoute> {
         let (current, lock) = self.playback_server(server, member)?;
-        let ordinary_routes = if member.is_some() {
+        if member.is_some() {
             let mut ordinary = registered_urls(&current);
             // A companion alias in either registration requires explicit
             // numeric authorization, even if a refresh removed that alias.
@@ -506,13 +506,10 @@ impl PlexClient {
             if !allowed {
                 return Err(playback_route_error());
             }
-            Some(ordinary)
-        } else {
-            None
-        };
+        }
         Ok(PlaybackRoute {
             base: route.base.clone(),
-            ordinary_routes,
+            keep_hls: false,
             _registration: lock,
         })
     }
@@ -541,35 +538,84 @@ impl PlexClient {
         self.playback_registration(server, member, route, listing.as_ref())
     }
 
-    // An identity response proves neither HTTP permission nor continuing
-    // advertisement. Check both after the probe and again after a file read.
-    async fn alternate_handoff(
+    fn alternate_registration(
         &self,
         server: &ServerConnection,
         member: Option<&str>,
         route: &RouteCandidate,
+        listing: Option<&Value>,
     ) -> crate::error::Result<PlaybackRoute> {
-        if let Some(member) = member
-            && let Some(url) = server_url(&route.base)
-            && url.scheme() == "http"
-            && !ambiguous_numeric_routes(server).contains(&url)
-        {
-            if !self.route_link_current(server, Some(member)) {
-                return Err(playback_route_error());
+        let url = server_url(&route.base).ok_or_else(playback_route_error)?;
+        if member.is_some() && url.scheme() == "http" {
+            let listing = listing.ok_or_else(playback_route_error)?;
+            if ambiguous_numeric_routes(server).contains(&url) {
+                return self.playback_registration(server, member, route, Some(listing));
             }
-            let listing = self
-                .current_resource(server, member)
-                .await
-                .ok_or_else(playback_route_error)?;
-            if !advertised_routes(&listing)
+            if !advertised_routes(listing)
                 .iter()
                 .any(|base| same_route(base, &route.base))
             {
                 return Err(playback_route_error());
             }
         }
-        // Numeric candidates require the additional alias/provenance checks.
-        self.playback_handoff(server, member, route).await
+        self.playback_registration(server, member, route, None)
+    }
+
+    async fn alternate_handoff(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        route: &RouteCandidate,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let listing = if let Some(member) = member
+            && server_url(&route.base).is_some_and(|url| url.scheme() == "http")
+        {
+            if !self.route_link_current(server, Some(member)) {
+                return Err(playback_route_error());
+            }
+            self.current_resource(server, member).await
+        } else {
+            None
+        };
+        self.alternate_registration(server, member, route, listing.as_ref())
+    }
+
+    // Serving a file does not establish support for transcoding. Recheck
+    // the original HTTP transcoder independently, then authorize both URLs
+    // from one final listing under the same registration lock.
+    async fn file_handoff(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+        route: &RouteCandidate,
+        metadata_base: &str,
+    ) -> crate::error::Result<PlaybackRoute> {
+        let original = RouteCandidate::saved(metadata_base.to_owned());
+        let http = |base: &str| server_url(base).is_some_and(|url| url.scheme() == "http");
+        let check_hls = member.is_some() && http(metadata_base);
+        let eligible = !check_hls
+            || tokio::time::timeout(PROBE_TIMEOUT, async {
+                self.alternate_handoff(server, member, &original)
+                    .await
+                    .is_ok()
+                    && self.probe_identity(metadata_base, &server.machine_id).await
+            })
+            .await
+            .unwrap_or(false);
+        let listing = if let Some(member) = member
+            && (http(&route.base) || (check_hls && eligible))
+            && self.route_link_current(server, Some(member))
+        {
+            self.current_resource(server, member).await
+        } else {
+            None
+        };
+        let mut file = self.alternate_registration(server, member, route, listing.as_ref())?;
+        file.keep_hls = eligible
+            && self
+                .alternate_registration(server, member, &original, listing.as_ref())
+                .is_ok();
+        Ok(file)
     }
 
     async fn serves_part(&self, url: &str, server: &ServerConnection, lock: PlaybackRoute) -> bool {
@@ -727,6 +773,7 @@ impl PlexClient {
         version: Option<&MediaVersion>,
         routes: Vec<RouteCandidate>,
         member: Option<&str>,
+        metadata_base: &str,
     ) -> Option<PlaybackRoute> {
         // Only identity requests are speculative. Try each authenticated
         // part in preference order, with all HTTPS candidates before HTTP.
@@ -751,7 +798,9 @@ impl PlexClient {
                 continue;
             };
             if self.serves_part(&url, server, verified).await
-                && let Ok(verified) = self.alternate_handoff(server, member, &route).await
+                && let Ok(verified) = self
+                    .file_handoff(server, member, &route, metadata_base)
+                    .await
             {
                 return Some(verified);
             }
@@ -781,7 +830,7 @@ impl PlexClient {
             .map(RouteCandidate::saved)
             .partition(|route| server_url(&route.base).is_some_and(|url| url.scheme() == "https"));
         if let Some(route) = self
-            .probe_playback_routes(server, version, https, member)
+            .probe_playback_routes(server, version, https, member, base)
             .await
         {
             return Some(route);
@@ -796,7 +845,7 @@ impl PlexClient {
             let advertised = advertised_routes(&listing);
             http.retain(|route| advertised.iter().any(|url| same_route(url, &route.base)));
         }
-        self.probe_playback_routes(server, version, http, member)
+        self.probe_playback_routes(server, version, http, member, base)
             .await
     }
 
@@ -838,41 +887,6 @@ impl PlexClient {
             &RouteCandidate::saved(server.base_url.clone()),
         )
         .await
-    }
-
-    // A file response doesn't establish that the alternate also supports
-    // transcoding. Keep the metadata transcoder when independently eligible.
-    pub(crate) async fn can_keep_hls(
-        &self,
-        server: &ServerConnection,
-        member: Option<&str>,
-        file: &PlaybackRoute,
-        base: &str,
-    ) -> bool {
-        let Some(routes) = &file.ordinary_routes else {
-            return true;
-        };
-        let Some(url) = server_url(base) else {
-            return false;
-        };
-        if url.scheme() == "https" {
-            return routes.contains(&url);
-        }
-        // The file route holds the registration lock. Require a fresh listing
-        // for the original HTTP address even when both share one machine.
-        let original = RouteCandidate::saved(base.to_owned());
-        tokio::time::timeout(PROBE_TIMEOUT, async {
-            self.alternate_handoff(server, member, &original)
-                .await
-                .is_ok()
-                && self.probe_identity(base, &server.machine_id).await
-                && self
-                    .alternate_handoff(server, member, &original)
-                    .await
-                    .is_ok()
-        })
-        .await
-        .unwrap_or(false)
     }
 
     pub(crate) async fn transcode_route(
@@ -959,7 +973,7 @@ impl PlexClient {
             let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| !same_route(&route.base, base));
             if let Some(route) = self
-                .probe_playback_routes(&current, Some(version), fallback, member)
+                .probe_playback_routes(&current, Some(version), fallback, member, base)
                 .await
             {
                 return Some(route);
@@ -981,6 +995,18 @@ impl PlexClient {
         match recovered {
             Some(route) => Ok(route),
             None if numeric_base => Err(playback_route_error()),
+            // An alternate and the previous HTTP transcoder may both have
+            // disappeared during recovery. Registration alone cannot restore it.
+            None if member.is_some()
+                && server_url(base).is_some_and(|url| url.scheme() == "http") =>
+            {
+                tokio::time::timeout(
+                    PROBE_TIMEOUT,
+                    self.alternate_handoff(server, member, &original),
+                )
+                .await
+                .map_err(|_| playback_route_error())?
+            }
             None => self.playback_registration(server, member, &original, None),
         }
     }

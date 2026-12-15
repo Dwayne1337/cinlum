@@ -3259,16 +3259,11 @@ impl CinlumEngine {
                     .await?
             };
             if route.base != resolved.base_url {
-                let keep_hls = session.is_direct_play
-                    && self
-                        .plex
-                        .can_keep_hls(&server, member, &route, &resolved.base_url)
-                        .await;
                 resolved.base_url = route.base.clone();
                 resources.bind(&mut detail, &resolved);
                 let mut recovered =
                     self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
-                if keep_hls {
+                if route.keep_hls {
                     recovered.hls_stream_url = session.hls_stream_url;
                 }
                 session = recovered;
@@ -4322,6 +4317,8 @@ mod home_tests {
             "new_alternate",
             "new_alias",
             "new_alias_withdraw_hls",
+            "new_alias_withdraw_file",
+            "new_alias_withdraw_both",
             "after_probe",
             "unchanged",
         ] {
@@ -4351,6 +4348,7 @@ mod home_tests {
             };
             let season = Cell::new(false);
             let probed = Cell::new(false);
+            let hls_identity = Cell::new(false);
             let provider = async {
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
@@ -4371,6 +4369,15 @@ mod home_tests {
                             if case != "new_alias_withdraw_hls" || !probed.get() {
                                 connections.push(json!({"uri":alternate}));
                             }
+                            if hls_identity.get() {
+                                match case {
+                                    "new_alias_withdraw_file" => {
+                                        connections.retain(|c| c["uri"] != alias)
+                                    }
+                                    "new_alias_withdraw_both" => connections.clear(),
+                                    _ => {}
+                                }
+                            }
                             json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
                                 "httpsRequired":false,"connections":connections}]).to_string()
                         } else {
@@ -4380,6 +4387,9 @@ mod home_tests {
                         .to_string()
                         }
                     } else if url.ends_with("/identity") {
+                        if probed.get() && url == format!("{alternate}/identity") {
+                            hls_identity.set(true);
+                        }
                         json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()
                     } else if url.starts_with(&format!("{metadata}/library/metadata/episode?")) {
                         json!({"MediaContainer":{"Metadata":[{"ratingKey":"episode","type":"episode",
@@ -4425,11 +4435,18 @@ mod home_tests {
             };
             assert!(season.get());
             assert_eq!(probed.get(), case != "withdraw");
-            if matches!(case, "withdraw" | "after_probe") {
+            if matches!(case, "withdraw" | "after_probe" | "new_alias_withdraw_both") {
                 assert!(matches!(result, Err(CinlumError::Network { .. })));
             } else {
                 let (_, session) = result.unwrap();
-                let expected = if matches!(case, "recover" | "new_alternate") {
+                assert_eq!(
+                    hls_identity.get(),
+                    matches!(case, "new_alias" | "new_alias_withdraw_file")
+                );
+                let expected = if matches!(
+                    case,
+                    "recover" | "new_alternate" | "new_alias_withdraw_file"
+                ) {
                     alternate
                 } else {
                     numeric
