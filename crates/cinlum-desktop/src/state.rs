@@ -1630,6 +1630,8 @@ pub struct SecondaryData {
     pub explore_rows: Vec<CatalogRow>,
     // Only changes confirmed during the single in-flight Explore read.
     pub(crate) watchlist_changes: Vec<CatalogItem>,
+    // A confirmed removal survives failed reads even without a complete list.
+    pub(crate) watchlist_removals: HashSet<(cinlum_core::MediaType, String)>,
     pub catalog_search: Vec<CatalogItem>,
     pub catalog_search_loading: bool,
     pub catalog_search_error: Option<String>,
@@ -1859,8 +1861,7 @@ impl SecondaryData {
         true
     }
 
-    /// Recommendations carry a placeholder flag. Only the profile's saved
-    /// row or a successful empty read can establish membership.
+    /// Recommendations carry a placeholder flag. Trust Watchlist reads and confirmed edits.
     pub fn watchlist_membership(&self, item: &CatalogItem) -> Option<bool> {
         if item.source != cinlum_core::CatalogSource::PlexDiscover {
             return Some(item.in_watchlist);
@@ -1871,20 +1872,33 @@ impl SecondaryData {
             .filter(|row| row.id == WATCHLIST)
             .flat_map(|row| &row.items)
             .any(|entry| entry.id == item.id && entry.media_type == item.media_type);
-        (saved || self.explore_loaded).then_some(saved)
+        (saved
+            || self.explore_loaded
+            || self
+                .watchlist_removals
+                .contains(&(item.media_type, item.id.clone())))
+        .then_some(saved)
     }
 
     pub fn update_watchlist(&mut self, item: CatalogItem) {
         if self.explore_loading {
-            self.watchlist_changes.retain(|entry| entry.id != item.id);
+            self.watchlist_changes
+                .retain(|entry| entry.id != item.id || entry.media_type != item.media_type);
             self.watchlist_changes.push(item.clone());
         }
         self.apply_watchlist_change(item);
     }
 
     fn apply_watchlist_change(&mut self, item: CatalogItem) {
+        let key = (item.media_type, item.id.clone());
+        if item.in_watchlist {
+            self.watchlist_removals.remove(&key);
+        } else {
+            self.watchlist_removals.insert(key);
+        }
         if let Some(row) = self.explore_rows.iter_mut().find(|row| row.id == WATCHLIST) {
-            row.items.retain(|entry| entry.id != item.id);
+            row.items
+                .retain(|entry| entry.id != item.id || entry.media_type != item.media_type);
             if item.in_watchlist {
                 row.items.push(item);
             }
@@ -1937,6 +1951,7 @@ impl SecondaryData {
         if failed {
             return None;
         }
+        self.watchlist_removals.clear();
         for item in changes {
             self.apply_watchlist_change(item);
         }
@@ -2043,6 +2058,53 @@ fn old_catalog_success_and_failure_leave_the_replacement_search_running() {
     );
     assert!(data.finish_catalog_search(current, current, Ok(vec![item])));
     assert!(!data.catalog_search_loading && data.catalog_search.len() == 1);
+}
+
+#[test]
+fn watchlist_removals_outlive_failed_reads_until_readded_or_refreshed() {
+    let mut data = SecondaryData::default();
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    let failed = cinlum_core::ExploreResult {
+        failed_row_ids: vec![WATCHLIST.into()],
+        configured: true,
+        rows: vec![],
+    };
+    data.update_watchlist(item.clone());
+    data.invalidate_seerr();
+    data.accept_explore(failed.clone());
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    item.in_watchlist = false;
+    data.update_watchlist(item.clone());
+    data.finish_explore(1, 1, Err("offline".into()));
+    assert_eq!(data.watchlist_membership(&item), Some(false));
+    let mut other = item.clone();
+    other.media_type = cinlum_core::MediaType::Show;
+    assert_eq!(data.watchlist_membership(&other), None);
+    item.in_watchlist = true;
+    data.update_watchlist(item.clone());
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    assert!(data.watchlist_removals.is_empty());
+
+    let saved = cinlum_core::ExploreResult {
+        rows: data.explore_rows.clone(),
+        configured: true,
+        failed_row_ids: vec![],
+    };
+    data.explore_loading = true;
+    item.in_watchlist = false;
+    data.update_watchlist(item.clone());
+    data.finish_explore(1, 1, Ok(saved.clone()));
+    data.invalidate_seerr();
+    data.accept_explore(failed);
+    assert_eq!(data.watchlist_membership(&item), Some(false));
+    assert_eq!(SecondaryData::default().watchlist_membership(&item), None);
+    data.accept_explore(saved);
+    assert_eq!(data.watchlist_membership(&item), Some(true));
+    assert!(data.watchlist_removals.is_empty());
 }
 
 #[test]

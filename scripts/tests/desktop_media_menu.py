@@ -43,7 +43,7 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/identity": dict(machineIdentifier="menu-fixture"),
             "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
                                     title="Continue Watching", Metadata=[movie])]),
-            "/library/metadata/42": dict(Metadata=[movie]),
+            "/library/metadata/42": dict(Metadata=[dict(movie, title=self.server.detail_title)]),
             "/library/sections": dict(size=0, Directory=[]),
             "/playlists": dict(Metadata=[dict(ratingKey="33", title="Road trip", playlistType="video")]),
             "/library/tags": dict(Tag=[dict(id=1, tag="Optimized for Mobile")]),
@@ -64,6 +64,8 @@ class PlexFixture(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self.server.writes.append(urlsplit(self.path))
+        if urlsplit(self.path).path == "/library/metadata/42/match":
+            self.server.detail_title = "Matched Film"
         self.send_response(200)
         self.end_headers()
 
@@ -75,7 +77,6 @@ def exercise(client, server):
         access_token="fixture", user_id=None, is_owned=True, is_online=True, profile_id="default"))
     saved = dict(id="testfixture", source="PlexDiscover", media_type="Movie", title="Menu Fixture",
                  external_ids={}, in_watchlist=True, matched_local_items=[])
-    client.command("fixture_watchlist", items=[saved])
     client.wait(lambda s: s["continue_watching"], "Continue Watching")
     client.command("move", x=366, y=209)
     client.wait(lambda s: s["hovered_media_card"], "hover")
@@ -96,12 +97,17 @@ def exercise(client, server):
         assert not client.state()["has_active_video"]
         return menu
 
-    def choose_from_bottom(action):
-        rows = open_menu()["actions"]
+    def choose_from_bottom(action, submenu=False):
+        rows = (menu_with(action) if submenu else open_menu())["actions"]
         for _ in range(len(rows) - rows.index(action)):
             client.command("key", key="up")
         client.command("key", key="enter")
 
+    client.command("fixture_watchlist", items=[], failed=True)
+    client.command("secondary_click", x=366, y=209)
+    assert "Add to Watchlist" not in menu_with("Retry Watchlist")["actions"]
+    dismiss()
+    client.command("fixture_watchlist", items=[saved])
     choose_from_bottom("Get Info")
     assert menu_with("Back")["actions"] == ["Back"]
     dismiss()
@@ -148,6 +154,13 @@ def exercise(client, server):
     assert menu["overflow"] > 0 and menu["y"] + menu["height"] <= 560
     client.command("click", x=menu["x"] + 75, y=menu["y"] + 17)
     client.wait(lambda s: s["detail"].get("title") == "Menu Fixture", "View Details")
+    client.command("home")
+    choose_from_bottom("Fix Match…")
+    for action in ["Film (2026)", "Confirm"]:
+        choose_from_bottom(action, submenu=True)
+    client.wait(lambda s: s["toast"] == "Metadata match updated", "Fix Match")
+    client.command("back")
+    client.wait(lambda s: s["detail"].get("title") == "Matched Film", "refreshed detail on Back")
     client.command("fixture_watchlist", items=[saved], show=True)
     for x, kind in [(458, "Show"), (370, "Movie"), (310, None)]:
         client.command("click", x=x, y=130)
@@ -162,8 +175,7 @@ def exercise(client, server):
     client.command("key", key="enter")
     assert client.state()["media_menu"], "Enter activated the replacement command"
     client.command("fixture_watchlist", items=[], failed=True)
-    retry = menu_with("Retry Watchlist")
-    assert "Add to Watchlist" not in retry["actions"]
+    assert "Retry Watchlist" not in menu_with("Add to Watchlist")["actions"]
     client.command("fixture_watchlist", items=[])
     dismiss()
     client.command("home")
@@ -201,6 +213,7 @@ def main():
         server.stream_requested = threading.Event()
         server.unavailable = None
         server.writes = []
+        server.detail_title = "Menu Fixture"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory(prefix="cinlum-menu-", dir="/tmp") as root:
             client = Client(binary, Path(root), "desktop")

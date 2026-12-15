@@ -3257,9 +3257,29 @@ impl CinlumApp {
         );
     }
 
-    pub(crate) fn plex_item_updated(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+    pub(crate) fn plex_item_updated(
+        &mut self,
+        item: &MediaItem,
+        metadata_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.detail_cache
             .remove(&(item.server_id.clone(), item.id.clone()));
+        if metadata_changed
+            && self.detail_view.server_id == item.server_id
+            && self.detail_view.item_id == item.id
+        {
+            // Retire overview and full reads before they can refill the cache.
+            self.detail_reads = Default::default();
+            if matches!(&self.selection, Destination::MediaDetail { server_id, item_id }
+                if server_id == &item.server_id && item_id == &item.id)
+            {
+                self.retry_detail_overview(cx);
+            } else {
+                // A later Back must open a new visit even for the same item.
+                self.detail_view = Default::default();
+            }
+        }
         self.expire_item_library(item);
         if matches!(&self.selection, Destination::Library { server_id, .. } if server_id == &item.server_id)
         {

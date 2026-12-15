@@ -850,7 +850,11 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                             }
                         }
                     }
-                    app.plex_item_updated(&item, cx);
+                    let metadata_changed = matches!(
+                        command,
+                        Plex::Match { .. } | Plex::Unmatch | Plex::Refresh | Plex::Analyze
+                    );
+                    app.plex_item_updated(&item, metadata_changed, cx);
                 }
                 Ok(Ok(Outcome::Choices {
                     items: choices,

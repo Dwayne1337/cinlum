@@ -381,9 +381,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         let items: Vec<cinlum_core::CatalogItem> = serde_json::from_value(cmd["items"].clone())
                             .map_err(|error| error.to_string())?;
                         app.secondary.explore_loaded = cmd["failed"] != true;
-                        if cmd["failed"] == true {
-                            app.secondary.explore_error = Some("Fixture read failed".into());
-                        }
+                        app.secondary.explore_error = (cmd["failed"] == true).then(|| "Fixture read failed".into());
                         for item in items {
                             app.secondary.update_watchlist(item);
                         }
