@@ -336,6 +336,9 @@ fn attach_debug_bridge(cx: &mut App) {
                     },
                     "hub_count": app.all_hubs.len(),
                     "hovered_media_card": app.hovered_media_card,
+                    "media_menu": app.media_menu.as_ref().map(|menu| menu.debug_state(app)),
+                    "queued_videos": app.video_queue.len(),
+                    "watchlist_filter": app.watchlist_filter,
                     "watch_together": app.secondary.wt_state,
                     "watch_together_name": app.wt_display_name_input.read(cx).text(),
                     "main_window_count": cx.windows().iter().filter(|w|w.downcast::<app::CinlumApp>().is_some()).count(),
@@ -356,6 +359,36 @@ fn attach_debug_bridge(cx: &mut App) {
             })
             .on_command(|action, cmd, app, window, cx| {
                 match action {
+                    // AppKit's synthetic NSEvent may report buttonNumber 0 even
+                    // for rightMouseDown. Exercise GPUI's secondary button directly.
+                    "secondary_click" => {
+                        let position = point(
+                            px(cmd["x"].as_f64().ok_or("Missing x")? as f32),
+                            px(cmd["y"].as_f64().ok_or("Missing y")? as f32),
+                        );
+                        window.defer(cx, move |window, cx| {
+                            let button = gpui::MouseButton::Right;
+                            let modifiers = gpui::Modifiers::default();
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                                button, position, modifiers, click_count: 1, first_mouse: false,
+                            }), cx);
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button, position, modifiers, click_count: 1,
+                            }), cx);
+                        });
+                    }
+                    "fixture_watchlist" => {
+                        let items: Vec<cinlum_core::CatalogItem> = serde_json::from_value(cmd["items"].clone())
+                            .map_err(|error| error.to_string())?;
+                        app.secondary.explore_loaded = true;
+                        for item in items {
+                            app.secondary.update_watchlist(item);
+                        }
+                        if cmd["show"] == true {
+                            app.selection = state::Destination::Explore;
+                        }
+                        cx.notify();
+                    }
                     "fixture_server" => {
                         let server: cinlum_core::ServerConnection = serde_json::from_value(cmd.get("server").cloned().ok_or("Missing server")?).map_err(|e|e.to_string())?;
                         app.engine.add_manual_server(server).map_err(|e|e.to_string())?;

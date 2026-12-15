@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Exercise desktop card actions in an isolated debug-bridge window on macOS."""
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+from watch_party_two_clients import Client
+
+
+class PlexFixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        movie = dict(type="movie", ratingKey="42", title="Menu Fixture", year=2026,
+                     duration=7200000, viewOffset=6950000, guid="plex://movie/testfixture",
+                     librarySectionID=1, librarySectionUUID="films-001")
+        url = urlsplit(self.path)
+        responses = {
+            "/": dict(machineIdentifier="menu-fixture"),
+            "/identity": dict(machineIdentifier="menu-fixture"),
+            "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
+                                    title="Continue Watching", Metadata=[movie])]),
+            "/library/metadata/42": dict(Metadata=[movie]),
+            "/library/sections": dict(size=0, Directory=[]),
+            "/playlists": dict(Metadata=[dict(ratingKey="33", title="Road trip", playlistType="video")]),
+            "/library/tags": dict(Tag=[dict(id=1, tag="Optimized for Mobile")]),
+            "/library/sections/1/collections": dict(Metadata=[
+                dict(ratingKey="32", title="Space", subtype="movie")]),
+            "/library/metadata/42/matches": dict(SearchResult=[
+                dict(name="Film", year=2026, guid="plex://movie/movie")]),
+        }
+        data = responses.get(url.path, {"size": 0})
+        if url.path == "/playlists" and parse_qs(url.query).get("type") == ["42"]:
+            data = dict(Metadata=[dict(ratingKey="90", playlistType="backgroundProcessing")])
+        body = json.dumps(dict(MediaContainer=data)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_PUT(self):
+        self.server.writes.append(urlsplit(self.path))
+        self.send_response(200)
+        self.end_headers()
+
+
+def exercise(client, server):
+    client.command("fixture_server", server=dict(
+        id="menu", name="Menu Fixture", server_type="Plex", machine_id="menu-fixture",
+        base_url=f"http://127.0.0.1:{server.server_port}", alternate_urls=[],
+        access_token="fixture", user_id=None, is_owned=True, is_online=True, profile_id="default"))
+    saved = dict(id="testfixture", source="PlexDiscover", media_type="Movie", title="Menu Fixture",
+                 external_ids={}, in_watchlist=True, matched_local_items=[])
+    client.command("fixture_watchlist", items=[saved])
+    client.wait(lambda s: s["continue_watching"], "Continue Watching")
+    client.command("move", x=366, y=209)
+    client.wait(lambda s: s["hovered_media_card"], "hover")
+
+    def menu_with(action):
+        def visible(state):
+            menu = state["media_menu"]
+            return menu and menu["height"] > 0 and action in menu["actions"]
+        return client.wait(visible, action)["media_menu"]
+
+    def dismiss():
+        client.command("key", key="escape")
+        client.wait(lambda s: not s["media_menu"], "dismiss")
+
+    def open_menu():
+        client.command("secondary_click", x=366, y=209)
+        menu = menu_with("Remove from Watchlist")
+        assert not client.state()["has_active_video"]
+        return menu
+
+    def choose_from_bottom(action):
+        rows = open_menu()["actions"]
+        for _ in range(len(rows) - rows.index(action)):
+            client.command("key", key="up")
+        client.command("key", key="enter")
+
+    choose_from_bottom("Get Info")
+    assert menu_with("Back")["actions"] == ["Back"]
+    dismiss()
+    menu = open_menu()
+    # Select Add to… with the pointer, then the first destination after Back.
+    client.command("click", x=menu["x"] + 75, y=menu["y"] + 34 * 7 + 9 + 17)
+    lists = menu_with("Playlist · Road trip")
+    assert "Collection · Space" in lists["actions"]
+    client.command("click", x=lists["x"] + 47, y=lists["y"] + 47)
+    client.wait(lambda s: s["toast"] == "Added to playlist", "playlist update")
+    assert len(server.writes) == 1
+    write = server.writes[0]
+    assert write.path == "/playlists/33/items"
+    assert parse_qs(write.query)["uri"] == ["server://menu-fixture/com.plexapp.plugins.library/library/metadata/42"]
+
+    for action, expected in [("Fix Match…", "Film (2026)"), ("Unmatch…", "Confirm"),
+                             ("Optimize…", "Optimized for Mobile")]:
+        choose_from_bottom(action)
+        menu_with(expected)
+        dismiss()
+    assert len(server.writes) == 1
+    menu = open_menu()
+    client.command("click", x=menu["x"] + 75, y=menu["y"] + 34 * 4 + 17)
+    menu_with("Copy Plex Link")
+    client.command("click", x=820, y=350)
+    client.wait(lambda s: not s["media_menu"], "click outside")
+    menu = open_menu()
+    client.command("click", x=menu["x"] + 75, y=menu["y"] + 34 * 6 + 9 + 17)
+    queued = client.wait(lambda s: s["queued_videos"] == 1, "queue")
+    assert not queued["has_active_video"]
+
+    client.command("resize", width=900, height=560)
+    menu = open_menu()
+    assert "View Queue (1)" in menu["actions"]
+    assert menu["overflow"] > 0 and menu["y"] + menu["height"] <= 560
+    client.command("click", x=menu["x"] + 75, y=menu["y"] + 17)
+    client.wait(lambda s: s["detail"].get("title") == "Menu Fixture", "View Details")
+    client.command("fixture_watchlist", items=[saved], show=True)
+    for x, kind in [(458, "Show"), (370, "Movie"), (310, None)]:
+        client.command("click", x=x, y=130)
+        client.wait(lambda s: s["watchlist_filter"] == kind, f"filter {kind}")
+    client.command("secondary_click", x=350, y=265)
+    menu_with("Remove from Watchlist")
+    dismiss()
+    client.command("fixture_watchlist", items=[dict(saved, in_watchlist=False)])
+    client.command("home")
+    client.command("secondary_click", x=366, y=209)
+    assert "Remove from Watchlist" not in menu_with("Add to Watchlist")["actions"]
+
+
+def main():
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/cinlum").resolve()
+    os.environ.update(VELORRA_WINDOW_SIZE="1150x760", VELORRA_BACKGROUND="1",
+                      HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
+    with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
+        server.writes = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory(prefix="cinlum-menu-", dir="/tmp") as root:
+            client = Client(binary, Path(root), "desktop")
+            try:
+                exercise(client, server)
+            finally:
+                client.close()
+                server.shutdown()
+    print("Desktop menu, queue and Watchlist passed")
+
+
+if __name__ == "__main__":
+    main()
