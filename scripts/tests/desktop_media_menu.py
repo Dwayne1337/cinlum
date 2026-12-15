@@ -22,9 +22,14 @@ class PlexFixture(BaseHTTPRequestHandler):
                      duration=7200000, viewOffset=6950000, guid="plex://movie/testfixture",
                      librarySectionID=1, librarySectionUUID="films-001")
         url = urlsplit(self.path)
-        if url.path == "/queue.mp4":
+        if url.path in ("/queue.mp4", "/invalid.mp4"):
             self.server.stream_requested.set()
-            data = self.server.stream
+            if url.path == "/invalid.mp4":
+                self.server.invalid_requested.set()
+                data = b"invalid media"
+            else:
+                data = self.server.stream
+            # No byte ranges. Recovery cannot rely on seeking a reopened source.
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Content-Length", str(len(data)))
@@ -35,6 +40,10 @@ class PlexFixture(BaseHTTPRequestHandler):
             movie.update(viewOffset=0, duration=6000, Media=[dict(
                 id=1, container="mp4", videoResolution="sd",
                 Part=[dict(id=1, key="/queue.mp4", Stream=[])])])
+        if url.path in ("/library/metadata/43", "/library/metadata/44"):
+            movie["ratingKey"] = url.path.rsplit("/", 1)[1]
+            if movie["ratingKey"] == "43":
+                movie["Media"][0]["Part"][0]["key"] = "/invalid.mp4"
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
@@ -44,6 +53,8 @@ class PlexFixture(BaseHTTPRequestHandler):
             "/hubs": dict(Hub=[dict(hubIdentifier="continueWatching", hubKey="continue",
                                     title="Continue Watching", Metadata=[movie])]),
             "/library/metadata/42": dict(Metadata=[dict(movie, title=self.server.detail_title)]),
+            "/library/metadata/43": dict(Metadata=[movie]),
+            "/library/metadata/44": dict(Metadata=[movie]),
             "/library/sections": dict(size=0, Directory=[]),
             "/playlists": dict(Metadata=[dict(ratingKey="33", title="Road trip", playlistType="video")]),
             "/library/tags": dict(Tag=[dict(id=1, tag="Optimized for Mobile")]),
@@ -199,9 +210,41 @@ def exercise_native_open(client, server, root):
     server.stream = clip.read_bytes()
     client.command("play_queued")
     opened = client.wait(lambda s: s["has_active_video"], "queued retry")
-    assert opened["queued_videos"] == 0
+    assert opened["queued_videos"] == 0 and opened["error_banner"] is None
+
+    # A bad queued item must not consume the only opportunity to advance at EOF.
+    client.command("fixture_queue_next", queued="43", successor="44")
+    assert server.invalid_requested.wait(15), "EOF did not try the queued title"
+    advanced = client.wait(lambda s: s["playback"]["item_id"] == "44"
+                           and s["playback"]["position_ms"] > 0, "playing session successor")
+    assert advanced["queued_videos"] == 1 and "Playback failed" in advanced["error_banner"]
+
+    # Without a successor, retain the completed title and its final frame.
+    server.invalid_requested.clear()
+    client.command("fixture_queue_next", queued="43")
+    assert server.invalid_requested.wait(15), "Second EOF did not try the queued title"
+    ended = client.wait(lambda s: not s["playback"]["transitioning"], "completed rollback")
+    assert ended["queued_videos"] == 2
+    video = ended["playback"]
+    assert video["item_id"] == "44" and video["renderer"] == advanced["playback"]["renderer"]
+    assert video["position_ms"] >= 5500 and not video["is_playing"], video
+    # An explicit mid-video retry must resume the original title at its clock.
+    client.command("switch_media", item_id="42")
+    playing = client.wait(lambda s: s["playback"]["item_id"] == "42"
+                          and s["playback"]["position_ms"] >= 1500, "mid-video playback")
+    server.invalid_requested.clear()
+    client.command("play_queued")
+    assert server.invalid_requested.wait(10), "Explicit retry never reached libmpv"
+    resumed = client.wait(lambda s: not s["playback"]["transitioning"]
+                          and s["playback"]["confirmed_position_ms"] is not None
+                          and s["playback"]["is_playing"], "mid-video rollback")
+    assert resumed["playback"]["item_id"] == "42" and resumed["queued_videos"] == 2
+    assert resumed["playback"]["renderer"] == playing["playback"]["renderer"]
+    before = playing["playback"]["position_ms"]
+    after = resumed["playback"]["confirmed_position_ms"]
+    assert after >= before - 200, (before, after)
     client.command("close_video")
-    print("Native queue failure and retry passed")
+    print("Native retry, EOF continuation, completed and mid-video rollback passed")
 
 
 def main():
@@ -211,6 +254,7 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture) as server:
         server.stream = None
         server.stream_requested = threading.Event()
+        server.invalid_requested = threading.Event()
         server.unavailable = None
         server.writes = []
         server.detail_title = "Menu Fixture"

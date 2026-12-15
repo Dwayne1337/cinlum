@@ -3489,14 +3489,29 @@ impl CinlumApp {
         }
     }
 
-    fn preparation_failed(
+    pub(crate) fn visible_error(&self) -> Option<&str> {
+        self.error_banner
+            .as_deref()
+            .or_else(|| self.video_queue.failure_message())
+    }
+
+    fn video_open_failed(
         &mut self,
         launch: &VideoLaunch,
+        message: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.video_queue.failed(launch);
-        self.resume_after_failed_transition();
+        if let VideoLaunch::Queued { id, .. } = launch {
+            self.video_queue.failed(*id, message);
+        } else {
+            self.error_banner = Some(message);
+        }
+        if self.opening_video.is_some() {
+            self.cancel_opening_video();
+        } else {
+            self.resume_after_failed_transition();
+        }
         // An explicit choice in Up Next should never start a different title.
         // Automatic and manual Next can continue the current series once.
         let successor = self
@@ -3742,8 +3757,16 @@ impl CinlumApp {
                             } else {
                                 (selected_subtitle_id, None)
                             };
-                        let previous_player =
-                            app.active_video.as_ref().and_then(|v| v.player.clone());
+                        // EOF consumes the confirmed clock, and a queue retry may
+                        // interrupt a nonseekable stream. Keep the paused player
+                        // intact in both cases until the replacement succeeds.
+                        let previous_player = app
+                            .active_video
+                            .as_ref()
+                            .filter(|v| {
+                                !v.ended_notified && !matches!(launch, VideoLaunch::Queued { .. })
+                            })
+                            .and_then(|v| v.player.clone());
                         // Keep the current track running until the paused video confirms FILE_LOADED.
                         let staged = stage_video_open(
                             app.active_video.is_some(),
@@ -3766,10 +3789,12 @@ impl CinlumApp {
                             if let Some(media) = &room_media {
                                 media.report(&app.engine, "idle", Some("unmatched"));
                             }
-                            app.video_queue.failed(&launch);
-                            app.resume_after_failed_transition();
-                            app.error_banner = Some(format!("Playback failed: {error}"));
-                            cx.notify();
+                            app.video_open_failed(
+                                &launch,
+                                format!("Playback failed: {error}"),
+                                window,
+                                cx,
+                            );
                             return;
                         }
                         let (player, error) = match loaded {
@@ -3864,15 +3889,18 @@ impl CinlumApp {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.error_banner = Some(format!("Playback failed: {e}"));
-                        app.preparation_failed(&launch, window, cx);
+                        app.video_open_failed(&launch, format!("Playback failed: {e}"), window, cx);
                     }
                     Err(e) => {
                         if let Some(media) = &room_media {
                             media.report(&app.engine, "idle", Some("unmatched"));
                         }
-                        app.error_banner = Some(format!("Playback task error: {e}"));
-                        app.preparation_failed(&launch, window, cx);
+                        app.video_open_failed(
+                            &launch,
+                            format!("Playback task error: {e}"),
+                            window,
+                            cx,
+                        );
                     }
                 }
             });
@@ -3911,10 +3939,8 @@ impl CinlumApp {
             if let Some(media) = &opening.video.room_media {
                 media.report(&self.engine, "idle", Some("unmatched"));
             }
-            self.video_queue.failed(&opening.launch);
-            self.error_banner = Some(format!("Playback failed: {error}"));
-            self.cancel_opening_video();
-            cx.notify();
+            let launch = opening.launch.clone();
+            self.video_open_failed(&launch, format!("Playback failed: {error}"), window, cx);
         } else if let Some(opening) = self.opening_video.take() {
             self.activate_video(opening, window, cx);
         }
@@ -4132,6 +4158,10 @@ impl CinlumApp {
         if let Some(v) = &mut self.active_video {
             v.transitioning = false;
             v.is_buffering = false;
+            if v.ended_notified {
+                Self::set_video_toast(v, "Could not start the next video.");
+                return;
+            }
             Self::set_video_toast(v, "Could not switch media. Continuing the previous video.");
             if let Some(player) = &v.player {
                 v.is_playing = v.transition_transport.playing(v.is_playing, false);
@@ -7660,14 +7690,16 @@ impl Render for CinlumApp {
                 },
             )
             // Global error toast
-            .when_some(self.error_banner.clone(), |el, err| {
+            .when_some(self.visible_error().map(str::to_owned), |el, err| {
                 el.child(error_toast_banner(
                     "global-error",
                     format!("Error: {err} (click to dismiss)"),
                     260.0,
                     p,
                     |app, _, cx| {
-                        app.error_banner = None;
+                        if app.error_banner.take().is_none() {
+                            app.video_queue.dismiss_failure();
+                        }
                         cx.notify();
                     },
                     cx,

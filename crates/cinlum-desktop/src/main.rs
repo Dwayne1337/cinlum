@@ -354,7 +354,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         "width": mini.bounds.width, "height": mini.bounds.height(),
                     })),
                     "toast": app.toast,
-                    "error_banner": app.error_banner,
+                    "error_banner": app.visible_error(),
                 })
             })
             .on_command(|action, cmd, app, window, cx| {
@@ -527,6 +527,18 @@ fn attach_debug_bridge(cx: &mut App) {
                     },
                     "close_modal" => {
                         app.close_modal(cx);
+                    }
+                    "fixture_queue_next" => {
+                        let video = app.active_video.as_mut().ok_or("No active video")?;
+                        let copy = |id: &str| {
+                            let mut item = video.item.clone();
+                            item.id = id.into();
+                            item.alternate_copies.clear();
+                            item
+                        };
+                        app.video_queue.enqueue(copy(cmd["queued"].as_str().ok_or("Missing queued item")?), true);
+                        video.session.next_item = cmd["successor"].as_str().map(copy);
+                        app.settings.auto_play_next = true;
                     }
                     "play_queued" => {
                         let entry = app.video_queue.entries().front().ok_or("Empty queue")?;

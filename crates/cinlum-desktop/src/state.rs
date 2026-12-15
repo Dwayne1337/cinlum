@@ -287,6 +287,7 @@ pub struct RoomMedia {
 #[derive(Default)]
 pub struct VideoQueue {
     entries: VecDeque<QueuedVideo>,
+    failure: Option<(u64, String)>,
     next_id: u64,
 }
 
@@ -321,15 +322,38 @@ impl VideoQueue {
 
     pub fn remove(&mut self, id: u64) {
         self.entries.retain(|entry| entry.id != id);
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|(failed, _)| *failed == id)
+        {
+            self.dismiss_failure();
+        }
     }
 
     pub fn remove_server(&mut self, server: &str) {
         self.entries.retain(|entry| entry.item.server_id != server);
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|(id, _)| !self.entries.iter().any(|entry| entry.id == *id))
+        {
+            self.dismiss_failure();
+        }
     }
 
     pub fn clear(&mut self) {
         // IDs remain unique across clearing and filling the queue during an open.
         self.entries.clear();
+        self.dismiss_failure();
+    }
+
+    pub fn failure_message(&self) -> Option<&str> {
+        self.failure.as_ref().map(|(_, message)| message.as_str())
+    }
+
+    pub fn dismiss_failure(&mut self) {
+        self.failure = None;
     }
 
     pub fn activated(&mut self, launch: &VideoLaunch) {
@@ -339,18 +363,17 @@ impl VideoQueue {
     }
 
     /// Keep unavailable sources for explicit retry without blocking Next.
-    pub fn failed(&mut self, launch: &VideoLaunch) {
-        if let VideoLaunch::Queued { id, .. } = launch
-            && let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == *id)
-        {
+    pub fn failed(&mut self, id: u64, message: String) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
             entry.failed = true;
+            self.failure = Some((id, message));
         }
     }
 }
 
 /// Following the current title and publishing a new one have different
 /// playback rules. Both must stay bound to the room selected by the user.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub enum VideoLaunch {
     #[default]
     Direct,
@@ -3281,7 +3304,9 @@ mod tests {
             id: queue.next().unwrap().id,
             advance: true,
         };
-        queue.failed(&launch);
+        queue.failed(queue.entries()[0].id, "Failed to open".into());
+        queue.activated(&VideoLaunch::Direct);
+        assert_eq!(queue.failure_message(), Some("Failed to open"));
         let successor = search_item("next episode");
         assert_eq!(
             launch.session_fallback(Some(&successor)).unwrap().id,
@@ -3302,9 +3327,29 @@ mod tests {
         assert!(queue.entries()[0].failed);
         queue.enqueue(search_item("b"), false);
         assert_eq!(queue.next().unwrap().item.id, "b");
-        queue.activated(&launch);
+        queue.activated(&explicit);
+        assert_eq!(queue.failure_message(), None);
         assert_eq!(queue.entries().len(), 1);
         assert_eq!(queue.next().unwrap().item.id, "b");
+    }
+
+    #[test]
+    fn queue_failure_belongs_to_one_entry_even_with_duplicate_titles() {
+        let mut queue = VideoQueue::default();
+        for _ in 0..2 {
+            queue.enqueue(search_item("a"), false);
+        }
+        let id = queue.entries()[1].id;
+        queue.failed(id, "Failed".into());
+        queue.activated(&VideoLaunch::Queued {
+            id: queue.entries()[0].id,
+            advance: false,
+        });
+        assert_eq!(queue.failure_message(), Some("Failed"));
+        queue.remove_server("s");
+        assert_eq!(queue.failure_message(), None);
+        queue.failed(id, "Late".into());
+        assert_eq!(queue.failure_message(), None);
     }
 
     #[test]
