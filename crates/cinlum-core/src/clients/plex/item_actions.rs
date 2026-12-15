@@ -131,6 +131,21 @@ impl Action {
     }
 }
 
+fn optimization_playlist(rows: &[Value]) -> Result<&str> {
+    let [job] = rows else {
+        return Err(invalid());
+    };
+    // Some server versions ignore unknown filters. An ordinary playlist
+    // must never become the destination of a background-processing job.
+    if matches!(
+        job["playlistType"].as_str(),
+        Some("audio" | "video" | "photo")
+    ) {
+        return Err(invalid());
+    }
+    key(job["ratingKey"].as_str().ok_or_else(invalid)?)
+}
+
 fn choices(rows: Vec<Value>, collection: bool) -> Vec<(String, Action)> {
     rows.into_iter()
         .filter_map(|row| {
@@ -170,10 +185,7 @@ impl PlexClient {
                     self.get_json(server, &path)
                 )?;
                 let jobs = plex_container_rows(jobs, "Metadata")?;
-                let [job] = jobs.as_slice() else {
-                    return Err(invalid());
-                };
-                let playlist = key(job["ratingKey"].as_str().ok_or_else(invalid)?)?;
+                let playlist = optimization_playlist(&jobs)?;
                 let info = &detail["MediaContainer"];
                 let item = &info["Metadata"][0];
                 if item["ratingKey"] != id {
@@ -361,6 +373,19 @@ mod tests {
             "/library/collections/4/items?uri=server%3A%2F%2Fabc%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F1"
         );
     }
+    #[test]
+    fn optimization_rejects_regular_or_ambiguous_playlists() {
+        let job = serde_json::json!({"ratingKey":"4","playlistType":"backgroundProcessing"});
+        let normal = serde_json::json!({"ratingKey":"2","playlistType":"video"});
+        assert_eq!(
+            optimization_playlist(std::slice::from_ref(&job)).unwrap(),
+            "4"
+        );
+        assert!(optimization_playlist(std::slice::from_ref(&normal)).is_err());
+        assert!(optimization_playlist(&[job, normal]).is_err());
+        assert!(optimization_playlist(&[]).is_err());
+    }
+
     #[test]
     fn optimization_targets_the_item_not_the_database() {
         let job = Action::Optimize {
