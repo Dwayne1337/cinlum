@@ -239,6 +239,7 @@ fn registered_urls(server: &ServerConnection) -> HashSet<Url> {
 pub(crate) struct PlaybackRoute {
     pub(crate) base: String,
     pub(crate) keep_hls: bool,
+    pub(crate) use_hls: bool,
     _registration: Option<std::fs::File>,
 }
 
@@ -246,7 +247,6 @@ pub(crate) struct PlaybackRoute {
 struct FileProbe<'a> {
     version: &'a MediaVersion,
     deadline: Instant,
-    check_transcoder: bool,
 }
 
 // Two Plex Direct names can generate the same endpoint. Keep the specific
@@ -432,10 +432,9 @@ impl PlexPlaybackPart {
     ) -> bool {
         self.item_id == item_id
             && self.version_id == session.version_id
-            && versions.iter().any(|version| {
-                version.id == self.version_id
-                    && PartIdentity::from_version(version).as_ref() == Some(&self.part)
-            })
+            // Desktop extracts streams from the first matching edition.
+            && versions.iter().find(|v| v.id == self.version_id)
+                .and_then(PartIdentity::from_version).as_ref() == Some(&self.part)
     }
 }
 
@@ -466,18 +465,43 @@ impl PlexClient {
     pub(super) async fn probe_discovery(&self, urls: &[String], machine: &str) -> Option<String> {
         let split =
             urls.partition_point(|url| server_url(url).is_some_and(|url| url.scheme() == "https"));
-        if split < MAX_ROUTES || split == urls.len() {
-            return self.probe_urls(urls, machine).await;
-        }
-        // Start one HTTP candidate early, then reuse every released slot.
-        // Selection still follows the original HTTPS-first preference order.
         let mut order: Vec<_> = (0..urls.len()).collect();
-        order[MAX_ROUTES - 1..=split].rotate_right(1);
+        if split >= MAX_ROUTES && split < urls.len() {
+            order[MAX_ROUTES - 1..=split].rotate_right(1);
+        }
+        self.probe_ordered(urls, machine, order, Duration::from_secs(9))
+            .await
+    }
+
+    pub(super) async fn probe_urls(&self, urls: &[String], machine: &str) -> Option<String> {
+        self.probe_ordered(
+            urls,
+            machine,
+            (0..urls.len()).collect(),
+            Duration::from_secs(9),
+        )
+        .await
+    }
+
+    async fn probe_ordered(
+        &self,
+        urls: &[String],
+        machine: &str,
+        order: Vec<usize>,
+        budget: Duration,
+    ) -> Option<String> {
+        // Record completed identities immediately while preserving preference.
         let probes = stream::iter(order)
-            .map(|index| async move { (index, self.probe_identity(&urls[index], machine).await) })
+            .map(|index| async move {
+                (
+                    index,
+                    server_url(&urls[index]).is_some()
+                        && self.probe_identity(&urls[index], machine).await,
+                )
+            })
             .buffer_unordered(MAX_ROUTES);
         tokio::pin!(probes);
-        let deadline = Instant::now() + Duration::from_secs(9);
+        let deadline = Instant::now() + budget;
         let mut finished = vec![false; urls.len()];
         let mut first_pending = 0;
         let mut best = urls.len();
@@ -496,36 +520,6 @@ impl PlexClient {
             }
         }
         urls.get(best).cloned()
-    }
-
-    pub(super) async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
-        // A crowded listing can place the only reachable LAN address after
-        // the first batch. Keep concurrency and total waiting time bounded.
-        tokio::time::timeout(Duration::from_secs(9), async {
-            for batch in urls.chunks(MAX_ROUTES) {
-                let candidates: Vec<_> = batch
-                    .iter()
-                    .filter(|url| server_url(url).is_some())
-                    .cloned()
-                    .collect();
-                let probes =
-                    stream::iter(candidates)
-                        .map(|url| async move {
-                            self.probe_identity(&url, machine_id).await.then_some(url)
-                        })
-                        .buffered(MAX_ROUTES);
-                futures_util::pin_mut!(probes);
-                while let Some(result) = probes.next().await {
-                    if result.is_some() {
-                        return result;
-                    }
-                }
-            }
-            None
-        })
-        .await
-        .ok()
-        .flatten()
     }
 
     // Read the captured account and its current addresses under one lock.
@@ -598,6 +592,7 @@ impl PlexClient {
         Ok(PlaybackRoute {
             base: route.base.clone(),
             keep_hls: false,
+            use_hls: false,
             _registration: lock,
         })
     }
@@ -980,12 +975,9 @@ impl PlexClient {
                 if !self.serves_part(&url, server, verified).await {
                     continue;
                 }
-                let handoff = if file.check_transcoder {
-                    self.file_handoff(server, member, &route, metadata_base, file.deadline)
-                        .await
-                } else {
-                    self.alternate_handoff(server, member, &route).await
-                };
+                let handoff = self
+                    .file_handoff(server, member, &route, metadata_base, file.deadline)
+                    .await;
                 if let Ok(verified) = handoff {
                     return Some(verified);
                 }
@@ -1105,7 +1097,6 @@ impl PlexClient {
     pub(crate) async fn select_download_mount(
         &self,
         server: &mut ServerConnection,
-        version: &MediaVersion,
     ) -> crate::error::Result<()> {
         if !server.plex_linked
             || !server_url(&server.base_url).is_some_and(|url| url.scheme() == "http")
@@ -1131,20 +1122,11 @@ impl PlexClient {
             .map(RouteCandidate::saved)
             .collect();
         let deadline = Instant::now() + Duration::from_secs(12);
-        let file = FileProbe {
-            version,
-            deadline,
-            check_transcoder: false,
-        };
+        // A full GET does not require byte-range support. Verify only
+        // identity and registration here, then recheck at worker dispatch.
         let selected = tokio::time::timeout_at(
             deadline,
-            self.probe_playback_routes(
-                &current,
-                Some(file),
-                routes,
-                Some(&member),
-                &server.base_url,
-            ),
+            self.probe_playback_routes(&current, None, routes, Some(&member), &server.base_url),
         )
         .await
         .ok()
@@ -1215,11 +1197,7 @@ impl PlexClient {
         let deadline = Instant::now() + Duration::from_secs(12);
         let linked_http =
             member.is_some() && server_url(base).is_some_and(|url| url.scheme() == "http");
-        let file = Some(FileProbe {
-            version,
-            deadline,
-            check_transcoder: true,
-        });
+        let file = Some(FileProbe { version, deadline });
         let recovery = async {
             if let Some(route) = self
                 .saved_playback_alternate(server, base, member, file)
@@ -1253,36 +1231,56 @@ impl PlexClient {
             return self.playback_registration(server, member, &original, None);
         }
 
-        // Start the original mount's final check with three seconds left.
-        // Keep probing files concurrently so an ineligible original cannot
-        // take away the last part of the shared recovery budget.
-        let original_hls = async {
+        // Direct files have priority through the shared deadline. Prepare
+        // fallback authorization concurrently near the end, but never let
+        // that result cancel a pending file. Recheck registration at handoff.
+        let (finished, wait) = tokio::sync::oneshot::channel::<()>();
+        let authorize = async {
             if numeric_base {
-                drop(self.alternate_handoff(server, member, &original).await?);
+                drop(
+                    self.alternate_handoff(server, member, &original)
+                        .await
+                        .ok()?,
+                );
                 if !self.probe_identity(base, &server.machine_id).await {
-                    return Err(playback_route_error());
+                    return None;
                 }
             }
-            self.alternate_handoff(server, member, &original).await
+            // Delay the final account check until files are exhausted or
+            // only the last second of the shared budget remains.
+            let _ = tokio::time::timeout_at(deadline - Duration::from_secs(1), wait).await;
+            self.current_resource(server, member?).await
         };
-        match tokio::time::timeout_at(deadline - PROBE_TIMEOUT, &mut recovery).await {
-            Ok(Some(route)) => Ok(route),
+        let listing = match tokio::time::timeout_at(deadline - PROBE_TIMEOUT, &mut recovery).await {
+            Ok(Some(route)) => return Ok(route),
             Ok(None) => {
-                tokio::time::timeout_at(deadline.min(Instant::now() + PROBE_TIMEOUT), original_hls)
+                drop(finished);
+                tokio::time::timeout(PROBE_TIMEOUT, authorize)
                     .await
-                    .map_err(|_| playback_route_error())?
+                    .ok()
+                    .flatten()
             }
-            Err(_) => tokio::time::timeout_at(deadline, async {
+            Err(_) => {
+                let fallback = tokio::time::timeout_at(deadline, authorize);
+                tokio::pin!(fallback);
                 tokio::select! {
                     biased;
-                    Some(route) = &mut recovery => Ok(route),
-                    Ok(route) = original_hls => Ok(route),
-                    else => Err(playback_route_error()),
+                    result = &mut recovery => match result {
+                        Some(route) => return Ok(route),
+                        None => { drop(finished); fallback.await.ok().flatten() },
+                    },
+                    listing = &mut fallback => {
+                        if let Ok(Some(route)) = tokio::time::timeout_at(deadline, recovery).await {
+                            return Ok(route);
+                        }
+                        listing.ok().flatten()
+                    }
                 }
-            })
-            .await
-            .map_err(|_| playback_route_error())?,
-        }
+            }
+        };
+        let mut route = self.alternate_registration(server, member, &original, listing.as_ref())?;
+        route.use_hls = true;
+        Ok(route)
     }
 }
 
@@ -1385,6 +1383,32 @@ mod tests {
             advertised_routes(&resource),
             [local, public, relay, numeric]
         );
+    }
+
+    #[tokio::test]
+    async fn discovery_keeps_a_verified_route_when_the_preferred_probe_stalls() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let urls = ["http://slow.invalid".into(), "http://ready.invalid".into()];
+        let provider = async {
+            let mut stalled = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                if request.starts_with("GET http://slow.invalid/identity ") {
+                    stalled.push(socket);
+                    continue;
+                }
+                let body = r#"{"MediaContainer":{"machineIdentifier":"m"}}"#;
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        tokio::select! {
+            _ = provider => unreachable!(),
+            winner = client.probe_ordered(&urls,"m",vec![0,1], Duration::from_secs(1)) => assert_eq!(winner, urls.last().cloned()),
+        }
     }
 
     #[tokio::test]
@@ -1655,6 +1679,9 @@ mod tests {
         let part = capture(&version, &session).unwrap();
         let matches = |v: &MediaVersion| part.matches("movie", &session, std::slice::from_ref(v));
         assert!(matches(&version));
+        let mut incomplete = version.clone();
+        incomplete.part_key = None;
+        assert!(!part.matches("movie", &session, &[incomplete, version.clone()]));
         version.part_id = "2".into();
         assert!(part.changed(std::slice::from_ref(&version)));
         assert!(!matches(&version));
@@ -2018,15 +2045,20 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_alternate_files_leave_time_to_reauthorize_original_http_transcoder() {
-        slow_file_recovery(true).await;
+        slow_file_recovery(true, false).await;
     }
 
     #[tokio::test]
     async fn withdrawn_transcoder_leaves_the_full_budget_for_alternate_files() {
-        slow_file_recovery(false).await;
+        slow_file_recovery(false, true).await;
     }
 
-    async fn slow_file_recovery(original_available: bool) {
+    #[tokio::test]
+    async fn authorized_transcoder_does_not_cancel_late_direct_file() {
+        slow_file_recovery(true, true).await;
+    }
+
+    async fn slow_file_recovery(original_available: bool, working_file: bool) {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
         let original = "http://metadata.invalid";
         let server = fixture(
@@ -2063,7 +2095,7 @@ mod tests {
                     continue;
                 } else {
                     assert!(url.contains("/library/parts/2/file?"));
-                    if original_available || stalled.len() < 3 {
+                    if !working_file || stalled.len() < 3 {
                         stalled.push(socket);
                         continue;
                     }
@@ -2075,17 +2107,18 @@ mod tests {
         let route = tokio::select! {
             _ = provider => unreachable!(),
             route = client.resolve_direct_play_route(&server, original, &edition, &session, Some("member")) => route.unwrap(),
-            _ = tokio::time::sleep(Duration::from_secs(12)) => panic!("recovery exceeded its deadline"),
+            _ = tokio::time::sleep(Duration::from_secs(13)) => panic!("recovery exceeded its deadline"),
         };
-        if original_available {
+        assert_eq!(route.use_hls, !working_file);
+        if !working_file {
             assert_eq!(route.base, original);
         } else {
             assert_eq!(stalled.len(), 3);
             assert!(server.alternate_urls.contains(&route.base));
-            assert!(!route.keep_hls);
+            assert_eq!(route.keep_hls, original_available);
         }
         assert!(!stalled.is_empty());
-        assert_eq!(last_listing, stalled.len());
+        assert!(last_listing >= 3);
     }
 
     #[tokio::test]

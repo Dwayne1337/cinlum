@@ -36,10 +36,9 @@ class Proxy(BaseHTTPRequestHandler):
             self.server.proxy_writes.append(url.path)
             self.send_response(204 if url.path == "/:/timeline" else 403)
             self.send_header("X-Plex-Machine-Identifier", "test")
-        elif url.path == "/download/7" and self.headers.get("Range") == "bytes=0-0":
-            body = b"x"
-            self.send_response(206)
-            self.send_header("Content-Range", "bytes 0-0/100")
+        elif url.path == "/download/7":
+            self.server.download_probes.append(self.headers.get("Range"))
+            self.send_response(416)
         elif url.path == "/:/timeline":
             self.server.timelines.append(parse_qs(url.query).get("ratingKey"))
             self.send_response(204)
@@ -72,6 +71,7 @@ def main():
             server.writes = []
             server.proxy_writes = []
             server.metadata_reads = []
+            server.download_probes = []
             server.direct_updates = []
             server.timelines = []
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -88,6 +88,7 @@ def main():
                 server.shutdown()
                 thread.join()
             assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 3, server.metadata_reads
+            assert not server.download_probes
             assert not server.proxy_writes
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",

@@ -3305,13 +3305,8 @@ impl CinlumEngine {
             })?),
             None => crate::services::versions::preferred_version(&detail.versions),
         };
-        if !for_playback
-            && resolved.plex_linked
-            && let Some(edition) = version
-        {
-            self.plex
-                .select_download_mount(&mut resolved, edition)
-                .await?;
+        if !for_playback && resolved.plex_linked {
+            self.plex.select_download_mount(&mut resolved).await?;
         }
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
@@ -3353,7 +3348,16 @@ impl CinlumEngine {
                     .transcode_route(&server, member, &resolved.base_url)
                     .await?
             };
-            if route.base != resolved.base_url {
+            if route.use_hls {
+                session.stream_url =
+                    session
+                        .hls_stream_url
+                        .clone()
+                        .ok_or_else(|| CinlumError::NotFound {
+                            message: "No Plex transcode URL is available.".into(),
+                        })?;
+                session.is_direct_play = false;
+            } else if route.base != resolved.base_url {
                 resolved.base_url = route.base.clone();
                 resources.bind(&mut detail, &resolved);
                 let mut recovered =
@@ -3599,6 +3603,47 @@ impl CinlumEngine {
         })
     }
 
+    // Reconstruct candidates locally. Never contact an alternate to guess
+    // where a partial file came from or persist an authenticated source URL.
+    fn restore_download_mount(
+        &self,
+        row: &DownloadItem,
+        resolved: &mut ServerConnection,
+        detail: &MediaDetail,
+        version: &str,
+        fingerprint: &str,
+    ) -> Result<()> {
+        let registered = self
+            .storage
+            .get_server_for_profile(&row.server_id, &row.profile_id)?;
+        for base in std::iter::once(registered.base_url).chain(registered.alternate_urls) {
+            let mut candidate = resolved.clone();
+            candidate.base_url = base;
+            let Ok(session) = self.video_session(
+                &candidate,
+                detail,
+                Some(version),
+                TranscodeQuality::Original,
+            ) else {
+                continue;
+            };
+            let headers = session
+                .headers
+                .into_iter()
+                .map(|kv| (kv.key, kv.value))
+                .collect::<Vec<_>>();
+            if crate::services::downloads::source_fingerprint(row, &session.stream_url, &headers)
+                == fingerprint
+            {
+                *resolved = candidate;
+                return Ok(());
+            }
+        }
+        Err(CinlumError::InvalidInput {
+            message: crate::services::downloads::RESTART_REQUIRED.into(),
+        })
+    }
+
     async fn retry_download(&self, download_id: String, mode: RetryMode) -> Result<DownloadItem> {
         let context = self.profile_context()?;
         let missing = || CinlumError::NotFound {
@@ -3672,13 +3717,22 @@ impl CinlumEngine {
             .ok_or_else(|| CinlumError::NotFound {
                 message: "The original edition is unavailable. Select an edition again to start a new download.".into(),
             })?;
-        if mode == RetryMode::Restart
-            && resolved.plex_linked
-            && let Some(edition) = detail.versions.iter().find(|v| v.id == version)
-        {
-            self.plex
-                .select_download_mount(&mut resolved, edition)
-                .await?;
+        if resolved.plex_linked {
+            if mode == RetryMode::Resume
+                && let Some(state) = self
+                    .storage
+                    .download_resume_state(&row.id, &row.profile_id)?
+            {
+                self.restore_download_mount(
+                    &row,
+                    &mut resolved,
+                    &detail,
+                    &version,
+                    &state.source_fingerprint,
+                )?;
+            } else {
+                self.plex.select_download_mount(&mut resolved).await?;
+            }
         }
         let session = self.video_session(
             &resolved,
@@ -4869,7 +4923,7 @@ mod home_tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             }
         };
-        let (_, session, _, source) = tokio::select! {
+        let (detail, session, _, source) = tokio::select! {
             _ = provider => unreachable!(),
             result = engine.prepare_video_source(saved.id.clone(), "movie".into(), Some("2".into()), TranscodeQuality::Original, false) => result.unwrap(),
             _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("download selection stalled"),
@@ -4880,6 +4934,36 @@ mod home_tests {
                 .stream_url
                 .starts_with(&format!("{alternate}/download/7?"))
         );
+        let detail = detail.unwrap();
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,local_path,version_id)
+             VALUES('partial',?1,'movie','Fixture','"Movie"','paused',?2,'movie.mp4','2')"#,
+            rusqlite::params![saved.id, saved.profile_id],
+        ).unwrap();
+        let row = engine
+            .storage
+            .list_downloads(&saved.profile_id)
+            .unwrap()
+            .remove(0);
+        let headers = session
+            .headers
+            .iter()
+            .map(|h| (h.key.clone(), h.value.clone()))
+            .collect::<Vec<_>>();
+        let digest =
+            crate::services::downloads::source_fingerprint(&row, &session.stream_url, &headers);
+        let mut resolved = saved.clone();
+        let restore = |server: &mut ServerConnection, fingerprint: &str| {
+            engine.restore_download_mount(&row, server, &detail, "2", fingerprint)
+        };
+        assert!(restore(&mut resolved, "different").is_err());
+        restore(&mut resolved, &digest).unwrap();
+        assert_eq!(resolved.base_url, alternate);
+        let mut removed = saved.clone();
+        removed.alternate_urls.clear();
+        store_linked_server(&engine, &removed);
+        assert!(restore(&mut resolved, &digest).is_err());
         assert_eq!(source.unwrap().base_url, alternate);
         assert_eq!(
             engine.storage.get_server(&saved.id).unwrap().base_url,

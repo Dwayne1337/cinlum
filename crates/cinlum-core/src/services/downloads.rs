@@ -39,7 +39,11 @@ fn download_filename(title: &str, id: &str) -> String {
     )
 }
 
-fn source_fingerprint(dl: &DownloadItem, url: &str, headers: &[(String, String)]) -> String {
+pub(crate) fn source_fingerprint(
+    dl: &DownloadItem,
+    url: &str,
+    headers: &[(String, String)],
+) -> String {
     // Persist only a digest, never the URL's tokens or authentication headers.
     let identity = serde_json::to_vec(&(&dl.id, &dl.local_path, url, headers))
         .expect("download identity contains only serializable strings");
@@ -50,7 +54,7 @@ fn final_url_digest(url: &str) -> String {
     crate::encoding::hex_lower(&Sha256::digest(url.as_bytes()))
 }
 
-const RESTART_REQUIRED: &str = "The original download source could not be verified. Choose Restart or remove the partial download before downloading again.";
+pub(crate) const RESTART_REQUIRED: &str = "The original download source could not be verified. Choose Restart or remove the partial download before downloading again.";
 
 fn valid_etag(value: &str) -> bool {
     let bytes = value.as_bytes();
