@@ -53,6 +53,57 @@ fn uncertain_creation_refreshes_but_rejection_keeps_the_form() {
     }));
 }
 
+fn update_profile_servers(
+    servers: &mut Vec<ServerConnection>,
+    profile: Option<&str>,
+    loaded: cinlum_core::error::Result<Vec<ServerConnection>>,
+) -> bool {
+    let belongs = |server: &ServerConnection| Some(server.profile_id.as_str()) == profile;
+    if let Ok(rows) = loaded
+        && rows.iter().all(belongs)
+    {
+        *servers = rows;
+        true
+    } else {
+        servers.retain(belongs);
+        false
+    }
+}
+
+#[test]
+fn failed_server_refresh_keeps_only_the_current_profiles_records() {
+    let server = ServerConnection {
+        plex_linked: false,
+        server_type: ServerType::Plex,
+        id: "shared".into(),
+        name: "Private library".into(),
+        profile_id: "A".into(),
+        machine_id: "fixture".into(),
+        user_id: None,
+        access_token: String::new(),
+        alternate_urls: vec![],
+        base_url: String::new(),
+        is_owned: false,
+        is_online: false,
+    };
+    let failed = || {
+        Err(cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        })
+    };
+    let mut servers = vec![server.clone()];
+    assert!(!update_profile_servers(&mut servers, Some("A"), failed()));
+    assert_eq!(servers.len(), 1);
+    assert!(!update_profile_servers(&mut servers, Some("B"), failed()));
+    assert!(servers.is_empty());
+    assert!(!update_profile_servers(
+        &mut servers,
+        Some("B"),
+        Ok(vec![server])
+    ));
+    assert!(servers.is_empty());
+}
+
 fn validate_profile_libraries(
     original: &[cinlum_core::AdminSectionAccess],
     selected: &[i64],
@@ -519,6 +570,15 @@ impl WatchNotices {
         }
     }
 
+    fn periodic_recheck(&mut self, now: Instant, next: &mut Instant, detail_pending: bool) -> bool {
+        if now < *next || (self.0.is_empty() && !detail_pending) {
+            return false;
+        }
+        *next = now + Duration::from_secs(5);
+        self.recheck();
+        detail_pending
+    }
+
     fn pending(&self) -> Vec<(WatchedChoice, WatchNoticeCheck)> {
         self.0
             .iter()
@@ -634,6 +694,22 @@ fn replay_settles_only_the_matching_watch_notice() {
     assert_eq!(notices.pending(), vec![queued.clone()]);
     notices.reconcile(queued.clone(), Ok(true), &mut toast);
     assert_eq!(toast.as_deref(), Some(WATCH_QUEUED));
+    // A second process can retire the journal entry without sending us
+    // a local event. Recheck on a timer, never on every frame.
+    let now = Instant::now();
+    let mut next = now + Duration::from_secs(5);
+    notices.periodic_recheck(now, &mut next, false);
+    assert!(notices.pending().is_empty());
+    let due = next;
+    assert!(notices.periodic_recheck(due, &mut next, true));
+    notices.reconcile(
+        (choice.clone(), WatchNoticeCheck::Lagged),
+        Ok(false),
+        &mut toast,
+    );
+    assert!(notices.0.is_empty() && toast.is_none());
+    notices.queue(choice.clone(), WatchNoticeCheck::Queued);
+    notices.reconcile(queued.clone(), Ok(true), &mut toast);
     let second = WatchedChoice {
         request_id: "second".into(),
         item_id: "episode".into(),
@@ -1131,6 +1207,7 @@ pub struct CinlumApp {
     watch_submissions: WatchSubmissions,
     watch_notices: WatchNotices,
     watch_read_busy: bool,
+    next_watch_check: Instant,
     watch_read_generation: u64,
     pub focus_handle: FocusHandle,
     pub version_picker_focus: FocusHandle,
@@ -1437,6 +1514,7 @@ impl CinlumApp {
             watch_submissions: WatchSubmissions::default(),
             watch_notices: WatchNotices::default(),
             watch_read_busy: false,
+            next_watch_check: Instant::now(),
             watch_read_generation: 0,
             engine,
             images,
@@ -2114,7 +2192,9 @@ impl CinlumApp {
         let mut statuses = Vec::new();
 
         for srv in &self.servers {
-            if let Some(snap) = self.server_home_snapshots.get(&srv.id) {
+            if let Some(snap) = self.server_home_snapshots.get(&srv.id)
+                && snap.server.profile_id == srv.profile_id
+            {
                 let source = self.source_name(srv);
                 for mut lib in snap.libraries.clone() {
                     lib.server_name = source.clone();
@@ -2144,8 +2224,19 @@ impl CinlumApp {
 
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
-        if let Ok(servers) = self.engine.list_servers() {
-            self.servers = servers;
+        // Keep ownership of any playing timeline until the successful profile
+        // switch callback has submitted its final progress.
+        if !self.profile_loading
+            && let Ok(profile) = self.engine.active_profile()
+        {
+            self.active_profile = Some(profile);
+        }
+        let loaded = update_profile_servers(
+            &mut self.servers,
+            self.active_profile.as_ref().map(|p| p.id.as_str()),
+            self.engine.list_servers(),
+        );
+        if loaded {
             let mut notices = std::mem::take(&mut self.watch_notices);
             notices
                 .0
@@ -2156,15 +2247,12 @@ impl CinlumApp {
             self.watch_notices = notices;
         }
         self.profiles = self.engine.list_profiles().unwrap_or_default();
-        // Keep ownership of any playing timeline until the successful profile
-        // switch callback has submitted its final progress.
-        if !self.profile_loading
-            && let Ok(profile) = self.engine.active_profile()
-        {
-            self.active_profile = Some(profile);
-        }
 
         let refresh = self.home_refresh.start(self.servers.len());
+        if !loaded {
+            self.home_refresh.error =
+                Some("Could not load servers for this profile. Please retry.".into());
+        }
         if self.servers.is_empty() {
             self.libraries.clear();
             self.all_hubs.clear();
@@ -3494,11 +3582,17 @@ impl CinlumApp {
         if self.watch_read_busy || self.profile_loading {
             return;
         }
+        // Another process using this directory has its own replay channel.
+        let periodic = self.watch_notices.periodic_recheck(
+            Instant::now(),
+            &mut self.next_watch_check,
+            self.detail_view.pending_watched.is_some(),
+        );
         let detail = self
             .detail_view
             .pending_watch_key
             .clone()
-            .filter(|_| self.detail_view.retry_pending_watch);
+            .filter(|_| periodic || self.detail_view.retry_pending_watch);
         let notice = self.watch_notices.pending();
         if detail.is_none() && notice.is_empty() {
             return;
@@ -6937,6 +7031,7 @@ impl CinlumApp {
         if is_watch_notice(self.toast.as_deref()) {
             self.toast = None;
         }
+        self.servers.clear();
         self.server_home_snapshots.clear();
         self.detail_cache.clear();
         self.detail_reads = Default::default();
