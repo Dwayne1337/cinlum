@@ -1059,7 +1059,7 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `com.google.accompanist:accompanist-drawablepainter` | 0.32.0 | The Apache Software License, Version 2.0 | runtime |
 | `com.google.code.findbugs:jsr305` | 2.0.2 | The Apache Software License, Version 2.0 | tests |
 | `com.google.guava:failureaccess` | 1.0.3 | Apache License, Version 2.0 | runtime |
-| `com.google.guava:guava` | 33.7.2-android | Apache License, Version 2.0 | runtime |
+| `com.google.guava:guava` | 33.8.0-android | Apache License, Version 2.0 | runtime |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup:javawriter` | 2.1.1 | Apache 2.0 | tests |
 | `com.squareup.okhttp3:okhttp` | 4.12.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1071,22 +1071,22 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `io.coil-kt:coil-compose-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
 | `javax.inject:javax.inject` | 1 | Apache-2.0 | tests |
 | `junit:junit` | 4.13.2 | Eclipse Public License 1.0 | tests |
-| `net.java.dev.jna:jna` | 5.17.0 | LGPL-2.1-or-later; Apache-2.0 | runtime |
+| `net.java.dev.jna:jna` | 5.19.1 | LGPL-2.1-or-later; Apache-2.0 | runtime |
 | `org.hamcrest:hamcrest-core` | 1.3 | New BSD License | tests |
 | `org.hamcrest:hamcrest-integration` | 1.3 | New BSD License | tests |
 | `org.hamcrest:hamcrest-library` | 1.3 | New BSD License | tests |
 | `org.jetbrains:annotations` | 23.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-bom` | 1.8.0 | The Apache Software License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib` | 2.2.10 | The Apache License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.2.10 | The Apache License, Version 2.0 | runtime |
+| `org.jetbrains.kotlin:kotlin-stdlib` | 2.5.0 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.5.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-jdk7` | 1.9.0 | The Apache License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-jdk8` | 1.9.0 | The Apache License, Version 2.0 | runtime |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.10.2 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.10.2 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm` | 1.10.2 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-test` | 1.10.2 | Apache-2.0 | tests |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm` | 1.10.2 | Apache-2.0 | tests |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.11.0 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.11.0 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.11.0 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm` | 1.11.0 | Apache-2.0 | runtime |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-test` | 1.11.0 | Apache-2.0 | tests |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm` | 1.11.0 | Apache-2.0 | tests |
 | `org.jetbrains.kotlinx:kotlinx-serialization-bom` | 1.7.3 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core` | 1.7.3 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-serialization-core-jvm` | 1.7.3 | The Apache Software License, Version 2.0 | runtime |

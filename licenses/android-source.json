@@ -19,7 +19,7 @@
         "x86_64": "3809247e9b804a05ed8377b87d545cf5b5e97f960f75e725bc8497b40260e417"
       },
       "sources": [
-        "upstream:jna:5.17.0"
+        "upstream:jna:5.19.1"
       ]
     }
   },
@@ -1126,14 +1126,14 @@
     {
       "artifacts": [
         {
-          "filename": "guava-33.7.2-android.jar",
-          "sha256": "b949fe975a32421c1a2633c07a4f1578b462f2f467668aa0a4023c5ff7c4a808"
+          "filename": "guava-33.8.0-android.jar",
+          "sha256": "c88b3bd93382316b00a387b629d2cc2620119e16c46554b07fa14e9aa07f990e"
         }
       ],
       "disposition": "source-provided",
-      "id": "com.google.guava:guava:33.7.2-android",
+      "id": "com.google.guava:guava:33.8.0-android",
       "sources": [
-        "maven:com.google.guava:guava:33.7.2-android"
+        "maven:com.google.guava:guava:33.8.0-android"
       ]
     },
     {
@@ -1237,19 +1237,19 @@
     {
       "artifacts": [
         {
-          "filename": "jna-5.17.0.aar",
-          "sha256": "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38"
+          "filename": "jna-5.19.1.aar",
+          "sha256": "b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed"
         },
         {
-          "filename": "jna-5.17.0.jar",
-          "sha256": "b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0"
+          "filename": "jna-5.19.1.jar",
+          "sha256": "4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae"
         }
       ],
       "disposition": "source-provided",
-      "id": "net.java.dev.jna:jna:5.17.0",
+      "id": "net.java.dev.jna:jna:5.19.1",
       "sources": [
-        "maven:net.java.dev.jna:jna:5.17.0",
-        "upstream:jna:5.17.0"
+        "maven:net.java.dev.jna:jna:5.19.1",
+        "upstream:jna:5.19.1"
       ]
     },
     {
@@ -1275,20 +1275,20 @@
     {
       "artifacts": [
         {
-          "filename": "kotlin-stdlib-2.2.10.jar",
-          "sha256": "9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a"
+          "filename": "kotlin-stdlib-2.5.0.jar",
+          "sha256": "6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7"
         }
       ],
       "disposition": "source-provided",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
       "sources": [
-        "maven:org.jetbrains.kotlin:kotlin-stdlib:2.2.10"
+        "maven:org.jetbrains.kotlin:kotlin-stdlib:2.5.0"
       ]
     },
     {
       "artifacts": [],
       "disposition": "metadata-only",
-      "id": "org.jetbrains.kotlin:kotlin-stdlib-common:2.2.10",
+      "id": "org.jetbrains.kotlin:kotlin-stdlib-common:2.5.0",
       "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
       "sources": []
     },
@@ -1321,41 +1321,41 @@
     {
       "artifacts": [
         {
-          "filename": "kotlinx-coroutines-android-1.10.2.jar",
-          "sha256": "e713f1f874244115a07571065cffa0f24f5e78300e9720fea16de3af1d75fd41"
+          "filename": "kotlinx-coroutines-android-1.11.0.jar",
+          "sha256": "c2cb206d27017c7d1bf5ff179787397543d13748dbabb0d7237e1585e0b29044"
         }
       ],
       "disposition": "source-provided",
-      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
       "sources": [
-        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
+        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
       ]
     },
     {
       "artifacts": [],
       "disposition": "metadata-only",
-      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.10.2",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.11.0",
       "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
       "sources": []
     },
     {
       "artifacts": [],
       "disposition": "metadata-only",
-      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
       "note": "Resolved BOM or platform/variant metadata; no binary artifact contributes code to the APK.",
       "sources": []
     },
     {
       "artifacts": [
         {
-          "filename": "kotlinx-coroutines-core-jvm-1.10.2.jar",
-          "sha256": "5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd"
+          "filename": "kotlinx-coroutines-core-jvm-1.11.0.jar",
+          "sha256": "d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa"
         }
       ],
       "disposition": "source-provided",
-      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0",
       "sources": [
-        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2"
+        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0"
       ]
     },
     {
@@ -2038,13 +2038,13 @@
       "url": "https://repo.maven.apache.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3-sources.jar"
     },
     {
-      "bytes": 1897157,
-      "id": "maven:com.google.guava:guava:33.7.2-android",
+      "bytes": 1904142,
+      "id": "maven:com.google.guava:guava:33.8.0-android",
       "kind": "maven-sources",
-      "path": "maven/com/google/guava/guava/33.7.2-android/guava-33.7.2-android-sources.jar",
-      "sha256": "d4ed9ea4a8bd8578baa05f0f77971a1dea6bb7387bc85b6e8ef7de73bacaacdf",
+      "path": "maven/com/google/guava/guava/33.8.0-android/guava-33.8.0-android-sources.jar",
+      "sha256": "3c6708083a4c1773655b991453d39e264d277b2f895de1b93965132c3b02999f",
       "source_files": 610,
-      "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.7.2-android/guava-33.7.2-android-sources.jar"
+      "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.8.0-android/guava-33.8.0-android-sources.jar"
     },
     {
       "bytes": 368316,
@@ -2101,13 +2101,13 @@
       "url": "https://repo.maven.apache.org/maven2/io/coil-kt/coil-compose-base/2.7.0/coil-compose-base-2.7.0-sources.jar"
     },
     {
-      "bytes": 165506,
-      "id": "maven:net.java.dev.jna:jna:5.17.0",
+      "bytes": 168204,
+      "id": "maven:net.java.dev.jna:jna:5.19.1",
       "kind": "maven-sources",
-      "path": "maven/net/java/dev/jna/jna/5.17.0/jna-5.17.0-sources.jar",
-      "sha256": "1e8dd4205deab6eb9d6045ad9e69a8754fc21029d56ede1dcd9f22a5e06571a7",
-      "source_files": 65,
-      "url": "https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0-sources.jar"
+      "path": "maven/net/java/dev/jna/jna/5.19.1/jna-5.19.1-sources.jar",
+      "sha256": "0136f719ddd91d92d2368aa2c59a0c436810ac0b9c29024044383758b0e99786",
+      "source_files": 66,
+      "url": "https://repo.maven.apache.org/maven2/net/java/dev/jna/jna/5.19.1/jna-5.19.1-sources.jar"
     },
     {
       "bytes": 37462,
@@ -2119,13 +2119,13 @@
       "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0-sources.jar"
     },
     {
-      "bytes": 698990,
-      "id": "maven:org.jetbrains.kotlin:kotlin-stdlib:2.2.10",
+      "bytes": 794275,
+      "id": "maven:org.jetbrains.kotlin:kotlin-stdlib:2.5.0",
       "kind": "maven-sources",
-      "path": "maven/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10-sources.jar",
-      "sha256": "2983f21e626325f256bc4443c7fe45a83912bba077be119142f68210c0548173",
-      "source_files": 405,
-      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10-sources.jar"
+      "path": "maven/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0-sources.jar",
+      "sha256": "8e6c2a82c7f257186b72a5272d8ecd288008cdb97e86e51592b7b2bc0648464a",
+      "source_files": 432,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0-sources.jar"
     },
     {
       "bytes": 580,
@@ -2146,22 +2146,22 @@
       "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.0/kotlin-stdlib-jdk8-1.9.0-sources.jar"
     },
     {
-      "bytes": 7783,
-      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2",
+      "bytes": 7779,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
       "kind": "maven-sources",
-      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2-sources.jar",
-      "sha256": "e903e0f46b8c5337816f2492ac3f9f543cb21ebf6b80fd0dbfe8cf38d1f3ebcf",
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0-sources.jar",
+      "sha256": "d2760d65fc99c28d140b345163560926975cfe6ca36386c8964041f86eb2f4b6",
       "source_files": 3,
-      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.10.2/kotlinx-coroutines-android-1.10.2-sources.jar"
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0-sources.jar"
     },
     {
-      "bytes": 409492,
-      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+      "bytes": 438533,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0",
       "kind": "maven-sources",
-      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2-sources.jar",
-      "sha256": "cd86e9635cc7ac1b7d9854ed589e3041fb11cc67d2273e7d312278ba5628e2c8",
-      "source_files": 169,
-      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2-sources.jar"
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0-sources.jar",
+      "sha256": "3e0847c0b463965404d5b6fe5d6868000a220b050180dec68501801e9439976a",
+      "source_files": 170,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0-sources.jar"
     },
     {
       "bytes": 106717,
@@ -2182,26 +2182,26 @@
       "url": "https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1-sources.jar"
     },
     {
-      "bytes": 117285269,
-      "id": "upstream:jna:5.17.0",
+      "bytes": 121718935,
+      "id": "upstream:jna:5.19.1",
       "kind": "upstream-source",
-      "note": "Full JNA5.17.0 release source and build inputs, including bundled libffi. Both original Android AAR libjnidispatch.so payloads match the prebuilt Android outputs in this immutable release tree; Gradle strips debug symbols when packaging Cinlum. Apache-2.0 license option selected.",
-      "path": "upstream/jna-5.17.0/source-695ae749e7bfd92f88324147c5d96b7129efec3e.tar.gz",
-      "repository": "https://github.com/java-native-access/jna/tree/695ae749e7bfd92f88324147c5d96b7129efec3e",
+      "note": "Full JNA5.19.1 release source and build inputs, including bundled libffi. Both original Android AAR libjnidispatch.so payloads match the prebuilt Android outputs in this immutable release tree; Gradle strips debug symbols when packaging Cinlum. Apache-2.0 license option selected.",
+      "path": "upstream/jna-5.19.1/source-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d.tar.gz",
+      "repository": "https://github.com/java-native-access/jna/tree/1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d",
       "required_files": [
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/LICENSE",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/AL2.0",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/LGPL2.1",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/build.xml",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/Makefile",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/LICENSE",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/configure.ac",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/native/dispatch.c",
-        "jna-695ae749e7bfd92f88324147c5d96b7129efec3e/www/AndroidDevelopmentEnvironment.md"
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/LICENSE",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/AL2.0",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/LGPL2.1",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/build.xml",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/Makefile",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/libffi/LICENSE",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/libffi/configure.ac",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/dispatch.c",
+        "jna-1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/www/AndroidDevelopmentEnvironment.md"
       ],
-      "revision": "695ae749e7bfd92f88324147c5d96b7129efec3e",
-      "sha256": "3649f1edbe887877f665c759351dc29154600afa59fbedb7378d33782b360bba",
-      "url": "https://codeload.github.com/java-native-access/jna/tar.gz/695ae749e7bfd92f88324147c5d96b7129efec3e"
+      "revision": "1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d",
+      "sha256": "156ac0437bcd025c1eb4960d26acf883be5557d6d45b7afe38af5ec0c58d5591",
+      "url": "https://codeload.github.com/java-native-access/jna/tar.gz/1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d"
     },
     {
       "bytes": 153600,

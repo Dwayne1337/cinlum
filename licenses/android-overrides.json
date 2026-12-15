@@ -52,7 +52,7 @@
       }
     ]
   },
-  "net.java.dev.jna:jna:5.17.0": {
+  "net.java.dev.jna:jna:5.19.1": {
     "licenses": [
       {
         "name": "Apache-2.0",
@@ -66,8 +66,8 @@
     "choice": "Apache-2.0 OR LGPL-2.1-or-later",
     "notices": [
       {
-        "path": "licenses/android-upstream/jna-5.17.0/native/libffi/LICENSE",
-        "source": "https://raw.githubusercontent.com/java-native-access/jna/695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/LICENSE",
+        "path": "licenses/android-upstream/jna-5.19.1/native/libffi/LICENSE",
+        "source": "https://raw.githubusercontent.com/java-native-access/jna/1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/libffi/LICENSE",
         "sha256": "2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388"
       }
     ]

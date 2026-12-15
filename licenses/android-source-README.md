@@ -18,7 +18,7 @@ unknown, changed or missing file fails collection.
   runtime versions, from Google Maven or Maven Central. A source JAR is a ZIP
   archive. Sources include AndroidX, Compose, Media3, Coil, Kotlin, coroutines,
   OkHttp, Okio, Guava, and the other runtime libraries listed in the manifest.
-- `upstream/jna-5.17.0/` contains the pinned full JNA source tree, including
+- `upstream/jna-5.19.1/` contains the pinned full JNA source tree, including
   `native/`, its bundled `native/libffi/`, Java source, original build scripts,
   and upstream licenses. The archive also preserves JNA's upstream prebuilt
   release/test inputs. The Android native binaries recorded in that revision
