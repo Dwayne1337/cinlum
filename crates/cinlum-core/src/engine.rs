@@ -3054,6 +3054,11 @@ impl CinlumEngine {
         }
 
         let server = self.media_server(&server_id).await?;
+        let playback_member = if for_playback && server.server_type == ServerType::Plex {
+            self.plex_session(&server)?
+        } else {
+            None
+        };
         let mut resume = self.begin_resume_read(&server, &item_id);
         let (mut detail, mut resolved, mut resources) =
             self.playback_detail_for_server(&server, &item_id).await?;
@@ -3115,28 +3120,25 @@ impl CinlumEngine {
             && server.server_type == ServerType::Plex
             && session.is_direct_play
             && let Some(version) = detail.versions.iter().find(|v| v.id == session.version_id)
-        {
-            let member = self.plex_session(&server).ok().flatten();
-            if let Some(route) = self
+            && let Some(route) = self
                 .plex
                 .resolve_direct_play_route(
                     &server,
                     &resolved.base_url,
                     version,
                     &session,
-                    member.as_deref(),
+                    playback_member.as_deref(),
                 )
                 .await
-            {
-                // A part probe says nothing about the HLS transcoder. Keep
-                // the original fallback while rebuilding generated resources.
-                resolved.base_url = route;
-                resources.bind(&mut detail, &resolved);
-                let mut recovered =
-                    self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
-                recovered.hls_stream_url = session.hls_stream_url;
-                session = recovered;
-            }
+        {
+            // A part probe says nothing about the HLS transcoder. Keep
+            // the original fallback while rebuilding generated resources.
+            resolved.base_url = route;
+            resources.bind(&mut detail, &resolved);
+            let mut recovered =
+                self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
+            recovered.hls_stream_url = session.hls_stream_url;
+            session = recovered;
         }
 
         // Download preparation only needs the selected episode.
@@ -3149,6 +3151,16 @@ impl CinlumEngine {
             session.next_item = next_episode(season.children, cur_idx);
         }
 
+        // A relink during a part probe or next-episode lookup also retires
+        // the original session, including its transcode fallback.
+        if !self
+            .plex
+            .playback_link_current(&server, playback_member.as_deref())
+        {
+            return Err(CinlumError::Auth {
+                message: "Your Plex connection changed. Please start playback again.".into(),
+            });
+        }
         // Keep the observation alive through parent/next-episode requests.
         if detail.item.id == resume.item
             && session.progress_owner.as_ref() == Some(&resume.owner)

@@ -397,11 +397,26 @@ impl PlexClient {
         numeric_fallbacks(&resource, server)
     }
 
+    pub(crate) fn playback_link_current(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+    ) -> bool {
+        member.is_none_or(|expected| {
+            self.linked_member
+                .as_ref()
+                .and_then(|lookup| lookup(server))
+                .as_deref()
+                == Some(expected)
+        })
+    }
+
     async fn part_route(
         &self,
         server: &ServerConnection,
         version: &MediaVersion,
         routes: Vec<String>,
+        member: Option<&str>,
     ) -> Option<String> {
         // Only identity requests are speculative. Try each authenticated
         // part in preference order, with all HTTPS candidates before HTTP.
@@ -416,11 +431,16 @@ impl PlexClient {
         futures_util::pin_mut!(probes);
         while let Some(result) = probes.next().await {
             let Some(route) = result else { continue };
+            // Listing and identity probes can complete after a local relink.
+            // Check the captured member and server credentials at each handoff.
+            if !self.playback_link_current(server, member) {
+                return None;
+            }
             let Ok(url) = version_part_url(&route, version, &server.access_token) else {
                 continue;
             };
             if self.serves_part(&url, &server.access_token).await {
-                return Some(route);
+                return self.playback_link_current(server, member).then_some(route);
             }
         }
         None
@@ -500,6 +520,7 @@ impl PlexClient {
                 .any(|r| server_url(r).and_then(|u| plex_lan_ip(&u)).is_some());
         routes.retain(|route| route.trim_end_matches('/') != base);
         if (routes.is_empty() && !numeric)
+            || !self.playback_link_current(server, member)
             || self
                 .serves_part(&session.stream_url, &server.access_token)
                 .await
@@ -510,14 +531,14 @@ impl PlexClient {
         // fallback by a full timeout per interface. An inconclusive run keeps
         // the original URLs and never jumps ahead to cleartext.
         tokio::time::timeout(Duration::from_secs(12), async {
-            if let Some(route) = self.part_route(server, version, routes).await {
+            if let Some(route) = self.part_route(server, version, routes, member).await {
                 return Some(route);
             }
-            if !numeric {
+            if !numeric || !self.playback_link_current(server, member) {
                 return None;
             }
             let fallback = self.numeric_playback_routes(server, member).await;
-            self.part_route(server, version, fallback).await
+            self.part_route(server, version, fallback, member).await
         })
         .await
         .ok()
@@ -1003,6 +1024,75 @@ mod tests {
             plex_lan_ip(&Url::parse("https://203-0-113-20.certificate.plex.direct:8443").unwrap())
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn direct_play_rechecks_the_link_during_numeric_recovery() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let mut server = fixture(alias, vec![]);
+        server.id = "plex-scoped-m".into();
+        let (edition, session) = active_session(alias);
+        for change in ["listing", "identity", "part", "unchanged"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let current = Arc::new(AtomicBool::new(true));
+            let link = Arc::clone(&current);
+            let client = PlexClient::with_fixture_proxy(&format!(
+                "http://{}",
+                listener.local_addr().unwrap()
+            ))
+            .with_linked_member(move |_| link.load(Ordering::SeqCst).then(|| "member".into()));
+            let parts = std::cell::Cell::new(0);
+            let provider = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = super::super::read_fixture_headers(&mut socket).await;
+                    if request.starts_with("CONNECT ") {
+                        socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                        continue;
+                    }
+                    let (step, body) = if request
+                        .starts_with("GET http://account.invalid/api/v2/resources?")
+                    {
+                        ("listing", json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                        "httpsRequired":false,"connections":[{"uri":alias,"local":true,"relay":false,
+                            "address":"10.20.30.40","port":32400}]}]).to_string())
+                    } else if request.starts_with(&format!("GET {numeric}/identity ")) {
+                        (
+                            "identity",
+                            json!({"MediaContainer":{"machineIdentifier":"m"}}).to_string(),
+                        )
+                    } else {
+                        assert!(
+                            request.starts_with(&format!("GET {numeric}/library/parts/2/file?"))
+                        );
+                        parts.set(parts.get() + 1);
+                        ("part", "x".to_owned())
+                    };
+                    if change == step {
+                        current.store(false, Ordering::SeqCst);
+                    }
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            };
+            let route = tokio::select! {
+                _ = provider => unreachable!(),
+                result = client.resolve_direct_play_route(&server, alias, &edition, &session, Some("member")) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric recovery stalled at {change}"),
+            };
+            assert_eq!(current.load(Ordering::SeqCst), change == "unchanged");
+            assert_eq!(
+                parts.get(),
+                u32::from(matches!(change, "part" | "unchanged"))
+            );
+            assert_eq!(route.as_deref(), (change == "unchanged").then_some(numeric));
+        }
     }
 
     #[tokio::test]
