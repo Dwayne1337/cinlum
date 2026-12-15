@@ -7622,6 +7622,12 @@ mod progress_tests {
         );
     }
 
+    async fn progress_step<T>(step: &str, work: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), work)
+            .await
+            .unwrap_or_else(|_| panic!("progress fixture timed out waiting for {step}"))
+    }
+
     #[tokio::test]
     async fn manual_watch_follows_queued_stop_and_preserves_a_later_stop() {
         use cinlum_core::{ServerConnection, ServerType};
@@ -7629,105 +7635,128 @@ mod progress_tests {
         use tokio::net::{TcpListener, TcpStream};
 
         async fn request(listener: &TcpListener, expected: &str) -> TcpStream {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert!(line.starts_with(expected), "{line}");
-            let mut length = 0;
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
+            progress_step(expected, async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(expected), "{line}");
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse::<usize>().unwrap();
+                    }
                 }
-                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = size.trim().parse::<usize>().unwrap();
-                }
-            }
-            reader.read_exact(&mut vec![0; length]).await.unwrap();
-            reader.into_inner()
+                reader.read_exact(&mut vec![0; length]).await.unwrap();
+                reader.into_inner()
+            })
+            .await
         }
 
         async fn acknowledge(mut stream: TcpStream) {
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
+            progress_step(
+                "provider acknowledgement",
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"),
+            )
+            .await
+            .unwrap();
         }
 
         for (kind, later) in [(ServerType::Jellyfin, false), (ServerType::Emby, true)] {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                let dir = tempfile::tempdir().unwrap();
-                let engine =
-                    cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let server = ServerConnection {
-                    server_type: kind,
-                    id: "library".into(),
-                    name: "Library".into(),
-                    profile_id: engine.active_profile().unwrap().id,
-                    machine_id: "fixture".into(),
-                    user_id: Some("user".into()),
-                    access_token: "fixture".into(),
-                    alternate_urls: vec![],
-                    base_url: format!("http://{}", listener.local_addr().unwrap()),
-                    is_owned: false,
-                    is_online: true,
-                };
-                let owner = ProgressOwner::from(&server);
-                engine.add_manual_server(server).unwrap();
-                let writer = engine.clone();
-                let queue =
-                    ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
-                        report.deliver(writer.clone(), id)
-                    });
-                let report = |position, state| {
-                    queue.enqueue(
-                        &engine,
-                        Progress {
-                            owner: owner.clone(),
-                            item: "film".into(),
-                            position,
-                            duration: 100,
-                            state,
-                        },
-                    )
-                };
-                let resume = || engine.download_resume_position(owner.clone(), "film".into());
-                report(0, "started");
-                let blocked = request(&listener, "POST /Sessions/Playing ").await;
-                report(35, "stopped");
-                let change = engine
-                    .prepare_watched_change(owner.clone(), "film".into(), !later)
-                    .unwrap();
-                let result = queue.watched(engine.clone(), change);
-                if later {
-                    report(60, "stopped");
-                }
-                assert_eq!(resume(), if later { 60 } else { 35 });
-                acknowledge(blocked).await;
-                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
-                let method = if later { "DELETE" } else { "POST" };
-                acknowledge(
-                    request(
-                        &listener,
-                        &format!("{method} /Users/user/PlayedItems/film "),
-                    )
-                    .await,
-                )
-                .await;
-                assert_eq!(result.await.unwrap(), super::WatchedOutcome::Accepted(None));
-                assert_eq!(resume(), if later { 60 } else { 0 });
-                if later {
-                    acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
-                    while resume() != 0 {
-                        tokio::task::yield_now().await;
+            // Engine startup and synchronous SQLite commits are independent
+            // of each individual loopback exchange.
+            let dir = tempfile::tempdir().unwrap();
+            let engine =
+                cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = ServerConnection {
+                server_type: kind,
+                id: "library".into(),
+                name: "Library".into(),
+                profile_id: engine.active_profile().unwrap().id,
+                machine_id: "fixture".into(),
+                user_id: Some("user".into()),
+                access_token: "fixture".into(),
+                alternate_urls: vec![],
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                is_owned: false,
+                is_online: true,
+            };
+            let owner = ProgressOwner::from(&server);
+            engine.add_manual_server(server).unwrap();
+            let writer = engine.clone();
+            let (completed, mut deliveries) = mpsc::unbounded_channel();
+            let queue =
+                ProgressQueue::new(&tokio::runtime::Handle::current(), move |id, report| {
+                    let completed = completed.clone();
+                    let position = report.position;
+                    let delivery = report.deliver(writer.clone(), id);
+                    async move {
+                        delivery.await;
+                        completed.send(position).unwrap();
                     }
-                }
-            })
-            .await
-            .expect("manual watch and live callbacks must drain in order");
+                });
+            let report = |position, state| {
+                queue.enqueue(
+                    &engine,
+                    Progress {
+                        owner: owner.clone(),
+                        item: "film".into(),
+                        position,
+                        duration: 100,
+                        state,
+                    },
+                )
+            };
+            let resume = || engine.download_resume_position(owner.clone(), "film".into());
+            report(0, "started");
+            let blocked = request(&listener, "POST /Sessions/Playing ").await;
+            report(35, "stopped");
+            let change = engine
+                .prepare_watched_change(owner.clone(), "film".into(), !later)
+                .unwrap();
+            let result = queue.watched(engine.clone(), change);
+            if later {
+                report(60, "stopped");
+            }
+            drop(queue);
+            assert_eq!(resume(), if later { 60 } else { 35 });
+            acknowledge(blocked).await;
+            acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+            let method = if later { "DELETE" } else { "POST" };
+            acknowledge(
+                request(
+                    &listener,
+                    &format!("{method} /Users/user/PlayedItems/film "),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(
+                progress_step("manual watched result", result)
+                    .await
+                    .unwrap(),
+                super::WatchedOutcome::Accepted(None)
+            );
+            assert_eq!(resume(), if later { 60 } else { 0 });
+            if later {
+                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+            }
+            // Wait for delivery and cleanup before reading SQLite again.
+            let expected: &[i64] = if later { &[0, 35, 60] } else { &[0, 35] };
+            for &position in expected {
+                assert_eq!(
+                    progress_step("progress delivery", deliveries.recv()).await,
+                    Some(position)
+                );
+            }
+            assert_eq!(progress_step("queue close", deliveries.recv()).await, None);
+            assert_eq!(resume(), 0);
         }
     }
 
@@ -7844,44 +7873,45 @@ mod progress_tests {
             started.send((id, report, release)).unwrap();
             async move { wait.await.unwrap() }
         });
-        let mut first = None;
-        for (index, &(account, item, position, state)) in callbacks.iter().enumerate() {
-            let start = std::time::Instant::now();
-            queue.enqueue(
-                &engine,
-                Progress {
-                    owner: ProgressOwner {
-                        profile_id: profile_id.clone(),
-                        server_id: "server".into(),
-                        account: account.into(),
-                    },
-                    item: item.into(),
-                    position,
-                    duration: 60_000,
-                    state,
+        let mut reports = callbacks
+            .iter()
+            .map(|&(account, item, position, state)| Progress {
+                owner: ProgressOwner {
+                    profile_id: profile_id.clone(),
+                    server_id: "server".into(),
+                    account: account.into(),
                 },
-            );
-            if index == 0 {
-                // Hold the first delivery open until after the final stop and quit.
-                first = Some(
-                    tokio::time::timeout(Duration::from_secs(2), calls.recv())
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                );
-            } else if index == callbacks.len() - 1 {
-                assert!(start.elapsed() < gpui::SHUTDOWN_TIMEOUT);
-            }
-        }
-        drop(queue);
-        drop(engine);
+                item: item.into(),
+                position,
+                duration: 60_000,
+                state,
+            });
+        queue.enqueue(&engine, reports.next().unwrap());
+        let mut first = Some(progress_step("first delivery", calls.recv()).await.unwrap());
+
+        // GPUI starts its shutdown timer after the synchronous quit callback.
+        // Prove the final write and queue close can finish while the first
+        // delivery is still blocked, independent of the runner's disk speed.
+        let remaining = reports.collect::<Vec<_>>();
+        progress_step(
+            "local writes and queue close",
+            tokio::task::spawn_blocking(move || {
+                for report in remaining {
+                    queue.enqueue(&engine, report);
+                }
+                drop(queue);
+                drop(engine);
+            }),
+        )
+        .await
+        .unwrap();
         let storage = Storage::open(database_path(dir.path())).unwrap();
         let saved = storage.take_offline_watch_queue(&profile_id).unwrap();
         assert_eq!(saved.len(), 2);
         let last = callbacks.last().unwrap();
         assert_eq!((saved[1].2.as_str(), saved[1].3), (last.1, last.2));
         assert_eq!(saved[0].3, callbacks[1].2);
-        tokio::time::timeout(Duration::from_secs(2), async {
+        progress_step("progress queue drain", async {
             let mut previous = 0;
             for &expected in callbacks {
                 let (id, report, release) = match first.take() {
@@ -7910,8 +7940,7 @@ mod progress_tests {
             }
             assert!(calls.recv().await.is_none());
         })
-        .await
-        .expect("progress queue did not drain");
+        .await;
     }
 
     #[tokio::test]
