@@ -345,6 +345,7 @@ mod tests {
         let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
         let profile = engine.active_profile().unwrap().id;
         let mut server = cinlum_core::ServerConnection {
+            plex_linked: false,
             id: "s".into(),
             name: "Server".into(),
             server_type: cinlum_core::ServerType::Plex,

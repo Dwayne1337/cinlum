@@ -44,6 +44,19 @@ impl DetailReads {
             .is_some_and(|latest| latest.ptr_eq(&std::rc::Rc::downgrade(read)))
     }
 
+    pub fn confirm_watched(
+        &self,
+        visible: &mut MediaItem,
+        server: &str,
+        item: &str,
+        watched: bool,
+    ) {
+        if visible.server_id == server && visible.id == item {
+            visible.is_watched = watched;
+            self.confirm(visible, Some(watched), None);
+        }
+    }
+
     pub fn confirm(&self, item: &MediaItem, watched: Option<bool>, favorite: Option<bool>) {
         for read in self.0.iter().filter_map(std::rc::Weak::upgrade) {
             if read.key.0 == item.server_id && read.key.1 == item.id {
@@ -162,6 +175,7 @@ pub fn mutation_owner(
 #[test]
 fn queued_mutations_capture_profile_and_provider_account() {
     let mut server = cinlum_core::ServerConnection {
+        plex_linked: false,
         server_type: cinlum_core::ServerType::Jellyfin,
         id: "library".into(),
         name: "Library".into(),
@@ -949,6 +963,7 @@ pub fn replacement_cancellations(
 
 #[allow(dead_code)]
 pub struct ActiveVideoState {
+    pub plex_part: Option<cinlum_core::clients::plex::PlexPlaybackPart>,
     pub reopening: bool,
     pub pending_publication: Option<RoomPublication>,
     pub quality: cinlum_core::TranscodeQuality,
@@ -1047,6 +1062,7 @@ pub struct ActiveAudioState {
 
 #[derive(Default)]
 pub struct VideoRequests {
+    pub part_changed: bool,
     session: u64,
     pending: HashSet<String>,
 }
@@ -1226,6 +1242,10 @@ impl ActiveVideoState {
     }
 
     pub fn supports_subtitle_search(&self) -> bool {
+        self.online_plex_video() && self.plex_part.is_some()
+    }
+
+    pub fn online_plex_video(&self) -> bool {
         self.item.server_type == cinlum_core::ServerType::Plex
             && !self.session.is_offline
             && self.item.media_type != cinlum_core::MediaType::Channel
@@ -1298,6 +1318,7 @@ pub struct LibraryViewState {
     pub items: crate::library_cache::LibraryItems,
     pub is_loading: bool,
     pub has_snapshot: bool,
+    pub refresh_on_return: bool,
     pub is_refreshing: bool,
     pub from_cache: bool,
     pub refresh_error: Option<String>,
@@ -1313,6 +1334,12 @@ pub struct LibraryViewState {
 }
 
 impl LibraryViewState {
+    pub fn defer_refresh(&mut self) {
+        self.is_loading = false;
+        self.is_refreshing = false;
+        self.refresh_on_return = true;
+    }
+
     pub fn matches_library(&self, server: &str, library: &str) -> bool {
         self.server_id == server && self.library_id == library
     }
@@ -1338,6 +1365,28 @@ impl LibraryViewState {
             limit: 2000,
         }
     }
+}
+
+#[test]
+fn hidden_first_load_can_restart_without_losing_library_filters() {
+    let mut view = LibraryViewState {
+        server_id: "s".into(),
+        library_id: "movies".into(),
+        is_loading: true,
+        sort_by: "year".into(),
+        sort_desc: true,
+        unwatched_only: true,
+        folder_mode: true,
+        folder_path: vec!["folder".into()],
+        ..Default::default()
+    };
+    view.defer_refresh();
+    assert!(view.matches_library("s", "movies") && view.refresh_on_return);
+    assert!(!view.is_loading && !view.is_refreshing && !view.has_snapshot);
+    let query = view.query();
+    assert!(query.unwatched_only && query.sort_descending);
+    assert_eq!(query.sort_by, "year");
+    assert_eq!(query.folder_id.as_deref(), Some("folder"));
 }
 
 #[test]
@@ -1372,6 +1421,7 @@ impl Default for LibraryViewState {
             items: Default::default(),
             is_loading: false,
             has_snapshot: false,
+            refresh_on_return: false,
             is_refreshing: false,
             from_cache: false,
             refresh_error: None,
@@ -1400,8 +1450,15 @@ pub struct DetailViewState {
     pub detail: Option<MediaDetail>,
     pub is_loading: bool,
     pub error: Option<String>,
+    pub pending_watched: Option<bool>,
+    pub pending_watch_request_id: Option<String>,
+    pub pending_watch_key: Option<(cinlum_core::ProgressOwner, String)>,
+    pub retry_pending_watch: bool,
+    pub refresh_on_return: bool,
+    pub refresh_season_on_return: bool,
     pub selected_season_id: Option<String>,
     pub season_refresh: Refresh,
+    pub season_replays: HashSet<String>,
     pub copy_offsets: HashMap<(String, String), i64>,
     pub episodes: Vec<MediaItem>,
     pub available_copies: Vec<cinlum_core::ServerCopyRef>,
@@ -1475,6 +1532,138 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    pub fn request_pending_watch(&mut self, owner: Option<cinlum_core::ProgressOwner>) {
+        let key = owner.map(|owner| (owner, self.item_id.clone()));
+        if key != self.pending_watch_key {
+            self.pending_watched = None;
+            self.pending_watch_request_id = None;
+            self.pending_watch_key = key;
+        }
+        self.retry_pending_watch = self.pending_watch_key.is_some();
+    }
+
+    pub fn install_pending_choice(&mut self, choice: &cinlum_core::engine::WatchedChoice) {
+        if self
+            .pending_watch_key
+            .as_ref()
+            .is_some_and(|(owner, item)| *owner == choice.owner && *item == choice.item_id)
+        {
+            self.pending_watched = Some(choice.watched);
+            self.pending_watch_request_id = Some(choice.request_id.clone());
+        }
+    }
+
+    pub fn settle_pending_watch(
+        &mut self,
+        choice: &cinlum_core::engine::WatchedChoice,
+        supersedes: bool,
+    ) {
+        if self
+            .pending_watch_key
+            .as_ref()
+            .is_some_and(|(owner, item)| *owner == choice.owner && *item == choice.item_id)
+            && (supersedes || self.pending_watch_request_id.as_ref() == Some(&choice.request_id))
+        {
+            self.finish_pending_watch(Ok(None));
+        }
+    }
+
+    // Only a successful read can report a settlement by another process.
+    pub fn finish_pending_watch(
+        &mut self,
+        value: cinlum_core::error::Result<Option<cinlum_core::engine::WatchedChoice>>,
+    ) -> bool {
+        let Ok(value) = value else { return false };
+        let disappeared = self.pending_watched.is_some() && value.is_none();
+        self.retry_pending_watch = false;
+        self.pending_watched = value.as_ref().map(|choice| choice.watched);
+        self.pending_watch_request_id = value.map(|choice| choice.request_id);
+        disappeared
+    }
+
+    #[cfg(test)]
+    fn read_pending_watch(
+        &mut self,
+        owner: Option<cinlum_core::ProgressOwner>,
+        read: impl FnOnce(&cinlum_core::ProgressOwner, &str) -> cinlum_core::error::Result<Option<bool>>,
+    ) {
+        self.request_pending_watch(owner);
+        if let Some((owner, item)) = &self.pending_watch_key {
+            let value = read(owner, item).map(|pending| {
+                pending.map(|watched| cinlum_core::engine::WatchedChoice {
+                    owner: owner.clone(),
+                    item_id: item.clone(),
+                    request_id: "initial".into(),
+                    watched,
+                })
+            });
+            self.finish_pending_watch(value);
+        }
+    }
+
+    pub fn defer_watched_refresh(&mut self, detail: bool, season: bool) {
+        // Retire only affected reads. Multiple replays can accumulate while
+        // the visit is hidden, without invalidating the parent for an episode.
+        if detail {
+            self.refresh_on_return = true;
+        }
+        if season {
+            self.refresh_season_on_return = true;
+            self.season_refresh.start(0);
+        }
+    }
+
+    pub fn select_season(&mut self, server: &str, season: &str) {
+        if self.server_id != server || self.selected_season_id.as_deref() != Some(season) {
+            self.episodes.clear();
+            self.season_replays.clear();
+        }
+        self.selected_season_id = Some(season.to_owned());
+    }
+
+    pub fn waiting_for_watch_choice(&self) -> bool {
+        self.retry_pending_watch && self.pending_watched.is_none()
+    }
+
+    pub fn watched_action(&self, confirmed: bool) -> (&'static str, bool) {
+        let label = match self.pending_watched {
+            Some(true) => "Watched · Pending",
+            Some(false) => "Unwatched · Pending",
+            None if confirmed => "Watched",
+            None => "Mark Watched",
+        };
+        (label, !self.pending_watched.unwrap_or(confirmed))
+    }
+
+    // When the season is still loading we cannot yet tell if the changed
+    // episode belongs to it. Check the returned rows before displaying them.
+    pub fn replay_affects_season(&mut self, server: &str, item: &str) -> bool {
+        if self.server_id != server || self.selected_season_id.is_none() {
+            return false;
+        }
+        // Marking an entire show or season can change every episode.
+        if self.item_id == item || self.selected_season_id.as_deref() == Some(item) {
+            return true;
+        }
+        if self
+            .episodes
+            .iter()
+            .any(|e| e.server_id == server && e.id == item)
+        {
+            return true;
+        }
+        if self.season_refresh.loading() {
+            self.season_replays.insert(item.to_owned());
+        }
+        false
+    }
+
+    pub fn season_needs_retry(&mut self, rows: &[MediaItem]) -> bool {
+        let changed = std::mem::take(&mut self.season_replays);
+        rows.iter()
+            .any(|e| e.server_id == self.server_id && changed.contains(&e.id))
+    }
+
     pub fn same_visit(&self, visit: &std::rc::Rc<()>) -> bool {
         std::rc::Rc::ptr_eq(&self.visit, visit)
     }
@@ -3844,6 +4033,133 @@ mod tests {
     }
 
     #[test]
+    fn pending_watch_survives_failed_reads_only_for_the_same_owner_and_item() {
+        let mut view = DetailViewState {
+            item_id: "film".into(),
+            ..Default::default()
+        };
+        let owner = Some(cinlum_core::ProgressOwner {
+            profile_id: "p".into(),
+            server_id: "s".into(),
+            account: "a".into(),
+        });
+        let busy = || cinlum_core::CinlumError::Storage {
+            message: "busy".into(),
+        };
+        view.request_pending_watch(owner.clone());
+        assert!(view.waiting_for_watch_choice());
+        view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
+        view.read_pending_watch(owner.clone(), |_, _| Err(busy()));
+        assert!(view.retry_pending_watch);
+        assert!(!view.waiting_for_watch_choice());
+        assert!(!view.watched_action(false).1);
+        let reversal = cinlum_core::engine::WatchedChoice {
+            request_id: "reverse".into(),
+            owner: owner.clone().unwrap(),
+            item_id: "film".into(),
+            watched: false,
+        };
+        view.install_pending_choice(&reversal);
+        let older = cinlum_core::engine::WatchedChoice {
+            request_id: "initial".into(),
+            ..reversal.clone()
+        };
+        view.settle_pending_watch(&older, false);
+        assert!(!view.finish_pending_watch(Err(busy())));
+        assert_eq!(view.watched_action(false), ("Unwatched · Pending", true));
+        view.settle_pending_watch(&reversal, false);
+        assert!(!view.waiting_for_watch_choice() && view.pending_watched.is_none());
+        view.install_pending_choice(&older);
+        view.settle_pending_watch(&reversal, true);
+        assert!(view.pending_watched.is_none());
+        view.install_pending_choice(&older);
+        assert!(view.finish_pending_watch(Ok(None)));
+        assert!(!view.retry_pending_watch && view.pending_watched.is_none());
+        view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));
+        view.item_id = "other".into();
+        view.read_pending_watch(owner.clone(), |_, _| Err(busy()));
+        assert!(view.pending_watched.is_none());
+        view.read_pending_watch(owner, |_, _| Ok(Some(false)));
+        view.read_pending_watch(None, |_, _| unreachable!());
+        assert!(view.pending_watched.is_none());
+    }
+
+    #[test]
+    fn hidden_replay_preserves_season_edition_and_rows_until_replacement() {
+        let mut view = DetailViewState {
+            server_id: "s".into(),
+            item_id: "show".into(),
+            selected_season_id: Some("season-3".into()),
+            episodes: vec![search_item("episode")],
+            playback_chosen_by_user: true,
+            selected_playback: Some(DetailPlaybackChoice {
+                copy: media_copy_ref(&search_item("show")),
+                version_id: Some("cut".into()),
+                resolution: None,
+                format: String::new(),
+            }),
+            ..Default::default()
+        };
+        let visit = view.visit.clone();
+        let request = view.season_refresh.start(1);
+        view.detail = Some(MediaDetail {
+            item: search_item("show"),
+            children: vec![],
+            versions: vec![],
+            chapters: vec![],
+            markers: vec![],
+            cast: vec![],
+            directors: vec![],
+            extras: vec![],
+            related: vec![],
+            tracker_scores: vec![],
+        });
+        view.defer_watched_refresh(false, true);
+        assert!(!view.refresh_on_return && view.refresh_season_on_return);
+        assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
+        view.defer_watched_refresh(true, false);
+        assert!(view.refresh_on_return && view.refresh_season_on_return && view.same_visit(&visit));
+        assert_eq!(view.detail.as_ref().unwrap().item.id, "show");
+        assert_eq!(view.episodes[0].id, "episode");
+        assert!(!view.season_refresh.finish(request));
+        assert_eq!(view.selected_season_id.as_deref(), Some("season-3"));
+        assert!(view.playback_chosen_by_user);
+        assert_eq!(
+            view.selected_playback.unwrap().version_id.as_deref(),
+            Some("cut")
+        );
+    }
+
+    #[test]
+    fn replay_refreshes_only_the_selected_seasons_episodes_including_in_flight_reads() {
+        let mut view = DetailViewState {
+            server_id: "s".into(),
+            item_id: "show".into(),
+            selected_season_id: Some("season".into()),
+            episodes: vec![search_item("episode")],
+            ..Default::default()
+        };
+        assert!(view.replay_affects_season("s", "show"));
+        assert!(view.replay_affects_season("s", "season"));
+        assert!(!view.replay_affects_season("other", "show"));
+        assert!(!view.replay_affects_season("other", "episode"));
+        assert!(!view.replay_affects_season("s", "other-season-episode"));
+        assert!(view.replay_affects_season("s", "episode"));
+        let request = view.season_refresh.start(1);
+        assert!(view.replay_affects_season("s", "episode"));
+        view.episodes.clear();
+        assert!(view.replay_affects_season("s", "show"));
+        assert!(!view.replay_affects_season("s", "episode"));
+        assert!(view.season_refresh.finish(request));
+        view.select_season("s", "season");
+        assert!(view.season_needs_retry(&[search_item("episode")]));
+        assert!(!view.season_needs_retry(&[search_item("episode")]));
+        view.season_refresh.start(1);
+        assert!(!view.replay_affects_season("s", "other-season-episode"));
+        assert!(!view.season_needs_retry(&[search_item("episode")]));
+    }
+
+    #[test]
     fn hero_tracks_selected_copy_and_requires_a_resolved_season_episode() {
         let mut view = DetailViewState::default();
         let mut item = search_item("a");
@@ -3879,6 +4195,27 @@ mod tests {
         assert!(reads.is_current(&retry));
         drop(retry);
         assert!(!reads.is_current(&current) && !reads.is_current(&first));
+    }
+
+    #[test]
+    fn replay_keeps_visible_confirmation_until_a_new_read_succeeds() {
+        let mut reads = DetailReads::default();
+        let key = ("s".into(), "movie".into());
+        let stale = reads.start(key.clone());
+        let mut visible = search_item("movie");
+        reads.confirm_watched(&mut visible, "s", "movie", true);
+        reads.confirm_watched(&mut visible, "other", "movie", false);
+        let fresh = reads.start(key);
+        assert!(visible.is_watched);
+        let mut metadata = search_item("movie");
+        fresh.apply(&mut metadata);
+        assert!(!metadata.is_watched);
+        reads.confirm_watched(&mut visible, "s", "movie", false);
+        let mut stale_response = search_item("movie");
+        stale_response.is_watched = true;
+        stale.apply(&mut stale_response);
+        assert!(!stale_response.is_watched);
+        assert!(!visible.is_watched);
     }
 
     #[test]

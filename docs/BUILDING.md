@@ -88,10 +88,10 @@ To enable playback diagnostics in Xcode, add `CINLUM_PLAYBACK_CHECK` to **Active
 
 ## Android
 
-Use JDK 17, the checked-in Gradle 9.3.1 wrapper, Android SDK 36, build-tools 36.0.0, and NDK 28.2.13676358.
+Use JDK 17, the checked-in Gradle 9.9.4 wrapper, Android SDK 37.1, build-tools 36.0.0, and NDK 28.2.13676358.
 
 ~~~bash
-sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+sdkmanager "platforms;android-37.1" "build-tools;36.0.0" "ndk;28.2.13676358"
 rustup target add aarch64-linux-android x86_64-linux-android
 bash scripts/build-android.sh :app:testDebugUnitTest :app:lintDebug
 ~~~
@@ -127,7 +127,7 @@ Review new licenses and source pins along with the dependency change. [CREDITS.m
 ## Version changes
 
 ~~~bash
-python3 scripts/version.py set 3.1.0
+python3 scripts/version.py set 1.1.0
 python3 scripts/version.py check
 ~~~
 

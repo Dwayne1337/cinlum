@@ -181,7 +181,7 @@ async fn fixture() -> Fixture {
 fn engine(path: &std::path::Path, base: &str) -> Arc<CinlumEngine> {
     let mut engine = CinlumEngine::new(path.to_string_lossy().into()).unwrap();
     let inner = Arc::get_mut(&mut engine).unwrap();
-    inner.plex = PlexClient::with_account_base(base.into());
+    inner.plex = linked_plex_client(PlexClient::with_account_base(base.into()), &inner.storage);
     inner.explore = ExploreClient::with_watchlist_base(base.into());
     engine
 }
@@ -319,17 +319,30 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     )
     .await
     .unwrap();
+    // This linked fixture only advertises HTTP. The outgoing profile's
+    // stop must remain durable without sending it under either account.
     assert!(
-        fixture
+        !fixture
             .requests
             .lock()
             .unwrap()
             .iter()
-            .any(|(path, token)| path.starts_with("/:/timeline") && token == "owner-server")
+            .any(|(path, _)| path.starts_with("/:/timeline"))
     );
     let reopened = engine(data.path(), &fixture.base);
     assert_eq!(reopened.active_profile().unwrap().id, other.id);
+    assert!(
+        reopened
+            .storage
+            .take_offline_watch_queue(&other.id)
+            .unwrap()
+            .is_empty()
+    );
     reopened.switch_profile(local.id.clone(), None).unwrap();
+    assert_eq!(
+        reopened.download_resume_position((&owner).into(), "episode".into()),
+        10000
+    );
     assert_eq!(
         reopened.get_cached_home().unwrap()[0].hubs[0].items[0].title,
         "owner-server episode"
@@ -349,6 +362,10 @@ async fn plex_members_require_remote_pin_and_never_become_local_profiles() {
     assert!(reopened.switch_profile("Owner".into(), None).is_err());
     let child = reopened.list_servers().unwrap().remove(0);
     assert!(!child.is_owned);
+    assert_eq!(
+        reopened.download_resume_position((&child).into(), "episode".into()),
+        0
+    );
     assert!(
         reopened
             .admin_set_profile_pin(
@@ -435,6 +452,7 @@ fn legacy_database_migration_preserves_local_servers_and_invalidates_unscoped_ho
         CREATE TABLE home_cache(server_id TEXT PRIMARY KEY,json TEXT NOT NULL);").unwrap();
     let mut snapshot = ServerHomeSnapshot {
         server: ServerConnection {
+            plex_linked: false,
             id: "j".into(),
             name: "Local".into(),
             server_type: ServerType::Jellyfin,
@@ -501,6 +519,7 @@ async fn managed_profile_fixture(fail_step: Option<usize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = ServerConnection {
+        plex_linked: false,
         id: "server".into(),
         name: "Server".into(),
         server_type: ServerType::Plex,
@@ -855,9 +874,15 @@ async fn watchlist_submission_excludes_rematches_until_reply_or_cancellation() {
         .unwrap();
     let server = writer.list_servers().unwrap().remove(0);
     let target = discover_movie("current");
+    // The fixture only speaks HTTP. Write through a manual connection to
+    // the same machine and read through the linked member.
+    let mut manual = server.clone();
+    manual.id = "manual-writer".into();
+    manual.plex_linked = false;
+    writer.add_manual_server(manual.clone()).unwrap();
     let rematch = |id: &str| {
         writer.plex_item_action(
-            (&server).into(),
+            (&manual).into(),
             id.to_owned(),
             Action::Match {
                 guid: "plex://movie/current".into(),
@@ -933,6 +958,12 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
         .await
         .unwrap();
     let server = engine.list_servers().unwrap().remove(0);
+    // The fixture only speaks HTTP. Write through a manual connection to
+    // the same machine and read through the linked member.
+    let mut manual = server.clone();
+    manual.id = "manual-writer".into();
+    manual.plex_linked = false;
+    engine.add_manual_server(manual.clone()).unwrap();
     // The fixture always reports "current". After an uncertain request,
     // only a retry targeting that same title may change the Watchlist.
     engine
@@ -942,7 +973,7 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
     for id in ["retry", "current"] {
         engine
             .plex_item_action(
-                (&server).into(),
+                (&manual).into(),
                 "42".into(),
                 Action::Match {
                     guid: format!("plex://movie/{id}"),
@@ -990,6 +1021,7 @@ async fn linking_accounts_preserves_other_sources_and_remembers_each_member() {
     let e = engine(data.path(), &fixture.base);
     let local = e.active_profile().unwrap().id;
     e.add_manual_server(ServerConnection {
+        plex_linked: false,
         id: "jf-local".into(),
         name: "Movies".into(),
         server_type: ServerType::Jellyfin,

@@ -9971,18 +9971,18 @@
       "name": "roxmltree",
       "notices": [
         {
-          "path": "licenses/rust/roxmltree-0.21.2/LICENSE-APACHE",
+          "path": "licenses/rust/roxmltree-0.21.3/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
-          "path": "licenses/rust/roxmltree-0.21.2/LICENSE-MIT",
+          "path": "licenses/rust/roxmltree-0.21.3/LICENSE-MIT",
           "sha256": "fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899"
         }
       ],
       "repository": "https://github.com/RazrFalcon/roxmltree",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907",
-      "version": "0.21.2"
+      "source_checksum": "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a",
+      "version": "0.21.3"
     },
     {
       "authors": [],
@@ -12170,14 +12170,14 @@
       "name": "tokio",
       "notices": [
         {
-          "path": "licenses/rust/tokio-1.54.1/LICENSE",
+          "path": "licenses/rust/tokio-1.54.2/LICENSE",
           "sha256": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552"
         }
       ],
       "repository": "https://github.com/tokio-rs/tokio",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
-      "version": "1.54.1"
+      "source_checksum": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312",
+      "version": "1.54.2"
     },
     {
       "authors": [

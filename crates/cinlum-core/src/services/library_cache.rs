@@ -80,6 +80,7 @@ mod tests {
     }
     fn server() -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: "server".into(),
             name: "Server".into(),
             server_type: ServerType::Plex,

@@ -273,6 +273,7 @@ mod tests {
 
     fn resource(machine: &str, route: &str, online: bool) -> ServerConnection {
         ServerConnection {
+            plex_linked: false,
             id: String::new(),
             name: machine.into(),
             server_type: ServerType::Plex,

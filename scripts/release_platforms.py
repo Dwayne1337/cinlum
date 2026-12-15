@@ -73,8 +73,15 @@ def expected_kinds(data: dict) -> set[str]:
     ) | {"source"}
 
 
+def ci_selection(platforms: list[str]) -> list[str]:
+    # These scopes must never be accepted as release OS selections.
+    if platforms in (["metadata"], ["apple"]):
+        return platforms
+    return validate_platforms(platforms)
+
+
 def plan(platforms: list[str]) -> dict:
-    selected = validate_platforms(platforms)
+    selected = ci_selection(platforms)
     desktop = [item for item in DESKTOP if item["platform"].split("-")[0] in selected]
     media = [runner for os_name, runner in (("macos", "macos-26"), ("linux", "ubuntu-24.04"))
              if os_name in selected]
@@ -86,6 +93,7 @@ def plan(platforms: list[str]) -> dict:
         "has_media": bool(media),
         "has_android": "android" in selected,
         "full": full,
+        "has_apple": full or selected == ["apple"],
     }
 
 
@@ -96,7 +104,7 @@ def required_ci_jobs(platforms: list[str]) -> set[str]:
         required.add("desktop")
     if scope["has_media"]:
         required.add("media-integration")
-    if scope["full"]:
+    if scope["has_apple"]:
         required.update(("apple-simulator", "apple-device"))
     if scope["has_android"]:
         required.update(("android", "android-emulator"))
@@ -129,7 +137,8 @@ def main() -> None:
     verify.add_argument("--platforms", required=True)
     verify.add_argument("--results", required=True)
     args = parser.parse_args()
-    selected = validate_platforms(json.loads(args.platforms))
+    validate = ci_selection if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else validate_platforms
+    selected = validate(json.loads(args.platforms))
     if args.command == "plan":
         scope = plan(selected)
         if args.github_output:

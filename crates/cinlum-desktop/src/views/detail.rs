@@ -100,6 +100,7 @@ fn render_detail_view(
     let local = !item.server_id.is_empty();
     let target = dv.playback_target(item);
     let item_for_watched = item.clone();
+    let (watched_label, next_watched) = dv.watched_action(item.is_watched);
     let item_for_fav = item.clone();
     let download_target = target.clone().filter(|(item, _)| dv.can_download(item));
     let target = target.filter(|(item, _)| hero_can_play(item.media_type));
@@ -140,18 +141,22 @@ fn render_detail_view(
                     cx,
                 ))
             })
-            .child(secondary_icon_button(
-                "detail-watched",
-                Some("icons/check.svg"),
-                if item.is_watched {
-                    "Watched"
-                } else {
-                    "Mark Watched"
-                },
-                p,
-                move |app, _, cx| app.toggle_watched(item_for_watched.clone(), cx),
-                cx,
-            ))
+            .child(if dv.waiting_for_watch_choice() {
+                div()
+                    .text_color(p.text_muted)
+                    .child("Checking watched status…")
+                    .into_any_element()
+            } else {
+                secondary_icon_button(
+                    "detail-watched",
+                    Some("icons/check.svg"),
+                    watched_label,
+                    p,
+                    move |app, _, cx| app.set_watched(item_for_watched.clone(), next_watched, cx),
+                    cx,
+                )
+                .into_any_element()
+            })
             .child(secondary_icon_button(
                 "detail-fav",
                 Some("icons/heart.svg"),

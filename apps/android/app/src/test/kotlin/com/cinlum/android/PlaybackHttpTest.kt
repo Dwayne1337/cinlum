@@ -1,12 +1,18 @@
 package com.cinlum.android
 
+import com.sun.net.httpserver.HttpServer
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentLinkedQueue
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 import uniffi.cinlum_core.KeyValue
+import uniffi.cinlum_core.MediaStream
 import uniffi.cinlum_core.PlaybackSessionInfo
+import uniffi.cinlum_core.ServerType
+import uniffi.cinlum_core.StreamKind
 
 class PlaybackHttpTest {
     private val stream = "https://Media.example.invalid:443/proxy/movie"
@@ -54,6 +60,99 @@ class PlaybackHttpTest {
         assertEquals("local", header(base + "segment"))
         assertNull(header("http://[::1]/segment"))
         assertNull(header("https://[::1]:8096/segment"))
+    }
+
+    @Test fun recoveredFileAndOriginalPlexTranscoderHaveSeparateRequestScopes() {
+        val hls = "https://transcode.example.invalid/master.m3u8?X-Plex-Token=fixture"
+        val session = PlaybackSessionInfo(stream, hls, null, true, false, listOf(KeyValue(name, "fixture")),
+            "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+        val file = session.playbackHttpClient().networkInterceptors.single() as PlaybackHeaders
+        val fallback = session.playbackHttpClient(plexFallback = true).networkInterceptors.single() as PlaybackHeaders
+        fun PlaybackHeaders.request(url: String, start: String = url) =
+            forExchange(start.toHttpUrl(), Request.Builder().url(url).build()).header(name)
+        assertThrows(IOException::class.java) { file.request(hls) }
+        assertEquals("fixture", fallback.request(hls))
+        assertEquals("fixture", fallback.request("https://transcode.example.invalid/segment.ts"))
+        assertNull(fallback.request(stream))
+        assertNull(fallback.request(cdn, hls))
+        val caption = "$subtitle?X-Plex-Token=fixture"
+        val captions = PlaybackHeaders(hls, mapOf(name to "fixture"), listOf(caption), stream)
+        assertNull(captions.request(caption))
+        assertThrows(IOException::class.java) { captions.request(caption, hls) }
+        assertThrows(IOException::class.java) { captions.request("$cdn&X-Plex-Token=fixture") }
+    }
+
+    @Test fun actualPlexRetryScopesRequestsToTheTranscoder() {
+        val file = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val transcoder = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val direct = "http://127.0.0.1:${file.address.port}/file"
+        val root = "http://127.0.0.1:${transcoder.address.port}"
+        val caption = "$root/caption.vtt"
+        val track = MediaStream("sub", 1, StreamKind.SUBTITLE, "vtt", "Caption", null, null,
+            false, false, false, true, caption, null, null, null, null)
+        val session = PlaybackSessionInfo(direct, "$root/master.m3u8", null, true, false,
+            listOf(KeyValue(name, "fixture")), "1", emptyList(), listOf(track), emptyList(),
+            emptyList(), 0, null, null, null)
+        val observed = ConcurrentLinkedQueue<Pair<String, String?>>()
+        try {
+            for (server in listOf(file, transcoder)) {
+                server.createContext("/") { exchange ->
+                    exchange.use {
+                        observed.add(it.requestURI.path to it.requestHeaders.getFirst(name))
+                        it.sendResponseHeaders(204, -1)
+                    }
+                }
+                server.start()
+            }
+            val sources = playbackSources(session, ServerType.PLEX, { url, position, client ->
+                assertEquals(42L, position)
+                for (target in listOf(url, direct, caption)) {
+                    client.newCall(Request.Builder().url(target).build()).execute().use { assertEquals(204, it.code) }
+                }
+            }, {}, {})
+            assertTrue(sources.recover(42))
+            assertEquals(listOf("/master.m3u8" to "fixture", "/file" to null, "/caption.vtt" to null), observed.toList())
+        } finally {
+            file.stop(0)
+            transcoder.stop(0)
+        }
+    }
+
+    @Test fun playbackFollowsPlaylistRedirectsAndPreservesByteRanges() {
+        val provider = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val media = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val url = "http://127.0.0.1:${provider.address.port}/stream"
+        val observations = ConcurrentLinkedQueue<Pair<String?, String?>>()
+        try {
+            provider.createContext("/stream") { exchange ->
+                exchange.use {
+                    observations.add(it.requestHeaders.getFirst(name) to it.requestHeaders.getFirst("Range"))
+                    it.responseHeaders.add("Location", "http://127.0.0.1:${media.address.port}/segment")
+                    it.sendResponseHeaders(302, -1)
+                }
+            }
+            media.createContext("/segment") { exchange ->
+                exchange.use {
+                    observations.add(it.requestHeaders.getFirst(name) to it.requestHeaders.getFirst("Range"))
+                    it.responseHeaders.add("Content-Range", "bytes 2-4/5")
+                    it.sendResponseHeaders(206, 3)
+                    it.responseBody.write("abc".toByteArray())
+                }
+            }
+            provider.start()
+            media.start()
+            val session = PlaybackSessionInfo(url, null, null, true, false, listOf(KeyValue(name, "fixture")),
+                "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+            val request = Request.Builder().url(url).header("Range", "bytes=2-4").build()
+            session.playbackHttpClient().newCall(request).execute().use {
+                assertEquals(206, it.code)
+                assertEquals("abc", it.body.string())
+            }
+            assertEquals(listOf("fixture" to "bytes=2-4", null to "bytes=2-4"), observations.toList())
+        } finally {
+            provider.stop(0)
+            media.stop(0)
+        }
     }
 
     @Test fun onlyOnlineSessionsInstallTheirOwnPerExchangePolicy() {

@@ -2,6 +2,8 @@ package com.cinlum.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -10,8 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import uniffi.cinlum_core.*
@@ -23,9 +23,14 @@ private fun Form(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Field(label: String, text: String, secret: Boolean = false, change: (String) -> Unit) {
-    OutlinedTextField(text, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, shape = cardShape,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None)
+private fun Field(label: String, text: String, change: (String) -> Unit) {
+    OutlinedTextField(text, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, shape = cardShape)
+}
+
+@Composable
+private fun SecretField(label: String, state: TextFieldState) {
+    OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) }, shape = cardShape,
+        textObfuscationMode = TextObfuscationMode.Hidden)
 }
 
 @Composable
@@ -44,11 +49,11 @@ private fun Members(users: List<UserProfile>, current: String?, select: (UserPro
         }
     }
     protected?.let { user ->
-        var pin by remember { mutableStateOf("") }
+        val pin = remember { TextFieldState() }
         AlertDialog(onDismissRequest = { protected = null }, title = { Text(user.name) },
-            text = { Field("PIN", pin, true) { pin = it } },
+            text = { SecretField("PIN", pin) },
             confirmButton = {
-                Button({ protected = null; select(user, pin) }, enabled = pin.isNotBlank()) { Text("Continue") }
+                Button({ protected = null; select(user, pin.text.toString()) }, enabled = pin.text.isNotBlank()) { Text("Continue") }
             },
             dismissButton = { TextButton({ protected = null }) { Text("Cancel") } })
     }
@@ -57,16 +62,16 @@ private fun Members(users: List<UserProfile>, current: String?, select: (UserPro
 @Composable
 fun Profiles(model: LibraryModel, state: LibraryState) = Form {
     var name by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf("") }
+    val pin = remember { TextFieldState() }
     Caption("Each Cinlum profile has its own servers and libraries. Change Plex members in Servers.")
     Members(state.profiles, state.profile.id) { user, code ->
         model.change { switchProfileAuthenticated(user.id, code) }
     }
     Section("New profile")
     Field("Name", name) { name = it }
-    Field("PIN (optional)", pin, true) { pin = it }
+    SecretField("PIN (optional)", pin)
     PrimaryAction("Create and switch", enabled = name.isNotBlank() && !model.saving) {
-        val code = pin.ifBlank { null }
+        val code = pin.text.toString().ifBlank { null }
         val title = name.trim()
         model.change {
             val user = createProfile(title, null, null, code)
@@ -129,15 +134,15 @@ fun Connect(model: LibraryModel, page: Page.Connect, open: (Page) -> Unit) = For
             Caption("Enter the server address including http:// or https://.")
             var url by remember { mutableStateOf("") }
             var user by remember { mutableStateOf("") }
-            var password by remember { mutableStateOf("") }
+            val password = remember { TextFieldState() }
             Field("Server URL", url) { url = it }
             Field("Username", user) { user = it }
-            Field("Password", password, true) { password = it }
+            SecretField("Password", password)
             PrimaryAction("Connect to " + provider.label, enabled = !model.saving && user.isNotBlank() &&
                 (url.trim().startsWith("https://") || url.trim().startsWith("http://"))) {
                 val address = url.trim().trimEnd('/')
                 val username = user.trim()
-                val secret = password
+                val secret = password.text.toString()
                 model.change { connectJellyfinOrEmby(address, username, secret, provider) }
             }
         }
