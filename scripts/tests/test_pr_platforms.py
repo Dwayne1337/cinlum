@@ -1,11 +1,13 @@
 """PR scope is based on the complete tree change, regardless of author."""
 from contextlib import chdir
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -15,7 +17,9 @@ import pr_platforms as pr
 
 class PullRequestScopeTests(unittest.TestCase):
     def test_merge_tree_changes(self):
-        with tempfile.TemporaryDirectory() as directory:
+        # A caller such as a Git hook can export its own index and worktree.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with patch.dict(os.environ, env, clear=True), tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
 
             def git(*args):
