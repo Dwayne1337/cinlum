@@ -54,9 +54,13 @@ trait ActionControl: StatefulInteractiveElement + Sized {
         let action = std::rc::Rc::new(action);
         let keyboard = action.clone();
         self.tab_index(0)
-            .focus(|style| {
+            // GPUI paints drop shadows behind the entire control, including
+            // transparent rows and cards. Keep keyboard focus on the edge.
+            .focus_visible(|style| {
                 style.shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(0.), p.text.into()).spread_radius(px(2.)),
+                    gpui::BoxShadow::new(px(0.), px(0.), p.text.into())
+                        .spread_radius(px(2.))
+                        .inset(),
                 ])
             })
             // Handle activation locally even on older GPUI. Suppress synthesized
