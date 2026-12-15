@@ -1166,7 +1166,8 @@
       "disposition": "source-provided",
       "id": "com.squareup.okhttp3:okhttp-android:5.5.1",
       "sources": [
-        "maven:com.squareup.okhttp3:okhttp-android:5.5.1"
+        "maven:com.squareup.okhttp3:okhttp-android:5.5.1",
+        "upstream:okhttp:5.5.1"
       ]
     },
     {
@@ -2426,6 +2427,24 @@
       "revision": "252e25161a91af476cbea620e29d277592d27ec7",
       "sha256": "a6242e422601108471b2a50fe2e9e2c66641173f49309c1499e9c7702a8bd0b3",
       "url": "https://codeload.github.com/rustls/rustls-platform-verifier/tar.gz/252e25161a91af476cbea620e29d277592d27ec7"
+    },
+    {
+      "bytes": 2197078,
+      "id": "upstream:okhttp:5.5.1",
+      "kind": "upstream-source",
+      "note": "Android Public Suffix List asset matches the released AAR (132737 bytes, SHA-256 c75ab827afd7ffff59a51b14729c25dbfc3b45237eb40ccf02bec7b7d44304a4). Includes the source list, generator and MPL 2.0 notice.",
+      "path": "upstream/okhttp-5.5.1/source-be5151ac3b63d3db405b9dbb62632c36cc6a657e.tar.gz",
+      "repository": "https://github.com/square/okhttp/tree/be5151ac3b63d3db405b9dbb62632c36cc6a657e",
+      "required_files": [
+        "okhttp-be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/build.gradle.kts",
+        "okhttp-be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/androidMain/assets/PublicSuffixDatabase.list",
+        "okhttp-be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/kotlin/okhttp3/internal/publicsuffix/PublicSuffixListGenerator.kt",
+        "okhttp-be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE",
+        "okhttp-be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat"
+      ],
+      "revision": "be5151ac3b63d3db405b9dbb62632c36cc6a657e",
+      "sha256": "c5d3a9d841608f17c298d86fa66838b4c28b0409305940039299ac2209267ee7",
+      "url": "https://codeload.github.com/square/okhttp/tar.gz/be5151ac3b63d3db405b9dbb62632c36cc6a657e"
     }
   ]
 }
