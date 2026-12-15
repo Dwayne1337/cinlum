@@ -1302,6 +1302,56 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
 }
 
 #[tokio::test]
+async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fails() {
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut server = server("default", "A", ServerType::Jellyfin);
+    server.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(server.clone()).unwrap();
+    let owner = ProgressOwner::from(&server);
+    let row = engine
+        .storage
+        .stage_watch_timeline(&owner, "1", 20, false, Some(100))
+        .unwrap();
+    assert!(
+        engine
+            .storage
+            .journal_watched_change(&owner, "1", true, Some(row))
+            .unwrap()
+    );
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE DELETE ON offline_watch_queue
+         BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END;",
+    )
+    .unwrap();
+    let mut events = engine.subscribe_watched_replays();
+    let sync = async {
+        let (count, ()) = tokio::join!(
+            engine.sync_offline_watch_states(),
+            respond_to_manual_change(&listener, "POST", "204 No Content")
+        );
+        assert_eq!(count.unwrap(), 0);
+        assert_eq!(events.try_recv().unwrap(), (owner.clone(), "1".into()));
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "1").unwrap(),
+            Some((true, Some(row), true))
+        );
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        db.execute_batch("DROP TRIGGER reject_cleanup").unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "1").unwrap(),
+            None
+        );
+        assert!(events.try_recv().is_err());
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), sync)
+        .await
+        .expect("cleanup must not resend the accepted change");
+}
+
+#[tokio::test]
 async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_item() {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         for rejected in [false, true] {

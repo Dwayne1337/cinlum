@@ -1142,6 +1142,7 @@ pub struct LibraryViewState {
     pub items: crate::library_cache::LibraryItems,
     pub is_loading: bool,
     pub has_snapshot: bool,
+    pub refresh_on_return: bool,
     pub is_refreshing: bool,
     pub from_cache: bool,
     pub refresh_error: Option<String>,
@@ -1157,6 +1158,12 @@ pub struct LibraryViewState {
 }
 
 impl LibraryViewState {
+    pub fn defer_refresh(&mut self) {
+        self.is_loading = false;
+        self.is_refreshing = false;
+        self.refresh_on_return = true;
+    }
+
     pub fn matches_library(&self, server: &str, library: &str) -> bool {
         self.server_id == server && self.library_id == library
     }
@@ -1182,6 +1189,28 @@ impl LibraryViewState {
             limit: 2000,
         }
     }
+}
+
+#[test]
+fn hidden_first_load_can_restart_without_losing_library_filters() {
+    let mut view = LibraryViewState {
+        server_id: "s".into(),
+        library_id: "movies".into(),
+        is_loading: true,
+        sort_by: "year".into(),
+        sort_desc: true,
+        unwatched_only: true,
+        folder_mode: true,
+        folder_path: vec!["folder".into()],
+        ..Default::default()
+    };
+    view.defer_refresh();
+    assert!(view.matches_library("s", "movies") && view.refresh_on_return);
+    assert!(!view.is_loading && !view.is_refreshing && !view.has_snapshot);
+    let query = view.query();
+    assert!(query.unwatched_only && query.sort_descending);
+    assert_eq!(query.sort_by, "year");
+    assert_eq!(query.folder_id.as_deref(), Some("folder"));
 }
 
 #[test]
@@ -1216,6 +1245,7 @@ impl Default for LibraryViewState {
             items: Default::default(),
             is_loading: false,
             has_snapshot: false,
+            refresh_on_return: false,
             is_refreshing: false,
             from_cache: false,
             refresh_error: None,
@@ -1246,6 +1276,7 @@ pub struct DetailViewState {
     pub error: Option<String>,
     pub selected_season_id: Option<String>,
     pub season_refresh: Refresh,
+    pub season_replays: HashSet<String>,
     pub copy_offsets: HashMap<(String, String), i64>,
     pub episodes: Vec<MediaItem>,
     pub available_copies: Vec<cinlum_core::ServerCopyRef>,
@@ -1316,6 +1347,27 @@ impl DetailPlaybackChoice {
 }
 
 impl DetailViewState {
+    // When the season is still loading we cannot yet tell if the changed
+    // episode belongs to it. Check the returned rows before displaying them.
+    pub fn replayed_episode(&mut self, server: &str, item: &str) -> bool {
+        if self.server_id != server || self.selected_season_id.is_none() {
+            return false;
+        }
+        if self.season_refresh.loading() {
+            self.season_replays.insert(item.to_owned());
+            return false;
+        }
+        self.episodes
+            .iter()
+            .any(|e| e.server_id == server && e.id == item)
+    }
+
+    pub fn season_needs_retry(&mut self, rows: &[MediaItem]) -> bool {
+        let changed = std::mem::take(&mut self.season_replays);
+        rows.iter()
+            .any(|e| e.server_id == self.server_id && changed.contains(&e.id))
+    }
+
     pub fn same_visit(&self, visit: &std::rc::Rc<()>) -> bool {
         std::rc::Rc::ptr_eq(&self.visit, visit)
     }
@@ -3230,6 +3282,29 @@ mod tests {
         let current = next.season_refresh.start(1);
         assert!(!next.season_refresh.finish(token));
         assert!(next.season_refresh.finish(current));
+    }
+
+    #[test]
+    fn replay_refreshes_only_the_selected_seasons_episodes_including_in_flight_reads() {
+        let mut view = DetailViewState {
+            server_id: "s".into(),
+            item_id: "show".into(),
+            selected_season_id: Some("season".into()),
+            episodes: vec![search_item("episode")],
+            ..Default::default()
+        };
+        assert!(!view.replayed_episode("other", "episode"));
+        assert!(!view.replayed_episode("s", "other-season-episode"));
+        assert!(view.replayed_episode("s", "episode"));
+        let request = view.season_refresh.start(1);
+        view.episodes.clear();
+        assert!(!view.replayed_episode("s", "episode"));
+        assert!(view.season_refresh.finish(request));
+        assert!(view.season_needs_retry(&[search_item("episode")]));
+        assert!(!view.season_needs_retry(&[search_item("episode")]));
+        view.season_refresh.start(1);
+        assert!(!view.replayed_episode("s", "other-season-episode"));
+        assert!(!view.season_needs_retry(&[search_item("episode")]));
     }
 
     #[test]

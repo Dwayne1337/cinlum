@@ -2577,9 +2577,13 @@ impl CinlumEngine {
                 self.storage.reject_manual_request(owner, item)?;
                 return Ok(false);
             }
+            // The provider has accepted this edit even if SQLite cleanup
+            // fails. Cleanup-only retries must not publish it a second time.
+            if !accepted {
+                let _ = self.watched_replays.send((owner.clone(), item.to_owned()));
+            }
             self.storage
                 .acknowledge_watched_change(owner, item, pending)?;
-            let _ = self.watched_replays.send((owner.clone(), item.to_owned()));
             return Ok(true);
         }
         Ok(false)

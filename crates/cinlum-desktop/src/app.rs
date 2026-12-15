@@ -2069,8 +2069,6 @@ impl CinlumApp {
             server_id,
             library_id,
         } = &self.selection
-            && (self.library_view.server_id != *server_id
-                || self.library_view.library_id != *library_id)
         {
             self.open_library(server_id.clone(), library_id.clone(), cx);
         }
@@ -2092,6 +2090,9 @@ impl CinlumApp {
 
     pub fn open_library(&mut self, server_id: String, library_id: String, cx: &mut Context<Self>) {
         if self.library_view.matches_library(&server_id, &library_id) {
+            if self.library_view.refresh_on_return {
+                self.refresh_library(cx);
+            }
             return;
         }
         let title = self
@@ -2239,6 +2240,7 @@ impl CinlumApp {
         use cinlum_core::services::library_cache::{LibraryCacheScope, is_fresh, now_seconds};
         self.remember_library_position();
         self.cancel_library_load();
+        self.library_view.refresh_on_return = false;
         let generation = self.library_generation;
         let lv = &self.library_view;
         let collections_mode = lv.collections_mode;
@@ -3124,6 +3126,7 @@ impl CinlumApp {
     pub fn select_season(&mut self, server_id: String, season_id: String, cx: &mut Context<Self>) {
         self.detail_view.selected_season_id = Some(season_id.clone());
         self.detail_view.episodes.clear();
+        self.detail_view.season_replays.clear();
         let visit = self.detail_view.visit.clone();
         let request = self.detail_view.season_refresh.start(1);
         cx.notify();
@@ -3148,7 +3151,13 @@ impl CinlumApp {
                     return;
                 }
                 match res {
-                    Ok(Ok(season_detail)) => app.detail_view.episodes = season_detail.children,
+                    Ok(Ok(season_detail)) => {
+                        if app.detail_view.season_needs_retry(&season_detail.children) {
+                            app.select_season(server_id, season_id, cx);
+                            return;
+                        }
+                        app.detail_view.episodes = season_detail.children;
+                    }
                     Ok(Err(e)) => app.detail_view.season_refresh.error = Some(e.to_string()),
                     Err(e) => app.detail_view.season_refresh.error = Some(e.to_string()),
                 }
@@ -3175,6 +3184,7 @@ impl CinlumApp {
         }
         let mut servers = HashSet::new();
         let mut refresh_detail = false;
+        let mut refresh_season = false;
         loop {
             match self.watched_replays.try_recv() {
                 Ok((owner, item)) => {
@@ -3183,6 +3193,7 @@ impl CinlumApp {
                     }
                     refresh_detail |= self.detail_view.server_id == owner.server_id
                         && self.detail_view.item_id == item;
+                    refresh_season |= self.detail_view.replayed_episode(&owner.server_id, &item);
                     self.detail_cache.remove(&(owner.server_id.clone(), item));
                     servers.insert(owner.server_id);
                 }
@@ -3192,6 +3203,7 @@ impl CinlumApp {
                     self.detail_cache.clear();
                     servers.extend(self.servers.iter().map(|server| server.id.clone()));
                     refresh_detail = true;
+                    refresh_season = true;
                 }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
@@ -3207,6 +3219,9 @@ impl CinlumApp {
                 self.detail_view = Default::default();
             }
         }
+        if refresh_season && let Some(season) = self.detail_view.selected_season_id.clone() {
+            self.select_season(self.detail_view.server_id.clone(), season, cx);
+        }
         for server in &servers {
             self.library_cache.expire_after_change(
                 server,
@@ -3220,6 +3235,7 @@ impl CinlumApp {
                 self.refresh_library(cx);
             } else {
                 self.cancel_library_load();
+                self.library_view.defer_refresh();
             }
         }
         self.refresh_all(cx);
