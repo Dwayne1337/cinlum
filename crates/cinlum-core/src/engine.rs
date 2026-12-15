@@ -4302,9 +4302,38 @@ mod home_tests {
         );
         saved.alternate_urls = vec![format!("https://127.0.0.1:{port}")];
         store_linked_server(&engine, &saved);
-        // Identity works. A proxy 404 then an unmarked redirect must
-        // preserve the attempted choice and the checkpoint it supersedes.
+        // A custom proxy with a working /identity must not settle either
+        // kind of history, even with a success or a marked rejection.
+        let standalone = engine
+            .storage
+            .stage_watch_timeline(&owner, "standalone", 31, false, Some(100))
+            .unwrap();
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            Some(standalone)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        saved
+            .alternate_urls
+            .push(format!("https://127-0-0-1.fixture.plex.direct:{port}"));
+        store_linked_server(&engine, &saved);
+        // Only the standalone checkpoint succeeds. A 404 then an unmarked
+        // redirect preserve the choice and the checkpoint it supersedes.
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            None
+        );
         assert!(
             engine
                 .set_watched(saved.id.clone(), "42".into(), false)

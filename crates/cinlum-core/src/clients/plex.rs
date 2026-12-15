@@ -116,6 +116,10 @@ impl PlexClient {
             Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(3))
+                .resolve(
+                    "127-0-0-1.fixture.plex.direct",
+                    "127.0.0.1:0".parse().unwrap(),
+                )
                 .tls_certs_only([reqwest::Certificate::from_pem(cert).unwrap()])
         });
         client
@@ -542,7 +546,7 @@ impl PlexClient {
         match scope {
             RouteScope::Manual => {}
             RouteScope::LinkedMetadata => key.insert_str(0, "linked:"),
-            RouteScope::LinkedHistory => key.insert_str(0, "https:"),
+            RouteScope::LinkedHistory => key.insert_str(0, "direct-history:"),
         }
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
@@ -554,7 +558,7 @@ impl PlexClient {
         let urls = match scope {
             RouteScope::Manual => routes::metadata_routes(server, false),
             RouteScope::LinkedMetadata => routes::metadata_routes(server, true),
-            RouteScope::LinkedHistory => routes::https_routes(server),
+            RouteScope::LinkedHistory => routes::history_routes(server),
         };
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
@@ -570,11 +574,11 @@ impl PlexClient {
     }
 
     // A media endpoint's self-reported identity cannot settle a durable
-    // history entry. Leave it queued if the linked server has no HTTPS route.
+    // history entry. Leave it queued if the linked server has no Plex Direct HTTPS route.
     async fn history_base(&self, server: &ServerConnection) -> Result<(String, bool)> {
         let unavailable = || CinlumError::Network {
             message: format!(
-                "Plex history is waiting for a verified connection to {}. Linked servers require HTTPS.",
+                "Plex history is waiting for a verified connection to {}. Linked servers require Plex Direct HTTPS.",
                 server.name
             ),
         };
@@ -1633,11 +1637,10 @@ impl PlexClient {
         // An unmarked refusal cannot release an older checkpoint.
         let status = response.status();
         if linked && (status.is_client_error() || status.is_redirection()) {
-            let headers = response.headers();
-            let from_plex = match headers.get("x-plex-machine-identifier") {
-                Some(id) => id.as_bytes() == server.machine_id.as_bytes(),
-                None => headers.get("x-plex-protocol").is_some_and(|v| v == "1.0"),
-            };
+            let from_plex = response
+                .headers()
+                .get("x-plex-machine-identifier")
+                .is_some_and(|id| id.as_bytes() == server.machine_id.as_bytes());
             if status.is_redirection() || !from_plex {
                 return Err(CinlumError::Network {
                     message: format!(

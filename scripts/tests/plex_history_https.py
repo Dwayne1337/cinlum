@@ -20,6 +20,13 @@ class Proxy(BaseHTTPRequestHandler):
         if url.path == "/identity":
             body = b'{"MediaContainer":{"machineIdentifier":"test"}}'
             self.send_response(200)
+        elif self.headers["Host"] != f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
+            self.server.proxy_writes.append(url.path)
+            self.send_response(204 if url.path == "/:/timeline" else 403)
+            self.send_header("X-Plex-Machine-Identifier", "test")
+        elif url.path == "/:/timeline":
+            self.server.timelines.append(parse_qs(url.query).get("ratingKey"))
+            self.send_response(204)
         else:
             self.server.writes.append((url.path, parse_qs(url.query).get("key")))
             status = [404, 302, 204, 403][len(self.server.writes) - 1]
@@ -37,7 +44,7 @@ def main():
         key = Path(directory) / "key.pem"
         subprocess.run([
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+            "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:127-0-0-1.fixture.plex.direct",
             "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", key, "-out", cert,
         ], check=True, stderr=subprocess.PIPE)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -45,6 +52,8 @@ def main():
         with HTTPServer(("127.0.0.1", 0), Proxy) as server:
             server.socket = context.wrap_socket(server.socket, server_side=True)
             server.writes = []
+            server.proxy_writes = []
+            server.timelines = []
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -57,6 +66,8 @@ def main():
             finally:
                 server.shutdown()
                 thread.join()
+            assert not server.proxy_writes
+            assert server.timelines == [["standalone"]], server.timelines
             assert server.writes == [("/:/scrobble", ["42"])] * 3 + [("/:/unscrobble", ["42"])]
 
 

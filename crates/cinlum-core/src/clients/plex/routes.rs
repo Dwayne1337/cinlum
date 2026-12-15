@@ -26,14 +26,17 @@ fn same_route(a: &str, b: &str) -> bool {
     server_url(a).is_some_and(|url| Some(url) == server_url(b))
 }
 
-fn plex_lan_ip(url: &Url) -> Option<Ipv4Addr> {
+fn plex_direct_address(url: &Url) -> Option<&str> {
     let (encoded, certificate) = url
         .host_str()?
         .strip_suffix(".plex.direct")?
         .split_once('.')?;
-    if certificate.is_empty() || certificate.contains('.') {
-        return None;
-    }
+    (!encoded.is_empty() && !certificate.is_empty() && !certificate.contains('.'))
+        .then_some(encoded)
+}
+
+fn plex_lan_ip(url: &Url) -> Option<Ipv4Addr> {
+    let encoded = plex_direct_address(url)?;
     let ip: Ipv4Addr = encoded.replace('-', ".").parse().ok()?;
     (ip.is_private() && encoded == ip.to_string().replace('.', "-")).then_some(ip)
 }
@@ -167,6 +170,18 @@ pub(super) fn https_routes(server: &ServerConnection) -> Vec<String> {
     let mut routes = saved_routes(server, true);
     routes.retain(|route| server_url(route).is_some_and(|url| url.scheme() == "https"));
     routes.sort_by_key(|route| !same_route(route, &server.base_url));
+    routes
+}
+
+// A custom proxy can answer /identity yet synthesize a success or a
+// refusal for the write. Only trust the advertised Plex Direct TLS endpoint
+// to settle linked history. Manual servers keep their configured transport.
+pub(super) fn history_routes(server: &ServerConnection) -> Vec<String> {
+    let mut routes = https_routes(server);
+    routes.retain(|route| {
+        server_url(route)
+            .is_some_and(|url| url.path() == "/" && plex_direct_address(&url).is_some())
+    });
     routes
 }
 
@@ -1463,17 +1478,34 @@ mod tests {
         assert_eq!(result.unwrap().1, public);
     }
 
+    #[test]
+    fn linked_history_excludes_custom_proxies_and_unrelated_https_hosts() {
+        let direct = "https://203-0-113-4.cert.plex.direct:32400";
+        let server = fixture(
+            "https://proxy.invalid",
+            vec![
+                "https://203-0-113-4.cert.plex.direct.invalid".into(),
+                "https://203-0-113-4.cert.plex.direct/proxy".into(),
+                "https://cert.plex.direct".into(),
+                "https://extra.203-0-113-4.cert.plex.direct".into(),
+                "http://203-0-113-4.cert.plex.direct".into(),
+                direct.into(),
+            ],
+        );
+        assert_eq!(history_routes(&server), [direct]);
+    }
+
     #[tokio::test]
     async fn linked_history_uses_only_the_https_cache_and_rechecks_the_current_link() {
         let http = "http://10.0.0.1:32400";
-        let https = "https://public.invalid";
+        let https = "https://10-0-0-1.cert.plex.direct:32400";
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
         let client =
             PlexClient::new("fixture".into()).with_linked_member(|_| Ok(Some("member".into())));
         let key = super::super::plex_connection_key(&server);
         for (key, route) in [
-            (format!("https:{key}"), https),
+            (format!("direct-history:{key}"), https),
             (format!("linked:{key}"), http),
         ] {
             let slot = client.connections.get(key);
