@@ -199,9 +199,28 @@ fn rollback_only_retires_the_displayed_error_after_successful_open() {
     assert!(error.is_none());
 }
 
+// A match belongs to a Plex machine and rating key. This identity is
+// used only to invalidate reads. A write still needs its original owner.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PlexMetadataScope {
+    Machine(String),
+    Connection(ProgressOwner),
+}
+
+impl PlexMetadataScope {
+    fn for_server(server: &ServerConnection) -> Self {
+        if server.machine_id.trim().is_empty() {
+            Self::Connection(server.into())
+        } else {
+            Self::Machine(server.machine_id.clone())
+        }
+    }
+}
+
 struct PendingPlexMetadata {
     request: std::rc::Rc<()>,
-    deferred: Option<Box<MediaItem>>,
+    scope: PlexMetadataScope,
+    deferred: bool,
 }
 
 struct Progress {
@@ -869,7 +888,7 @@ pub struct CinlumApp {
     pub selection: Destination,
     pub hovered_media_card: Option<String>,
     pub media_menu: Option<views::media_menu::Menu>,
-    changed_plex_items: HashSet<(ProgressOwner, String)>,
+    changed_plex_items: HashSet<(PlexMetadataScope, String)>,
     pending_plex_metadata: HashMap<(ProgressOwner, String), PendingPlexMetadata>,
     pub video_queue: crate::state::VideoQueue,
     pub party_selection: Option<MediaItem>,
@@ -2752,9 +2771,8 @@ impl CinlumApp {
             is_loading: true,
             available_copies,
             catalog_key: catalog_key.filter(|_| {
-                !self.plex_metadata_owner(&server_id).is_some_and(|owner| {
-                    self.pending_plex_metadata
-                        .contains_key(&(owner, item_id.clone()))
+                !self.plex_metadata_scope(&server_id).is_some_and(|scope| {
+                    self.changed_plex_items.contains(&(scope, item_id.clone()))
                 })
             }),
             detail: cached.or_else(|| {
@@ -3118,19 +3136,25 @@ impl CinlumApp {
         }
     }
 
-    fn plex_metadata_owner(&self, server_id: &str) -> Option<ProgressOwner> {
-        crate::state::mutation_owner(&self.servers, &self.active_profile.as_ref()?.id, server_id)
+    fn plex_metadata_scope(&self, server_id: &str) -> Option<PlexMetadataScope> {
+        let profile = &self.active_profile.as_ref()?.id;
+        self.servers
+            .iter()
+            .find(|s| {
+                s.server_type == ServerType::Plex && s.profile_id == *profile && s.id == server_id
+            })
+            .map(PlexMetadataScope::for_server)
     }
 
     pub(crate) fn plex_metadata_pending(&self, item: &MediaItem) -> bool {
         if self.pending_plex_metadata.is_empty() {
             return false;
         }
-        let Some(current) = self.plex_metadata_owner(&item.server_id) else {
+        let Some(scope) = self.plex_metadata_scope(&item.server_id) else {
             return false;
         };
-        self.pending_plex_metadata.keys().any(|(owner, id)| {
-            owner == &current
+        self.pending_plex_metadata.iter().any(|((_, id), entry)| {
+            entry.scope == scope
                 && (id == &item.id
                     || item.parent_id.as_ref() == Some(id)
                     || item.grandparent_id.as_ref() == Some(id))
@@ -3142,32 +3166,45 @@ impl CinlumApp {
         item: &MediaItem,
         owner: &ProgressOwner,
         request: std::rc::Rc<()>,
-    ) {
-        let key = (owner.clone(), item.id.clone());
-        // Retained cards may outlive both this request and a profile switch.
-        // Recheck the association even if the response arrives while away.
-        if matches!(item.media_type, MediaType::Movie | MediaType::Show) {
-            self.changed_plex_items.insert(key.clone());
+    ) -> bool {
+        let Some(scope) = self.plex_metadata_scope(&item.server_id) else {
+            return false;
+        };
+        if self.plex_metadata_pending(item) {
+            return false;
         }
-        self.pending_plex_metadata.insert(
-            key,
-            PendingPlexMetadata {
-                request,
-                deferred: None,
-            },
-        );
-        if self.detail_view.server_id == item.server_id && self.detail_view.item_id == item.id {
+        // Retained cards may outlive both this request and a reconnect
+        // through a different account. Always recheck their association.
+        if matches!(item.media_type, MediaType::Movie | MediaType::Show) {
+            self.changed_plex_items
+                .insert((scope.clone(), item.id.clone()));
+        }
+        if self.detail_view.item_id == item.id
+            && self
+                .plex_metadata_scope(&self.detail_view.server_id)
+                .as_ref()
+                == Some(&scope)
+        {
             self.detail_view.catalog_key = None;
         }
+        self.pending_plex_metadata.insert(
+            (owner.clone(), item.id.clone()),
+            PendingPlexMetadata {
+                request,
+                scope,
+                deferred: false,
+            },
+        );
+        true
     }
 
     pub(crate) fn finish_plex_metadata(
         &mut self,
         item: &MediaItem,
-        owner: &cinlum_core::ProgressOwner,
+        owner: &ProgressOwner,
         request: &std::rc::Rc<()>,
+        cx: &mut Context<Self>,
     ) -> bool {
-        // Removing and re-adding a server can reuse its IDs.
         let key = (owner.clone(), item.id.clone());
         let Some(active) = self.pending_plex_metadata.get_mut(&key) else {
             return false;
@@ -3176,13 +3213,43 @@ impl CinlumApp {
             return false;
         }
         if self.profile_loading {
-            // Keep actions suspended until the switch either retires this
-            // profile or returns us to the cards that need revalidation.
-            active.deferred = Some(Box::new(item.clone()));
+            active.deferred = true;
             return false;
         }
+        let scope = active.scope.clone();
         self.pending_plex_metadata.remove(&key);
+        // Even a lost response may follow a committed match. Refresh only
+        // through current connections, without forwarding the old result.
+        self.refresh_plex_metadata(&scope, &item.id, cx);
         true
+    }
+
+    fn refresh_plex_metadata(
+        &mut self,
+        scope: &PlexMetadataScope,
+        item_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = &self.active_profile else {
+            return;
+        };
+        let servers: Vec<_> = self
+            .servers
+            .iter()
+            .filter(|s| {
+                s.profile_id == profile.id
+                    && s.server_type == ServerType::Plex
+                    && &PlexMetadataScope::for_server(s) == scope
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        if servers.is_empty() {
+            return;
+        }
+        for id in servers {
+            self.expire_plex_item(&id, item_id, true, cx);
+        }
+        self.refresh_all(cx);
     }
 
     pub(crate) fn menu_catalog_for_media(
@@ -3193,8 +3260,8 @@ impl CinlumApp {
         // current overview instead of trusting a retained card's Discover ID.
         if !self.changed_plex_items.is_empty()
             && self
-                .changed_plex_items
-                .contains(&(self.plex_metadata_owner(&item.server_id)?, item.id.clone()))
+                .plex_metadata_scope(&item.server_id)
+                .is_some_and(|scope| self.changed_plex_items.contains(&(scope, item.id.clone())))
         {
             return None;
         }
@@ -3357,25 +3424,31 @@ impl CinlumApp {
                 {
                     d.item.is_watched = next;
                 }
-                app.expire_item_library(&item);
+                app.expire_item_library(&item.server_id);
                 app.refresh_all(cx);
             });
         })
         .detach();
     }
 
-    fn expire_item_library(&mut self, item: &MediaItem) {
+    fn expire_item_library(&mut self, server_id: &str) {
         self.library_cache.expire_after_change(
-            &item.server_id,
+            server_id,
             &self.library_view.server_id,
             self.library_snapshot.as_mut(),
             &mut self.pending_library_snapshot,
         );
     }
 
-    pub(crate) fn plex_item_updated(
+    pub(crate) fn plex_item_updated(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        self.expire_plex_item(&item.server_id, &item.id, false, cx);
+        self.refresh_all(cx);
+    }
+
+    fn expire_plex_item(
         &mut self,
-        item: &MediaItem,
+        server: &str,
+        id: &str,
         metadata_changed: bool,
         cx: &mut Context<Self>,
     ) {
@@ -3383,21 +3456,21 @@ impl CinlumApp {
             && self
                 .media_menu
                 .as_ref()
-                .is_some_and(|menu| menu.depends_on(item))
+                .is_some_and(|menu| menu.depends_on(server, id))
         {
             // Dropping the lookup handle also invalidates late responses.
             self.media_menu = None;
         }
         self.detail_cache
-            .remove(&(item.server_id.clone(), item.id.clone()));
+            .remove(&(server.to_owned(), id.to_owned()));
         if metadata_changed
-            && self.detail_view.server_id == item.server_id
-            && self.detail_view.item_id == item.id
+            && self.detail_view.server_id == server
+            && self.detail_view.item_id == id
         {
             // Retire overview and full reads before they can refill the cache.
             self.detail_reads = Default::default();
             if matches!(&self.selection, Destination::MediaDetail { server_id, item_id }
-                if server_id == &item.server_id && item_id == &item.id)
+                if server_id == server && item_id == id)
             {
                 self.retry_detail_overview(cx);
                 // Keep the old catalog view through navigation pruning, but
@@ -3408,12 +3481,11 @@ impl CinlumApp {
                 self.detail_view = Default::default();
             }
         }
-        self.expire_item_library(item);
-        if matches!(&self.selection, Destination::Library { server_id, .. } if server_id == &item.server_id)
+        self.expire_item_library(server);
+        if matches!(&self.selection, Destination::Library { server_id, .. } if server_id == server)
         {
             self.refresh_library(cx);
         }
-        self.refresh_all(cx);
     }
 
     pub fn toggle_favorite(&mut self, item: MediaItem, cx: &mut Context<Self>) {
@@ -3453,7 +3525,7 @@ impl CinlumApp {
                 {
                     d.item.is_favorite = next;
                 }
-                app.expire_item_library(&item);
+                app.expire_item_library(&item.server_id);
                 cx.notify();
             });
         })
@@ -6729,7 +6801,7 @@ impl CinlumApp {
         }
         self.video_queue.remove_server(&server_id);
         // Disconnecting cannot cancel a write already sent to Plex. Keep
-        // pending requests and fresh-lookup markers for the same owner on
+        // pending requests and fresh-lookup markers for the same machine on
         // reconnect. Retire views keyed only by server and item IDs.
         self.media_menu = None;
         self.detail_cache
@@ -6764,7 +6836,7 @@ impl CinlumApp {
         // still be in flight when its owner switches back. Completed writes
         // already expired disk pages and remain marked for a fresh lookup.
         self.pending_plex_metadata
-            .retain(|_, entry| entry.deferred.is_none());
+            .retain(|_, entry| !entry.deferred);
         self.video_queue.clear();
         self.party_selection = None;
         self.watchlist_filter = None;
@@ -6928,24 +7000,21 @@ impl CinlumApp {
     pub(crate) fn has_deferred_plex_metadata(&self) -> bool {
         self.pending_plex_metadata
             .values()
-            .any(|entry| entry.deferred.is_some())
+            .any(|entry| entry.deferred)
     }
 
     pub(crate) fn profile_switch_failed(&mut self, error: String, cx: &mut Context<Self>) {
         self.profile_loading = false;
         self.profile_error = Some(error);
         let mut completed = Vec::new();
-        self.pending_plex_metadata.retain(|(owner, _), entry| {
-            if let Some(update) = entry.deferred.take() {
-                completed.push((owner.clone(), *update));
-                return false;
+        self.pending_plex_metadata.retain(|(_, id), entry| {
+            if entry.deferred {
+                completed.push((entry.scope.clone(), id.clone()));
             }
-            true
+            !entry.deferred
         });
-        for (owner, item) in completed {
-            if self.plex_metadata_owner(&item.server_id).as_ref() == Some(&owner) {
-                self.plex_item_updated(&item, true, cx);
-            }
+        for (scope, id) in completed {
+            self.refresh_plex_metadata(&scope, &id, cx);
         }
     }
 

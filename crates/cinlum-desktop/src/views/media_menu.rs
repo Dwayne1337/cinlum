@@ -212,12 +212,12 @@ fn catalog_key(c: &CatalogItem) -> String {
     format!("{:?}:{:?}:{}", c.source, c.media_type, c.id)
 }
 impl Menu {
-    pub(crate) fn depends_on(&self, changed: &MediaItem) -> bool {
+    pub(crate) fn depends_on(&self, server_id: &str, id: &str) -> bool {
         self.item.as_ref().is_some_and(|item| {
-            item.server_id == changed.server_id
-                && (item.id == changed.id
-                    || item.parent_id.as_ref() == Some(&changed.id)
-                    || item.grandparent_id.as_ref() == Some(&changed.id))
+            item.server_id == server_id
+                && (item.id == id
+                    || item.parent_id.as_deref() == Some(id)
+                    || item.grandparent_id.as_deref() == Some(id))
         })
     }
 
@@ -819,12 +819,8 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
     let request = menu.request.clone();
     let web = menu.web(app);
     let metadata_changed = command.changes_metadata();
-    if metadata_changed {
-        if app.plex_metadata_pending(&item) {
-            return;
-        }
-        // Plex may apply a new match before the write response arrives.
-        app.begin_plex_metadata(&item, &owner, request.clone());
+    if metadata_changed && !app.begin_plex_metadata(&item, &owner, request.clone()) {
+        return;
     }
     if read {
         app.media_menu = Some(menu)
@@ -839,7 +835,7 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
             .spawn(async move { engine.plex_item_action(submitted, id, op).await })
             .await;
         let _ = weak.update(cx, |app, cx| {
-            if metadata_changed && !app.finish_plex_metadata(&item, &owner, &request) {
+            if metadata_changed && !app.finish_plex_metadata(&item, &owner, &request, cx) {
                 return;
             }
             if app.profile_loading
@@ -884,7 +880,9 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                             }
                         }
                     }
-                    app.plex_item_updated(&item, metadata_changed, cx);
+                    if !metadata_changed {
+                        app.plex_item_updated(&item, cx);
+                    }
                 }
                 Ok(Ok(Outcome::Choices {
                     items: choices,
@@ -951,10 +949,6 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                     }
                 }
                 _ => {
-                    if metadata_changed {
-                        // A lost response cannot establish that the old match is still valid.
-                        app.plex_item_updated(&item, true, cx);
-                    }
                     app.error_banner = Some(
                         "Plex did not confirm the update. Check your server and permissions."
                             .into(),

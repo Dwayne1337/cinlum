@@ -52,6 +52,8 @@ class PlexFixture(BaseHTTPRequestHandler):
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
+        if url.path == "/library/metadata/42":
+            self.server.overview_token = self.headers.get("X-Plex-Token")
         detail_title, detail_guid = self.server.detail_title, self.server.detail_guid
         if url.path == self.server.blocked_detail and not self.server.allow_detail.is_set():
             self.server.detail_requested.set()
@@ -301,7 +303,8 @@ def exercise(client, server):
     client.command("library", server_id="menu", library_id="1")
     client.wait(lambda s: s["library"]["first_title"] == before, "initial Library page")
     client.command("home")
-    for target in ["returned", "reconnected"]:
+    for target in ["returned", "reconnected", "shared"]:
+        current = connection
         before = server.detail_title
         server.match_guid = f"plex://movie/{target}"
         server.match_title = f"Matched {target}"
@@ -318,18 +321,21 @@ def exercise(client, server):
                             "switch to guest")
                 client.command("fixture_switch_profile", original=True)
             else:
-                # The same verified account reconnects with a new token. Its
-                # new Library read still sees the title from before the write.
+                # Reconnect the same machine before the write finishes.
+                # A different Plex member has a distinct scoped server ID.
                 client.command("fixture_disconnect")
                 client.wait(lambda s: not s["server_count"] and not s["continue_watching"],
                             "disconnect Plex")
-                client.command("fixture_server", server=dict(connection, access_token="renewed"))
+                current = (dict(connection, id="menu-shared", user_id="guest", is_owned=False,
+                                access_token="guest-fixture") if target == "shared"
+                           else dict(connection, access_token="renewed"))
+                client.command("fixture_server", server=current)
             client.wait(lambda s: s["profile_id"] == "default" and not s["modal"]
                         and s["continue_watching"], f"Home after {target}")
             client.command("fixture_watchlist", items=[saved])
             pending_menu()
             dismiss()
-            client.command("library", server_id="menu", library_id="1")
+            client.command("library", server_id=current["id"], library_id="1")
             page = client.wait(lambda s: s["library"]["first_title"] == before
                                and not s["library"]["refreshing"], f"Library during {target}")
             assert page["library"]["from_cache"] == (target == "returned")
@@ -339,7 +345,12 @@ def exercise(client, server):
         client.wait(lambda s: s["library"]["first_title"] == server.match_title
                     and not s["library"]["first_metadata_pending"], f"Library after {target}")
         client.command("home")
-        assert open_menu()["catalog_id"] == target
+        server.overview_token = None
+        menu = open_menu()
+        assert menu["catalog_id"] == target
+        assert server.overview_token == current["access_token"]
+        if target == "shared":
+            assert "Fix Match…" not in menu["actions"] and "Unmatch…" not in menu["actions"]
         dismiss()
     choose_from_bottom("Add to Queue")
     client.wait(lambda s: s["queued_videos"] == 1, "restore queue after profile switch")
