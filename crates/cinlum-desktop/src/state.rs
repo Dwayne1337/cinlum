@@ -300,6 +300,7 @@ pub struct RoomMedia {
 
 #[derive(Default)]
 pub struct VideoQueue {
+    awaiting_room: Option<(u64, RoomMedia)>,
     entries: VecDeque<QueuedVideo>,
     failure: Option<(u64, String)>,
     next_id: u64,
@@ -335,10 +336,23 @@ impl VideoQueue {
     }
 
     pub fn next(&self) -> Option<&QueuedVideo> {
-        self.entries.iter().find(|entry| !entry.failed)
+        self.entries.iter().find(|entry| {
+            !entry.failed
+                && self
+                    .awaiting_room
+                    .as_ref()
+                    .is_none_or(|(id, _)| *id != entry.id)
+        })
     }
 
     pub fn remove(&mut self, id: u64) {
+        if self
+            .awaiting_room
+            .as_ref()
+            .is_some_and(|(entry, _)| *entry == id)
+        {
+            self.awaiting_room = None;
+        }
         self.entries.retain(|entry| entry.id != id);
         if self
             .failure
@@ -363,6 +377,7 @@ impl VideoQueue {
     pub fn clear(&mut self) {
         // IDs remain unique across clearing and filling the queue during an open.
         self.entries.clear();
+        self.awaiting_room = None;
         self.dismiss_failure();
     }
 
@@ -375,8 +390,40 @@ impl VideoQueue {
     }
 
     pub fn activated(&mut self, launch: &VideoLaunch) {
-        if let VideoLaunch::Queued { id, .. } = launch {
-            self.remove(*id);
+        self.awaiting_room = None;
+        if let VideoLaunch::Queued { id, room, .. } = launch {
+            if let Some(room) = room {
+                // A local FILE_LOADED is not a relay acknowledgement.
+                self.awaiting_room = Some((*id, room.clone()));
+            } else {
+                self.remove(*id);
+            }
+        }
+    }
+
+    pub fn reconcile_room(&mut self, current: Option<&WatchTogetherRoomState>) {
+        let Some((id, origin)) = &self.awaiting_room else {
+            return;
+        };
+        if origin.is_current(current) && current.is_some_and(|r| r.is_host && r.can_control) {
+            return;
+        }
+        let id = *id;
+        let adopted = current.is_some_and(|r| {
+            r.is_connected
+                && r.relay_url == origin.relay
+                && r.room_code == origin.code
+                && r.self_peer_id == origin.peer
+                && r.media_epoch > origin.epoch
+                && self.entries.iter().any(|e| {
+                    e.id == id
+                        && r.cinlum_server_id.as_ref() == Some(&e.item.server_id)
+                        && r.cinlum_item_id.as_ref() == Some(&e.item.id)
+                })
+        });
+        self.awaiting_room = None;
+        if adopted {
+            self.remove(id);
         }
     }
 
@@ -4335,6 +4382,27 @@ mod tests {
             "shared_control":false,"is_locked":false,"phase":"playing","playback_rate":1.0,
             "local_offset_ms":0,"current_duration_ms":0,"participants":[],"is_playing":true,"position_ms":0
         })).unwrap()
+    }
+
+    #[test]
+    fn queued_room_item_waits_for_relay_adoption() {
+        let mut room = host_room();
+        let mut queue = VideoQueue::default();
+        let item = search_item("queued");
+        queue.enqueue(item.clone(), false);
+        let id = queue.next().unwrap().id;
+        let launch = VideoLaunch::queued(id, false, Some(&room));
+        queue.activated(&launch);
+        queue.reconcile_room(Some(&room));
+        assert!(queue.contains(id) && queue.next().is_none());
+        queue.reconcile_room(None);
+        assert_eq!(queue.next().unwrap().id, id);
+        queue.activated(&launch);
+        room.media_epoch += 1;
+        room.cinlum_server_id = Some(item.server_id);
+        room.cinlum_item_id = Some(item.id);
+        queue.reconcile_room(Some(&room));
+        assert!(!queue.contains(id));
     }
 
     #[test]

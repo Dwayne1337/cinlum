@@ -1415,7 +1415,7 @@ pub struct CinlumApp {
     pub settings_menu: Option<&'static str>,
     pub secondary: SecondaryData,
 
-    preparing_queue_entry: Option<u64>,
+    preparing_queue: Option<VideoLaunch>,
     opening_video: Option<OpeningVideo>,
     pub active_video: Option<ActiveVideoState>,
     pub playback_generation: u64,
@@ -1731,7 +1731,7 @@ impl CinlumApp {
             detail_reads: Default::default(),
             settings_menu: None,
             secondary: SecondaryData::default(),
-            preparing_queue_entry: None,
+            preparing_queue: None,
             opening_video: None,
             active_video: None,
             playback_generation: 0,
@@ -4394,7 +4394,7 @@ impl CinlumApp {
     // ---- Video & Audio Playback ----
 
     fn advance_playback(&mut self) {
-        self.preparing_queue_entry = None;
+        self.preparing_queue = None;
         if let Some(request) = self.link_lookup.take() {
             request.abort();
         }
@@ -4647,8 +4647,8 @@ impl CinlumApp {
         };
         // A media change keeps the overlay, renderer, PiP and last frame alive.
         self.advance_playback();
-        if let VideoLaunch::Queued { id, .. } = &launch {
-            self.preparing_queue_entry = Some(*id);
+        if matches!(launch, VideoLaunch::Queued { .. }) {
+            self.preparing_queue = Some(launch.clone());
         }
         let continuation =
             self.active_video
@@ -4722,7 +4722,7 @@ impl CinlumApp {
                 if app.playback_generation != generation {
                     return;
                 }
-                app.preparing_queue_entry = None;
+                app.preparing_queue = None;
                 if launch.was_removed(&app.video_queue) {
                     app.resume_previous_video();
                     cx.notify();
@@ -4985,8 +4985,9 @@ impl CinlumApp {
     fn poll_opening_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The previous player is already paused while Plex prepares metadata.
         // Retire that generation on the next frame, even if the request stalls.
-        if let Some(id) = self.preparing_queue_entry
-            && !self.video_queue.contains(id)
+        if let Some(launch) = &self.preparing_queue
+            && (launch.was_removed(&self.video_queue)
+                || !launch.permits(self.engine.wt_state().as_ref()))
         {
             self.advance_playback();
             self.resume_previous_video();
@@ -6705,6 +6706,7 @@ impl CinlumApp {
     fn poll_watch_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let events = self.engine.wt_drain_events();
         let current = self.engine.wt_state();
+        self.video_queue.reconcile_room(current.as_ref());
         let view_changed =
             crate::state::room_view_changed(self.secondary.wt_state.as_ref(), current.as_ref());
         self.secondary.wt_state = current;

@@ -362,7 +362,7 @@ impl Menu {
             ));
         }
         rows.push(Row::new("icons/copy.svg", "Share…", Action::Share));
-        if playable {
+        if video || (i.media_type == MediaType::Track && app.active_audio.is_some()) {
             rows.push(
                 Row::new("icons/skip-forward.svg", "Play Next", Action::Queue(true)).section(),
             );
@@ -431,7 +431,7 @@ impl Menu {
                 Action::Plex(Plex::Dismiss),
             ));
         }
-        if playable {
+        if video || (i.media_type == MediaType::Track && app.active_audio.is_some()) {
             rows.push(Row::new(
                 "icons/download.svg",
                 "Save File",
@@ -676,7 +676,6 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
                             };
                             audio.queue.insert(position, i);
                         } else {
-                            app.play_item(i, None, window, cx);
                             return;
                         }
                     } else {

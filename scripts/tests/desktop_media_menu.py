@@ -610,12 +610,12 @@ def exercise_native_open(client, server, root):
             paused = client.state()["playback"]
             assert paused["transitioning"] and paused["native_stream_matches"], paused
             client.command(action)
+            cancelled = client.wait(lambda s: not s["playback"]["transitioning"]
+                                    and s["playback"]["is_playing"]
+                                    and (s["playback"]["confirmed_position_ms"] or 0) > paused["position_ms"],
+                                    f"{action} during native open")
         finally:
             server.allow_stream.set()
-        cancelled = client.wait(lambda s: not s["playback"]["transitioning"]
-                                and s["playback"]["is_playing"]
-                                and (s["playback"]["confirmed_position_ms"] or 0) > paused["position_ms"],
-                                f"{action} during native open")
         video = cancelled["playback"]
         assert video["item_id"] == "42" and cancelled["queued_videos"] == remaining
         assert video["native_stream_matches"] and video["renderer"] == playing["playback"]["renderer"]
