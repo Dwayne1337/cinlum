@@ -270,6 +270,23 @@ fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<RouteCa
     registered_numeric_routes(resource, server, server)
 }
 
+// Recovery can use a newly added alias, but cannot recreate an address
+// explicitly removed since the original metadata read.
+fn recovery_fallbacks(
+    resource: &Value,
+    original: &ServerConnection,
+    current: &ServerConnection,
+) -> Vec<RouteCandidate> {
+    let saved = registered_urls(original);
+    numeric_fallbacks(resource, current)
+        .into_iter()
+        .filter(|route| {
+            route.alias.is_none()
+                || server_url(&route.base).is_some_and(|url| !saved.contains(&url))
+        })
+        .collect()
+}
+
 // A route must have the same provenance in the captured and current
 // registration. A removed explicit address cannot become a generated one.
 fn registered_numeric_routes(
@@ -1063,6 +1080,7 @@ impl PlexClient {
         session: &PlaybackSessionInfo,
         member: Option<&str>,
     ) -> crate::error::Result<PlaybackRoute> {
+        let captured = server;
         let base = metadata_base;
         let original = RouteCandidate::saved(base.to_owned());
         let numeric = member.is_some() && !ambiguous_numeric_routes(server).is_empty();
@@ -1129,7 +1147,7 @@ impl PlexClient {
                 return None;
             }
             let resource = self.current_resource(&current, member?).await?;
-            let mut fallback = numeric_fallbacks(&resource, &current);
+            let mut fallback = recovery_fallbacks(&resource, captured, &current);
             let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| {
                 !same_route(&route.base, base) || (!probed && route.matches(&original))
@@ -1742,6 +1760,8 @@ mod tests {
         assert!(registered_numeric_routes(&allowed, &server, &replaced).is_empty());
         let explicit = fixture(&server.base_url, vec!["http://10.20.30.40:32400".into()]);
         assert!(registered_numeric_routes(&allowed, &explicit, &server).is_empty());
+        assert!(recovery_fallbacks(&allowed, &explicit, &server).is_empty());
+        assert_eq!(recovery_fallbacks(&allowed, &replaced, &server), expected);
         let mut slash = allowed.clone();
         slash["connections"][0]["uri"] = json!(format!("{}/", server.base_url));
         assert_eq!(numeric_fallbacks(&slash, &server), expected);

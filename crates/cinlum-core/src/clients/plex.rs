@@ -532,6 +532,9 @@ impl PlexClient {
         }
         match &self.storage {
             Some(storage) => storage.plex_route_member(server),
+            None if server.plex_linked => Err(CinlumError::InvalidInput {
+                message: "Linked Plex requests require access to the saved registration.".into(),
+            }),
             None => Ok(None),
         }
     }
@@ -1750,18 +1753,23 @@ impl PlexClient {
         if qs.len() == 1 && payload.genres.is_none() {
             return Ok(());
         }
-        let route = self.server_write_base(server).await?;
+        let route = if qs.len() > 1 {
+            Some(self.server_write_base(server).await?)
+        } else {
+            None
+        };
         // Legacy clients submit the entire list. Sparse edits omit untouched genres.
         if let Some(proposed) = &payload.genres {
-            let current: Value = self
-                .request_json_at(
-                    server,
-                    &route.base,
-                    &format!("/library/metadata/{}", urlencoding(item_id)),
-                )
-                .await?
-                .json()
-                .await?;
+            let path = format!("/library/metadata/{}", urlencoding(item_id));
+            let current: Value = match &route {
+                Some(route) => {
+                    self.request_json_at(server, &route.base, &path)
+                        .await?
+                        .json()
+                        .await?
+                }
+                None => self.get_json(server, &path).await?,
+            };
             let metadata = current["MediaContainer"]["Metadata"]
                 .as_array()
                 .and_then(|items| items.first())
@@ -1779,9 +1787,7 @@ impl PlexClient {
             });
             }
         }
-        if qs.len() == 1 {
-            return Ok(());
-        }
+        let Some(route) = route else { return Ok(()) };
         let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}?{}",
@@ -5008,6 +5014,17 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn standalone_client_requires_storage_for_linked_servers() {
+        let client = PlexClient::new("test".into());
+        let mut server = fixture_server("http://127.0.0.1:1".into());
+        assert_eq!(client.route_member(&server).unwrap(), None);
+        server.plex_linked = true;
+        assert!(client.route_member(&server).is_err());
+        assert!(client.server_write_base(&server).await.is_err());
+        assert!(client.metadata_route(&server).await.is_none());
+    }
+
+    #[tokio::test]
     async fn genre_changes_fail_before_title_write_but_unchanged_genres_allow_edits() {
         let metadata = (
             "GET /library/metadata/1 ",
@@ -5045,6 +5062,22 @@ mod detail_loading_tests {
             Err(CinlumError::InvalidInput { .. })
         ));
         edit.genres = Some(vec!["Comedy".into()]);
+        edit.title = None;
+        let linked =
+            PlexClient::new("test".into()).with_linked_member(|_| Ok(Some("member".into())));
+        let (read_server, read_fixture) = plex_responses(vec![metadata, metadata]).await;
+        linked
+            .edit_metadata(&read_server, "1", &edit)
+            .await
+            .unwrap();
+        edit.genres = Some(vec![]);
+        assert!(matches!(
+            linked.edit_metadata(&read_server, "1", &edit).await,
+            Err(CinlumError::InvalidInput { .. })
+        ));
+        read_fixture.await.unwrap();
+        edit.genres = Some(vec!["Comedy".into()]);
+        edit.title = Some("Film".into());
         client.edit_metadata(&server, "1", &edit).await.unwrap();
         fixture.await.unwrap();
     }

@@ -1303,12 +1303,15 @@ impl DownloadManager {
                 registry.require_idle(&row.id)?;
             }
         }
+        let link = self.storage.plex_link_lock(profile_id, true)?;
         for row in rows {
             if let Some(tx) = active.get(&row.id) {
                 self.retire_worker(tx, &row.id, profile_id)?;
             }
         }
-        let result = self.storage.delete_retired_profile(profile_id, &registry);
+        let result = self
+            .storage
+            .delete_retired_profile(profile_id, &registry, link);
         // File removal can partially succeed even when SQL rolls back. Drop
         // handles to unlinked files, retaining retry evidence for survivors.
         self.pending_completions
@@ -2156,6 +2159,10 @@ mod lifecycle_tests {
         }
         assert_eq!(std::fs::read(path).unwrap(), b"partial");
         assert_eq!(storage.list_downloads(&profile.id).unwrap().len(), 2);
+        let shared = storage.plex_link_lock(&profile.id, false).unwrap();
+        assert!(manager.delete_profile(&profile.id).is_err());
+        drop(shared);
+        // Both workers must still be running and able to accept a pause.
         manager.pause_checked(&running.id, &profile.id).unwrap();
         manager.pause_checked(&queued.id, &profile.id).unwrap();
         drop(permits);

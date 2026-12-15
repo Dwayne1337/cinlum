@@ -28,6 +28,10 @@ class Proxy(BaseHTTPRequestHandler):
         if url.path == "/identity":
             body = b'{"MediaContainer":{"machineIdentifier":"test"}}'
             self.send_response(200)
+        elif url.path == "/library/metadata/42":
+            self.server.metadata_reads.append(self.headers["Host"])
+            body = b'{"MediaContainer":{"Metadata":[{"ratingKey":"42","Genre":[]}]}}'
+            self.send_response(200)
         elif self.headers["Host"] != f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
             self.server.proxy_writes.append(url.path)
             self.send_response(204 if url.path == "/:/timeline" else 403)
@@ -63,6 +67,7 @@ def main():
             server.socket = context.wrap_socket(server.socket, server_side=True)
             server.writes = []
             server.proxy_writes = []
+            server.metadata_reads = []
             server.direct_updates = []
             server.timelines = []
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -78,6 +83,7 @@ def main():
             finally:
                 server.shutdown()
                 thread.join()
+            assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"], server.metadata_reads
             assert not server.proxy_writes
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash",

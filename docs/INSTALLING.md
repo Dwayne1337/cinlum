@@ -10,6 +10,8 @@ The release manifest lists the version, commit, file sizes, and SHA-256 hashes. 
 
 ## Plex history and older builds
 
+Before the first upgrade, reconnect your original Plex account and let pending watched edits and playback positions sync. If the account was disconnected during that upgrade, Cinlum keeps those older records but cannot tell whether they came from a linked or manual connection. Signing in again will not send them. Check the original account on Plex, reapply missing watched choices and resume playback at the desired position.
+
 After upgrading to a build that separates linked and manual Plex history, keep using a compatible build with that data directory. An older build can open the database but cannot see migrated history. It may report a storage error for a title with pending changes. Other edits made by the older build can remain unavailable after upgrading again.
 
 Before downgrading or changing how you connect to Plex, let queued watched changes sync and verify them on Plex. If a change is still pending, avoid editing that title from another build or data directory. Both directories write to the same Plex account, and a pending change can overwrite a later edit when you switch back. If you have already made conflicting edits, let the original queue finish syncing and then set the intended watched status again.

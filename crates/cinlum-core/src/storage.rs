@@ -918,16 +918,20 @@ impl Storage {
         for row in self.list_downloads(profile_id)? {
             registry.require_idle(&row.id)?;
         }
-        self.delete_retired_profile(profile_id, &registry)
+        self.delete_retired_profile(
+            profile_id,
+            &registry,
+            self.plex_link_lock(profile_id, true)?,
+        )
     }
 
     pub(crate) fn delete_retired_profile(
         &self,
         profile_id: &str,
         registry: &DownloadRegistry<'_>,
+        _link: Option<File>,
     ) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
-        let _link = self.plex_link_lock(profile_id, true)?;
         let mut db = self.conn.lock().unwrap();
         let paths = Self::journal_download_cleanup(&mut db, profile_id, None)?;
         let result = Self::remove_profile_data(&mut db, profile_id, paths);
@@ -2323,6 +2327,15 @@ impl Storage {
         owner: &ProgressOwner,
         item: &str,
     ) -> Result<bool> {
+        self.peer_history_pending(owner, item, false)
+    }
+
+    fn peer_history_pending(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        include_checkpoint: bool,
+    ) -> Result<bool> {
         // The delivery lock also covers the other registration mode. Both
         // modes can update the same Plex item, but neither may send, discard
         // or claim a pending edit from the other registration.
@@ -2341,6 +2354,14 @@ impl Storage {
                 account,
                 ..owner.clone()
             };
+            // Only explicit edits wait for peer checkpoints. Making each
+            // timeline wait for the other would prevent either from draining.
+            if include_checkpoint && self.conn.lock().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4)",
+                params![other.profile_id, other.server_id, other.account, item], |row| row.get::<_, bool>(0)
+            )? {
+                return Ok(true);
+            }
             return Ok(matches!(
                 self.manual_watch_change(&other, item)?,
                 Some((_, _, false))
@@ -2370,9 +2391,9 @@ impl Storage {
         pending: Option<i64>,
         request_id: &str,
     ) -> Result<bool> {
-        if self.pending_in_other_plex_mode(owner, item)? {
+        if self.peer_history_pending(owner, item, true)? {
             return Err(CinlumError::InvalidInput {
-                message: "This title has a pending watched change on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
+                message: "This title has unsynced history on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
             });
         }
         // Only a request known never to have left this client can be

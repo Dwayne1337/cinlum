@@ -4973,12 +4973,21 @@ mod home_tests {
             .edit_metadata_fields(saved.id.clone(), "42".into(), edit(serde_json::json!({})))
             .await
             .unwrap();
+        // A read-only genre comparison can use the metadata proxy.
+        engine
+            .edit_metadata_fields(
+                saved.id.clone(),
+                "42".into(),
+                edit(serde_json::json!({"genres":[]})),
+            )
+            .await
+            .unwrap();
         for result in [
             engine
                 .edit_metadata_fields(
                     saved.id.clone(),
                     "42".into(),
-                    edit(serde_json::json!({"genres":[]})),
+                    edit(serde_json::json!({"genres":[],"title":"Film"})),
                 )
                 .await,
             engine
@@ -5400,6 +5409,10 @@ mod home_tests {
         let manual = engine.storage.get_server(&linked.id).unwrap();
         assert!(!manual.plex_linked);
         assert_ne!(ProgressOwner::from(&manual), owner);
+        assert!(matches!(
+            engine.set_watched(manual.id.clone(), "42".into(), true).await,
+            Err(CinlumError::InvalidInput { message }) if message.contains("previous Plex connection")
+        ));
         // The manual registration cannot submit a competing edit before
         // a relink would make the original pending choice eligible again.
         assert!(matches!(
