@@ -388,6 +388,9 @@ class LabelOperations(unittest.TestCase):
         self.assertNotIn("${{", signal)
         for name in ("pr-size", "pr-vouch", "triage"):
             workflow = (workflows / f"{name}.yml").read_text()
+            if name == "triage":
+                self.assertIn("uses: ./.github/workflows/triage-item.yml", workflow)
+                workflow += (workflows / "triage-item.yml").read_text()
             self.assertIn("  workflow_run:\n    workflows: [PR metadata event]\n    types: [requested]", workflow)
             self.assertIn("  schedule:", workflow)
             self.assertNotIn("pull_request_target:", workflow)

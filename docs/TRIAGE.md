@@ -114,10 +114,11 @@ are independent, so resolving one does not erase another outstanding question.
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
 changes to the catalog. Reopening an item reconciles its current labels and
-assignees. Catalog synchronization keeps the original `cinlum-maintainer-triage`
-queue so an older job can finish its writes before the updated workflow
-applies new definitions. Once the job holds the lock, it reads and validates
-the current default branch’s label definitions.
+assignees. Both catalog and item writers use the original
+`cinlum-maintainer-triage` queue. This lets a previous version finish any
+pending label removal before the next writer checks for a requeue. Catalog
+synchronization reads and validates the current default branch’s label
+definitions while holding the same lock.
 This also applies to reruns that include this helper. If the read or
 validation fails, the job stops before changing any definitions. Each issue or PR
 has its own reconciliation job, so pending PR refreshes cannot replace an
@@ -236,9 +237,14 @@ each serialize writes by item number across event, manual and scheduled runs.
 A newer pending refresh for the same item and label family can replace an older
 pending refresh. Active writers finish and read current state under the lock.
 Triage queues every matching PR, even when its labels already look correct.
+The numbered job combines repeated requests for that item before calling
+the single-item workflow. Only one call per item can enter the shared writer
+queue at a time. This serializes triage writes across items during rollout,
+normal operation and reverts. Size and Vouch keep independent queues.
+
 An earlier writer may still be removing a label that a maintainer just
-reapplied. Once the new writer holds the lock, it reads the current labels
-and history and changes only what is needed. A read failure or ambiguous
+reapplied. The single-item workflow holds the shared lock from its first
+read through the final recheck. A read failure or ambiguous
 takeover history fails that PR’s job while the other jobs continue. Check
 the failed item numbers and retry them individually with **Maintainer triage**.
 

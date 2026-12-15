@@ -455,7 +455,23 @@ class TriageTests(unittest.TestCase):
         writer = workflow.split("\n  triage:\n")[1]
         self.assertIn("fail-fast: false", writer)
         self.assertIn("needs: [catalog, select]", writer)
-        self.assertIn('run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"', writer)
+        self.assertIn("uses: ./.github/workflows/triage-item.yml", writer)
+        self.assertIn("number: ${{ matrix.number }}", writer)
+
+    def test_only_the_shared_writer_can_reconcile_a_selected_item(self):
+        workflows = triage.ROOT / ".github/workflows"
+        caller = (workflows / "triage.yml").read_text()
+        called = (workflows / "triage-item.yml").read_text()
+        self.assertIn("      - .github/workflows/triage-item.yml\n", caller)
+        self.assertNotIn("github_triage.py --item", caller)
+        self.assertIn("  workflow_call:\n    inputs:\n      number:\n        required: true\n"
+                      "        type: number\n", called)
+        job = called.split("\n  reconcile:\n", 1)[1]
+        self.assertIn("    concurrency:\n      group: cinlum-maintainer-triage\n"
+                      "      cancel-in-progress: false\n      queue: max\n", job.split("    steps:")[0])
+        self.assertIn("ref: ${{ github.workflow_sha }}", job)
+        self.assertIn('ITEM_NUMBER: ${{ inputs.number }}\n'
+                      '        run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"', job)
 
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}

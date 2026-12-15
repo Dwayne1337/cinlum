@@ -14,6 +14,7 @@ on:
     paths:
       - .github/labels.json
       - .github/workflows/triage.yml
+      - .github/workflows/triage-item.yml
       - scripts/github_triage.py
       - scripts/pr_metadata.py
   workflow_dispatch:
@@ -32,8 +33,7 @@ jobs:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # Share the previous workflow's lock with catalog writes still in flight
-    # during rollout. New item jobs use their own numbered groups below.
+    # Catalog and item writes share the previous workflow's queue.
     concurrency:
       group: cinlum-maintainer-triage
       cancel-in-progress: false
@@ -117,27 +117,15 @@ jobs:
       max-parallel: 8
       matrix:
         number: ${{ fromJSON(needs.select.outputs.numbers) }}
-    # Each job reads current state under the same lock for events and sweeps.
-    # A newer pending refresh can replace a pending one, never an active write.
+    # Coalesce duplicate notifications for one item before entering the
+    # shared writer queue. Keep the active call until reconciliation finishes.
     concurrency:
       group: cinlum-maintainer-triage-${{ matrix.number }}
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
       pull-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
-      - name: Reconcile current labels and assignment for this item
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ITEM_NUMBER: ${{ matrix.number }}
-        run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"
+    uses: ./.github/workflows/triage-item.yml
+    with:
+      number: ${{ matrix.number }}
