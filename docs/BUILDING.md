@@ -86,7 +86,7 @@ To enable playback diagnostics in Xcode, add `CINLUM_PLAYBACK_CHECK` to **Active
 
 ## Android
 
-Use JDK 17, the checked-in Gradle 9.3.1 wrapper, Android SDK 36, build-tools 36.0.0, and NDK 28.2.13676358.
+Use JDK 17, the checked-in Gradle 9.9.4 wrapper, Android SDK 36, build-tools 36.0.0, and NDK 28.2.13676358.
 
 ~~~bash
 sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
