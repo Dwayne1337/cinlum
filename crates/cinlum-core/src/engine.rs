@@ -4508,6 +4508,80 @@ mod home_tests {
         );
     }
 
+    // Reproduce the merge-base reader independently of the new owner code.
+    fn legacy_plex_owner(server: &ServerConnection) -> ProgressOwner {
+        use sha2::{Digest, Sha256};
+        let identity = ("user", server.user_id.as_deref().unwrap());
+        let bytes = serde_json::to_vec(&(ServerType::Plex, &server.machine_id, identity)).unwrap();
+        ProgressOwner {
+            server_id: server.id.clone(),
+            profile_id: server.profile_id.clone(),
+            account: crate::encoding::hex_lower(&Sha256::digest(bytes)),
+        }
+    }
+
+    #[test]
+    fn linked_history_upgrade_preserves_checkpoint_boundary_and_download_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let saved = store_linked_server(&engine, &server("http://127.0.0.1:1".into(), "fixture"));
+        let old = legacy_plex_owner(&saved);
+        let current = ProgressOwner::from(&saved);
+        let row = engine
+            .storage
+            .stage_watch_timeline(&old, "42", 25, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&old, "42", true, Some(row))
+            .unwrap();
+        let download_id = crate::storage::account_download_id("edition", &old);
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,progress_account)
+             VALUES(?1,?2,'42','Fixture','"Movie"','paused',?3,?4)"#,
+            rusqlite::params![download_id, old.server_id, old.profile_id, old.account],
+        ).unwrap();
+        db.pragma_update(None, "user_version", 0).unwrap();
+        drop(engine);
+        let engine = open();
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(row)
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&current, "42").unwrap(),
+            Some((true, Some(row), false))
+        );
+        assert_eq!(
+            engine
+                .storage
+                .pending_resume_position(&current, "42")
+                .unwrap(),
+            Some(25)
+        );
+        let downloads = engine.storage.list_downloads(&current.profile_id).unwrap();
+        assert_eq!(downloads[0].progress_owner.as_ref(), Some(&current));
+        assert_eq!(
+            downloads[0].id,
+            crate::storage::account_download_id("edition", &current)
+        );
+        // A later old-reader write must not acquire linked authority on reopen.
+        engine
+            .storage
+            .stage_watch_timeline(&old, "43", 29, false, Some(100))
+            .unwrap();
+        drop(engine);
+        assert!(
+            open()
+                .storage
+                .item_watch_update_id(&saved, "43")
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn linked_history_never_replays_to_a_manual_registration_with_the_same_ids() {
         let dir = tempfile::tempdir().unwrap();
@@ -4541,6 +4615,21 @@ mod home_tests {
         let manual = engine.storage.get_server(&linked.id).unwrap();
         assert!(!manual.plex_linked);
         assert_ne!(ProgressOwner::from(&manual), owner);
+        let legacy = legacy_plex_owner(&manual);
+        assert_ne!(legacy, owner);
+        assert_eq!(
+            engine.storage.manual_watch_change(&legacy, "43").unwrap(),
+            None
+        );
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        assert!(
+            !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE id=?1 AND account=?2)",
+                rusqlite::params![id, legacy.account],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
         assert!(engine.plex.route_member(&linked).is_err());
         tokio::select! {
             _ = listener.accept() => panic!("a manual endpoint received linked history"),
