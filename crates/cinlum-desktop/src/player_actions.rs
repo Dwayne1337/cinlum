@@ -1099,7 +1099,7 @@ impl CinlumApp {
         v.subtitle_search_error = None;
         let sid = v.item.server_id.clone();
         let iid = v.item.id.clone();
-        let version = v.session.version_id.clone();
+        let playback = v.session.clone();
         let key = subtitle.download_key;
         let refresh_only = v.video_requests.needs_refresh(&key);
         let engine = Arc::clone(&self.engine);
@@ -1131,8 +1131,8 @@ impl CinlumApp {
                 if !accepted.unwrap_or(false) { return; }
             }
             let result = tk.spawn(async move {
-                let detail = engine.get_media_playback_detail(sid,iid).await?;
-                edition_subtitles(&detail.versions,&version)
+                let detail = engine.refresh_playback_detail(sid,iid,&playback).await?;
+                edition_subtitles(&detail.versions,&playback.version_id)
             }).await;
             let _ = weak.update(cx, |app,cx| {
                 let Some(v) = &mut app.active_video else { return; };

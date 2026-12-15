@@ -470,6 +470,13 @@ impl CinlumEngine {
                         .update_server_route(&server, &old, &old_alternates);
                 }
                 server.is_online = true;
+            } else if let Ok(Some(member)) = self.plex_session(&server)
+                && let Some(route) = self.plex.confirmed_numeric_base(&server, &member).await
+            {
+                // Use this freshly advertised route for this request only.
+                server.base_url = route;
+                server.alternate_urls.clear();
+                server.is_online = true;
             } else {
                 server.is_online = false;
             }
@@ -3029,7 +3036,8 @@ impl CinlumEngine {
 
         let server = self.media_server(&server_id).await?;
         let mut resume = self.begin_resume_read(&server, &item_id);
-        let (mut detail, mut resolved) = self.playback_detail_for_server(&server, &item_id).await?;
+        let (mut detail, mut resolved, mut resources) =
+            self.playback_detail_for_server(&server, &item_id).await?;
 
         // A container is never a stream. Only the optional up-next lookup
         // below may fail without preventing playback of the selected episode.
@@ -3065,7 +3073,8 @@ impl CinlumEngine {
                 .min_by_key(|item| item.is_watched)
                 .ok_or_else(no_episode)?;
             resume = self.begin_resume_read(&server, &ep.id);
-            (detail, resolved) = self.playback_detail_for_server(&server, &ep.id).await?;
+            (detail, resolved, resources) =
+                self.playback_detail_for_server(&server, &ep.id).await?;
             if detail.item.media_type != MediaType::Episode || detail.item.id != resume.item {
                 return Err(no_episode());
             }
@@ -3088,9 +3097,27 @@ impl CinlumEngine {
             && session.is_direct_play
             && let Some(version) = detail.versions.iter().find(|v| v.id == session.version_id)
         {
-            self.plex
-                .resolve_direct_play_route(&server, &resolved.base_url, version, &mut session)
-                .await;
+            let member = self.plex_session(&server).ok().flatten();
+            if let Some(route) = self
+                .plex
+                .resolve_direct_play_route(
+                    &server,
+                    &resolved.base_url,
+                    version,
+                    &session,
+                    member.as_deref(),
+                )
+                .await
+            {
+                // A part probe says nothing about the HLS transcoder. Keep
+                // the original fallback while rebuilding generated resources.
+                resolved.base_url = route;
+                resources.bind(&mut detail, &resolved);
+                let mut recovered =
+                    self.video_session(&resolved, &detail, Some(&session.version_id), quality)?;
+                recovered.hls_stream_url = session.hls_stream_url;
+                session = recovered;
+            }
         }
 
         // Download preparation only needs the selected episode.
@@ -3122,19 +3149,54 @@ impl CinlumEngine {
         let server = self.media_server(&server_id).await?;
         self.playback_detail_for_server(&server, &item_id)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
+    }
+
+    /// Refresh tracks without abandoning a direct-play recovery route. The
+    /// caller's URL can only select a known route for the same account and part.
+    pub async fn refresh_playback_detail(
+        &self,
+        server_id: String,
+        item_id: String,
+        session: &PlaybackSessionInfo,
+    ) -> Result<MediaDetail> {
+        let server = self.media_server(&server_id).await?;
+        if session.progress_owner.as_ref() != Some(&ProgressOwner::from(&server)) {
+            return Err(CinlumError::Auth {
+                message: "Playback account changed.".into(),
+            });
+        }
+        let (mut detail, mut resolved, resources) =
+            self.playback_detail_for_server(&server, &item_id).await?;
+        if server.server_type == ServerType::Plex && session.is_direct_play {
+            let member = self.plex_session(&server).ok().flatten();
+            resolved.base_url = self
+                .plex
+                .session_part_route(&server, &detail.versions, session, member.as_deref())
+                .await
+                .ok_or_else(|| CinlumError::Protocol {
+                    message: "The current playback route or edition is no longer available.".into(),
+                })?;
+            resources.bind(&mut detail, &resolved);
+        }
+        Ok(detail)
     }
 
     async fn playback_detail_for_server(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(
+        MediaDetail,
+        ServerConnection,
+        crate::clients::plex::PlaybackResources,
+    )> {
         match server.server_type {
             ServerType::Plex => self.plex.resolved_playback_detail(server, item_id).await,
             _ => Ok((
                 self.jellyfin.get_playback_detail(server, item_id).await?,
                 server.clone(),
+                Default::default(),
             )),
         }
     }
@@ -3322,7 +3384,7 @@ impl CinlumEngine {
             (server, owner)
         };
         let server = self.reachable_media_server(server).await?;
-        let (detail, resolved) = self
+        let (detail, resolved, _) = self
             .playback_detail_for_server(&server, &row.item_id)
             .await?;
         if detail.item.id != row.item_id {
@@ -4561,7 +4623,7 @@ mod home_tests {
         ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}{prefix}", listener.local_addr().unwrap());
-            let signed = format!("{base}/external.vtt?signature=independent");
+            let signed = format!("{base}/external.vtt?signature=independent&X-Plex-Token=test");
             let parts = Arc::new(AtomicUsize::new(0));
             let count = parts.clone();
             let task = tokio::spawn(async move {
@@ -4584,7 +4646,7 @@ mod home_tests {
                     } else if path.starts_with("/library/metadata/movie?") {
                         ("200 OK", serde_json::json!({"MediaContainer":{"Metadata":[{
                             "ratingKey":"movie","type":"movie","title":"Film","viewOffset":42000,
-                            "Chapter":[{"thumb":"/chapter"}],
+                            "Chapter":[{"thumb":"/chapter"},{"thumb":signed}],
                             "Media":[{"id":1,"Part":[{"id":1,"key":"/parts/first"}]},
                                 {"id":2,"Part":[{"id":2,"key":"/parts/second?edition=2","Stream":[
                                     {"streamType":3,"key":"/captions"},
@@ -4635,10 +4697,14 @@ mod home_tests {
         ] {
             let (base, first_count, first) = endpoint("/proxy", "test", original).await;
             let (other, second_count, second) = endpoint("/local", machine, alternate).await;
+            let (later, unused_count, unused) = endpoint("/later", "test", Byte).await;
             let dir = tempfile::tempdir().unwrap();
             let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
             let mut connection = server(base.clone(), "plex");
             connection.alternate_urls = vec![other.clone()];
+            if switch {
+                connection.alternate_urls.push(later);
+            }
             engine.add_manual_server(connection.clone()).unwrap();
             for (playback, quality) in [
                 (false, TranscodeQuality::Original),
@@ -4678,8 +4744,14 @@ mod home_tests {
                     .unwrap()
                     .contains("mediaIndex=1&")
             );
+            assert!(
+                session
+                    .hls_stream_url
+                    .as_ref()
+                    .unwrap()
+                    .starts_with(&format!("{base}/video/"))
+            );
             for resource in [
-                session.hls_stream_url.as_ref().unwrap(),
                 session.scrub_bif_url.as_ref().unwrap(),
                 session.subtitle_streams[0].external_url.as_ref().unwrap(),
                 session.chapters[0].thumb_url.as_ref().unwrap(),
@@ -4692,13 +4764,40 @@ mod home_tests {
             );
             assert_eq!(
                 session.subtitle_streams[2].external_url.as_ref().unwrap(),
-                &format!("{base}/external.vtt?signature=independent")
+                &format!("{base}/external.vtt?signature=independent&X-Plex-Token=test")
+            );
+            assert_eq!(
+                session.chapters[1].thumb_url,
+                session.subtitle_streams[2].external_url
+            );
+            let refreshed = engine
+                .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                .await
+                .unwrap();
+            let tracks = &refreshed.versions[1].streams;
+            assert_eq!(
+                tracks[0].external_url,
+                session.subtitle_streams[0].external_url
+            );
+            assert_eq!(
+                tracks[2].external_url,
+                session.subtitle_streams[2].external_url
+            );
+            let mut unrelated = session.clone();
+            unrelated.stream_url = "https://unknown.example/parts/second".into();
+            assert!(
+                engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &unrelated)
+                    .await
+                    .is_err()
             );
             assert_eq!(session.resume_position_ms, 42000);
             assert_eq!(session.progress_owner, Some((&connection).into()));
             assert_eq!(engine.storage.get_server("plex").unwrap().base_url, base);
             assert_eq!(first_count.load(Ordering::SeqCst), 1);
             assert_eq!(second_count.load(Ordering::SeqCst), expected_probes);
+            assert_eq!(unused_count.load(Ordering::SeqCst), 0);
+            unused.abort();
             first.abort();
             second.abort();
         }

@@ -12,6 +12,27 @@ use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 mod live;
 mod routes;
 
+/// Keep provider keys alongside parsed tracks until direct play chooses
+/// a route. Absolute keys are opaque even if they contain Plex parameters.
+#[derive(Default)]
+pub(crate) struct PlaybackResources {
+    tracks: Vec<Vec<Option<String>>>,
+    chapters: Vec<Option<String>>,
+}
+
+impl PlaybackResources {
+    pub(crate) fn bind(&self, detail: &mut MediaDetail, server: &ServerConnection) {
+        for (edition, keys) in detail.versions.iter_mut().zip(&self.tracks) {
+            for (stream, key) in edition.streams.iter_mut().zip(keys) {
+                stream.external_url = PlexClient::resource_url(server, key.as_deref());
+            }
+        }
+        for (chapter, key) in detail.chapters.iter_mut().zip(&self.chapters) {
+            chapter.thumb_url = PlexClient::image_url(server, key.as_deref());
+        }
+    }
+}
+
 pub struct PlexClient {
     http: Client,
     write_http: Client,
@@ -140,13 +161,8 @@ impl PlexClient {
             .map(|s| s.to_string()))
     }
 
-    pub async fn discover_servers(
-        &self,
-        auth_token: &str,
-        profile_id: &str,
-    ) -> Result<Vec<ServerConnection>> {
-        let resp: Value = self
-            .http
+    async fn account_resources(&self, auth_token: &str) -> Result<Value> {
+        self.http
             .get(format!(
                 "{}/api/v2/resources?includeHttps=1&includeRelay=1",
                 self.account_base
@@ -156,8 +172,16 @@ impl PlexClient {
             .await?
             .error_for_status()?
             .json()
-            .await?;
+            .await
+            .map_err(Into::into)
+    }
 
+    pub async fn discover_servers(
+        &self,
+        auth_token: &str,
+        profile_id: &str,
+    ) -> Result<Vec<ServerConnection>> {
+        let resp = self.account_resources(auth_token).await?;
         let mut servers = Vec::new();
         if let Some(arr) = resp.as_array() {
             for res in arr {
@@ -901,7 +925,9 @@ impl PlexClient {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<(MediaDetail, ServerConnection)> {
-        self.get_detail_with_options(server, item_id, 2, true).await
+        self.get_detail_with_options(server, item_id, 2, true)
+            .await
+            .map(|(detail, server, _)| (detail, server))
     }
 
     /// First paint must not wait for Plex to build related hubs and extras.
@@ -912,7 +938,7 @@ impl PlexClient {
     ) -> Result<MediaDetail> {
         self.get_detail_with_options(server, item_id, 0, false)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
     }
 
     pub async fn get_playback_detail(
@@ -922,14 +948,14 @@ impl PlexClient {
     ) -> Result<MediaDetail> {
         self.resolved_playback_detail(server, item_id)
             .await
-            .map(|(detail, _)| detail)
+            .map(|(detail, _, _)| detail)
     }
 
     pub(crate) async fn resolved_playback_detail(
         &self,
         server: &ServerConnection,
         item_id: &str,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(MediaDetail, ServerConnection, PlaybackResources)> {
         // Some servers time out or return invalid JSON while expanding
         // markers. The basic metadata still includes the playable parts.
         match self.get_detail_with_options(server, item_id, 1, true).await {
@@ -946,7 +972,7 @@ impl PlexClient {
         item_id: &str,
         expanded: u8,
         require_children: bool,
-    ) -> Result<(MediaDetail, ServerConnection)> {
+    ) -> Result<(MediaDetail, ServerConnection, PlaybackResources)> {
         let flags = if expanded == 2 {
             "includeChapters=1&includeMarkers=1&includeExtras=1&includeRelated=1&includeGuids=1"
         } else if expanded == 1 {
@@ -980,7 +1006,8 @@ impl PlexClient {
                 .as_str()
                 .map(str::to_string)
         });
-        let versions = parse_plex_versions(server, meta);
+        let mut resources = PlaybackResources::default();
+        let versions = parse_plex_versions_with_keys(server, meta, &mut resources);
         let chapters = meta["Chapter"]
             .as_array()
             .map(|arr| {
@@ -998,7 +1025,11 @@ impl PlexClient {
                             .unwrap_or_else(|| format!("Chapter {}", i + 1)),
                         start_ms: c["startTimeOffset"].as_i64().unwrap_or(0),
                         end_ms: c["endTimeOffset"].as_i64().unwrap_or(0),
-                        thumb_url: Self::image_url(server, c["thumb"].as_str()),
+                        thumb_url: {
+                            let key = c["thumb"].as_str();
+                            resources.chapters.push(key.map(str::to_owned));
+                            Self::image_url(server, key)
+                        },
                     })
                     .collect()
             })
@@ -1102,6 +1133,7 @@ impl PlexClient {
                 tracker_scores: Vec::new(),
             },
             resolved,
+            resources,
         ))
     }
 
@@ -2976,7 +3008,16 @@ fn plex_flag(value: &Value) -> bool {
         .unwrap_or_else(|| value.as_i64() == Some(1) || value.as_str() == Some("1"))
 }
 
+#[cfg(test)]
 fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVersion> {
+    parse_plex_versions_with_keys(server, meta, &mut PlaybackResources::default())
+}
+
+fn parse_plex_versions_with_keys(
+    server: &ServerConnection,
+    meta: &Value,
+    resources: &mut PlaybackResources,
+) -> Vec<MediaVersion> {
     let mut versions = Vec::new();
     if let Some(medias) = meta["Media"].as_array() {
         for (provider_index, m) in medias.iter().enumerate() {
@@ -2984,6 +3025,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                 Some(p) => p,
                 None => continue,
             };
+            let mut keys = Vec::new();
             let streams = part["Stream"]
                 .as_array()
                 .map(|arr| {
@@ -2997,6 +3039,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                                 _ => return None,
                             };
                             let key = s["key"].as_str();
+                            keys.push(key.map(str::to_owned));
                             Some(MediaStream {
                                 id: s["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
                                 index: s["index"].as_i64().unwrap_or(0) as i32,
@@ -3024,6 +3067,7 @@ fn parse_plex_versions(server: &ServerConnection, meta: &Value) -> Vec<MediaVers
                 })
                 .unwrap_or_default();
 
+            resources.tracks.push(keys);
             let res = m["videoResolution"].as_str().map(|s| s.to_uppercase());
             let vcodec = m["videoCodec"].as_str().map(|s| s.to_uppercase());
             let title = format!(
@@ -3595,7 +3639,7 @@ mod detail_loading_tests {
         let route = std::mem::replace(&mut original.base_url, "http://127.0.0.1:1".into());
         original.alternate_urls = vec![route.clone()];
         let client = PlexClient::new("test".into());
-        let (detail, resolved) = client
+        let (detail, resolved, _) = client
             .resolved_playback_detail(&original, "episode")
             .await
             .unwrap();

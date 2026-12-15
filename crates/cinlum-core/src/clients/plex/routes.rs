@@ -49,47 +49,64 @@ fn numeric_route(connection: &Value, uri: &str) -> Option<String> {
     Some(format!("http://{ip}:{port}"))
 }
 
+// Keep at least one remote path even with many local interfaces. Preserve
+// the last working base on reconnect, regardless of its position after sorting.
+fn ranked_routes(mut routes: Vec<(bool, u8, String)>, base: Option<&str>) -> Vec<String> {
+    routes.sort_by_key(|(http, rank, _)| (*http, *rank));
+    let mut seen = std::collections::HashSet::new();
+    routes.retain(|(_, _, route)| seen.insert(route.trim_end_matches('/').to_owned()));
+    let remote = routes.iter().position(|(_, rank, _)| *rank != 0);
+    let known = routes
+        .iter()
+        .position(|(_, _, route)| Some(route.as_str()) == base);
+    let mut budget = MAX_ROUTES
+        - usize::from(remote.is_some())
+        - usize::from(known.is_some() && known != remote);
+    routes
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            if Some(*index) == remote || Some(*index) == known {
+                return true;
+            }
+            if budget == 0 {
+                return false;
+            }
+            budget -= 1;
+            true
+        })
+        .map(|(_, (_, _, url))| url)
+        .collect()
+}
+
 pub(super) fn advertised_routes(resource: &Value) -> Vec<String> {
     let mut ranked = Vec::new();
     for connection in resource["connections"].as_array().into_iter().flatten() {
         let Some(uri) = connection["uri"].as_str() else {
             continue;
         };
-        let local = connection["local"].as_bool() == Some(true);
-        let relay = connection["relay"].as_bool() == Some(true);
-        let rank = if relay {
-            3
-        } else if local {
+        let Some(url) = server_url(uri) else { continue };
+        if resource["httpsRequired"].as_bool() == Some(true) && url.scheme() != "https" {
+            continue;
+        }
+        let rank = if connection["relay"].as_bool() == Some(true) {
+            2
+        } else if connection["local"].as_bool() == Some(true) {
             0
         } else {
-            2
+            1
         };
-        ranked.push((rank, uri.to_owned()));
-        if local
-            && connection["relay"].as_bool() == Some(false)
-            && resource["httpsRequired"].as_bool() == Some(false)
-            && let Some(numeric) = numeric_route(connection, uri)
-        {
-            ranked.push((1, numeric));
-        }
+        ranked.push((url.scheme() == "http", rank, uri.to_string()));
     }
-    ranked.sort_by_key(|(rank, _)| *rank);
-    let mut seen = std::collections::HashSet::new();
-    ranked
-        .into_iter()
-        .map(|(_, url)| url)
-        .filter(|url| seen.insert(url.trim_end_matches('/').to_owned()))
-        .collect()
+    // Never persist synthesized routes as account-advertised addresses.
+    ranked_routes(ranked, None)
 }
 
 pub(super) fn connection_routes(server: &ServerConnection) -> Vec<String> {
-    // The last working route can be a public one after reconnecting off LAN.
-    // Keep the last working base in the bounded set, even if a server
-    // advertises more than eight interfaces.
-    let mut seen = std::collections::HashSet::new();
-    let mut routes: Vec<_> = std::iter::once(&server.base_url)
-        .chain(&server.alternate_urls)
-        .filter(|route| seen.insert(route.trim_end_matches('/')))
+    let saved = std::iter::once(&server.base_url).chain(&server.alternate_urls);
+    let ambiguous = ambiguous_numeric_routes(server);
+    let ranked = saved
+        .filter(|route| !ambiguous.contains(route.trim_end_matches('/')))
         .filter_map(|route| {
             let url = server_url(route)?;
             let local = plex_lan_ip(&url).is_some()
@@ -98,19 +115,59 @@ pub(super) fn connection_routes(server: &ServerConnection) -> Vec<String> {
                     Some(url::Host::Ipv6(ip)) => ip.is_unique_local() || ip.is_loopback(),
                     _ => false,
                 };
-            let rank = if !local {
-                2
-            } else if url.scheme() == "https" {
-                0
-            } else {
-                1
-            };
-            Some((rank, route.clone()))
+            Some((url.scheme() == "http", u8::from(!local), route.clone()))
         })
-        .take(MAX_ROUTES)
         .collect();
-    routes.sort_by_key(|(rank, _)| *rank);
-    routes.into_iter().map(|(_, url)| url).collect()
+    ranked_routes(ranked, Some(&server.base_url))
+}
+
+// Older development builds could save a generated route and its source
+// together. Require fresh evidence for that pair on a linked account.
+fn ambiguous_numeric_routes(server: &ServerConnection) -> std::collections::HashSet<String> {
+    let saved = std::iter::once(&server.base_url).chain(&server.alternate_urls);
+    let mut ambiguous = std::collections::HashSet::new();
+    if server.id.starts_with("plex-") {
+        for route in saved {
+            if let Some(url) = server_url(route)
+                && url.path() == "/"
+                && let Some(ip) = plex_lan_ip(&url)
+                && let Some(port) = url.port_or_known_default()
+            {
+                ambiguous.insert(format!("http://{ip}:{port}"));
+            }
+        }
+    }
+    ambiguous
+}
+
+fn permits_http(resource: &Value, server: &ServerConnection) -> bool {
+    resource["httpsRequired"].as_bool() == Some(false)
+        && resource["clientIdentifier"].as_str() == Some(&server.machine_id)
+        && resource["provides"]
+            .as_str()
+            .is_some_and(|s| s.split(',').any(|role| role == "server"))
+}
+
+fn numeric_fallbacks(resource: &Value, server: &ServerConnection) -> Vec<String> {
+    if !permits_http(resource, server) {
+        return vec![];
+    }
+    let advertised = connection_routes(server);
+    resource["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["local"].as_bool() == Some(true) && c["relay"].as_bool() == Some(false))
+        .filter_map(|c| {
+            let uri = c["uri"].as_str()?;
+            if !advertised.iter().any(|r| r == uri) {
+                return None;
+            }
+            numeric_route(c, uri)
+        })
+        .filter(|url| !advertised.contains(url))
+        .take(MAX_ROUTES)
+        .collect()
 }
 
 impl PlexClient {
@@ -197,91 +254,145 @@ impl PlexClient {
             .is_ok_and(|chunk| chunk.is_some_and(|bytes| !bytes.is_empty()))
     }
 
+    async fn current_resource(&self, server: &ServerConnection, member: &str) -> Option<Value> {
+        let resources = self.account_resources(member).await.ok()?;
+        let mut matches = resources
+            .as_array()?
+            .iter()
+            .filter(|r| r["clientIdentifier"].as_str() == Some(&server.machine_id));
+        let resource = matches.next()?;
+        (matches.next().is_none()
+            && resource["accessToken"].as_str().unwrap_or(member) == server.access_token
+            && permits_http(resource, server))
+        .then(|| resource.clone())
+    }
+
+    /// A separately advertised numeric route can still be the only working
+    /// metadata path. Resolve legacy ambiguity without persisting the result.
+    pub(crate) async fn confirmed_numeric_base(
+        &self,
+        server: &ServerConnection,
+        member: &str,
+    ) -> Option<String> {
+        let ambiguous = ambiguous_numeric_routes(server);
+        let stored: Vec<_> = std::iter::once(&server.base_url)
+            .chain(&server.alternate_urls)
+            .filter(|url| ambiguous.contains(url.trim_end_matches('/')))
+            .collect();
+        if stored.is_empty() {
+            return None;
+        }
+        let resource = self.current_resource(server, member).await?;
+        let routes: Vec<_> = advertised_routes(&resource)
+            .into_iter()
+            .filter(|url| {
+                stored
+                    .iter()
+                    .any(|r| r.trim_end_matches('/') == url.trim_end_matches('/'))
+            })
+            .collect();
+        self.probe_urls(&routes, &server.machine_id).await
+    }
+
+    async fn numeric_playback_routes(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+    ) -> Vec<String> {
+        let Some(member) = member else { return vec![] };
+        let Some(resource) = self.current_resource(server, member).await else {
+            return vec![];
+        };
+        numeric_fallbacks(&resource, server)
+    }
+
+    async fn part_route(
+        &self,
+        server: &ServerConnection,
+        version: &MediaVersion,
+        routes: Vec<String>,
+    ) -> Option<String> {
+        // Only identity requests are speculative. Try each authenticated
+        // part in preference order, with all HTTPS candidates before HTTP.
+        let probes = stream::iter(routes)
+            .map(|route| async move {
+                self.probe_identity(&route, &server.machine_id)
+                    .await
+                    .then_some(route)
+            })
+            .buffered(MAX_ROUTES);
+        futures_util::pin_mut!(probes);
+        while let Some(result) = probes.next().await {
+            let Some(route) = result else { continue };
+            let Ok(url) = version_part_url(&route, version, &server.access_token) else {
+                continue;
+            };
+            if self.serves_part(&url, &server.access_token).await {
+                return Some(route);
+            }
+        }
+        None
+    }
+
+    pub(crate) async fn session_part_route(
+        &self,
+        server: &ServerConnection,
+        versions: &[MediaVersion],
+        session: &PlaybackSessionInfo,
+        member: Option<&str>,
+    ) -> Option<String> {
+        let edition = versions.iter().find(|v| v.id == session.version_id)?;
+        let matches = |base: &String| {
+            version_part_url(base, edition, &server.access_token)
+                .is_ok_and(|url| url == session.stream_url)
+        };
+        if let Some(route) = connection_routes(server).into_iter().find(matches) {
+            return Some(route);
+        }
+        self.numeric_playback_routes(server, member)
+            .await
+            .into_iter()
+            .find(matches)
+    }
+
     pub(crate) async fn resolve_direct_play_route(
         &self,
         server: &ServerConnection,
         metadata_base: &str,
         version: &MediaVersion,
-        session: &mut PlaybackSessionInfo,
-    ) {
+        session: &PlaybackSessionInfo,
+        member: Option<&str>,
+    ) -> Option<String> {
         let base = metadata_base.trim_end_matches('/');
         let mut routes = connection_routes(server);
+        let numeric = member.is_some()
+            && routes
+                .iter()
+                .any(|r| server_url(r).and_then(|u| plex_lan_ip(&u)).is_some());
         routes.retain(|route| route.trim_end_matches('/') != base);
-        // The metadata route already passed the machine check. Avoid touching
-        // any other server when it also serves this particular edition.
-        if routes.is_empty()
+        if (routes.is_empty() && !numeric)
             || self
                 .serves_part(&session.stream_url, &server.access_token)
                 .await
         {
-            return;
+            return None;
         }
-
-        let probes = stream::iter(routes)
-            .map(|route| async move {
-                if !self.probe_identity(&route, &server.machine_id).await {
-                    return None;
-                }
-                let url = version_part_url(&route, version, &server.access_token).ok()?;
-                self.serves_part(&url, &server.access_token)
-                    .await
-                    .then_some((route, url))
-            })
-            .buffered(MAX_ROUTES);
-        futures_util::pin_mut!(probes);
-        while let Some(result) = probes.next().await {
-            let Some((route, url)) = result else { continue };
-            session.stream_url = url;
-            move_resources(
-                session,
-                base,
-                route.trim_end_matches('/'),
-                &server.access_token,
-            );
-            break;
-        }
-        // Inconclusive probes leave the original session and HLS fallback intact.
-    }
-}
-
-fn move_resources(session: &mut PlaybackSessionInfo, base: &str, route: &str, token: &str) {
-    // resource_url normalizes host names and default ports. HLS, BIF and
-    // chapter URLs use the original spelling of the metadata route.
-    let Ok(normalized) = Url::parse(base) else {
-        return;
-    };
-    let canonical = normalized.as_str().trim_end_matches('/');
-    let chapter_images = session
-        .chapters
-        .iter_mut()
-        .filter_map(|c| c.thumb_url.as_mut());
-    let sidecars = session
-        .subtitle_streams
-        .iter_mut()
-        .chain(&mut session.audio_streams)
-        .filter_map(|s| s.external_url.as_mut());
-    for url in session
-        .hls_stream_url
-        .iter_mut()
-        .chain(session.scrub_bif_url.iter_mut())
-        .chain(chapter_images)
-        .chain(sidecars)
-    {
-        // Leave independently signed absolute resources alone, even when
-        // their host happens to be the original media server.
-        let path = [base, canonical].into_iter().find_map(|prefix| {
-            url.strip_prefix(prefix)
-                .filter(|path| path.starts_with('/'))
-        });
-        if let Some(path) = path
-            && Url::parse(url).is_ok_and(|parsed| {
-                parsed
-                    .query_pairs()
-                    .any(|(key, value)| key == "X-Plex-Token" && value == token)
-            })
-        {
-            *url = format!("{route}{path}");
-        }
+        // A succession of slow responses must not delay the original player
+        // fallback by a full timeout per interface. An inconclusive run keeps
+        // the original URLs and never jumps ahead to cleartext.
+        tokio::time::timeout(Duration::from_secs(12), async {
+            if let Some(route) = self.part_route(server, version, routes).await {
+                return Some(route);
+            }
+            if !numeric {
+                return None;
+            }
+            let fallback = self.numeric_playback_routes(server, member).await;
+            self.part_route(server, version, fallback).await
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -290,8 +401,63 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn fixture(base: &str, alternates: Vec<String>) -> ServerConnection {
+        serde_json::from_value(json!({
+            "id":"s","server_type":"Plex","machine_id":"m","name":"Server",
+            "profile_id":"p","is_online":true,"is_owned":false,"access_token":"fixture",
+            "base_url":base,"alternate_urls":alternates
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn discovery_and_reconnect_reach_public_route_after_four_unavailable_local_routes() {
+        use tokio::net::TcpListener;
+        let public = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let working = format!("http://{}", public.local_addr().unwrap());
+        let client = PlexClient::new("test".into());
+        let mut connections: Vec<_> = (1..=4)
+            .map(|id| {
+                json!({
+                    "uri":format!("https://10-20-30-{id}.certificate.plex.direct:32400"),
+                    "local":true,"relay":false,"address":format!("10.20.30.{id}"),"port":32400
+                })
+            })
+            .collect();
+        connections.push(json!({"uri":working,"local":false,"relay":false}));
+        let resource = json!({"httpsRequired":false,"connections":connections});
+        let routes = advertised_routes(&resource);
+        assert_eq!(routes.len(), 5);
+        let server = fixture(&routes[0], routes[1..].to_vec());
+        for mut urls in [routes, connection_routes(&server)] {
+            assert_eq!(urls.last(), Some(&working));
+            // Exercise the real probes without contacting any LAN or DNS host.
+            for url in &mut urls[..4] {
+                *url = "http://127.0.0.1:0".into();
+            }
+            let (selected, ()) = tokio::join!(
+                client.probe_urls(&urls, "m"),
+                super::super::serve_test_identity(&public, "m")
+            );
+            assert_eq!(selected.as_ref(), Some(&working));
+        }
+    }
+
     #[test]
-    fn discovery_prefers_local_then_numeric_then_public_and_relay() {
+    fn bounded_route_set_retains_public_and_last_working_paths() {
+        let local =
+            (1..=16).map(|id| format!("https://10-20-30-{id}.certificate.plex.direct:32400"));
+        let public = "https://remote.example";
+        let last = "http://192.168.1.10:32400";
+        let server = fixture(last, local.chain([public.into()]).collect());
+        let routes = connection_routes(&server);
+        assert_eq!(routes.len(), MAX_ROUTES);
+        assert!(routes.iter().any(|url| url == public));
+        assert!(routes.iter().any(|url| url == last));
+    }
+
+    #[test]
+    fn discovery_keeps_only_advertised_urls_and_prefers_https() {
         let local = "https://10-20-30-40.certificate.plex.direct:32400";
         let public = "https://public.example";
         let relay = "https://relay.example";
@@ -301,16 +467,13 @@ mod tests {
             {"uri":local, "local":true, "relay":false, "address":"10.20.30.40", "port":32400}
         ]});
         let numeric = "http://10.20.30.40:32400";
-        assert_eq!(
-            advertised_routes(&resource),
-            [local, numeric, public, relay]
-        );
+        assert_eq!(advertised_routes(&resource), [local, public, relay]);
         resource["connections"].as_array_mut().unwrap().push(json!({
             "uri":numeric, "local":true, "relay":false
         }));
         assert_eq!(
             advertised_routes(&resource),
-            [local, numeric, public, relay]
+            [local, public, relay, numeric]
         );
     }
 
@@ -320,13 +483,21 @@ mod tests {
             "uri":"https://10-20-30-40.certificate.plex.direct:32400",
             "local":true, "relay":false, "address":"10.20.30.40", "port":32400
         });
+        let server = fixture(connection["uri"].as_str().unwrap(), vec![]);
+        let allowed = json!({"provides":"server","clientIdentifier":"m","httpsRequired":false,
+                            "connections":[connection]});
+        assert_eq!(
+            numeric_fallbacks(&allowed, &server),
+            ["http://10.20.30.40:32400"]
+        );
         for required in [Value::Null, json!(true)] {
-            assert_eq!(
-                advertised_routes(&json!({"httpsRequired":required,"connections":[connection]}))
-                    .len(),
-                1
-            );
+            let mut changed = allowed.clone();
+            changed["httpsRequired"] = required;
+            assert!(numeric_fallbacks(&changed, &server).is_empty());
         }
+        let mut other = allowed.clone();
+        other["clientIdentifier"] = json!("other");
+        assert!(numeric_fallbacks(&other, &server).is_empty());
         for (field, value) in [
             ("local", json!(false)),
             ("relay", json!(true)),
@@ -344,16 +515,50 @@ mod tests {
         ] {
             let mut changed = connection.clone();
             changed[field] = value;
-            assert_eq!(
-                advertised_routes(&json!({"httpsRequired":false,"connections":[changed]})).len(),
-                1,
-                "{field}"
-            );
+            let mut resource = allowed.clone();
+            resource["connections"] = json!([changed]);
+            assert!(numeric_fallbacks(&resource, &server).is_empty(), "{field}");
         }
         assert!(
             plex_lan_ip(&Url::parse("https://203-0-113-20.certificate.plex.direct:8443").unwrap())
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn generated_http_is_session_only_and_rechecks_policy_before_reuse() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_account_base(format!("http://{}", listing.local_addr().unwrap()));
+        let local = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let mut server = fixture(numeric, vec![local.into()]);
+        server.id = "plex-scoped-m".into();
+        assert_eq!(connection_routes(&server), [local]);
+        for required in [false, true] {
+            let response = async {
+                let (mut socket, _) = listing.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                assert!(request.starts_with("GET /api/v2/resources?"));
+                let body =
+                    json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                    "httpsRequired":required,"connections":[{"uri":local,"local":true,"relay":false,
+                        "address":"10.20.30.40","port":32400}]}])
+                    .to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            };
+            let (routes, ()) = tokio::join!(
+                client.numeric_playback_routes(&server, Some("member")),
+                response
+            );
+            if required {
+                assert!(routes.is_empty());
+            } else {
+                assert_eq!(routes, [numeric]);
+            }
+            assert_eq!(connection_routes(&server), [local]);
+        }
     }
 
     #[test]
@@ -367,7 +572,7 @@ mod tests {
             "base_url":public,"alternate_urls":[numeric,local,format!("{local}/"),public]
         }))
         .unwrap();
-        assert_eq!(connection_routes(&server), [local, numeric, public]);
+        assert_eq!(connection_routes(&server), [local, public, numeric]);
         server
             .alternate_urls
             .extend((0..20).map(|id| format!("https://remote-{id}.example")));
