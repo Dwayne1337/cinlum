@@ -172,6 +172,14 @@ pub struct WatchedChange {
     pending: Option<i64>,
 }
 
+/// Only the current request's durable journal entry can produce Queued.
+/// The original delivery error remains available to clients using Result<()>.
+#[derive(Debug)]
+pub enum WatchedDelivery {
+    Accepted,
+    Queued(CinlumError),
+}
+
 /// Owns the live delivery attempt. Dropping it leaves any unsent SQLite row
 /// available to recovery, including on cancellation or queue shutdown.
 pub struct StagedProgress {
@@ -208,6 +216,7 @@ pub struct CinlumEngine {
     data_dir: PathBuf,
     home_refreshes: HomeRefreshLocks,
     watch_writes: tokio::sync::Mutex<()>,
+    watched_replays: tokio::sync::broadcast::Sender<(ProgressOwner, String)>,
     profile_switch: tokio::sync::Mutex<()>,
     profile_session: std::sync::Mutex<ProfileSession>,
 }
@@ -238,6 +247,7 @@ impl CinlumEngine {
             data_dir: dir,
             home_refreshes: Default::default(),
             watch_writes: tokio::sync::Mutex::new(()),
+            watched_replays: tokio::sync::broadcast::channel(64).0,
             profile_switch: tokio::sync::Mutex::new(()),
             profile_session: std::sync::Mutex::new(ProfileSession::default()),
         }))
@@ -2477,6 +2487,24 @@ impl CinlumEngine {
     }
 
     pub async fn deliver_watched_change(&self, change: WatchedChange) -> Result<()> {
+        match self.deliver_watched_change_outcome(change).await? {
+            WatchedDelivery::Accepted => Ok(()),
+            WatchedDelivery::Queued(error) => Err(error),
+        }
+    }
+
+    /// Replays may finish during periodic sync, a live checkpoint, or another
+    /// edit. Notify views to reread the item rather than applying a stale value.
+    pub fn subscribe_watched_replays(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<(ProgressOwner, String)> {
+        self.watched_replays.subscribe()
+    }
+
+    pub async fn deliver_watched_change_outcome(
+        &self,
+        change: WatchedChange,
+    ) -> Result<WatchedDelivery> {
         let WatchedChange {
             owner,
             item_id,
@@ -2507,10 +2535,16 @@ impl CinlumEngine {
         {
             // The provider may have committed the write before the reply
             // was lost. Keep the boundary until replay settles that request.
-            if !matches!(
+            if matches!(
                 error,
                 CinlumError::Network { .. } | CinlumError::Storage { .. }
             ) {
+                if self.storage.manual_watch_change(&owner, &item_id)?
+                    == Some((watched, pending, false))
+                {
+                    return Ok(WatchedDelivery::Queued(error));
+                }
+            } else {
                 self.storage.reject_manual_request(&owner, &item_id)?;
             }
             return Err(error);
@@ -2518,7 +2552,8 @@ impl CinlumEngine {
         self.storage.acknowledge_watched_change(&owner, &item_id, pending).map_err(|error|
             CinlumError::WatchedChangeAccepted {
                 message: format!("The server saved your change. Local playback history still needs to sync. {error}"),
-            })
+            })?;
+        Ok(WatchedDelivery::Accepted)
     }
 
     async fn recover_watched_change(
@@ -2544,6 +2579,7 @@ impl CinlumEngine {
             }
             self.storage
                 .acknowledge_watched_change(owner, item, pending)?;
+            let _ = self.watched_replays.send((owner.clone(), item.to_owned()));
             return Ok(true);
         }
         Ok(false)
@@ -4294,12 +4330,14 @@ mod home_tests {
         );
         drop(engine);
         let engine = open();
-        assert!(
-            engine
-                .set_watched(saved.id.clone(), "42".into(), true)
-                .await
-                .is_err()
-        );
+        let mut replays = engine.subscribe_watched_replays();
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), true)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Ok(WatchedDelivery::Queued(CinlumError::Network { .. }))
+        ));
         saved.alternate_urls = vec![format!("https://127.0.0.1:{port}")];
         store_linked_server(&engine, &saved);
         // A custom proxy with a working /identity must not settle either
@@ -4324,8 +4362,16 @@ mod home_tests {
             .alternate_urls
             .push(format!("https://127-0-0-1.fixture.plex.direct:{port}"));
         store_linked_server(&engine, &saved);
-        // Only the standalone checkpoint succeeds. A 404 then an unmarked
-        // redirect preserve the choice and the checkpoint it supersedes.
+        // The first actual delivery gets an unmarked 404. A generic
+        // protocol header on the next 404 cannot establish rejection either.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), true)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Ok(WatchedDelivery::Queued(CinlumError::Network { .. }))
+        ));
+        // Only the unrelated standalone checkpoint succeeds.
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
         assert_eq!(
             engine
@@ -4334,12 +4380,15 @@ mod home_tests {
                 .unwrap(),
             None
         );
-        assert!(
-            engine
-                .set_watched(saved.id.clone(), "42".into(), false)
-                .await
-                .is_err()
-        );
+        // A later click blocked by the earlier attempt is not itself queued.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), false)
+            .unwrap();
+        assert!(matches!(
+            engine.deliver_watched_change_outcome(change).await,
+            Err(CinlumError::Network { .. })
+        ));
+        assert!(replays.try_recv().is_err());
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             Some((true, Some(old), false))
@@ -4350,7 +4399,12 @@ mod home_tests {
         );
         drop(engine);
         let engine = open();
+        let mut replays = engine.subscribe_watched_replays();
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert_eq!(
+            replays.try_recv().unwrap(),
+            (owner.clone(), "42".to_owned())
+        );
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             None
@@ -4361,12 +4415,14 @@ mod home_tests {
         );
         // A direct rejection identified by the expected Plex machine
         // does retire the request.
+        let change = engine
+            .prepare_watched_change(owner.clone(), "42".into(), false)
+            .unwrap();
         assert!(matches!(
-            engine
-                .set_watched(saved.id.clone(), "42".into(), false)
-                .await,
+            engine.deliver_watched_change_outcome(change).await,
             Err(CinlumError::Protocol { .. })
         ));
+        assert!(replays.try_recv().is_err());
         assert_eq!(
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             None

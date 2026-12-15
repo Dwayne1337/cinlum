@@ -29,8 +29,10 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_response(204)
         else:
             self.server.writes.append((url.path, parse_qs(url.query).get("key")))
-            status = [404, 302, 204, 403][len(self.server.writes) - 1]
+            status = [404, 404, 302, 204, 403][len(self.server.writes) - 1]
             self.send_response(status)
+            if len(self.server.writes) == 2:
+                self.send_header("X-Plex-Protocol", "1.0")
             if status == 403:
                 self.send_header("X-Plex-Machine-Identifier", "test")
         self.send_header("Content-Length", str(len(body)))
@@ -68,7 +70,7 @@ def main():
                 thread.join()
             assert not server.proxy_writes
             assert server.timelines == [["standalone"]], server.timelines
-            assert server.writes == [("/:/scrobble", ["42"])] * 3 + [("/:/unscrobble", ["42"])]
+            assert server.writes == [("/:/scrobble", ["42"])] * 4 + [("/:/unscrobble", ["42"])]
 
 
 if __name__ == "__main__":

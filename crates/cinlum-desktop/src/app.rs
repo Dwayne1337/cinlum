@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cinlum_core::engine::WatchedDelivery;
 use cinlum_core::{
     AdminUserAccessUpdate, AppSettings, CinlumEngine, DeepLinkAction, Hub, LibraryKind,
     LibrarySection, MediaItem, MediaStream, MediaType, SeerrRequestPayload, ServerConnection,
@@ -421,13 +422,15 @@ impl Progress {
 #[derive(Debug, PartialEq, Eq)]
 enum WatchedOutcome {
     Accepted(Option<String>),
+    Queued,
     Rejected,
 }
 
-impl From<Result<(), cinlum_core::CinlumError>> for WatchedOutcome {
-    fn from(result: Result<(), cinlum_core::CinlumError>) -> Self {
+impl From<Result<WatchedDelivery, cinlum_core::CinlumError>> for WatchedOutcome {
+    fn from(result: Result<WatchedDelivery, cinlum_core::CinlumError>) -> Self {
         match result {
-            Ok(()) => Self::Accepted(None),
+            Ok(WatchedDelivery::Accepted) => Self::Accepted(None),
+            Ok(WatchedDelivery::Queued(_)) => Self::Queued,
             Err(cinlum_core::CinlumError::WatchedChangeAccepted { message }) => {
                 Self::Accepted(Some(message))
             }
@@ -439,13 +442,22 @@ impl From<Result<(), cinlum_core::CinlumError>> for WatchedOutcome {
 #[test]
 fn watched_cleanup_failure_still_confirms_the_provider_change() {
     use cinlum_core::CinlumError;
-    assert_eq!(WatchedOutcome::from(Ok(())), WatchedOutcome::Accepted(None));
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::Accepted)),
+        WatchedOutcome::Accepted(None)
+    );
     let message = "Could not acknowledge local history".to_owned();
     assert_eq!(
         WatchedOutcome::from(Err(CinlumError::WatchedChangeAccepted {
             message: message.clone()
         })),
         WatchedOutcome::Accepted(Some(message.clone()))
+    );
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::Queued(CinlumError::Network {
+            message: message.clone()
+        }))),
+        WatchedOutcome::Queued
     );
     assert_eq!(
         WatchedOutcome::from(Err(CinlumError::Network { message })),
@@ -484,7 +496,8 @@ impl ProgressQueue {
                 match work {
                     ProgressWork::Report(id, report) => deliver(id, report).await,
                     ProgressWork::Watched(engine, change, result) => {
-                        let _ = result.send(engine.deliver_watched_change(change).await.into());
+                        let _ =
+                            result.send(engine.deliver_watched_change_outcome(change).await.into());
                     }
                 }
             }
@@ -554,8 +567,10 @@ impl WatchReplay {
         self.next = Some(now + Duration::from_secs(60));
         self.worker = Some(runtime.spawn(async move {
             // Core also matches every queued row to its original provider account.
-            if engine.active_profile().is_ok_and(|p| p.id == profile_id)
-                && engine.sync_offline_watch_states().await.is_err()
+            if engine
+                .sync_offline_watch_states_for_profile(profile_id)
+                .await
+                .is_err()
             {
                 tracing::warn!("Could not replay saved watch progress. Will retry.");
             }
@@ -851,6 +866,7 @@ pub struct CinlumApp {
     pub tokio: tokio::runtime::Handle,
     progress_queue: Option<ProgressQueue>,
     watch_replay: WatchReplay,
+    watched_replays: tokio::sync::broadcast::Receiver<(cinlum_core::ProgressOwner, String)>,
     pub focus_handle: FocusHandle,
     pub version_picker_focus: FocusHandle,
     pub first_version_focus: FocusHandle,
@@ -1152,6 +1168,7 @@ impl CinlumApp {
             report.deliver(progress_engine.clone(), id)
         });
         let mut app = Self {
+            watched_replays: engine.subscribe_watched_replays(),
             engine,
             images,
             tokio,
@@ -1338,6 +1355,7 @@ impl CinlumApp {
         self.poll_opening_video(window, cx);
         self.tick_player_controls(window, cx);
         self.poll_remote(cx);
+        self.refresh_watched_replays(cx);
         let now = Instant::now();
         if !self.profile_loading
             && !self.servers.is_empty()
@@ -3140,6 +3158,73 @@ impl CinlumApp {
         .detach();
     }
 
+    fn owns_watch_change(&self, owner: &cinlum_core::ProgressOwner) -> bool {
+        self.active_profile
+            .as_ref()
+            .and_then(|profile| {
+                crate::state::mutation_owner(&self.servers, &profile.id, &owner.server_id)
+            })
+            .as_ref()
+            == Some(owner)
+    }
+
+    fn refresh_watched_replays(&mut self, cx: &mut Context<Self>) {
+        use tokio::sync::broadcast::error::TryRecvError;
+        if self.profile_loading {
+            return;
+        }
+        let mut servers = HashSet::new();
+        let mut refresh_detail = false;
+        loop {
+            match self.watched_replays.try_recv() {
+                Ok((owner, item)) => {
+                    if !self.owns_watch_change(&owner) {
+                        continue;
+                    }
+                    refresh_detail |= self.detail_view.server_id == owner.server_id
+                        && self.detail_view.item_id == item;
+                    self.detail_cache.remove(&(owner.server_id.clone(), item));
+                    servers.insert(owner.server_id);
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    // A long suspension can overflow the notification buffer.
+                    // Re-read current data without applying cross-profile values.
+                    self.detail_cache.clear();
+                    servers.extend(self.servers.iter().map(|server| server.id.clone()));
+                    refresh_detail = true;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        if servers.is_empty() {
+            return;
+        }
+        if refresh_detail {
+            self.detail_reads = Default::default();
+            if matches!(self.selection, Destination::MediaDetail { .. }) {
+                self.retry_full_detail(cx);
+            } else {
+                self.detail_view = Default::default();
+            }
+        }
+        for server in &servers {
+            self.library_cache.expire_after_change(
+                server,
+                &self.library_view.server_id,
+                self.library_snapshot.as_mut(),
+                &mut self.pending_library_snapshot,
+            );
+        }
+        if servers.contains(&self.library_view.server_id) {
+            if matches!(self.selection, Destination::Library { .. }) {
+                self.refresh_library(cx);
+            } else {
+                self.cancel_library_load();
+            }
+        }
+        self.refresh_all(cx);
+    }
+
     pub fn toggle_watched(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         let next = !item.is_watched;
         let engine = Arc::clone(&self.engine);
@@ -3154,7 +3239,7 @@ impl CinlumApp {
         let Some(queue) = &self.progress_queue else {
             return;
         };
-        let Ok(change) = engine.prepare_watched_change(owner, item.id.clone(), next) else {
+        let Ok(change) = engine.prepare_watched_change(owner.clone(), item.id.clone(), next) else {
             self.error_banner = Some("Could not update watched status. Please try again.".into());
             cx.notify();
             return;
@@ -3164,14 +3249,24 @@ impl CinlumApp {
         cx.spawn(async move |weak, cx| {
             let result = pending.await;
             let _ = weak.update(cx, |app, cx| {
-                if app.profile_generation != profile_generation {
+                if app.profile_generation != profile_generation || !app.owns_watch_change(&owner) {
                     return;
                 }
-                let Ok(WatchedOutcome::Accepted(warning)) = result else {
-                    app.error_banner =
-                        Some("Could not update watched status. Please try again.".into());
-                    cx.notify();
-                    return;
+                let warning = match result {
+                    Ok(WatchedOutcome::Accepted(warning)) => warning,
+                    Ok(WatchedOutcome::Queued) => {
+                        app.toast = Some(
+                            "Watched status saved locally. Cinlum will retry automatically.".into(),
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    Ok(WatchedOutcome::Rejected) | Err(_) => {
+                        app.error_banner =
+                            Some("Could not update watched status. Please try again.".into());
+                        cx.notify();
+                        return;
+                    }
                 };
                 if let Some(message) = warning {
                     app.error_banner = Some(format!("Watched status updated. {message}"));
@@ -7637,6 +7732,58 @@ mod progress_tests {
         tokio::time::timeout(Duration::from_secs(5), work)
             .await
             .unwrap_or_else(|_| panic!("progress fixture timed out waiting for {step}"))
+    }
+
+    #[tokio::test]
+    async fn desktop_reports_only_the_current_persisted_watch_choice_as_queued() {
+        use cinlum_core::storage::{PlexLinkUpdate, Storage, database_path};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = engine.active_profile().unwrap();
+        let storage = Storage::open(database_path(dir.path())).unwrap();
+        let server = serde_json::from_value(serde_json::json!({
+            "profile_id": profile.id, "id": "library", "name": "Library",
+            "machine_id": "fixture", "server_type": "Plex", "access_token": "fixture",
+            "base_url": "http://127.0.0.1:1", "alternate_urls": [],
+            "is_owned": false, "is_online": true
+        }))
+        .unwrap();
+        storage
+            .commit_plex_link(PlexLinkUpdate {
+                local: &profile.id,
+                owner: &profile,
+                member: &profile,
+                account_token: "account",
+                member_token: "member",
+                servers: &[server],
+                expected_revision: None,
+            })
+            .unwrap();
+        let owner = ProgressOwner::from(&engine.list_servers().unwrap()[0]);
+        let queue = ProgressQueue::new(&tokio::runtime::Handle::current(), |_, _| async {});
+        let mut replays = engine.subscribe_watched_replays();
+        let prepare = |watched| {
+            engine
+                .prepare_watched_change(owner.clone(), "film".into(), watched)
+                .unwrap()
+        };
+        let result = queue.watched(engine.clone(), prepare(true));
+        assert_eq!(
+            progress_step("queued watched change", result)
+                .await
+                .unwrap(),
+            super::WatchedOutcome::Queued
+        );
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+        assert!(replays.try_recv().is_err());
+
+        let stale = prepare(false);
+        engine.remove_server(owner.server_id).unwrap();
+        let result = queue.watched(engine, stale);
+        assert_eq!(
+            progress_step("retired watch owner", result).await.unwrap(),
+            super::WatchedOutcome::Rejected
+        );
     }
 
     #[tokio::test]
