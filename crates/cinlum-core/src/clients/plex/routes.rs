@@ -173,6 +173,15 @@ fn ambiguous_numeric_routes(server: &ServerConnection) -> std::collections::Hash
     ambiguous
 }
 
+fn saved_numeric_routes(server: &ServerConnection) -> std::collections::HashSet<&str> {
+    let ambiguous = ambiguous_numeric_routes(server);
+    std::iter::once(&server.base_url)
+        .chain(&server.alternate_urls)
+        .map(|url| url.trim_end_matches('/'))
+        .filter(|url| ambiguous.contains(*url))
+        .collect()
+}
+
 fn permits_http(resource: &Value, server: &ServerConnection) -> bool {
     resource["httpsRequired"].as_bool() == Some(false)
         && resource["clientIdentifier"].as_str() == Some(&server.machine_id)
@@ -337,11 +346,7 @@ impl PlexClient {
     /// A separately advertised numeric route can still be the only working
     /// metadata path. Resolve legacy ambiguity without persisting the result.
     pub(crate) async fn confirmed_numeric_base(&self, server: &ServerConnection) -> Option<String> {
-        let ambiguous = ambiguous_numeric_routes(server);
-        let stored: Vec<_> = std::iter::once(&server.base_url)
-            .chain(&server.alternate_urls)
-            .filter(|url| ambiguous.contains(url.trim_end_matches('/')))
-            .collect();
+        let stored = saved_numeric_routes(server);
         if stored.is_empty() {
             return None;
         }
@@ -352,7 +357,7 @@ impl PlexClient {
         // for the remaining saved candidates are subject to MAX_ROUTES.
         let routes: Vec<_> = advertised_routes(&resource)
             .into_iter()
-            .filter(|url| stored.iter().any(|r| same_route(r, url)))
+            .filter(|url| stored.contains(url.trim_end_matches('/')))
             .collect();
         let route = self.probe_urls(&routes, &server.machine_id).await?;
         // A changed link while waiting for the network retires this decision.
@@ -425,19 +430,37 @@ impl PlexClient {
             // for this metadata read, even when no alias can be synthesized.
             return Some(server.base_url.clone());
         }
-        let route = match saved_routes(server).into_iter().find(matches) {
-            Some(route) => route,
-            None => self
-                .numeric_playback_routes(server, member)
-                .await
+        let saved = saved_routes(server).into_iter().find(matches);
+        let route = if let Some(route) = saved {
+            route
+        } else {
+            // A numeric address advertised in its own right need not have
+            // enough alias fields to synthesize it. Only consider addresses
+            // that are both saved and still advertised, or independently
+            // meet the stricter derivation rules.
+            let resource = self.current_resource(server, member?).await?;
+            let stored = saved_numeric_routes(server);
+            advertised_routes(&resource)
                 .into_iter()
-                .find(matches)?,
+                .filter(|url| stored.contains(url.trim_end_matches('/')))
+                .find(matches)
+                .or_else(|| {
+                    numeric_fallbacks(&resource, server)
+                        .into_iter()
+                        .find(matches)
+                })?
         };
         // The account listing can outlive a LAN address assignment. Recheck
         // the machine before binding new resources to a different route.
-        self.probe_identity(&route, &server.machine_id)
-            .await
-            .then_some(route)
+        if !self.probe_identity(&route, &server.machine_id).await {
+            return None;
+        }
+        if let (Some(lookup), Some(member)) = (&self.linked_member, member)
+            && lookup(server)? != member
+        {
+            return None;
+        }
+        Some(route)
     }
 
     pub(crate) async fn resolve_direct_play_route(
@@ -687,6 +710,62 @@ mod tests {
             .await
             .expect("saved subtitle route fixture timed out");
             assert_eq!(result.as_deref(), (machine == "m").then_some(active));
+        }
+    }
+
+    #[tokio::test]
+    async fn subtitle_refresh_reconfirms_advertised_numeric_part_after_https_recovers() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()))
+                .with_linked_member(|_| Some("member".into()));
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let mut server = fixture(alias, vec![numeric.into()]);
+        server.id = "plex-m".into();
+        let (edition, session) = active_session(numeric);
+        for case in ["available", "withdrawn", "https_only", "different_machine"] {
+            let provider = async {
+                let mut connections = vec![json!({"uri":alias})];
+                if case != "withdrawn" {
+                    connections
+                        .push(json!({"uri":format!("{numeric}/"),"local":true,"relay":false}));
+                }
+                let listing = json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                    "httpsRequired":case == "https_only","connections":connections}]);
+                let machine = if case == "different_machine" {
+                    "other"
+                } else {
+                    "m"
+                };
+                for (prefix, data) in [
+                    ("GET http://account.invalid/api/v2/resources?", listing),
+                    (
+                        "GET http://10.20.30.40:32400/identity ",
+                        json!({"MediaContainer":{"machineIdentifier":machine}}),
+                    ),
+                ] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = super::super::read_fixture_headers(&mut socket).await;
+                    assert!(request.starts_with(prefix));
+                    if prefix.ends_with("/identity ") {
+                        assert!(!matches!(case, "withdrawn" | "https_only"));
+                    }
+                    let body = data.to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+                std::future::pending::<()>().await;
+            };
+            let route = tokio::select! {
+                _ = provider => unreachable!(),
+                result = client.session_part_route(&server, std::slice::from_ref(&edition), &session, Some("member")) => result,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("subtitle fixture timed out"),
+            };
+            assert_eq!(
+                route.as_deref().map(|r| r.trim_end_matches('/')),
+                (case == "available").then_some(numeric)
+            );
         }
     }
 
