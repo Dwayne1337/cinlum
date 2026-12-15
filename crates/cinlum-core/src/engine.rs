@@ -3083,6 +3083,16 @@ impl CinlumEngine {
         let mut session =
             self.video_session(&resolved, &detail, version.map(|v| v.id.as_str()), quality)?;
 
+        if for_playback
+            && server.server_type == ServerType::Plex
+            && session.is_direct_play
+            && let Some(version) = detail.versions.iter().find(|v| v.id == session.version_id)
+        {
+            self.plex
+                .resolve_direct_play_route(&server, &resolved.base_url, version, &mut session)
+                .await;
+        }
+
         // Download preparation only needs the selected episode.
         if for_playback
             && detail.item.media_type == MediaType::Episode
@@ -4527,6 +4537,171 @@ mod home_tests {
             results.movies[0].badges.resolution,
             results.movies[0].alternate_copies[0].resolution
         );
+    }
+
+    #[tokio::test]
+    async fn direct_play_checks_the_selected_part_and_keeps_failover_session_local() {
+        use crate::clients::plex::read_fixture_headers;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Both routes can serve metadata. Vary what they return for edition 2.
+        #[derive(Clone, Copy)]
+        enum Part {
+            Error,
+            Byte,
+            Full,
+            Empty,
+            Html,
+        }
+        use Part::*;
+        async fn endpoint(
+            prefix: &'static str,
+            machine: &'static str,
+            part: Part,
+        ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}{prefix}", listener.local_addr().unwrap());
+            let signed = format!("{base}/external.vtt?signature=independent");
+            let parts = Arc::new(AtomicUsize::new(0));
+            let count = parts.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_fixture_headers(&mut socket).await;
+                    let path = request
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .strip_prefix(prefix)
+                        .unwrap();
+                    let (code, body, content_type) = if path == "/identity" {
+                        (
+                            "200 OK",
+                            serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
+                                .to_string(),
+                            "application/json",
+                        )
+                    } else if path.starts_with("/library/metadata/movie?") {
+                        ("200 OK", serde_json::json!({"MediaContainer":{"Metadata":[{
+                            "ratingKey":"movie","type":"movie","title":"Film","viewOffset":42000,
+                            "Chapter":[{"thumb":"/chapter"}],
+                            "Media":[{"id":1,"Part":[{"id":1,"key":"/parts/first"}]},
+                                {"id":2,"Part":[{"id":2,"key":"/parts/second?edition=2","Stream":[
+                                    {"streamType":3,"key":"/captions"},
+                                    {"streamType":3,"key":"https://cdn.example/captions.vtt"},
+                                    {"streamType":3,"key":signed}
+                                ]}]}]
+                        }]}}).to_string(), "application/json")
+                    } else {
+                        assert!(path.starts_with("/parts/second?edition=2&"));
+                        assert!(
+                            request
+                                .to_ascii_lowercase()
+                                .contains("\r\nrange: bytes=0-0\r\n")
+                        );
+                        count.fetch_add(1, Ordering::SeqCst);
+                        match part {
+                            Error => ("500 Internal Server Error", "failed".into(), "text/plain"),
+                            Byte => ("206 Partial Content", "x".into(), "video/mp4"),
+                            Full => ("200 OK", "movie".into(), "application/octet-stream"),
+                            Empty => ("200 OK", String::new(), "video/mp4"),
+                            Html => (
+                                "200 OK",
+                                "<html>Login</html>".into(),
+                                "text/html; charset=UTF-8",
+                            ),
+                        }
+                    };
+                    let range = if code == "206 Partial Content" {
+                        "Content-Range: bytes 0-0/1234\r\n"
+                    } else {
+                        ""
+                    };
+                    let _ = socket.write_all(format!(
+                        "HTTP/1.1 {code}\r\n{range}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+                    ).as_bytes()).await;
+                }
+            });
+            (base, parts, task)
+        }
+
+        for (original, machine, alternate, switch, expected_probes) in [
+            (Error, "test", Byte, true, 1),
+            (Error, "test", Full, true, 1),
+            (Byte, "test", Byte, false, 0),
+            (Error, "other", Byte, false, 0),
+            (Error, "test", Empty, false, 1),
+            (Error, "test", Html, false, 1),
+        ] {
+            let (base, first_count, first) = endpoint("/proxy", "test", original).await;
+            let (other, second_count, second) = endpoint("/local", machine, alternate).await;
+            let dir = tempfile::tempdir().unwrap();
+            let engine = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+            let mut connection = server(base.clone(), "plex");
+            connection.alternate_urls = vec![other.clone()];
+            engine.add_manual_server(connection.clone()).unwrap();
+            for (playback, quality) in [
+                (false, TranscodeQuality::Original),
+                (true, TranscodeQuality::P720Mbps4),
+            ] {
+                engine
+                    .prepare_video_source(
+                        "plex".into(),
+                        "movie".into(),
+                        Some("2".into()),
+                        quality,
+                        playback,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(first_count.load(Ordering::SeqCst), 0);
+            let (_, session) = engine
+                .prepare_video_playback(
+                    "plex".into(),
+                    "movie".into(),
+                    Some("2".into()),
+                    TranscodeQuality::Original,
+                )
+                .await
+                .unwrap();
+            let expected = if switch { &other } else { &base };
+            assert!(
+                session
+                    .stream_url
+                    .starts_with(&format!("{expected}/parts/second?edition=2&"))
+            );
+            assert!(
+                session
+                    .hls_stream_url
+                    .as_ref()
+                    .unwrap()
+                    .contains("mediaIndex=1&")
+            );
+            for resource in [
+                session.hls_stream_url.as_ref().unwrap(),
+                session.scrub_bif_url.as_ref().unwrap(),
+                session.subtitle_streams[0].external_url.as_ref().unwrap(),
+                session.chapters[0].thumb_url.as_ref().unwrap(),
+            ] {
+                assert!(resource.starts_with(&format!("{expected}/")));
+            }
+            assert_eq!(
+                session.subtitle_streams[1].external_url.as_deref(),
+                Some("https://cdn.example/captions.vtt")
+            );
+            assert_eq!(
+                session.subtitle_streams[2].external_url.as_ref().unwrap(),
+                &format!("{base}/external.vtt?signature=independent")
+            );
+            assert_eq!(session.resume_position_ms, 42000);
+            assert_eq!(session.progress_owner, Some((&connection).into()));
+            assert_eq!(engine.storage.get_server("plex").unwrap().base_url, base);
+            assert_eq!(first_count.load(Ordering::SeqCst), 1);
+            assert_eq!(second_count.load(Ordering::SeqCst), expected_probes);
+            first.abort();
+            second.abort();
+        }
     }
 
     #[tokio::test]

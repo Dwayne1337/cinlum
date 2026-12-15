@@ -18,6 +18,8 @@ HTTP does not encrypt credentials, access tokens, or media. Use HTTPS for connec
 
 Shared Rust provider/API and download clients reject redirects that change the original scheme, host, or effective port, keeping their authentication headers on that origin. Use the server's canonical address when it redirects elsewhere. External lyric URLs are fetched without the media-server token. This targeted credential policy does not enforce HTTPS or replace the separate transport behavior of native playback and image loaders.
 
+During Plex discovery, Cinlum can try a numeric HTTP address when a local `plex.direct` hostname is unavailable. Plex must explicitly permit HTTP and list the same private IPv4 address and port for a local, non-relay connection. Set **Secure connections** to **Required** on the Plex server to prevent this fallback on discovery. HTTP remains unencrypted. Cinlum checks the Plex machine identifier before using an alternate route for playback.
+
 Android playback scopes provider headers to the original stream's scheme, host and effective port. This applies to each HTTP exchange, including HLS resources and redirects. External subtitle requests remain independent. Other origins can still serve media using their own signed URLs. The player rejects URLs that copy a provider token into a query value on a different origin and does not follow redirects between HTTP and HTTPS.
 
 The optional developer debug bridge is excluded from production packages.

@@ -10,6 +10,7 @@ const PLEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 use super::{DEVICE, PLATFORM as PLEX_PLATFORM};
 
 mod live;
+mod routes;
 
 pub struct PlexClient {
     http: Client,
@@ -172,29 +173,7 @@ impl PlexClient {
                     .to_string();
                 let is_owned = plex_flag(&res["owned"]);
 
-                let mut urls = Vec::new();
-                if let Some(conns) = res["connections"].as_array() {
-                    // Prefer local non-relay, then remote non-relay, then relay
-                    let mut scored: Vec<(i32, String)> = conns
-                        .iter()
-                        .filter_map(|c| {
-                            let uri = c["uri"].as_str()?.to_string();
-                            let local = c["local"].as_bool().unwrap_or(false);
-                            let relay = c["relay"].as_bool().unwrap_or(false);
-                            let score = if local && !relay {
-                                0
-                            } else if !relay {
-                                1
-                            } else {
-                                2
-                            };
-                            Some((score, uri))
-                        })
-                        .collect();
-                    scored.sort_by_key(|(s, _)| *s);
-                    urls = scored.into_iter().map(|(_, u)| u).collect();
-                }
-
+                let urls = routes::advertised_routes(res);
                 if !urls.is_empty() {
                     let verified_url = self.probe_urls(&urls, &machine_id).await;
                     let is_online = verified_url.is_some();
@@ -219,53 +198,6 @@ impl PlexClient {
             }
         }
         Ok(servers)
-    }
-
-    async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
-        use futures_util::{StreamExt, stream};
-        if machine_id.trim().is_empty() {
-            return None;
-        }
-        // Poll probes within the calling future. Detached Tokio tasks can stall
-        // when this future is driven through UniFFI's foreign-runtime adapter.
-        let candidates: Vec<_> = urls
-            .iter()
-            .filter(|url| {
-                url::Url::parse(url).is_ok_and(|base| {
-                    matches!(base.scheme(), "http" | "https")
-                        && base.has_host()
-                        && base.username().is_empty()
-                        && base.password().is_none()
-                        && base.query().is_none()
-                        && base.fragment().is_none()
-                })
-            })
-            .take(8)
-            .map(|url| (url.clone(), self.http.clone(), self.base_headers(None)))
-            .collect();
-        let probes = stream::iter(candidates)
-            .map(|(url, http, headers)| async move {
-                let response = http
-                    .get(format!("{}/identity", url.trim_end_matches('/')))
-                    .headers(headers)
-                    .timeout(Duration::from_secs(3))
-                    .send()
-                    .await;
-                let response = response
-                    .ok()
-                    .filter(|response| response.status().is_success())?;
-                let identity = response.json::<Value>().await.ok()?;
-                plex_identity_matches(&identity, machine_id).then_some(url)
-            })
-            // Run all candidates concurrently, yield them in discovery preference order.
-            .buffered(8);
-        futures_util::pin_mut!(probes);
-        while let Some(result) = probes.next().await {
-            if result.is_some() {
-                return result;
-            }
-        }
-        None
     }
 
     pub async fn get_home_users(&self, auth_token: &str) -> Result<Vec<UserProfile>> {
@@ -503,14 +435,7 @@ impl PlexClient {
         {
             return url.clone();
         }
-        let mut urls = vec![server.base_url.clone()];
-        urls.extend(
-            server
-                .alternate_urls
-                .iter()
-                .filter(|u| **u != server.base_url)
-                .cloned(),
-        );
+        let urls = routes::connection_routes(server);
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
         result
@@ -1398,12 +1323,7 @@ impl PlexClient {
         };
 
         let (stream_url, is_direct_play) = if quality == TranscodeQuality::Original {
-            let part_key = version
-                .part_key
-                .clone()
-                .filter(|k| !k.is_empty())
-                .unwrap_or_else(|| format!("/library/parts/{}/file", version.part_id));
-            (plex_part_url(base, &part_key, &server.access_token)?, true)
+            (version_part_url(base, version, &server.access_token)?, true)
         } else {
             (hls_url.clone(), false)
         };
@@ -2988,6 +2908,17 @@ fn plex_library_page(
         items,
         total_count: total.map(|n| n.min(i32::MAX as u64) as i32),
     })
+}
+
+fn version_part_url(base: &str, version: &MediaVersion, token: &str) -> Result<String> {
+    match version.part_key.as_deref().filter(|key| !key.is_empty()) {
+        Some(key) => plex_part_url(base, key, token),
+        None => plex_part_url(
+            base,
+            &format!("/library/parts/{}/file", version.part_id),
+            token,
+        ),
+    }
 }
 
 fn plex_part_url(base: &str, part_key: &str, token: &str) -> Result<String> {
