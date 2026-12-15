@@ -718,7 +718,21 @@ impl DownloadManager {
                         message: "This download has already completed.".into(),
                     });
                 }
-                if existing.progress_owner.is_some() && existing.progress_owner != dl.progress_owner
+                let reconnecting = retry.is_some()
+                    && matches!(
+                        existing.status,
+                        DownloadStatus::Paused | DownloadStatus::Failed
+                    )
+                    && existing
+                        .progress_owner
+                        .as_ref()
+                        .zip(dl.progress_owner.as_ref())
+                        .is_some_and(|(saved, current)| {
+                            crate::storage::legacy_plex_download_owner(saved, current)
+                        });
+                if existing.progress_owner.is_some()
+                    && existing.progress_owner != dl.progress_owner
+                    && !reconnecting
                 {
                     return Err(CinlumError::InvalidInput {
                         message: "The download account changed. Please retry.".into(),
@@ -736,8 +750,9 @@ impl DownloadManager {
                 {
                     retry = Some(RetryMode::Resume);
                 }
-                let adopting_legacy =
-                    existing.progress_owner.is_none() && dl.progress_owner.is_some();
+                let adopting_legacy = (existing.progress_owner.is_none()
+                    && dl.progress_owner.is_some())
+                    || reconnecting;
                 // A failed range request can leave bytes on disk even when the
                 // last persisted counter was zero. Resume never replaces them.
                 if retry.is_some() {
@@ -1917,6 +1932,52 @@ mod lifecycle_tests {
             DownloadStatus::Failed
         );
         assert!(std::fs::read(path).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconnecting_plex_resume_requires_matching_digest_and_partial_source() {
+        let (dir, storage, manager) = setup();
+        let mut row = item(dir.path(), &storage, "movie");
+        let bare = ProgressOwner {
+            profile_id: row.profile_id.clone(),
+            server_id: row.server_id.clone(),
+            account: "a".repeat(64),
+        };
+        let edition = scoped_download_id(&row.profile_id, &row.server_id, &row.item_id, "A");
+        row.id = crate::storage::account_download_id(&edition, &bare);
+        row.progress_owner = Some(bare.clone());
+        row.version_id = Some("A".into());
+        row.status = DownloadStatus::Paused;
+        let path = row.local_path.clone().unwrap();
+        std::fs::write(&path, b"old").unwrap();
+        storage.upsert_download(&row).unwrap();
+        let server = Server::new(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nETag: \"a\"\r\n\r\nnew").await;
+        storage
+            .set_download_resume_state(
+                &row.id,
+                &row.profile_id,
+                Some(&DownloadResumeState {
+                    source_fingerprint: source_fingerprint(&row, &server.url, &[]),
+                    final_url_digest: final_url_digest(&server.url),
+                    prefix_sha256: test_digest(b"old"),
+                    etag: "\"a\"".into(),
+                    total_bytes: 6,
+                }),
+            )
+            .unwrap();
+        let retry = |digest: &str, url: &str| {
+            let mut selected = row.clone();
+            selected.progress_owner = Some(ProgressOwner {
+                account: format!("manual-plex:{digest}"),
+                ..bare.clone()
+            });
+            manager.register_download(selected, url.into(), vec![], Some(RetryMode::Resume))
+        };
+        assert!(retry(&"b".repeat(64), &server.url).is_err());
+        assert!(retry(&bare.account, "http://different.invalid").is_err());
+        retry(&bare.account, &server.url).unwrap();
+        wait_idle(&manager).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"oldnew");
     }
 
     #[tokio::test]

@@ -185,6 +185,18 @@ fn download_id_for_account(edition_id: &str, account: &str) -> String {
     )
 }
 
+// A disconnected server could not be classified at upgrade. Only an
+// explicit retry can adopt its old bare digest, never another scoped key.
+pub(crate) fn legacy_plex_download_owner(saved: &ProgressOwner, current: &ProgressOwner) -> bool {
+    saved.profile_id == current.profile_id
+        && saved.server_id == current.server_id
+        && current
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| current.account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+            == Some(saved.account.as_str())
+}
+
 pub(crate) fn matches_download_edition(row: &DownloadItem, edition_id: &str) -> bool {
     if row.id == edition_id {
         return true;
@@ -2293,14 +2305,10 @@ impl Storage {
         Ok(())
     }
 
-    // The delivery lock serializes manual requests across processes. Checkpoints
-    // are still free to replace one another while the provider request is in flight.
-    pub(crate) fn journal_watched_change(
+    pub(crate) fn pending_in_other_plex_mode(
         &self,
         owner: &ProgressOwner,
         item: &str,
-        watched: bool,
-        pending: Option<i64>,
     ) -> Result<bool> {
         // The delivery lock also covers the other registration mode. Both
         // modes can update the same Plex item, but neither may send, discard
@@ -2320,11 +2328,27 @@ impl Storage {
                 account,
                 ..owner.clone()
             };
-            if matches!(self.manual_watch_change(&other, item)?, Some((_, _, false))) {
-                return Err(CinlumError::InvalidInput {
-                    message: "This title has a pending watched change on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
-                });
-            }
+            return Ok(matches!(
+                self.manual_watch_change(&other, item)?,
+                Some((_, _, false))
+            ));
+        }
+        Ok(false)
+    }
+
+    // The delivery lock serializes manual requests across processes. Checkpoints
+    // are still free to replace one another while the provider request is in flight.
+    pub(crate) fn journal_watched_change(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        watched: bool,
+        pending: Option<i64>,
+    ) -> Result<bool> {
+        if self.pending_in_other_plex_mode(owner, item)? {
+            return Err(CinlumError::InvalidInput {
+                message: "This title has a pending watched change on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
+            });
         }
         // Only a request known never to have left this client can be
         // replaced. Move its checkpoint boundary to the latest button press.

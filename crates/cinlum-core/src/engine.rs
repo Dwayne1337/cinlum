@@ -1157,6 +1157,7 @@ impl CinlumEngine {
         if state == "started" || (state == "stopped" && duration_ms <= 0) {
             if let Some(server) = self.playback_server(&owner)?
                 && (server.server_type != ServerType::Plex || state == "stopped")
+                && !self.storage.pending_in_other_plex_mode(&owner, &item_id)?
             {
                 self.send_progress(&server, &item_id, position_ms, duration_ms.max(0), &state)
                     .await?;
@@ -1277,10 +1278,12 @@ impl CinlumEngine {
         }
         let entries = self.offline_watch_replay(&profile_id)?;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
-            if self
-                .storage
-                .manual_watch_change(&(&server).into(), &item_id)?
-                .is_some()
+            let owner = ProgressOwner::from(&server);
+            if self.storage.pending_in_other_plex_mode(&owner, &item_id)?
+                || self
+                    .storage
+                    .manual_watch_change(&owner, &item_id)?
+                    .is_some()
             {
                 continue;
             }
@@ -2746,6 +2749,9 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
+        if self.storage.pending_in_other_plex_mode(&owner, &item_id)? {
+            return Ok(()); // Leave the durable checkpoint queued.
+        }
         self.recover_watched_change(&server, &owner, &item_id)
             .await?;
         // Recovery can await a provider while a sign-in replaces the
@@ -3557,11 +3563,9 @@ impl CinlumEngine {
                 .storage
                 .get_server_for_profile(&row.server_id, &context.id)?;
             let owner = ProgressOwner::from(&server);
-            if row
-                .progress_owner
-                .as_ref()
-                .is_some_and(|saved| *saved != owner)
-            {
+            if row.progress_owner.as_ref().is_some_and(|saved| {
+                *saved != owner && !crate::storage::legacy_plex_download_owner(saved, &owner)
+            }) {
                 return Err(CinlumError::InvalidInput {
                     message: "Reconnect the original account to retry this download.".into(),
                 });
@@ -3569,7 +3573,7 @@ impl CinlumEngine {
             // Only a worker-verified completion for this account and exact
             // edition can finish locally. Restart always requests new bytes.
             if mode == RetryMode::Resume
-                && row.progress_owner.is_some()
+                && row.progress_owner.as_ref() == Some(&owner)
                 && let Some(version) = row.version_id.as_deref().filter(|v| !v.is_empty())
                 && crate::storage::matches_download_edition(
                     &row,
@@ -5376,6 +5380,18 @@ mod home_tests {
             .storage
             .reject_manual_request(&(&manual).into(), "other")
             .unwrap();
+        let manual_owner = ProgressOwner::from(&manual);
+        tokio::select! {
+            _ = listener.accept() => panic!("a competing timeline was delivered"),
+            result = engine.report_playback_progress(manual_owner, "43".into(), 98, 100, "stopped".into()) => result.unwrap(),
+        }
+        assert!(
+            engine
+                .storage
+                .item_watch_update_id(&manual, "43")
+                .unwrap()
+                .is_some()
+        );
         let legacy = legacy_plex_owner(&manual);
         assert_ne!(legacy, owner);
         assert_eq!(
