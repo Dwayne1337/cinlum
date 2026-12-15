@@ -313,8 +313,30 @@ impl PlexClient {
         .flatten()
     }
 
-    async fn serves_part(&self, url: &str, token: &str) -> bool {
-        let mut headers = self.base_headers(Some(token));
+    async fn serves_part(
+        &self,
+        url: &str,
+        server: &ServerConnection,
+        member: Option<&str>,
+    ) -> bool {
+        // Acquire the shared lock before checking the captured link, and
+        // hold it through the authenticated HTTP exchange. Identity probes
+        // and fresh listing requests do not block account changes.
+        let _link = if member.is_some()
+            && url.starts_with("http://")
+            && let Some(storage) = &self.storage
+        {
+            let Ok(Some(lock)) = storage.plex_link_lock(&server.profile_id, false) else {
+                return false;
+            };
+            Some(lock)
+        } else {
+            None
+        };
+        if !self.route_link_current(server, member) {
+            return false;
+        }
+        let mut headers = self.base_headers(Some(&server.access_token));
         headers.insert(header::ACCEPT, header::HeaderValue::from_static("*/*"));
         let Ok(mut response) = self
             .http
@@ -454,7 +476,7 @@ impl PlexClient {
             let Ok(url) = version_part_url(&route, version, &server.access_token) else {
                 continue;
             };
-            if self.serves_part(&url, &server.access_token).await {
+            if self.serves_part(&url, server, member).await {
                 return self.route_link_current(server, member).then_some(route);
             }
         }
@@ -525,9 +547,7 @@ impl PlexClient {
         routes.retain(|route| !same_route(route, base));
         if (routes.is_empty() && !numeric)
             || !self.route_link_current(server, member)
-            || self
-                .serves_part(&session.stream_url, &server.access_token)
-                .await
+            || self.serves_part(&session.stream_url, server, member).await
         {
             return None;
         }

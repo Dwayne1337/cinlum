@@ -33,6 +33,7 @@ impl PlaybackResources {
     }
 }
 
+#[cfg(test)]
 type LinkedMember = dyn Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync;
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,8 @@ enum RouteScope {
 }
 
 pub struct PlexClient {
+    storage: Option<std::sync::Arc<crate::storage::Storage>>,
+    #[cfg(test)]
     linked_member: Option<Box<LinkedMember>>,
     http: Client,
     write_http: Client,
@@ -72,6 +75,8 @@ impl PlexClient {
             .build()
             .expect("external resource HTTP client");
         Self {
+            storage: None,
+            #[cfg(test)]
             linked_member: None,
             http,
             write_http,
@@ -82,6 +87,12 @@ impl PlexClient {
         }
     }
 
+    pub(crate) fn with_storage(mut self, storage: std::sync::Arc<crate::storage::Storage>) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_linked_member(
         mut self,
         lookup: impl Fn(&ServerConnection) -> Result<Option<String>> + Send + Sync + 'static,
@@ -481,8 +492,12 @@ impl PlexClient {
     }
 
     pub(crate) fn route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
-        match &self.linked_member {
-            Some(lookup) => lookup(server),
+        #[cfg(test)]
+        if let Some(lookup) = &self.linked_member {
+            return lookup(server);
+        }
+        match &self.storage {
+            Some(storage) => storage.plex_route_member(server),
             None => Ok(None),
         }
     }

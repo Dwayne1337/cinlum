@@ -195,6 +195,7 @@ impl DownloadRegistry<'_> {
 }
 
 pub struct Storage {
+    plex_lock_dir: Option<PathBuf>,
     download_lock_dir: Option<PathBuf>,
     download_claims: Mutex<HashMap<String, Weak<DownloadClaim>>>,
     conn: Mutex<Connection>,
@@ -206,8 +207,8 @@ impl Storage {
             std::fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(db_path.as_ref())?;
-        let download_lock_dir = if db.path().is_some_and(|path| !path.is_empty()) {
-            Some(std::fs::canonicalize(db_path)?.with_added_extension("download-locks"))
+        let database = if db.path().is_some_and(|path| !path.is_empty()) {
+            Some(std::fs::canonicalize(db_path)?)
         } else {
             None
         };
@@ -529,7 +530,10 @@ impl Storage {
         conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
         conn.commit()?;
         let storage = Self {
-            download_lock_dir,
+            plex_lock_dir: database
+                .as_ref()
+                .map(|path| path.with_added_extension("plex-locks")),
+            download_lock_dir: database.map(|path| path.with_added_extension("download-locks")),
             download_claims: Mutex::default(),
             conn: Mutex::new(db),
         };
@@ -771,6 +775,7 @@ impl Storage {
         registry: &DownloadRegistry<'_>,
     ) -> Result<()> {
         self.require_deletable_profile(profile_id)?;
+        let _link = self.plex_link_lock(profile_id, true)?;
         let mut db = self.conn.lock().unwrap();
         let paths = Self::journal_download_cleanup(&mut db, profile_id, None)?;
         let result = Self::remove_profile_data(&mut db, profile_id, paths);
@@ -1182,6 +1187,38 @@ impl Storage {
         )?)
     }
 
+    // A linked HTTP file probe pins the local credentials for its short
+    // request. Writers fail fast instead of holding SQLite or a UI thread
+    // across network I/O. Lock files remain stable across engine instances.
+    pub(crate) fn plex_link_lock(&self, profile: &str, exclusive: bool) -> Result<Option<File>> {
+        let Some(dir) = &self.plex_lock_dir else {
+            // In-memory storage has no shared engine or playback client.
+            return Ok(None);
+        };
+        std::fs::create_dir_all(dir)?;
+        let name = crate::encoding::hex_lower(&Sha256::digest(profile.as_bytes()));
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(name))?;
+        let lock = if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match lock {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(CinlumError::Network {
+                message:
+                    "Plex is checking playback or changing accounts. Please retry in a moment."
+                        .into(),
+            }),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     /// Distinguish an explicitly manual connection from a stale or broken link
     /// in one read. Server IDs are caller supplied and carry no transport policy.
     pub(crate) fn plex_route_member(&self, server: &ServerConnection) -> Result<Option<String>> {
@@ -1237,6 +1274,7 @@ impl Storage {
             servers,
             expected_revision,
         } = update;
+        let _link = self.plex_link_lock(local, true)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let active: bool = tx.query_row(
@@ -1318,7 +1356,7 @@ impl Storage {
             ServerType::Emby => "emby",
         };
         let alt_json = serde_json::to_string(&server.alternate_urls)?;
-        conn.execute(
+        let changed = conn.execute(
             "INSERT INTO servers (id, name, server_type, base_url, alternate_urls_json, access_token, user_id, machine_id, is_owned, profile_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id, profile_id) DO UPDATE SET
@@ -1330,7 +1368,8 @@ impl Storage {
                 user_id = excluded.user_id,
                 machine_id = excluded.machine_id,
                 is_owned = excluded.is_owned,
-                profile_id = excluded.profile_id",
+                profile_id = excluded.profile_id
+             WHERE servers.linked_owner IS NULL",
             params![
                 server.id,
                 server.name,
@@ -1344,6 +1383,11 @@ impl Storage {
                 server.profile_id
             ],
         )?;
+        if changed == 0 {
+            return Err(CinlumError::InvalidInput {
+                message: "This server is linked to a Plex account. Disconnect it before adding it manually.".into(),
+            });
+        }
         Ok(())
     }
 
@@ -1435,6 +1479,12 @@ impl Storage {
             conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
                 row.get(0)
             })?;
+        let linked: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM servers WHERE profile_id=?1 AND id=?2 AND linked_owner IS NOT NULL)",
+            params![profile_id,server_id], |row| row.get(0))?;
+        let _link = linked
+            .then(|| self.plex_link_lock(&profile_id, true))
+            .transpose()?;
         Self::invalidate_library_refreshes(&conn, &profile_id, server_id)?;
         conn.execute(
             "DELETE FROM library_cache WHERE server_id=?1 AND profile_id=?2",

@@ -213,8 +213,7 @@ pub struct CinlumEngine {
 }
 
 fn linked_plex_client(client: PlexClient, storage: &Arc<Storage>) -> PlexClient {
-    let storage = Arc::clone(storage);
-    client.with_linked_member(move |server| storage.plex_route_member(server))
+    client.with_storage(Arc::clone(storage))
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -3946,6 +3945,91 @@ mod home_tests {
         // Committing the link assigns the provider user ID used by history.
         let saved = engine.storage.get_server(&saved.id).unwrap();
         (engine, saved)
+    }
+
+    #[tokio::test]
+    async fn linked_file_probe_serializes_credential_changes_across_engines() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let numeric = "http://10.20.30.40:32400";
+        let (engine, saved) = linked_numeric_fixture(&dir, &listener, alias, numeric);
+        let other = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let profile = other.active_profile().unwrap();
+        let mut replacement = saved.clone();
+        replacement.access_token = "replacement".into();
+        for user in [saved.user_id.clone(), Some("other".into())] {
+            let mut manual = replacement.clone();
+            manual.user_id = user;
+            assert!(matches!(
+                other.add_manual_server(manual),
+                Err(CinlumError::InvalidInput { .. })
+            ));
+        }
+        let relink = || {
+            other
+                .storage
+                .commit_plex_link(crate::storage::PlexLinkUpdate {
+                    local: &profile.id,
+                    owner: &profile,
+                    member: &profile,
+                    account_token: "account",
+                    member_token: "renewed",
+                    servers: std::slice::from_ref(&replacement),
+                    expected_revision: None,
+                })
+        };
+        let edition =
+            serde_json::from_value(json!({"id":"1","part_id":"2","title":"Edition","streams":[]}))
+                .unwrap();
+        let session = serde_json::from_value(json!({
+            "stream_url":format!("{alias}/library/parts/2/file"),"version_id":"1","headers":[],
+            "audio_streams":[],"subtitle_streams":[],"chapters":[],"markers":[],
+            "resume_position_ms":0,"is_direct_play":true,"is_offline":false
+        }))
+        .unwrap();
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                if request.starts_with("CONNECT ") {
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
+                let body = if request.starts_with("GET http://account.invalid/api/v2/resources?") {
+                    json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
+                        "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                    .to_string()
+                } else if request.starts_with(&format!("GET {numeric}/identity ")) {
+                    json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()
+                } else {
+                    assert!(request.starts_with(&format!("GET {numeric}/library/parts/2/file?")));
+                    assert!(matches!(relink(), Err(CinlumError::Network { .. })));
+                    assert!(matches!(
+                        other.remove_server(saved.id.clone()),
+                        Err(CinlumError::Network { .. })
+                    ));
+                    assert_eq!(
+                        engine.plex.route_member(&saved).unwrap().as_deref(),
+                        Some("member")
+                    );
+                    "x".to_owned()
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            }
+        };
+        let route = tokio::select! {
+            _ = provider => unreachable!(),
+            route = engine.plex.resolve_direct_play_route(&saved, alias, &edition, &session, Some("member")) => route,
+            _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("file probe did not complete"),
+        };
+        assert_eq!(route.as_deref(), Some(numeric));
+        relink().unwrap();
+        assert!(engine.plex.route_member(&saved).is_err());
+        other.remove_server(saved.id.clone()).unwrap();
+        other.add_manual_server(saved.clone()).unwrap();
+        assert_eq!(engine.plex.route_member(&saved).unwrap(), None);
     }
 
     #[tokio::test]
