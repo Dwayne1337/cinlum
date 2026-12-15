@@ -114,8 +114,16 @@ are independent, so resolving one does not erase another outstanding question.
 The **Maintainer triage** workflow can reconcile one issue/PR number or every
 open triage item. It also synchronizes label descriptions and colors after
 changes to the catalog. Reopening an item reconciles its current labels and
-assignees. Catalog and single-item runs share a queue. After each label change,
-the workflow reads the current decision again. If cleanup removed a newly
+assignees. Both catalog and item writers use the original
+`cinlum-maintainer-triage` queue. This lets a previous version finish any
+pending label removal before the next writer checks for a requeue. Catalog
+synchronization reads and validates the current default branch’s label
+definitions while holding the same lock.
+This also applies to reruns that include this helper. If the read or
+validation fails, the job stops before changing any definitions. Each issue or PR
+has its own reconciliation job, so pending PR refreshes cannot replace an
+issue-routing job. After each label change, the workflow reads the current
+decision again. If cleanup removed a newly
 reapplied status, the next pass restores it unless a later decision supersedes
 it. A full retry checks every open PR, including those with no remaining
 triage labels. If routing changes during assignment, review the reported
@@ -209,8 +217,68 @@ merged into the default branch. Before that, labels can be created and applied
 manually, but adding a workflow only on a feature branch does not deploy its
 default-branch event handlers.
 
+GitHub restricts `pull_request_target` on public repositories by default.
+**PR metadata event** listens for PR changes with no token permissions or
+checkout. GitHub reads this workflow from the proposed merge. A PR that
+renames, removes or changes it can delay its own refresh, as can a merge
+conflict. The manual and daily workflows run independently on the default
+branch. To refresh immediately, run **PR Size** and **PR Vouch** with the
+PR number in `pr_number`, and **Maintainer triage** with it in `number`.
+
+**PR Size** and **PR Vouch** process every notification. Reopens and changes
+to `takeover`, `takeover:*` or `needs-dwayne` also request **Maintainer triage**.
+Triage skips the fixed run title `PR metadata only` so routine edits and
+pushes stay out of the shared queue. Missing or unfamiliar titles still
+request triage. The title is an untrusted scheduling hint. It cannot select
+an item, set a label or assign a maintainer.
+
+The requested workflows independently read current PRs from the repository API.
+They match the head repository, branch and commit, including for fork runs
+where GitHub omits the associated PR number. An outdated notification for a
+superseded commit cannot select the new head.
+
+A read-only job resolves matching item numbers before any writer is queued.
+If a page of open PRs fails to load during a notification, matches from
+earlier pages still proceed. **Report incomplete PR discovery** marks that
+run failed. Choose **Re-run all jobs** to repeat the scan. Rerunning only
+the failed report reuses the original scan. A manual refresh with a specific
+PR number bypasses the listing.
+
+If several PRs share a head, each gets a separate job. Size, Vouch and triage
+each serialize writes by item number across event, manual and scheduled runs.
+A newer pending refresh for the same item and label family can replace an older
+pending refresh. Active writers finish and read current state under the lock.
+For a triage notification, every matching PR enters the queue, even when
+its labels already look correct.
+The numbered job combines repeated requests for that item before calling
+the single-item workflow. Only one call per item can enter the shared writer
+queue at a time. This serializes triage writes across items during rollout,
+normal operation and reverts. Size and Vouch keep independent queues.
+
+An earlier writer may still be removing a label that a maintainer just
+reapplied. The single-item workflow holds the shared lock from its first
+read through the final recheck. A read failure or ambiguous
+takeover history fails that PR’s job while the other jobs continue. Check
+the failed item numbers and retry them individually with **Maintainer triage**.
+
+GitHub allows 256 jobs per matrix. If a refresh exceeds this limit, selection
+fails before item writes or catalog synchronization. Run single-item
+refreshes for the affected numbers. A targeted **Maintainer triage** dispatch
+also synchronizes the catalog. Retrying the same oversized sweep will fail
+again until the number of targets drops.
+
+Each workflow also runs daily to catch missed events, including a routing
+notification superseded by a new commit before head verification.
+Issue routing still listens directly for issue label and reopen events.
+
 The metadata jobs run reviewed default-branch scripts with only the permissions
-needed for labels and assignment. PR commits are passive Git objects for the
+needed for labels and assignment. Each run uses the helper revision that shipped
+with its workflow. For a push to another branch, the Size selector checks out
+the default branch and passes that exact commit to its writers. A revert
+therefore leaves queued jobs using compatible helpers. Cancel outstanding
+runs before reverting if their behavior must stop, then refresh affected items.
+Writers still read current item state and Vouch still resolves the registry
+from the live default branch. PR commits are passive Git objects for the
 size calculation. Contributor code, artifacts, and trust-list edits are never
 executed by these write-token jobs. Application CI and release/signing permissions
 remain separate.
