@@ -71,7 +71,7 @@ android {
     }
 }
 
-val buildCore by tasks.registering(Exec::class) {
+val buildCore = tasks.register<Exec>("buildCore") {
     val script = repository.resolve("scripts/android-core.sh")
     inputs.files(script, repository.resolve("Cargo.lock"), repository.resolve("Cargo.toml"))
     inputs.file(repository.resolve("rust-toolchain.toml"))
@@ -86,7 +86,7 @@ val buildCore by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(buildCore) }
 
-val prepareNotices by tasks.registering(Sync::class) {
+val prepareNotices = tasks.register<Sync>("prepareNotices") {
     from(repository) {
         include("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md", "licenses/**")
     }
@@ -127,7 +127,7 @@ dependencies {
 }
 
 // Exercise the generated bindings and real SQLite/profile logic on the host JVM.
-val hostCore by tasks.registering(Exec::class) {
+val hostCore = tasks.register<Exec>("hostCore") {
     workingDir(repository)
     commandLine("cargo", "build", "--locked", "--profile", "ci", "-p", "cinlum-core")
 }
