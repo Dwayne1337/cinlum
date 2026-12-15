@@ -44,6 +44,19 @@ impl DetailReads {
             .is_some_and(|latest| latest.ptr_eq(&std::rc::Rc::downgrade(read)))
     }
 
+    pub fn confirm_watched(
+        &self,
+        visible: &mut MediaItem,
+        server: &str,
+        item: &str,
+        watched: bool,
+    ) {
+        if visible.server_id == server && visible.id == item {
+            visible.is_watched = watched;
+            self.confirm(visible, Some(watched), None);
+        }
+    }
+
     pub fn confirm(&self, item: &MediaItem, watched: Option<bool>, favorite: Option<bool>) {
         for read in self.0.iter().filter_map(std::rc::Weak::upgrade) {
             if read.key.0 == item.server_id && read.key.1 == item.id {
@@ -3425,6 +3438,24 @@ mod tests {
         assert!(reads.is_current(&retry));
         drop(retry);
         assert!(!reads.is_current(&current) && !reads.is_current(&first));
+    }
+
+    #[test]
+    fn replay_keeps_visible_confirmation_until_a_new_read_succeeds() {
+        let mut reads = DetailReads::default();
+        let key = ("s".into(), "movie".into());
+        let stale = reads.start(key.clone());
+        let mut visible = search_item("movie");
+        reads.confirm_watched(&mut visible, "s", "movie", true);
+        reads.confirm_watched(&mut visible, "other", "movie", false);
+        let fresh = reads.start(key);
+        assert!(visible.is_watched);
+        let mut metadata = search_item("movie");
+        fresh.apply(&mut metadata);
+        assert!(!metadata.is_watched);
+        reads.confirm_watched(&mut visible, "s", "movie", false);
+        stale.apply(&mut visible);
+        assert!(!visible.is_watched);
     }
 
     #[test]
