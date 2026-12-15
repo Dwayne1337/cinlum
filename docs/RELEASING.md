@@ -6,15 +6,15 @@ Cinlum follows a nightly-to-stable release process. Pull requests merge into **m
 
 | Channel | Source | Tag example | GitHub release |
 | --- | --- | --- | --- |
-| Nightly | Frozen main commit | v3.0.0-nightly.20261212.101 | Prerelease; never Latest |
-| Stable | Exact source commit from a tested published nightly | v3.0.0 | Stable; becomes Latest when published |
+| Nightly | Frozen main commit | v1.0.0-nightly.20261212.101 | Prerelease; never Latest |
+| Stable | Exact source commit from a tested published nightly | v1.0.0 | Stable; becomes Latest when published |
 
-VERSION contains the reviewed numeric development base. Before the first stable release, nightlies preview that version. Once it has shipped, the next nightly automatically previews the next patch after the highest published stable version. For example, publishing 3.0.0 moves subsequent nightlies to 3.0.1-nightly.* even if main's VERSION still says 3.0.0. Stable promotion uses the selected nightly's numeric base, so tested 3.0.1-nightly.* becomes 3.0.1.
+VERSION contains the reviewed numeric development base. Before the first stable release, nightlies preview that version. Once it has shipped, the next nightly automatically previews the next patch after the highest published stable version. For example, publishing 1.0.0 moves subsequent nightlies to 1.0.1-nightly.* even if main's VERSION still says 1.0.0. Stable promotion uses the selected nightly's numeric base, so tested 1.0.1-nightly.* becomes 1.0.1.
 
 For a planned minor or major release, update VERSION and its mirrors in a reviewed PR before building the nightly:
 
 ~~~bash
-python3 scripts/version.py set 3.1.0
+python3 scripts/version.py set 1.1.0
 python3 scripts/version.py check
 ~~~
 
@@ -69,7 +69,7 @@ Scheduled nightlies publish automatically with all platforms. Manual dispatch de
 1. Download and test a **published** nightly. Verify the packages against its checksums and retain the SHA-256 of the exact `release-manifest.json` you tested. Run `shasum -a 256 release-manifest.json` to print the digest. Check its source commit, selected platform builds, and relevant platform limitations.
 2. Open **Actions → Release → Run workflow**, using branch **main**.
 3. Choose channel **stable**.
-4. Enter the exact **nightly_tag** you tested, for example **v3.0.0-nightly.20261212.101**, and its 64 lowercase hex digits in **nightly_manifest_sha256**. A missing or mismatched digest stops selection. To select the highest-version published nightly independently of prior testing, explicitly enter `highest` and leave the digest blank. Preparation resolves that choice once and pins the exact tag, commit and asset identities. Check the selected tag before approving publication.
+4. Enter the exact **nightly_tag** you tested, for example **v1.0.0-nightly.20261212.101**, and its 64 lowercase hex digits in **nightly_manifest_sha256**. A missing or mismatched digest stops selection. To select the highest-version published nightly independently of prior testing, explicitly enter `highest` and leave the digest blank. Preparation resolves that choice once and pins the exact tag, commit and asset identities. Check the selected tag before approving publication.
 5. Leave **Publish** off for a draft, or enable it to publish after the full release gate succeeds.
 
 The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, platform scope, and previous release. Promotion requires a published nightly from main history with a matching manifest and the exact declared asset set (selected OS packages plus source, manifest, checksums and any declared full notes file). Older manifests without a platform selection still require all nine assets. Selection and scheduled coverage checks verify the manifest and SHA256SUMS bytes against GitHub’s digests. The checksum list must match the manifest digest and every declared package and full notes digest, with exactly one entry per file. The stable stamp and signed manifest retain the nightly release ID and each uploaded file’s ID, size and digest in `source_nightly_identity`. Publication and inspected-draft finalization reject replaced assets, including a replaced manifest or checksum file. A stable draft missing this identity requires a fresh build. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
@@ -85,7 +85,7 @@ gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=night
 # Android-only nightly draft:
 gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=nightly -F macos=false -F windows=false -F linux=false -F android=true -F publish=false
 TESTED_MANIFEST_SHA256=$(shasum -a 256 release-manifest.json | cut -d " " -f 1)
-gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v3.0.0-nightly.20261212.101 -f nightly_manifest_sha256="$TESTED_MANIFEST_SHA256" -F publish=false
+gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stable -f nightly_tag=v1.0.0-nightly.20261212.101 -f nightly_manifest_sha256="$TESTED_MANIFEST_SHA256" -F publish=false
 ~~~
 
 Change publish to true only when you intend the workflow to make the completed release public. Dispatching from a branch other than main is rejected, and an existing release tag is never overwritten.
@@ -108,7 +108,7 @@ shasum -a 256 release-manifest.json
 
 ~~~bash
 gh workflow run finalize-release.yml --repo Dwayne1337/cinlum --ref main \
-  -f tag=v3.0.0-nightly.20261212.101 \
+  -f tag=v1.0.0-nightly.20261212.101 \
   -f manifest_sha256=PASTE_THE_64_CHARACTER_HASH_YOU_VERIFIED
 ~~~
 
