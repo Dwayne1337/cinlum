@@ -20,9 +20,10 @@ type StoredProfileRow = (
 /// Queue ID, server ID, item ID, playback position and watched state.
 pub type OfflineWatchEntry = (i64, String, String, i64, bool);
 
-// The previous reader recognizes only bare digests. Give linked records
-// their own namespace too, so a downgrade cannot deliver them as manual.
+// The previous reader recognizes only bare digests. Keep the two kinds
+// of Plex registration distinct even when all other identifiers match.
 const LINKED_PLEX_ACCOUNT: &str = "linked-plex:";
+const MANUAL_PLEX_ACCOUNT: &str = "manual-plex:";
 
 fn account_digest(kind: ServerType, machine: &str, identity: (&str, &str)) -> String {
     let bytes =
@@ -34,42 +35,45 @@ pub(crate) fn watch_account(server: &ServerConnection) -> String {
     // A verified provider user survives token refresh. A connection without a
     // user ID is scoped to the current credential generation.
     let identity = match server.user_id.as_deref().filter(|id| !id.trim().is_empty()) {
-        // An explicitly supplied manual user ID cannot inherit a linked
-        // Plex user's deferred writes, even with identical local IDs.
-        Some(id) if server.server_type == ServerType::Plex && !server.plex_linked => {
-            ("manual-plex-user", id)
-        }
         Some(id) => ("user", id),
         None => ("connection", server.access_token.as_str()),
     };
     let digest = account_digest(server.server_type, &server.machine_id, identity);
     if server.server_type == ServerType::Plex && server.plex_linked {
         format!("{LINKED_PLEX_ACCOUNT}{digest}")
+    } else if server.server_type == ServerType::Plex && identity.0 == "user" {
+        format!("{MANUAL_PLEX_ACCOUNT}{digest}")
     } else {
         digest
     }
 }
 
-// Upgrade only previously owned rows matching the linked member and machine
-// at upgrade time. Never claim anonymous rows or infer an owner on reconnect.
-fn migrate_linked_accounts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+// Classify bare digests once, using the registration present at upgrade.
+// Never claim anonymous rows, broken links or later sign-ins.
+fn migrate_plex_accounts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? != 0 {
         return Ok(());
     }
-    let mut links = tx.prepare(
-        "SELECT s.profile_id, s.id, s.machine_id, l.member_id
-         FROM servers s JOIN plex_links l ON l.profile_id=s.profile_id
+    let mut registrations = tx.prepare(
+        "SELECT s.profile_id, s.id, s.machine_id, s.user_id, s.linked_owner IS NOT NULL
+         FROM servers s LEFT JOIN plex_links l ON l.profile_id=s.profile_id
           AND l.owner_id=s.linked_owner AND l.member_id=s.user_id
-         WHERE s.server_type='plex' AND trim(l.member_id)<>'' AND trim(s.machine_id)<>''",
+         WHERE s.server_type='plex' AND trim(s.user_id)<>''
+           AND (s.linked_owner IS NULL OR (l.member_id IS NOT NULL AND trim(s.machine_id)<>''))",
     )?;
-    let mut rows = links.query([])?;
+    let mut rows = registrations.query([])?;
     while let Some(row) = rows.next()? {
         let profile: String = row.get(0)?;
         let server: String = row.get(1)?;
         let machine: String = row.get(2)?;
         let member: String = row.get(3)?;
         let old = account_digest(ServerType::Plex, &machine, ("user", &member));
-        let new = format!("{LINKED_PLEX_ACCOUNT}{old}");
+        let prefix = if row.get::<_, bool>(4)? {
+            LINKED_PLEX_ACCOUNT
+        } else {
+            MANUAL_PLEX_ACCOUNT
+        };
+        let new = format!("{prefix}{old}");
         for (table, column) in [
             ("offline_watch_queue", "account"),
             ("manual_watch_changes", "account"),
@@ -124,13 +128,12 @@ pub(crate) fn scoped_download_id(
 }
 
 pub(crate) fn account_download_id(edition_id: &str, owner: &ProgressOwner) -> String {
+    download_id_for_account(edition_id, &owner.account)
+}
+
+fn download_id_for_account(edition_id: &str, account: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(edition_id.as_bytes());
-    // Keep existing file and resume identities stable across the upgrade.
-    let account = owner
-        .account
-        .strip_prefix(LINKED_PLEX_ACCOUNT)
-        .unwrap_or(&owner.account);
     hash.update(account.as_bytes());
     format!(
         "download-v3:{}",
@@ -139,11 +142,20 @@ pub(crate) fn account_download_id(edition_id: &str, owner: &ProgressOwner) -> St
 }
 
 pub(crate) fn matches_download_edition(row: &DownloadItem, edition_id: &str) -> bool {
-    row.id == edition_id
-        || row
-            .progress_owner
-            .as_ref()
-            .is_some_and(|owner| row.id == account_download_id(edition_id, owner))
+    if row.id == edition_id {
+        return true;
+    }
+    let Some(owner) = &row.progress_owner else {
+        return false;
+    };
+    // Existing files and resume records keep their original IDs. New files
+    // use the full owner so linked and manual editions cannot collide.
+    row.id == account_download_id(edition_id, owner)
+        || owner
+            .account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| owner.account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+            .is_some_and(|old| row.id == download_id_for_account(edition_id, old))
 }
 
 /// Apple platforms supply their own accessible Application Support or Caches root.
@@ -597,7 +609,7 @@ impl Storage {
         // Linked Plex server IDs already scope owner, Home member and machine.
         // Persist that stable scope for connections written before this migration.
         conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
-        migrate_linked_accounts(&conn)?;
+        migrate_plex_accounts(&conn)?;
         conn.commit()?;
         let storage = Self {
             plex_lock_dir: database

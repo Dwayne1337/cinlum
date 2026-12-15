@@ -498,7 +498,12 @@ impl DownloadManager {
         let edition = scoped_download_id(&profile_id, &item.server_id, &item.id, version_id);
         let scoped = crate::storage::account_download_id(&edition, &owner);
         let rows = self.storage.list_downloads(&profile_id)?;
-        let mut previous = rows.iter().find(|row| row.id == scoped);
+        let mut previous = rows.iter().find(|row| row.id == scoped).or_else(|| {
+            rows.iter().find(|row| {
+                row.progress_owner.as_ref() == Some(&owner)
+                    && crate::storage::matches_download_edition(row, &edition)
+            })
+        });
         if previous.is_none()
             && let Some(legacy) = rows.iter().find(|row| row.id == edition)
         {

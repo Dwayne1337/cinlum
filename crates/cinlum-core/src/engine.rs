@@ -4567,10 +4567,11 @@ mod home_tests {
         );
         let downloads = engine.storage.list_downloads(&current.profile_id).unwrap();
         assert_eq!(downloads[0].progress_owner.as_ref(), Some(&current));
-        assert_eq!(
-            downloads[0].id,
-            crate::storage::account_download_id("edition", &current)
-        );
+        assert_eq!(downloads[0].id, download_id);
+        assert!(crate::storage::matches_download_edition(
+            &downloads[0],
+            "edition"
+        ));
         // A later old-reader write must not acquire linked authority on reopen.
         engine
             .storage
@@ -4583,6 +4584,94 @@ mod home_tests {
                 .item_watch_update_id(&saved, "43")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_plex_upgrade_preserves_history_and_offline_edition_without_claiming_other_users()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+        let engine = open();
+        let mut saved = server("http://127.0.0.1:1".into(), "fixture");
+        saved.user_id = Some("viewer".into());
+        engine.add_manual_server(saved.clone()).unwrap();
+        let old = legacy_plex_owner(&saved);
+        let current = ProgressOwner::from(&saved);
+        let mut other = saved.clone();
+        other.user_id = Some("other".into());
+        let other_owner = legacy_plex_owner(&other);
+        engine
+            .storage
+            .stage_watch_timeline(&other_owner, "43", 20, false, Some(100))
+            .unwrap();
+        let row = engine
+            .storage
+            .stage_watch_timeline(&old, "42", 25, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&old, "42", true, Some(row))
+            .unwrap();
+        let edition = crate::storage::scoped_download_id("default", &saved.id, "42", "cut");
+        let download_id = crate::storage::account_download_id(&edition, &old);
+        let path = dir.path().join("offline.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        drop(engine);
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            r#"INSERT INTO downloads(id,server_id,item_id,title,media_type_json,status,profile_id,progress_account,local_path,version_id)
+             VALUES(?1,?2,'42','Fixture','"Movie"','completed',?3,?4,?5,'cut')"#,
+            rusqlite::params![download_id, old.server_id, old.profile_id, old.account, path.to_str().unwrap()],
+        ).unwrap();
+        db.pragma_update(None, "user_version", 0).unwrap();
+        drop(db);
+        let engine = open();
+        assert_eq!(
+            engine.storage.manual_watch_change(&current, "42").unwrap(),
+            Some((true, Some(row), false))
+        );
+        assert_eq!(
+            engine.storage.item_watch_update_id(&saved, "42").unwrap(),
+            Some(row)
+        );
+        let (_, session) = engine
+            .prepare_video_playback(
+                saved.id.clone(),
+                "42".into(),
+                Some("cut".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(session.is_offline);
+        assert_eq!(session.resume_position_ms, 25);
+        assert_eq!(session.progress_owner.as_ref(), Some(&current));
+        let download = engine.storage.list_downloads("default").unwrap().remove(0);
+        assert_eq!(download.id, download_id);
+        assert!(!crate::storage::matches_download_edition(
+            &download,
+            "different"
+        ));
+        engine.add_manual_server(other.clone()).unwrap();
+        drop(engine);
+        let engine = open();
+        assert_eq!(
+            engine.storage.item_watch_update_id(&other, "43").unwrap(),
+            None
+        );
+        assert!(
+            engine
+                .storage
+                .find_completed_download("default", &saved.id, "42", Some("cut"))
+                .unwrap()
+                .is_none()
+        );
+        let mut linked = saved;
+        linked.plex_linked = true;
+        assert_ne!(
+            crate::storage::account_download_id(&edition, &current),
+            crate::storage::account_download_id(&edition, &ProgressOwner::from(&linked))
         );
     }
 
