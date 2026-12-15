@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application") version "9.1.0"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("com.android.application") version "9.5.3"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 dependencyLocking {
@@ -99,8 +99,8 @@ val verifierVersion = repository.resolve("Cargo.lock").readText()
 
 dependencies {
     implementation("org.rustls:rustls-platform-verifier:$verifierVersion")
-    implementation("net.java.dev.jna:jna:5.17.0@aar")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
@@ -114,12 +114,12 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     constraints {
-        implementation("com.google.guava:guava:33.7.2-android") {
+        implementation("com.google.guava:guava:33.8.0-android") {
             because("Fix GHSA-xxph-c9ww-hj94 in Media3's transitive Guava dependency")
         }
     }
     testImplementation("junit:junit:4.13.2")
-    testRuntimeOnly("net.java.dev.jna:jna:5.17.0@jar")
+    testRuntimeOnly("net.java.dev.jna:jna:5.19.1@jar")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
