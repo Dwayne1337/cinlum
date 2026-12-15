@@ -4260,7 +4260,7 @@ mod home_tests {
                         }
                         // Plex still lists the address. Only local registration changed.
                         json!([{"provides":"server","clientIdentifier":"test","accessToken":"test",
-                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric}]}])
+                            "httpsRequired":false,"connections":[{"uri":alias},{"uri":numeric},{"uri":alternate}]}])
                         .to_string()
                     } else if url.ends_with("/identity") {
                         json!({"MediaContainer":{"machineIdentifier":"test"}}).to_string()

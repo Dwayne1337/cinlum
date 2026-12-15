@@ -543,17 +543,38 @@ impl PlexClient {
         self.playback_registration(server, member, route, listing.as_ref())
     }
 
-    async fn serves_part(
+    // An identity response proves neither HTTP permission nor continuing
+    // advertisement. Check both after the probe and again after a file read.
+    async fn alternate_handoff(
         &self,
-        url: &str,
         server: &ServerConnection,
         member: Option<&str>,
         route: &RouteCandidate,
-        resource: Option<&Value>,
-    ) -> bool {
-        let Ok(lock) = self.playback_registration(server, member, route, resource) else {
-            return false;
-        };
+    ) -> crate::error::Result<PlaybackRoute> {
+        if let Some(member) = member
+            && let Some(url) = server_url(&route.base)
+            && url.scheme() == "http"
+            && !ambiguous_numeric_routes(server).contains(&url)
+        {
+            if !self.route_link_current(server, Some(member)) {
+                return Err(playback_route_error());
+            }
+            let listing = self
+                .current_resource(server, member)
+                .await
+                .ok_or_else(playback_route_error)?;
+            if !advertised_routes(&listing)
+                .iter()
+                .any(|base| same_route(base, &route.base))
+            {
+                return Err(playback_route_error());
+            }
+        }
+        // Numeric candidates require the additional alias/provenance checks.
+        self.playback_handoff(server, member, route).await
+    }
+
+    async fn serves_part(&self, url: &str, server: &ServerConnection, lock: PlaybackRoute) -> bool {
         if !url.starts_with("http://") {
             drop(lock);
         }
@@ -675,7 +696,6 @@ impl PlexClient {
         version: Option<&MediaVersion>,
         routes: Vec<RouteCandidate>,
         member: Option<&str>,
-        resource: Option<&Value>,
     ) -> Option<PlaybackRoute> {
         // Only identity requests are speculative. Try each authenticated
         // part in preference order, with all HTTPS candidates before HTTP.
@@ -689,24 +709,19 @@ impl PlexClient {
         futures_util::pin_mut!(probes);
         while let Some(result) = probes.next().await {
             let Some(route) = result else { continue };
-            // Listing and identity probes can complete after a local relink.
-            // Check the captured member and server credentials at each handoff.
-            if !self.route_link_current(server, member) {
-                return None;
-            }
-            // Transcoding needs the machine identity and registration only.
-            if let Some(version) = version {
-                let Ok(url) = version_part_url(&route.base, version, &server.access_token) else {
-                    continue;
-                };
-                if !self
-                    .serves_part(&url, server, member, &route, resource)
-                    .await
-                {
-                    continue;
-                }
-            }
-            if let Ok(verified) = self.playback_handoff(server, member, &route).await {
+            let Ok(verified) = self.alternate_handoff(server, member, &route).await else {
+                continue;
+            };
+            // Transcoding never reads the direct file.
+            let Some(version) = version else {
+                return Some(verified);
+            };
+            let Ok(url) = version_part_url(&route.base, version, &server.access_token) else {
+                continue;
+            };
+            if self.serves_part(&url, server, verified).await
+                && let Ok(verified) = self.alternate_handoff(server, member, &route).await
+            {
                 return Some(verified);
             }
         }
@@ -726,7 +741,7 @@ impl PlexClient {
             .map(RouteCandidate::saved)
             .partition(|route| server_url(&route.base).is_some_and(|url| url.scheme() == "https"));
         if let Some(route) = self
-            .probe_playback_routes(server, version, https, member, None)
+            .probe_playback_routes(server, version, https, member)
             .await
         {
             return Some(route);
@@ -734,16 +749,14 @@ impl PlexClient {
         if http.is_empty() || !self.route_link_current(server, member) {
             return None;
         }
-        // If HLS lost its original route, an HTTPS-only listing also rules
-        // out other saved HTTP addresses. Never generate an HLS alternate.
-        if version.is_none()
-            && let Some(member) = member
-        {
+        // Avoid probing addresses already withdrawn. This initial listing
+        // does not authorize requests after an identity probe completes.
+        if let Some(member) = member {
             let listing = self.current_resource(server, member).await?;
             let advertised = advertised_routes(&listing);
             http.retain(|route| advertised.iter().any(|url| same_route(url, &route.base)));
         }
-        self.probe_playback_routes(server, version, http, member, None)
+        self.probe_playback_routes(server, version, http, member)
             .await
     }
 
@@ -773,7 +786,7 @@ impl PlexClient {
             // without changing either credential. Recheck before binding.
             if let Some(route) = candidate
                 && self.probe_identity(&route.base, &server.machine_id).await
-                && let Ok(verified) = self.playback_handoff(server, member, &route).await
+                && let Ok(verified) = self.alternate_handoff(server, member, &route).await
             {
                 return Ok(verified);
             }
@@ -846,14 +859,9 @@ impl PlexClient {
                     .any(|url| same_route(url, base))
             }) && self.probe_identity(base, &server.machine_id).await);
         if allowed
+            && let Ok(verified) = self.playback_handoff(server, member, &original).await
             && self
-                .serves_part(
-                    &session.stream_url,
-                    server,
-                    member,
-                    &original,
-                    listing.as_ref(),
-                )
+                .serves_part(&session.stream_url, server, verified)
                 .await
             && let Ok(verified) = self.playback_handoff(server, member, &original).await
         {
@@ -874,7 +882,7 @@ impl PlexClient {
             let listed = fallback.iter().any(|route| route.matches(&original));
             fallback.retain(|route| !same_route(&route.base, base));
             if let Some(route) = self
-                .probe_playback_routes(server, Some(version), fallback, member, Some(&resource))
+                .probe_playback_routes(server, Some(version), fallback, member)
                 .await
             {
                 return Some(route);
@@ -1538,6 +1546,122 @@ mod tests {
                 .unwrap(),
             http
         );
+    }
+
+    #[tokio::test]
+    async fn linked_http_alternates_require_current_permission_after_identity_and_file() {
+        use std::cell::Cell;
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let original = "http://10.20.30.40:32400";
+        let alias = "https://10-20-30-40.certificate.plex.direct:32400";
+        let alternate = "http://lan.invalid:32400";
+        let next = "http://other.invalid:32400";
+        let (edition, session) = active_session(original);
+        for direct in [true, false] {
+            for case in [
+                "available",
+                "removed",
+                "https_only",
+                "revoke_at_identity",
+                "remove_at_identity",
+                "continue",
+                "revoke_at_file",
+            ] {
+                if !direct && case == "revoke_at_file" {
+                    continue;
+                }
+                let mut server = fixture(original, vec![alias.into(), alternate.into()]);
+                if case == "continue" {
+                    server.alternate_urls.push(next.into());
+                }
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let client = PlexClient::with_fixture_proxy(&format!(
+                    "http://{}",
+                    listener.local_addr().unwrap()
+                ))
+                .with_linked_member(|_| Ok(Some("member".into())));
+                let identity = Cell::new(false);
+                let file = Cell::new(false);
+                let provider = async {
+                    loop {
+                        let (mut socket, _) = listener.accept().await.unwrap();
+                        let request = super::super::read_fixture_headers(&mut socket).await;
+                        if request.starts_with("CONNECT ") {
+                            socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                            continue;
+                        }
+                        let url = request.split_whitespace().nth(1).unwrap();
+                        let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
+                            // The numeric metadata address was already withdrawn.
+                            let mut connections = vec![json!({"uri":alias}), json!({"uri":next})];
+                            if case != "removed"
+                                && !(identity.get()
+                                    && matches!(case, "remove_at_identity" | "continue"))
+                            {
+                                connections.push(json!({"uri":format!("{alternate}/")}));
+                            }
+                            let required = case == "https_only"
+                                || (case == "revoke_at_identity" && identity.get())
+                                || (case == "revoke_at_file" && file.get());
+                            json!([{"provides":"server","clientIdentifier":"m","accessToken":"fixture",
+                                "httpsRequired":required,"connections":connections}]).to_string()
+                        } else if url.ends_with("/identity") {
+                            assert!(!request.to_ascii_lowercase().contains("x-plex-token"));
+                            if url == format!("{alternate}/identity") {
+                                identity.set(true);
+                            } else {
+                                assert_eq!(case, "continue");
+                                assert_eq!(url, format!("{next}/identity"));
+                            }
+                            json!({"MediaContainer":{"machineIdentifier":"m"}}).to_string()
+                        } else {
+                            assert!(direct && identity.get() && !file.replace(true));
+                            assert!(matches!(case, "available" | "continue" | "revoke_at_file"));
+                            let expected = if case == "continue" { next } else { alternate };
+                            assert!(url.starts_with(&format!("{expected}/library/parts/2/file?")));
+                            "x".to_owned()
+                        };
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                    }
+                };
+                let select = async {
+                    if direct {
+                        client
+                            .resolve_direct_play_route(
+                                &server,
+                                original,
+                                &edition,
+                                &session,
+                                Some("member"),
+                            )
+                            .await
+                    } else {
+                        client
+                            .transcode_route(&server, Some("member"), original)
+                            .await
+                    }
+                };
+                let result = tokio::select! {
+                    _ = provider => unreachable!(),
+                    route = select => route,
+                    _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("alternate selection stalled during {case}"),
+                };
+                assert_eq!(
+                    identity.get(),
+                    !matches!(case, "removed" | "https_only"),
+                    "{case}"
+                );
+                assert_eq!(
+                    file.get(),
+                    direct && matches!(case, "available" | "continue" | "revoke_at_file")
+                );
+                match case {
+                    "available" => assert_eq!(result.unwrap().base, alternate),
+                    "continue" => assert_eq!(result.unwrap().base, next),
+                    _ => assert!(result.is_err(), "{case}"),
+                }
+            }
+        }
     }
 
     #[tokio::test]
