@@ -724,7 +724,29 @@ impl PlexClient {
 
     pub(super) async fn metadata_route(&self, server: &ServerConnection) -> Option<PlaybackRoute> {
         let member = self.route_member(server).ok()?;
-        let scope = if let Some(member) = member.as_deref() {
+        if let Some(route) = self
+            .registered_metadata_route(server, member.as_deref())
+            .await
+        {
+            return Some(route);
+        }
+        // A refresh may have retired the winner of the identity probes.
+        // Retry once with the replacement addresses and the captured member.
+        let member = member.as_deref()?;
+        let (current, lock) = self.playback_server(server, Some(member)).ok()?;
+        drop(lock);
+        if registered_urls(&current) == registered_urls(server) {
+            return None;
+        }
+        self.registered_metadata_route(&current, Some(member)).await
+    }
+
+    async fn registered_metadata_route(
+        &self,
+        server: &ServerConnection,
+        member: Option<&str>,
+    ) -> Option<PlaybackRoute> {
+        let scope = if let Some(member) = member {
             if let Some(route) = self.confirmed_numeric_base(server, member, true).await {
                 return Some(route);
             }
@@ -733,17 +755,12 @@ impl PlexClient {
             super::RouteScope::Manual
         };
         if let Some(base) = self.cached_route(server, scope).await
-            && let Ok(route) = self.playback_registration(
-                server,
-                member.as_deref(),
-                &RouteCandidate::saved(base),
-                None,
-            )
+            && let Ok(route) =
+                self.playback_registration(server, member, &RouteCandidate::saved(base), None)
         {
             return Some(route);
         }
-        self.confirmed_numeric_base(server, member.as_deref()?, false)
-            .await
+        self.confirmed_numeric_base(server, member?, false).await
     }
 
     async fn numeric_playback_routes(

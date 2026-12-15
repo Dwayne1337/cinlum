@@ -489,7 +489,11 @@ impl CinlumEngine {
     async fn ensure_reachable_server(&self, mut server: ServerConnection) -> ServerConnection {
         if server.server_type == ServerType::Plex {
             if let Some(url) = self.plex.resolve_working_url(&server).await {
-                if url != server.base_url && !self.plex.requires_numeric_confirmation(&server, &url)
+                // A concurrent refresh may have added the working endpoint.
+                // Never promote it into the older registration's address list.
+                if url != server.base_url
+                    && server.alternate_urls.contains(&url)
+                    && !self.plex.requires_numeric_confirmation(&server, &url)
                 {
                     let old = std::mem::replace(&mut server.base_url, url.clone());
                     let old_alternates = server.alternate_urls.clone();
@@ -4493,7 +4497,9 @@ mod home_tests {
             "identity",
             "unchanged",
             "deregister",
+            "replace",
         ] {
+            let fallback = "http://replacement.invalid:32400";
             let pages = Cell::new(0);
             let rechecks = Cell::new(0);
             let identities = Cell::new(0);
@@ -4522,9 +4528,12 @@ mod home_tests {
                     } else if url == format!("{numeric}/identity") {
                         if later {
                             identities.set(identities.get() + 1);
-                            if change == "deregister" {
+                            if matches!(change, "deregister" | "replace") && identities.get() == 1 {
                                 let mut replacement = saved.clone();
                                 replacement.alternate_urls.clear();
+                                if change == "replace" {
+                                    replacement.base_url = fallback.into();
+                                }
                                 store_linked_server(&other, &replacement);
                             }
                         }
@@ -4534,8 +4543,16 @@ mod home_tests {
                             "test"
                         };
                         serde_json::json!({"MediaContainer":{"machineIdentifier":machine}})
+                    } else if url == format!("{fallback}/identity") {
+                        assert!(later && change == "replace");
+                        serde_json::json!({"MediaContainer":{"machineIdentifier":"test"}})
                     } else {
-                        assert!(url.starts_with(&format!("{numeric}/library/sections/1/all?")));
+                        let expected = if later && change == "replace" {
+                            fallback
+                        } else {
+                            numeric
+                        };
+                        assert!(url.starts_with(&format!("{expected}/library/sections/1/all?")));
                         assert!(
                             other
                                 .storage
@@ -4543,7 +4560,7 @@ mod home_tests {
                                 .is_err()
                         );
                         assert!(
-                            !later || change == "unchanged",
+                            !later || matches!(change, "unchanged" | "replace"),
                             "unauthorized second page after {change}"
                         );
                         let index = pages.get();
@@ -4569,7 +4586,11 @@ mod home_tests {
                 result = engine.get_complete_library(query.clone()) => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("numeric library fixture timed out"),
             };
-            if change == "unchanged" {
+            if change == "replace" {
+                assert_eq!(result.unwrap().items.len(), 2);
+                assert_eq!(pages.get(), 3);
+                store_linked_server(&other, &saved);
+            } else if change == "unchanged" {
                 assert_eq!(result.unwrap().items.len(), 2);
                 // Page two and the final page boundary check both revalidate.
                 assert_eq!((pages.get(), rechecks.get(), identities.get()), (3, 2, 2));
