@@ -4350,23 +4350,48 @@ mod home_tests {
 
     #[tokio::test]
     async fn home_and_discovery_reject_late_publication_across_engines() {
-        async fn respond(listener: &TcpListener, count: usize, section: &str) {
-            for _ in 0..count {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
-                let body = if req.contains("/Views ") {
-                    match section {
-                        "failed" => "{}".to_owned(),
-                        "partial" => {
-                            r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+        // Time each refresh independently while we control the order of completion
+        // so earlier loopback requests and SQLite commits cannot consume its budget.
+        async fn exchange<T>(
+            refresh: impl Future<Output = T>,
+            listener: &TcpListener,
+            count: usize,
+            section: &str,
+        ) -> T {
+            let mut served = 0;
+            let respond = async {
+                for _ in 0..count {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let req = crate::clients::plex::read_fixture_headers(&mut socket).await;
+                    let body = if req.contains("/Views ") {
+                        match section {
+                            "failed" => "{}".to_owned(),
+                            "partial" => {
+                                r#"{"Items":[{"Id":"extra"}],"TotalRecordCount":2}"#.to_owned()
+                            }
+                            _ => format!(
+                                r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#
+                            ),
                         }
-                        _ => format!(r#"{{"Items":[{{"Id":"{section}"}}],"TotalRecordCount":1}}"#),
-                    }
-                } else {
-                    r#"{"Items":[]}"#.to_owned()
-                };
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-            }
+                    } else {
+                        r#"{"Items":[]}"#.to_owned()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    served += 1;
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(refresh, respond)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("refresh {section} timed out after {served}/{count} responses")
+            });
+            result
         }
         let dir = tempfile::tempdir().unwrap();
         let first = CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -4379,74 +4404,64 @@ mod home_tests {
         first.add_manual_server(source.clone()).unwrap();
         let mut newer = source.clone();
         newer.base_url = format!("http://{}", fast.local_addr().unwrap());
-        tokio::time::timeout(Duration::from_secs(5), async {
-            for home_first in [true, false] {
-                let older = async {
-                    if home_first {
-                        first
-                            .home_for_server(source.clone())
-                            .await
-                            .unwrap()
-                            .libraries
-                    } else {
-                        first.discover_sections(source.clone()).await.unwrap().0
-                    }
-                };
-                tokio::pin!(older);
-                assert!(futures_util::poll!(&mut older).is_pending());
-                let latest = if home_first { "discovery" } else { "home" };
+        for home_first in [true, false] {
+            let older = async {
                 if home_first {
-                    let (live, ()) = tokio::join!(
-                        second.discover_sections(newer.clone()),
-                        respond(&fast, 1, latest)
-                    );
-                    assert!(live.unwrap().1);
+                    first
+                        .home_for_server(source.clone())
+                        .await
+                        .unwrap()
+                        .libraries
                 } else {
-                    let (live, ()) = tokio::join!(
-                        second.home_for_server(newer.clone()),
-                        respond(&fast, 4, latest)
-                    );
-                    assert_eq!(live.unwrap().libraries[0].id, latest);
+                    first.discover_sections(source.clone()).await.unwrap().0
                 }
-                let (live, ()) =
-                    tokio::join!(older, respond(&slow, if home_first { 4 } else { 1 }, "old"));
-                assert_eq!(live[0].id, "old");
+            };
+            tokio::pin!(older);
+            assert!(futures_util::poll!(&mut older).is_pending());
+            let latest = if home_first { "discovery" } else { "home" };
+            if home_first {
+                let live =
+                    exchange(second.discover_sections(newer.clone()), &fast, 1, latest).await;
+                assert!(live.unwrap().1);
+            } else {
+                let live = exchange(second.home_for_server(newer.clone()), &fast, 4, latest).await;
+                assert_eq!(live.unwrap().libraries[0].id, latest);
+            }
+            let live = exchange(older, &slow, if home_first { 4 } else { 1 }, "old").await;
+            assert_eq!(live[0].id, "old");
+            assert_eq!(
+                first.home_snapshot(&source).unwrap().libraries[0].id,
+                latest
+            );
+        }
+        // Home starts later, but its missing rows are not newer evidence.
+        // Discovery commits while the Home feeds are still outstanding.
+        for (status, count, ids) in [
+            ("failed", 3, vec!["fresh"]),
+            ("partial", 4, vec!["extra", "next"]),
+        ] {
+            let fresh = *ids.last().unwrap();
+            let discovery = first.discover_sections(source.clone());
+            tokio::pin!(discovery);
+            assert!(futures_util::poll!(&mut discovery).is_pending());
+            let home = second.home_for_server(newer.clone());
+            tokio::pin!(home);
+            assert!(futures_util::poll!(&mut home).is_pending());
+            let live = exchange(discovery, &slow, 1, fresh).await;
+            assert!(live.unwrap().1);
+            let result = exchange(home, &fast, count, status).await;
+            for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
+                assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
                 assert_eq!(
-                    first.home_snapshot(&source).unwrap().libraries[0].id,
-                    latest
+                    snapshot
+                        .libraries
+                        .iter()
+                        .map(|s| s.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ids
                 );
             }
-            // Home starts later, but its missing rows are not newer evidence.
-            // Discovery commits while the Home feeds are still outstanding.
-            for (status, count, ids) in [
-                ("failed", 3, vec!["fresh"]),
-                ("partial", 4, vec!["extra", "next"]),
-            ] {
-                let fresh = *ids.last().unwrap();
-                let discovery = first.discover_sections(source.clone());
-                tokio::pin!(discovery);
-                assert!(futures_util::poll!(&mut discovery).is_pending());
-                let home = second.home_for_server(newer.clone());
-                tokio::pin!(home);
-                assert!(futures_util::poll!(&mut home).is_pending());
-                let (live, ()) = tokio::join!(discovery, respond(&slow, 1, fresh));
-                assert!(live.unwrap().1);
-                let (result, ()) = tokio::join!(home, respond(&fast, count, status));
-                for snapshot in [result.unwrap(), first.home_snapshot(&source).unwrap()] {
-                    assert_eq!(snapshot.error.as_deref(), Some(PARTIAL_LIBRARIES));
-                    assert_eq!(
-                        snapshot
-                            .libraries
-                            .iter()
-                            .map(|s| s.id.as_str())
-                            .collect::<Vec<_>>(),
-                        ids
-                    );
-                }
-            }
-        })
-        .await
-        .expect("Home and discovery must complete independently across engines");
+        }
     }
 
     #[tokio::test]
