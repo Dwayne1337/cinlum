@@ -165,9 +165,30 @@ def sync_family(api: GitHub, number: int, family: tuple[str, ...], chosen: str) 
                     raise
 
 
+def workflow_pulls(event: dict, open_pulls) -> list[int]:
+    """Resolve the notification against live PR heads, including fork PRs.
+
+    GitHub can omit workflow_run.pull_requests for forks. Never accept a PR
+    number, label decision or checkout location from the notifying job.
+    """
+    run = event["workflow_run"]
+    if (run["event"] != "pull_request"
+            or run["path"] != ".github/workflows/pr-metadata-event.yml"
+            or run["repository"]["id"] != event["repository"]["id"]):
+        return []
+    sha = commit_sha(run["head_sha"])
+    repository = (run.get("head_repository") or {}).get("id")
+    if not repository or not run.get("head_branch"):
+        return []
+    return [positive_number(pr["number"]) for pr in open_pulls
+            if pr["state"] == "open" and pr["head"]["sha"] == sha
+            and pr["head"]["ref"] == run["head_branch"]
+            and (pr["head"].get("repo") or {}).get("id") == repository]
+
+
 def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
-    if event_name == "pull_request_target":
-        return [positive_number(event["pull_request"]["number"])]
+    if event_name == "workflow_run":
+        return workflow_pulls(event, api.pages("pulls?state=open"))
     if event_name == "issue_comment":
         issue = event.get("issue", {})
         body = event.get("comment", {}).get("body", "")
@@ -189,7 +210,7 @@ def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
         default = event["repository"]["default_branch"]
         if event["ref"] != "refs/heads/" + default:
             return []
-    else:
+    elif event_name != "schedule":
         raise ValueError("Unsupported PR metadata event")
     return [positive_number(pr["number"]) for pr in api.pages("pulls?state=open")]
 

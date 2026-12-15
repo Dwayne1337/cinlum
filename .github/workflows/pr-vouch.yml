@@ -1,8 +1,12 @@
 name: PR Vouch
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: [PR metadata event]
+    types: [requested]
+  # Recover missed events, including PRs with merge conflicts.
+  schedule:
+    - cron: '37 4 * * *'
   issue_comment:
     types: [created]
   push:
@@ -59,7 +63,7 @@ jobs:
     timeout-minutes: 20
     concurrency:
       # Job-level concurrency keeps skipped ordinary comments out of the queue.
-      group: pr-vouch-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number || 'policy' }}
+      group: pr-vouch-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id || github.event.issue.number || inputs.pr_number || 'policy' }}
       cancel-in-progress: true
     permissions:
       contents: read

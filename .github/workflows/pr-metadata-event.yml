@@ -1,0 +1,16 @@
+name: PR metadata event
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
+
+# Only signal the default-branch workflows. They do not consume job outputs,
+# artifacts or code from this run, even for a same-repository PR.
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "PR metadata refresh requested"

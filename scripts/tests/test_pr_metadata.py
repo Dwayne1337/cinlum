@@ -316,7 +316,7 @@ class LabelOperations(unittest.TestCase):
             self.assertEqual(initial.returncode, 0)
             self.assertIn("::notice::", initial.stdout)
             self.assertNotEqual(run(branch="main").returncode, 0)
-            self.assertNotEqual(run("pull_request_target").returncode, 0)
+            self.assertNotEqual(run("workflow_run").returncode, 0)
             installed = root / ".github/workflows/pr-size.yml"
             installed.parent.mkdir(parents=True)
             installed.touch()
@@ -328,10 +328,52 @@ class LabelOperations(unittest.TestCase):
             self.assertEqual(classified.returncode, 0, classified.stderr)
             self.assertEqual(classified.stdout.strip(), "classified")
 
+    def test_pr_notification_is_unprivileged_and_writers_only_run_trusted_code(self):
+        workflows = ROOT / ".github/workflows"
+        signal = (workflows / "pr-metadata-event.yml").read_text()
+        self.assertIn("name: PR metadata event", signal)
+        self.assertIn("  pull_request:\n", signal)
+        self.assertIn("permissions: {}", signal)
+        self.assertIn("types: [opened, reopened, synchronize, edited, ready_for_review, "
+                      "converted_to_draft, labeled, unlabeled]", signal)
+        self.assertNotIn("uses:", signal)
+        self.assertNotIn("${{", signal)
+        for name in ("pr-size", "pr-vouch", "triage"):
+            workflow = (workflows / f"{name}.yml").read_text()
+            self.assertIn("  workflow_run:\n    workflows: [PR metadata event]\n    types: [requested]", workflow)
+            self.assertIn("  schedule:", workflow)
+            self.assertNotIn("pull_request_target:", workflow)
+            self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+            self.assertNotIn("download-artifact", workflow)
+            if name != "triage":
+                self.assertIn("github.event.workflow_run.id ||", workflow)
+
+    def test_notify_matches_live_fork_heads_without_relying_on_pr_associations(self):
+        api = FakeGitHub()
+        api.pull["head"].update(ref="topic", repo={"id": 2})
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": {"id": 2}, "pull_requests": []}}
+        others = [dict(api.pull, number=9, head=dict(api.pull["head"], **change))
+                  for change in ({"sha": BASE}, {"ref": "different"}, {"repo": {"id": 1}}, {"repo": None})]
+        with patch.object(api, "pages", return_value=[*others, api.pull]):
+            for mode in ("size", "vouch"):
+                self.assertEqual(META.targets(api, "workflow_run", event, mode), [1])
+            event["workflow_run"]["pull_requests"] = [{"number": 9}]
+            self.assertEqual(META.targets(api, "workflow_run", event, "size"), [1])
+        for change in ({"event": "push"}, {"path": "other.yml"}, {"repository": {"id": 3}},
+                       {"head_repository": None}, {"head_sha": NEW_HEAD}):
+            other = dict(event, workflow_run=dict(event["workflow_run"], **change))
+            self.assertEqual(META.targets(api, "workflow_run", other, "vouch"), [])
+        event["workflow_run"]["head_sha"] = "topic"
+        with self.assertRaises(ValueError):
+            META.targets(api, "workflow_run", event, "size")
+
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()
-        self.assertEqual(META.targets(api, "pull_request_target", {"pull_request": {"number": 1}}, "size"), [1])
         for mode in ("size", "vouch"):
+            self.assertEqual(META.targets(api, "schedule", {}, mode), [1])
             event = {"ref": "refs/heads/main", "repository": {"default_branch": "main"}}
             self.assertEqual(META.targets(api, "push", event, mode), [1])
             event["ref"] = "refs/heads/a-contributor-branch"

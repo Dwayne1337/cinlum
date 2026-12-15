@@ -5,10 +5,12 @@ import io
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 SPEC = importlib.util.spec_from_file_location("github_triage", Path(__file__).resolve().parents[1] / "github_triage.py")
 triage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(triage)
@@ -261,6 +263,17 @@ class TriageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             triage.plan(item(["takeover:ready", "takeover:blocked"]), [])
 
+    def test_concurrent_size_and_vouch_labels_do_not_disrupt_triage(self):
+        class ConcurrentLabels(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "GET" and self.reads == 1:
+                    self.item["labels"].extend([{"name": "size:S"}, {"name": "vouch:trusted"}])
+                return super().request(method, path, payload)
+
+        api = ConcurrentLabels(item(["needs-dwayne"]))
+        self.assertTrue(triage.reconcile(api, 7)["assign"])
+        self.assertEqual(api.item["labels"], item(["needs-dwayne", "size:S", "vouch:trusted"])["labels"])
+
     def test_concurrent_human_edit_prevents_writes(self):
         api = MemoryAPI(item(["needs-dwayne"]))
         api.race = True
@@ -334,14 +347,23 @@ class TriageTests(unittest.TestCase):
 
     def test_reopen_routes_using_live_labels_without_an_event_label(self):
         workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("types: [labeled, unlabeled, reopened]"), 2)
+        self.assertIn("types: [labeled, unlabeled, reopened]", workflow)
         self.assertIn("github.event.action == 'reopened'", workflow)
-        for trigger, key in (("issues", "issue"), ("pull_request_target", "pull_request")):
-            payload = {"action": "reopened", key: {"number": 7, "labels": []}}
-            pr = key == "pull_request"
+        self.assertIsNone(triage.event_targets("schedule", {}))
+        for trigger in ("issues", "workflow_run"):
+            pr = trigger == "workflow_run"
+            payload = {"action": "reopened", "issue": {"number": 7, "labels": []}}
             label = "takeover:needs-dwayne" if pr else "needs-dwayne"
             api = MemoryAPI(item([label], pr=pr), [event(1, "labeled", label)])
-            for target in triage.event_targets(trigger, payload):
+            if pr:
+                payload = {"repository": {"id": 1}, "workflow_run": {
+                    "path": ".github/workflows/pr-metadata-event.yml", "event": "pull_request",
+                    "repository": {"id": 1}, "head_repository": {"id": 2}, "head_branch": "fix",
+                    "head_sha": "a" * 40, "pull_requests": []}}
+                pages = api.pages
+                pull = dict(api.item, head={"ref": "fix", "sha": "a" * 40, "repo": {"id": 2}})
+                api.pages = lambda path: [pull] if path == "/pulls?state=open" else pages(path)
+            for target in triage.event_targets(trigger, payload, api=api):
                 triage.reconcile(api, target)
             self.assertEqual(api.item["assignees"], [{"login": "Dwayne1337"}])
             self.assertEqual("takeover" in {entry["name"] for entry in api.item["labels"]}, pr)

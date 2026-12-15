@@ -209,6 +209,18 @@ merged into the default branch. Before that, labels can be created and applied
 manually, but adding a workflow only on a feature branch does not deploy its
 default-branch event handlers.
 
+GitHub restricts `pull_request_target` on public repositories by default.
+**PR metadata event** listens for PR changes with no token permissions or
+checkout. When GitHub requests that run, **PR Size**, **PR Vouch** and
+**Maintainer triage** independently read current PRs from the repository API.
+They match the head repository, branch and commit, including for fork runs
+where GitHub omits the associated PR number. An outdated notification for a
+superseded commit cannot select the new head.
+
+Each workflow also runs daily to catch missed events, including PRs with
+merge conflicts. For an immediate refresh, use the manual controls above.
+Issue routing still listens directly for issue label and reopen events.
+
 The metadata jobs run reviewed default-branch scripts with only the permissions
 needed for labels and assignment. PR commits are passive Git objects for the
 size calculation. Contributor code, artifacts, and trust-list edits are never

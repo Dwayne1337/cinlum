@@ -13,6 +13,8 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from pr_metadata import workflow_pulls
+
 ROOT = Path(__file__).resolve().parents[1]
 STATES = frozenset({
     "takeover:in-progress", "takeover:blocked", "takeover:needs-dwayne",
@@ -191,8 +193,10 @@ def fresh_plan(api, item_number, path, *, verify_assignment=False):
     result = decision(item)
     # A queued old event must not undo newer human edits.
     fresh = api.request("GET", path)
+    # Size and Vouch can label the PR concurrently without changing this decision.
+    relevant = STATES | ROUTES | {"takeover"}
     signature = lambda value: (
-        value.get("state"), sorted(label["name"] for label in value.get("labels", [])),
+        value.get("state"), relevant.intersection(label["name"] for label in value.get("labels", [])),
         sorted(user["login"] for user in value.get("assignees", [])),
     )
     # A status can disappear and be re-added between reads with the same
@@ -235,18 +239,20 @@ def reconcile(api, item_number):
     raise RuntimeError(f"#{item_number} kept changing during reconciliation; rerun the workflow")
 
 
-def event_targets(event_name, event, selected=""):
-    if event_name in {"issues", "pull_request_target"}:
+def event_targets(event_name, event, selected="", *, api=None):
+    if event_name == "workflow_run":
+        return workflow_pulls(event, api.pages("/pulls?state=open"))
+    if event_name == "issues":
         if event.get("action") not in {"labeled", "unlabeled", "reopened"}:
             return []
         label = (event.get("label") or {}).get("name")
         if event["action"] != "reopened" and label not in STATES | ROUTES | {"takeover"}:
             return []
-        item = event.get("issue") or event.get("pull_request") or {}
+        item = event.get("issue") or {}
         return [number(item.get("number"))]
     if event_name == "workflow_dispatch":
         return [number(selected)] if selected else None
-    if event_name == "push":
+    if event_name in {"push", "schedule"}:
         return None
     raise ValueError("Unsupported triage event")
 
@@ -264,7 +270,7 @@ def main():
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if event_path:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-        targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number)
+        targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number, api=api)
     else:
         targets = [number(args.number)] if args.number else None
     if targets is None:

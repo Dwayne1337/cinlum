@@ -1,8 +1,12 @@
 name: PR Size
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: [PR metadata event]
+    types: [requested]
+  # Recover missed events, including PRs with merge conflicts.
+  schedule:
+    - cron: '17 4 * * *'
   push:
     branches: ['**']
   workflow_dispatch:
@@ -16,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-size-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}
+  group: pr-size-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id || inputs.pr_number || github.event.schedule || github.ref }}
   cancel-in-progress: true
 
 jobs:
