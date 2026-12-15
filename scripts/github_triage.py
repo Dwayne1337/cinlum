@@ -13,7 +13,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-from pr_metadata import workflow_pulls
+from pr_metadata import workflow_pulls, write_plan
 
 ROOT = Path(__file__).resolve().parents[1]
 STATES = frozenset({
@@ -260,7 +260,10 @@ def event_targets(event_name, event, selected="", *, api=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--sync-labels", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--sync-labels", action="store_true")
+    action.add_argument("--plan", action="store_true")
+    action.add_argument("--item", type=number)
     parser.add_argument("--number", default="")
     args = parser.parse_args()
     api = GitHub(args.repository)
@@ -268,7 +271,9 @@ def main():
         print(f"Synchronized {sync_catalog(api, read_catalog())} label definitions.")
         return
     event_path = os.environ.get("GITHUB_EVENT_PATH")
-    if event_path:
+    if args.item is not None:
+        targets = [args.item]
+    elif event_path:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
         targets = event_targets(os.environ.get("GITHUB_EVENT_NAME", ""), event, args.number, api=api)
     else:
@@ -277,6 +282,15 @@ def main():
         targets = [number(item["number"]) for item in api.pages("/issues?state=open")
                    if "pull_request" in item or any(label["name"] in STATES | ROUTES | {"takeover"}
                                                     for label in item.get("labels", []))]
+    if args.plan:
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+            # Use live history as well as current labels. A racing bot cleanup
+            # can leave an actionable PR with no visible takeover label.
+            targets = [n for n in targets if any(plan(
+                api.request("GET", f"/issues/{n}"), api.pages(f"/issues/{n}/events")
+            ).values())]
+        write_plan(targets)
+        return
     failures = []
     for target in targets:
         try:

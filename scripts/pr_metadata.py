@@ -314,8 +314,7 @@ def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
         ensure_labels(api, definitions)
         chosen = vouch_label(status)
         sync_family(api, number, VOUCH_LABELS, chosen)
-        # A bulk sweep can overlap a per-PR run. If policy changed while the
-        # writes were in flight, repair our now-stale label before finishing.
+        # Registry or collaborator edits can race the label API requests.
         after = api.request("GET", f"pulls/{number}")
         if after["state"] != "open":
             return
@@ -444,8 +443,7 @@ def label_size(api: GitHub, number: int, definitions: dict[str, dict], inspect=i
             continue
         ensure_labels(api, definitions)
         sync_family(api, number, SIZE_LABELS, result["label"])
-        # Recheck after writes too: a newer run may already have completed
-        # while this bulk/manual run was waiting for a label API request.
+        # A contributor or base push can race the label API requests.
         after = api.request("GET", f"pulls/{number}")
         if after["state"] != "open":
             return
@@ -457,13 +455,32 @@ def label_size(api: GitHub, number: int, definitions: dict[str, dict], inspect=i
     raise RuntimeError(f"PR #{number}: head/base kept changing; retry the size calculation")
 
 
+def write_plan(numbers) -> None:
+    """Pass only unique, positive item numbers to the write-job matrix."""
+    selected = sorted({positive_number(value) for value in numbers})
+    if len(selected) > 256:
+        raise ValueError("This refresh exceeds GitHub's 256-job matrix limit. Use targeted refreshes.")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print("numbers=" + json.dumps(selected), file=output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("size", "vouch"))
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--plan", action="store_true")
+    action.add_argument("--number", type=positive_number)
     args = parser.parse_args()
     api = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN", ""))
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+    if args.number is not None:
+        # A writer must never expand its target set after acquiring the lock.
+        selected = [args.number]
+    else:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+        if args.plan:
+            write_plan(selected)
+            return
     family = SIZE_LABELS if args.mode == "size" else VOUCH_LABELS
     definitions = load_labels(ROOT / ".github/labels.json", family)
     label = label_size if args.mode == "size" else label_vouch
