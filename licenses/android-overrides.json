@@ -81,5 +81,21 @@
         "source": "https://android.googlesource.com/platform/frameworks/support/+archive/8a05a22af450d589ef911d772a001a49dcb05b71/graphics/graphics-path.tar.gz"
       }
     ]
+  },
+  "com.squareup.okhttp3:okhttp-android:5.5.1": {
+    "notices": [
+      {
+        "description": "Upstream Public Suffix List notice for assets/PublicSuffixDatabase.list.",
+        "path": "licenses/android-upstream/okhttp-android-5.5.1/PublicSuffixList-NOTICE.txt",
+        "source": "https://raw.githubusercontent.com/square/okhttp/be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE",
+        "sha256": "362ad8b05fc7042f86ac08a5747452052fe422d35cd19a36a28da3f42efffa01"
+      },
+      {
+        "description": "Mozilla Public License 2.0 for the bundled Public Suffix List data.",
+        "path": "licenses/standard/MPL-2.0.txt",
+        "source": "https://mozilla.org/MPL/2.0/",
+        "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+      }
+    ]
   }
 }

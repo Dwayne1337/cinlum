@@ -46,14 +46,14 @@ android {
         }
     }
     namespace = "com.cinlum.android"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.cinlum.android"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "3.0.0"
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters += abis.split(",")
     }
@@ -111,7 +111,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("androidx.media3:media3-ui:1.8.0")
     constraints {
         implementation("com.google.guava:guava:33.8.0-android") {

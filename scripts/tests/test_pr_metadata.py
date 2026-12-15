@@ -292,7 +292,7 @@ class LabelOperations(unittest.TestCase):
     def test_size_sweeps_only_the_pushed_base_without_path_filters(self):
         workflow = (META.ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
         self.assertIn("  push:\n    branches: ['**']\n  workflow_dispatch:", workflow)
-        self.assertIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+        self.assertIn('echo "ref=refs/heads/$DEFAULT_BRANCH"', workflow)
         api = FakeGitHub()
         with patch.object(api, "pages", return_value=[{"number": 2}, {"number": 3}]) as pages:
             event = {"ref": "refs/heads/release/v1+fix"}
@@ -300,38 +300,238 @@ class LabelOperations(unittest.TestCase):
             self.assertEqual(META.targets(api, "push", dict(event, deleted=True), "size"), [])
             pages.assert_called_once_with("pulls?state=open&base=release%2Fv1%2Bfix")
 
+    def test_size_pins_writers_to_trusted_selector_checkout_across_default_branch_changes(self):
+        workflow = (ROOT / ".github/workflows/pr-size.yml").read_text()
+        select, writer = workflow.split("\n  label:", 1)
+        source = textwrap.dedent(select.split("        run: |\n", 1)[1].split("      - id: trusted", 1)[0])
+        self.assertIn("WORKFLOW_SHA: ${{ github.workflow_sha }}", select)
+        self.assertIn("ref: ${{ steps.source.outputs.ref }}", select)
+        self.assertIn("revision: ${{ steps.trusted.outputs.commit }}", select)
+        self.assertIn("needs.select.outputs.revision != ''", writer)
+        self.assertIn("ref: ${{ needs.select.outputs.revision }}", writer)
+        self.assertNotIn("github.workflow_sha", writer)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            for event, branch, expected in [
+                ("workflow_run", "main", BASE),
+                ("workflow_dispatch", "main", BASE),
+                ("schedule", "main", BASE),
+                ("push", "main", BASE),
+                ("push", "topic", "refs/heads/main"),
+                ("push", "MAIN", "refs/heads/main"),
+                ("workflow_dispatch", "MAIN", None),
+                ("workflow_dispatch", "topic", None),
+            ]:
+                with self.subTest(event=event, branch=branch):
+                    output.write_text("")
+                    env = {"PATH": os.environ["PATH"], "DEFAULT_BRANCH": "main",
+                           "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                           "WORKFLOW_SHA": BASE if branch == "main" else HEAD,
+                           "GITHUB_OUTPUT": str(output)}
+                    result = subprocess.run(["bash", "-e", "-c", source], cwd=folder, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"ref={expected}" if expected else "")
+
     def test_size_workflow_bootstraps_only_before_default_branch_installation(self):
         workflow = (ROOT / ".github/workflows/pr-size.yml").read_text(encoding="utf-8")
-        command = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+        targets = workflow.split("      - id: targets\n", 1)[1]
+        command = textwrap.dedent(targets.split("        run: |\n", 1)[1].split("\n  discovery:", 1)[0])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
 
-            def run(event="push", branch="work"):
+            writer = textwrap.dedent(workflow.rsplit("        run: |\n", 1)[1])
+
+            def run(event="push", branch="work", script=command):
                 env = {"PATH": os.environ["PATH"], "DEFAULT_BRANCH": "main",
-                       "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch}
-                return subprocess.run(["bash", "-e", "-c", command], cwd=root, env=env,
+                       "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/" + branch,
+                       "GITHUB_REPOSITORY": "example/project", "GH_TOKEN": "fixture", "PR_NUMBER": "7",
+                       "GITHUB_EVENT_PATH": str(root / "event"), "GITHUB_OUTPUT": str(root / "output")}
+                return subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env,
                                       capture_output=True, text=True)
 
             initial = run()
             self.assertEqual(initial.returncode, 0)
             self.assertIn("::notice::", initial.stdout)
             self.assertNotEqual(run(branch="main").returncode, 0)
-            self.assertNotEqual(run("pull_request_target").returncode, 0)
+            self.assertNotEqual(run("workflow_run").returncode, 0)
             installed = root / ".github/workflows/pr-size.yml"
             installed.parent.mkdir(parents=True)
             installed.touch()
             self.assertNotEqual(run().returncode, 0)
             helper = root / "scripts/pr_metadata.py"
             helper.parent.mkdir()
-            helper.write_text("import sys\nassert sys.argv[1:] == ['size']\nprint('classified')\n")
+            (root / "event").write_text("{}")
+            helper.write_text("GitHub = lambda *args: None\ntargets = lambda *args: [7]\n")
             classified = run()
             self.assertEqual(classified.returncode, 0, classified.stderr)
-            self.assertEqual(classified.stdout.strip(), "classified")
+            self.assertEqual((root / "output").read_text().strip(), "numbers=[7]")
+            helper.write_text("from pathlib import Path\nROOT = Path('.')\nSIZE_LABELS = ()\n"
+                              "GitHub = load_labels = lambda *args: None\npositive_number = int\n"
+                              "def label_size(api, number, labels): print(number)\n")
+            self.assertEqual(run(script=writer).stdout.strip(), "7")
+            (installed.parent / "pr-metadata-event.yml").touch()
+            helper.write_text("import sys\nassert sys.argv[1:] == ['size', '--plan']\nprint('planned')\n")
+            self.assertEqual(run().stdout.strip(), "planned")
+            helper.write_text("import sys\nassert sys.argv[1:] == ['size', '--number', '7']\nprint('applied')\n")
+            self.assertEqual(run(script=writer).stdout.strip(), "applied")
+
+    def test_pr_notification_is_unprivileged_and_writers_only_run_trusted_code(self):
+        workflows = ROOT / ".github/workflows"
+        signal = (workflows / "pr-metadata-event.yml").read_text()
+        self.assertIn("name: PR metadata event", signal)
+        self.assertIn("  pull_request:\n", signal)
+        self.assertIn("permissions: {}", signal)
+        self.assertIn("types: [opened, reopened, synchronize, edited, ready_for_review, "
+                      "converted_to_draft, labeled, unlabeled]", signal)
+        self.assertNotIn("uses:", signal)
+        self.assertNotIn("${{", signal.split("jobs:", 1)[1])
+        for name in ("pr-size", "pr-vouch", "triage"):
+            workflow = (workflows / f"{name}.yml").read_text()
+            if name == "triage":
+                self.assertIn("uses: ./.github/workflows/triage-item.yml", workflow)
+                workflow += (workflows / "triage-item.yml").read_text()
+            self.assertIn("  workflow_run:\n    workflows: [PR metadata event]\n    types: [requested]", workflow)
+            self.assertIn("  schedule:", workflow)
+            self.assertNotIn("pull_request_target:", workflow)
+            self.assertNotIn("ref: ${{ github.event.repository.default_branch }}", workflow)
+            self.assertNotIn("github.event.workflow_run.head_sha", workflow)
+            self.assertNotIn("ref: ${{ github.sha }}", workflow)
+            if name != "pr-size":
+                checkouts = 3 if name == "triage" else 2
+                self.assertEqual(workflow.count("ref: ${{ github.workflow_sha }}"), checkouts)
+                self.assertEqual(workflow.count('run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"'),
+                                 checkouts - 1)
+            self.assertNotIn("download-artifact", workflow)
+            selector = workflow.split("  select:\n", 1)[1].split("\n  label:", 1)[0].split("\n  triage:", 1)[0]
+            self.assertNotIn(": write", selector)
+            self.assertIn("--plan", selector)
+            self.assertNotIn("github.event.workflow_run.id", workflow)
+            self.assertNotIn("workflow_run.pull_requests[", workflow)
+            self.assertIn("needs.select.outputs.numbers != '[]'", workflow)
+            self.assertIn("number: ${{ fromJSON(needs.select.outputs.numbers) }}", workflow)
+            group = name if name != "triage" else "cinlum-maintainer-triage"
+            self.assertIn("group: " + group + "-${{ matrix.number }}\n      cancel-in-progress: false", workflow)
+            self.assertIn("fail-fast: false", workflow)
+            self.assertIn('--item "$ITEM_NUMBER"' if name == "triage" else '--number "$PR_NUMBER"', workflow)
+
+    def test_only_triage_uses_the_notification_scheduling_hint(self):
+        workflows = ROOT / ".github/workflows"
+        signal = (workflows / "pr-metadata-event.yml").read_text()
+        title = signal.split("run-name: >-", 1)[1].split("\non:", 1)[0]
+        self.assertEqual(" ".join(title.split()), (
+            "${{ (github.event.action == 'reopened' || github.event.label.name == 'takeover' || "
+            "github.event.label.name == 'needs-dwayne' || startsWith(github.event.label.name, 'takeover:')) "
+            "&& 'PR metadata and triage' || 'PR metadata only' }}"
+        ))
+        triage = (workflows / "triage.yml").read_text()
+        selector = triage.split("\n  select:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn("(github.event_name != 'workflow_run' || "
+                      "github.event.workflow_run.display_title != 'PR metadata only') &&", selector)
+        self.assertEqual(triage.count("display_title"), 1)
+        for name in ("pr-size", "pr-vouch", "triage-item"):
+            self.assertNotIn("display_title", (workflows / f"{name}.yml").read_text())
+
+    def test_notify_matches_live_fork_heads_without_relying_on_pr_associations(self):
+        api = FakeGitHub()
+        api.pull["head"].update(ref="topic", repo={"id": 2})
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": {"id": 2}, "pull_requests": []}}
+        others = [dict(api.pull, number=9, head=dict(api.pull["head"], **change))
+                  for change in ({"sha": BASE}, {"ref": "different"}, {"repo": {"id": 1}}, {"repo": None})]
+        with patch.object(api, "pages", return_value=[*others, api.pull]):
+            for mode in ("size", "vouch"):
+                self.assertEqual(META.targets(api, "workflow_run", event, mode), [1])
+            event["workflow_run"]["pull_requests"] = [{"number": 9}]
+            self.assertEqual(META.targets(api, "workflow_run", event, "size"), [1])
+        for change in ({"event": "push"}, {"path": "other.yml"}, {"repository": {"id": 3}},
+                       {"head_repository": None}, {"head_sha": NEW_HEAD}):
+            other = dict(event, workflow_run=dict(event["workflow_run"], **change))
+            self.assertEqual(META.targets(api, "workflow_run", other, "vouch"), [])
+        event["workflow_run"]["head_sha"] = "topic"
+        with self.assertRaises(ValueError):
+            META.targets(api, "workflow_run", event, "size")
+
+    def test_notification_page_failures_keep_only_verified_matches_and_report_incomplete(self):
+        head = {"sha": HEAD, "ref": "topic", "repo": {"id": 2}}
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": head["repo"], "pull_requests": [{"number": 99}]}}
+        first = [{"number": n, "state": "open", "head": head if n in (1, 5) else dict(head, sha=BASE)}
+                 for n in range(1, 101)]
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps(event))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "example/project", "GH_TOKEN": "fixture"}
+            for mode in ("size", "vouch"):
+                for pages, expected in (([], []), ([first], [1, 5])):
+                    output.write_text("")
+                    failure = META.ApiError(503, "pulls")
+                    with self.subTest(mode=mode, matches=expected), patch.dict(os.environ, env, clear=True), \
+                            patch.object(META.sys, "argv", ["pr_metadata", mode, "--plan"]), \
+                            patch.object(META.GitHub, "request", side_effect=[*pages, failure]) as request:
+                        META.main()
+                        self.assertEqual(output.read_text().splitlines(),
+                                         [f"numbers={expected}", "incomplete=true"])
+                        self.assertEqual([call.args for call in request.call_args_list],
+                                         [("GET", f"pulls?state=open&per_page=100&page={n}")
+                                          for n in range(1, len(pages) + 2)])
+        with self.assertRaises(ValueError):
+            META.workflow_pulls(event, [first[0], dict(first[0], number=-1)])
+
+    def test_discovery_failure_reporting_is_independent_of_all_writers(self):
+        for name in ("pr-size", "pr-vouch", "triage"):
+            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+            selector, rest = workflow.split("\n  discovery:\n")
+            self.assertIn("incomplete: ${{ steps.targets.outputs.incomplete }}", selector)
+            report, writer = rest.split("\n  triage:" if name == "triage" else "\n  label:")
+            self.assertIn("if: needs.select.outputs.incomplete == 'true'", report)
+            self.assertIn("permissions: {}", report)
+            self.assertIn("exit 1", report)
+            self.assertIn("needs: [catalog, select]" if name == "triage" else "needs: select", writer)
+            self.assertNotIn("discovery", writer)
+
+    def test_plan_selects_all_matching_pr_numbers_once_and_writer_cannot_fan_out(self):
+        api = FakeGitHub()
+        api.pull["head"].update(ref="topic", repo={"id": 2})
+        event = {"repository": {"id": 1}, "workflow_run": {
+            "event": "pull_request", "repository": {"id": 1},
+            "path": ".github/workflows/pr-metadata-event.yml", "head_sha": HEAD,
+            "head_branch": "topic", "head_repository": {"id": 2}, "pull_requests": []}}
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps(event))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": api.repository}
+            with patch.dict(os.environ, env, clear=True), patch.object(META, "GitHub", return_value=api):
+                for mode in ("size", "vouch"):
+                    with patch.object(api, "pages", return_value=[dict(api.pull, number=9), api.pull, api.pull]), \
+                            patch.object(META.sys, "argv", ["pr_metadata", mode, "--plan"]):
+                        META.main()
+                    self.assertEqual(api.writes(), [])
+                    with patch.object(META.sys, "argv", ["pr_metadata", mode, "--number", "9"]), \
+                            patch.object(META, "targets", side_effect=AssertionError("writer expanded targets")), \
+                            patch.object(META, "label_" + mode) as writer:
+                        META.main()
+                        writer.assert_called_once()
+                        self.assertEqual(writer.call_args.args[1], 9)
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[1, 9]"] * 2)
+                with self.assertRaises(ValueError):
+                    META.write_plan(["1\nnumbers=[3]"])
+                with self.assertRaisesRegex(ValueError, "matrix limit"):
+                    META.write_plan(range(1, 258))
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[1, 9]"] * 2)
 
     def test_event_selection_and_refresh_commands(self):
         api = FakeGitHub()
-        self.assertEqual(META.targets(api, "pull_request_target", {"pull_request": {"number": 1}}, "size"), [1])
         for mode in ("size", "vouch"):
+            self.assertEqual(META.targets(api, "schedule", {}, mode), [1])
             event = {"ref": "refs/heads/main", "repository": {"default_branch": "main"}}
             self.assertEqual(META.targets(api, "push", event, mode), [1])
             event["ref"] = "refs/heads/a-contributor-branch"

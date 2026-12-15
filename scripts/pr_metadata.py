@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -165,9 +166,49 @@ def sync_family(api: GitHub, number: int, family: tuple[str, ...], chosen: str) 
                     raise
 
 
+class IncompleteDiscovery(RuntimeError):
+    """Only live head matches from successfully read pages may proceed."""
+
+    def __init__(self, matches: list[int]):
+        super().__init__("Could not finish listing open PRs")
+        self.matches = matches
+
+
+def workflow_pulls(event: dict, open_pulls) -> list[int]:
+    """Resolve the notification against live PR heads, including fork PRs.
+
+    GitHub can omit workflow_run.pull_requests for forks. Never accept a PR
+    number, label decision or checkout location from the notifying job.
+    """
+    run = event["workflow_run"]
+    if (run["event"] != "pull_request"
+            or run["path"] != ".github/workflows/pr-metadata-event.yml"
+            or run["repository"]["id"] != event["repository"]["id"]):
+        return []
+    sha = commit_sha(run["head_sha"])
+    repository = (run.get("head_repository") or {}).get("id")
+    if not repository or not run.get("head_branch"):
+        return []
+    matches = []
+    pulls = iter(open_pulls)
+    while True:
+        try:
+            pr = next(pulls)
+        except StopIteration:
+            return matches
+        except (OSError, RuntimeError, HTTPException, ValueError) as error:
+            # A failed page says nothing about matches on previous pages.
+            # Keep validation outside this handler so malformed targets still fail.
+            raise IncompleteDiscovery(matches) from error
+        if (pr["state"] == "open" and pr["head"]["sha"] == sha
+                and pr["head"]["ref"] == run["head_branch"]
+                and (pr["head"].get("repo") or {}).get("id") == repository):
+            matches.append(positive_number(pr["number"]))
+
+
 def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
-    if event_name == "pull_request_target":
-        return [positive_number(event["pull_request"]["number"])]
+    if event_name == "workflow_run":
+        return workflow_pulls(event, api.pages("pulls?state=open"))
     if event_name == "issue_comment":
         issue = event.get("issue", {})
         body = event.get("comment", {}).get("body", "")
@@ -189,7 +230,7 @@ def targets(api: GitHub, event_name: str, event: dict, mode: str) -> list[int]:
         default = event["repository"]["default_branch"]
         if event["ref"] != "refs/heads/" + default:
             return []
-    else:
+    elif event_name != "schedule":
         raise ValueError("Unsupported PR metadata event")
     return [positive_number(pr["number"]) for pr in api.pages("pulls?state=open")]
 
@@ -220,19 +261,23 @@ def default_revision(api: GitHub) -> str:
     return commit_sha(api.request("GET", "commits/" + quote(branch, safe=""))["sha"])
 
 
+def decode_file(content: dict, name: str) -> str:
+    """Require a complete UTF-8 file from GitHub's repository contents API."""
+    if not isinstance(content, dict) or content.get("type") != "file" or content.get("encoding") != "base64":
+        raise ValueError(f"{name} must be a complete, ordinary UTF-8 file")
+    encoded = content.get("content")
+    if not isinstance(encoded, str):
+        raise ValueError(f"Missing {name} content")
+    raw = base64.b64decode("".join(encoded.split()), validate=True)
+    if content.get("size") != len(raw):
+        raise ValueError(f"{name} was truncated")
+    return raw.decode("utf-8")
+
+
 def read_policy(api: GitHub, revision: str) -> dict[str, str]:
     # The ref comes only from the repository's live default branch, never the PR.
     endpoint = "contents/.github/VOUCHED.td?" + urlencode({"ref": commit_sha(revision)})
-    content = api.request("GET", endpoint)
-    if content.get("type") != "file" or content.get("encoding") != "base64":
-        raise ValueError("VOUCHED.td must be a complete, ordinary UTF-8 file")
-    encoded = content.get("content")
-    if not isinstance(encoded, str):
-        raise ValueError("Missing VOUCHED.td content")
-    raw = base64.b64decode("".join(encoded.split()), validate=True)
-    if content.get("size") != len(raw):
-        raise ValueError("VOUCHED.td was truncated")
-    return parse_vouched(raw.decode("utf-8"))
+    return parse_vouched(decode_file(api.request("GET", endpoint), "VOUCHED.td"))
 
 
 def author_status(api: GitHub, login: str, registry: dict[str, str]) -> str:
@@ -293,8 +338,7 @@ def label_vouch(api: GitHub, number: int, definitions: dict[str, dict]) -> None:
         ensure_labels(api, definitions)
         chosen = vouch_label(status)
         sync_family(api, number, VOUCH_LABELS, chosen)
-        # A bulk sweep can overlap a per-PR run. If policy changed while the
-        # writes were in flight, repair our now-stale label before finishing.
+        # Registry or collaborator edits can race the label API requests.
         after = api.request("GET", f"pulls/{number}")
         if after["state"] != "open":
             return
@@ -423,8 +467,7 @@ def label_size(api: GitHub, number: int, definitions: dict[str, dict], inspect=i
             continue
         ensure_labels(api, definitions)
         sync_family(api, number, SIZE_LABELS, result["label"])
-        # Recheck after writes too: a newer run may already have completed
-        # while this bulk/manual run was waiting for a label API request.
+        # A contributor or base push can race the label API requests.
         after = api.request("GET", f"pulls/{number}")
         if after["state"] != "open":
             return
@@ -436,13 +479,40 @@ def label_size(api: GitHub, number: int, definitions: dict[str, dict], inspect=i
     raise RuntimeError(f"PR #{number}: head/base kept changing; retry the size calculation")
 
 
+def write_plan(numbers, *, incomplete=False) -> None:
+    """Pass only unique, positive item numbers to the write-job matrix."""
+    selected = sorted({positive_number(value) for value in numbers})
+    if len(selected) > 256:
+        raise ValueError("This refresh exceeds GitHub's 256-job matrix limit. Use targeted refreshes.")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print("numbers=" + json.dumps(selected), file=output)
+        if incomplete:
+            print("incomplete=true", file=output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("size", "vouch"))
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--plan", action="store_true")
+    action.add_argument("--number", type=positive_number)
     args = parser.parse_args()
     api = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN", ""))
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+    if args.number is not None:
+        # A writer must never expand its target set after acquiring the lock.
+        selected = [args.number]
+    else:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        try:
+            selected = targets(api, os.environ["GITHUB_EVENT_NAME"], event, args.mode)
+        except IncompleteDiscovery as error:
+            if not args.plan:
+                raise
+            write_plan(error.matches, incomplete=True)
+            return
+        if args.plan:
+            write_plan(selected)
+            return
     family = SIZE_LABELS if args.mode == "size" else VOUCH_LABELS
     definitions = load_labels(ROOT / ".github/labels.json", family)
     label = label_size if args.mode == "size" else label_vouch
