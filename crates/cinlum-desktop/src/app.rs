@@ -917,6 +917,7 @@ pub struct CinlumApp {
     pub settings_menu: Option<&'static str>,
     pub secondary: SecondaryData,
 
+    preparing_queue_entry: Option<u64>,
     opening_video: Option<OpeningVideo>,
     pub active_video: Option<ActiveVideoState>,
     pub playback_generation: u64,
@@ -1224,6 +1225,7 @@ impl CinlumApp {
             detail_reads: Default::default(),
             settings_menu: None,
             secondary: SecondaryData::default(),
+            preparing_queue_entry: None,
             opening_video: None,
             active_video: None,
             playback_generation: 0,
@@ -3353,6 +3355,7 @@ impl CinlumApp {
     // ---- Video & Audio Playback ----
 
     fn advance_playback(&mut self) {
+        self.preparing_queue_entry = None;
         if let Some(request) = self.link_lookup.take() {
             request.abort();
         }
@@ -3605,6 +3608,9 @@ impl CinlumApp {
         };
         // A media change keeps the overlay, renderer, PiP and last frame alive.
         self.advance_playback();
+        if let VideoLaunch::Queued { id, .. } = &launch {
+            self.preparing_queue_entry = Some(*id);
+        }
         let continuation =
             self.active_video
                 .as_ref()
@@ -3671,6 +3677,7 @@ impl CinlumApp {
                 if app.playback_generation != generation {
                     return;
                 }
+                app.preparing_queue_entry = None;
                 if launch.was_removed(&app.video_queue) {
                     app.resume_previous_video();
                     cx.notify();
@@ -3930,6 +3937,16 @@ impl CinlumApp {
     }
 
     fn poll_opening_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The previous player is already paused while Plex prepares metadata.
+        // Retire that generation on the next frame, even if the request stalls.
+        if let Some(id) = self.preparing_queue_entry
+            && !self.video_queue.contains(id)
+        {
+            self.advance_playback();
+            self.resume_previous_video();
+            cx.notify();
+            return;
+        }
         let Some(opening) = &self.opening_video else {
             return;
         };

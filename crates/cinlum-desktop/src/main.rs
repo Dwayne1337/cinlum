@@ -547,6 +547,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         let id = app.video_queue.entries().front().ok_or("Empty queue")?.id;
                         app.video_queue.remove(id);
                     }
+                    "clear_queue" => app.video_queue.clear(),
                     "play_queued" => {
                         let entry = app.video_queue.entries().front().ok_or("Empty queue")?;
                         app.play_queued(entry.id, false, window, cx);

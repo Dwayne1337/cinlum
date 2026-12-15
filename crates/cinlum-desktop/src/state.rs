@@ -316,6 +316,10 @@ impl VideoQueue {
         &self.entries
     }
 
+    pub fn contains(&self, id: u64) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
     pub fn next(&self) -> Option<&QueuedVideo> {
         self.entries.iter().find(|entry| !entry.failed)
     }
@@ -400,7 +404,7 @@ impl VideoLaunch {
     /// Moving it behind a new queue head is fine. Removing and re-adding it
     /// creates a different entry, even for the same title.
     pub fn was_removed(&self, queue: &VideoQueue) -> bool {
-        matches!(self, Self::Queued { id, .. } if !queue.entries.iter().any(|entry| entry.id == *id))
+        matches!(self, Self::Queued { id, .. } if !queue.contains(*id))
     }
 
     pub fn session_fallback<'a>(

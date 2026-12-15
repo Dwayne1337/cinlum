@@ -52,7 +52,7 @@ class PlexFixture(BaseHTTPRequestHandler):
         if url.path == self.server.unavailable:
             self.send_error(503)
             return
-        if url.path == "/library/metadata/42" and not self.server.allow_detail.is_set():
+        if url.path == self.server.blocked_detail and not self.server.allow_detail.is_set():
             self.server.detail_requested.set()
             assert self.server.allow_detail.wait(10)
         responses = {
@@ -300,6 +300,30 @@ def exercise_native_open(client, server, root):
                             and s["playback"]["is_playing"], "cancelled queued open")
     assert cancelled["playback"]["item_id"] == "42" and cancelled["queued_videos"] == 2
     assert cancelled["playback"]["renderer"] == playing["playback"]["renderer"]
+
+    # Hold metadata, before the queued player's native open even exists.
+    server.blocked_detail = "/library/metadata/44"
+    for action, remaining in [("remove_queued", 2), ("clear_queue", 0)]:
+        client.command("fixture_queue_next", queued="44")
+        server.detail_requested.clear()
+        server.stream_requested.clear()
+        server.allow_detail.clear()
+        try:
+            client.command("play_queued")
+            assert server.detail_requested.wait(5), "Queued metadata was never requested"
+            paused = client.state()["playback"]
+            assert paused["transitioning"] and paused["item_id"] == "42"
+            client.command(action)
+            resumed = client.wait(lambda s: not s["playback"]["transitioning"]
+                                  and s["playback"]["is_playing"]
+                                  and s["playback"]["position_ms"] > paused["position_ms"],
+                                  f"{action} before metadata arrives", timeout=3)
+            assert resumed["queued_videos"] == remaining
+            assert resumed["playback"]["renderer"] == playing["playback"]["renderer"]
+        finally:
+            server.allow_detail.set()
+        assert not server.stream_requested.wait(.3), "Cancelled metadata started a player"
+        assert client.state()["playback"]["item_id"] == "42"
     client.command("close_video")
     print("Native retry, EOF continuation, rollback and queue cancellation passed")
 
@@ -321,6 +345,7 @@ def main():
         server.match_title = "Matched Film"
         server.match_guid = "plex://movie/movie"
         server.detail_requested = threading.Event()
+        server.blocked_detail = "/library/metadata/42"
         server.allow_detail = threading.Event()
         server.allow_detail.set()
         server.match_requested = threading.Event()
