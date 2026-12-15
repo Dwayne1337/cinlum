@@ -7634,7 +7634,11 @@ mod progress_tests {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio::net::{TcpListener, TcpStream};
 
-        async fn request(listener: &TcpListener, expected: &str) -> TcpStream {
+        async fn request(
+            listener: &TcpListener,
+            expected: &str,
+            position_ms: Option<i64>,
+        ) -> TcpStream {
             progress_step(expected, async {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(socket);
@@ -7652,7 +7656,13 @@ mod progress_tests {
                         length = size.trim().parse::<usize>().unwrap();
                     }
                 }
-                reader.read_exact(&mut vec![0; length]).await.unwrap();
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                if let Some(position) = position_ms {
+                    let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(event["ItemId"], "film");
+                    assert_eq!(event["PositionTicks"], position * 10_000);
+                }
                 reader.into_inner()
             })
             .await
@@ -7715,7 +7725,7 @@ mod progress_tests {
             };
             let resume = || engine.download_resume_position(owner.clone(), "film".into());
             report(0, "started");
-            let blocked = request(&listener, "POST /Sessions/Playing ").await;
+            let blocked = request(&listener, "POST /Sessions/Playing ", Some(0)).await;
             report(35, "stopped");
             let change = engine
                 .prepare_watched_change(owner.clone(), "film".into(), !later)
@@ -7727,12 +7737,14 @@ mod progress_tests {
             drop(queue);
             assert_eq!(resume(), if later { 60 } else { 35 });
             acknowledge(blocked).await;
-            acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+            acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ", Some(35)).await)
+                .await;
             let method = if later { "DELETE" } else { "POST" };
             acknowledge(
                 request(
                     &listener,
                     &format!("{method} /Users/user/PlayedItems/film "),
+                    None,
                 )
                 .await,
             )
@@ -7745,7 +7757,8 @@ mod progress_tests {
             );
             assert_eq!(resume(), if later { 60 } else { 0 });
             if later {
-                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ").await).await;
+                acknowledge(request(&listener, "POST /Sessions/Playing/Stopped ", Some(60)).await)
+                    .await;
             }
             // Wait for delivery and cleanup before reading SQLite again.
             let expected: &[i64] = if later { &[0, 35, 60] } else { &[0, 35] };
@@ -7757,6 +7770,16 @@ mod progress_tests {
             }
             assert_eq!(progress_step("queue close", deliveries.recv()).await, None);
             assert_eq!(resume(), 0);
+            let storage = cinlum_core::storage::Storage::open(cinlum_core::storage::database_path(
+                dir.path(),
+            ))
+            .unwrap();
+            assert!(
+                storage
+                    .take_offline_watch_queue(&owner.profile_id)
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
