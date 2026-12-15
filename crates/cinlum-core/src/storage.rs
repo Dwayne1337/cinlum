@@ -679,6 +679,18 @@ impl Storage {
         // Persist that stable scope for connections written before this migration.
         conn.execute("UPDATE servers SET user_id=(SELECT member_id FROM plex_links WHERE profile_id=servers.profile_id AND owner_id=servers.linked_owner) WHERE server_type='plex' AND linked_owner IS NOT NULL AND user_id IS NULL",[])?;
         migrate_plex_accounts(&conn)?;
+        // A pre-upgrade worker can still own the transfer. Preserve its
+        // progress writes without letting its cached bare digest undo migration.
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS preserve_plex_download_owner
+             AFTER UPDATE OF progress_account ON downloads
+             WHEN length(NEW.progress_account)=64
+               AND OLD.progress_account IN ('{LINKED_PLEX_ACCOUNT}' || NEW.progress_account,
+                                            '{MANUAL_PLEX_ACCOUNT}' || NEW.progress_account)
+             BEGIN
+               UPDATE downloads SET progress_account=OLD.progress_account WHERE id=NEW.id;
+             END;"
+        ))?;
         guard_plex_history(&conn)?;
         conn.commit()?;
         let storage = Self {
@@ -1958,14 +1970,22 @@ impl Storage {
         Ok(self.list_downloads(profile_id)?.into_iter().filter(|d| {
             d.server_id == server_id
                 && d.item_id == item_id
-                && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now)
+                && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now && !legacy_plex_download_owner(saved, now))
                 && selected.as_ref().is_none_or(|id| matches_download_edition(d, id))
                 && d.status == DownloadStatus::Completed
                 && d.local_path
                     .as_ref()
                     .map(|p| Path::new(p).is_file())
                     .unwrap_or(false)
-        }).min_by_key(|row| row.progress_owner.is_none()))
+        }).min_by_key(|row| (row.progress_owner.is_none(), row.progress_owner != current))
+          .map(|mut row| {
+              // The original file is usable, but its registration mode is
+              // unknown. Never infer a history owner from the reconnect.
+              if current.is_some() && row.progress_owner != current {
+                  row.progress_owner = None;
+              }
+              row
+          }))
     }
 
     pub(crate) fn shared_download_path(&self, id: &str, path: &str) -> Result<bool> {
@@ -2326,15 +2346,7 @@ impl Storage {
         &self,
         owner: &ProgressOwner,
         item: &str,
-    ) -> Result<bool> {
-        self.peer_history_pending(owner, item, false)
-    }
-
-    fn peer_history_pending(
-        &self,
-        owner: &ProgressOwner,
-        item: &str,
-        include_checkpoint: bool,
+        before: Option<i64>,
     ) -> Result<bool> {
         // The delivery lock also covers the other registration mode. Both
         // modes can update the same Plex item, but neither may send, discard
@@ -2354,11 +2366,21 @@ impl Storage {
                 account,
                 ..owner.clone()
             };
-            // Only explicit edits wait for peer checkpoints. Making each
-            // timeline wait for the other would prevent either from draining.
-            if include_checkpoint && self.conn.lock().unwrap().query_row(
-                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4)",
-                params![other.profile_id, other.server_id, other.account, item], |row| row.get::<_, bool>(0)
+            // AUTOINCREMENT orders checkpoints across both registrations.
+            // Only the newer one waits, so the oldest can always drain.
+            // An unstaged edit waits for every existing peer checkpoint.
+            if self.conn.lock().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_watch_queue
+                 WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4
+                 AND (?5 IS NULL OR id < ?5))",
+                params![
+                    other.profile_id,
+                    other.server_id,
+                    other.account,
+                    item,
+                    before
+                ],
+                |row| row.get::<_, bool>(0),
             )? {
                 return Ok(true);
             }
@@ -2391,7 +2413,7 @@ impl Storage {
         pending: Option<i64>,
         request_id: &str,
     ) -> Result<bool> {
-        if self.peer_history_pending(owner, item, true)? {
+        if self.pending_in_other_plex_mode(owner, item, None)? {
             return Err(CinlumError::InvalidInput {
                 message: "This title has unsynced history on the previous Plex connection. Restore that connection and let it sync before editing this title.".into(),
             });

@@ -1159,7 +1159,9 @@ impl CinlumEngine {
         if state == "started" || (state == "stopped" && duration_ms <= 0) {
             if let Some(server) = self.playback_server(&owner)?
                 && (server.server_type != ServerType::Plex || state == "stopped")
-                && !self.storage.pending_in_other_plex_mode(&owner, &item_id)?
+                && !self
+                    .storage
+                    .pending_in_other_plex_mode(&owner, &item_id, None)?
             {
                 self.send_progress(&server, &item_id, position_ms, duration_ms.max(0), &state)
                     .await?;
@@ -1281,7 +1283,9 @@ impl CinlumEngine {
         let entries = self.offline_watch_replay(&profile_id)?;
         for ((id, _, item_id, position_ms, is_watched), server) in entries {
             let owner = ProgressOwner::from(&server);
-            if self.storage.pending_in_other_plex_mode(&owner, &item_id)?
+            if self
+                .storage
+                .pending_in_other_plex_mode(&owner, &item_id, Some(id))?
                 || self
                     .storage
                     .manual_watch_change(&owner, &item_id)?
@@ -2777,7 +2781,10 @@ impl CinlumEngine {
         let Some(server) = self.playback_server(&owner)? else {
             return Ok(());
         };
-        if self.storage.pending_in_other_plex_mode(&owner, &item_id)? {
+        if self
+            .storage
+            .pending_in_other_plex_mode(&owner, &item_id, Some(id))?
+        {
             return Ok(()); // Leave the durable checkpoint queued.
         }
         self.recover_watched_change(&server, &owner, &item_id)
@@ -5348,8 +5355,44 @@ mod home_tests {
         assert!(session.is_offline);
         assert_eq!(session.resume_position_ms, 25);
         assert_eq!(session.progress_owner.as_ref(), Some(&current));
+        // A still-running older worker writes its cached digest on completion.
+        let db = rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        db.execute(
+            "UPDATE downloads SET downloaded_bytes=7, progress_account=?1 WHERE id=?2",
+            rusqlite::params![old.account, download_id],
+        )
+        .unwrap();
         let download = engine.storage.list_downloads("default").unwrap().remove(0);
+        assert_eq!(download.downloaded_bytes, 7);
+        assert_eq!(download.progress_owner.as_ref(), Some(&current));
         assert_eq!(download.id, download_id);
+        // Simulate a file left unclassified by a disconnected upgrade.
+        db.execute(
+            "UPDATE downloads SET progress_account=NULL WHERE id=?1",
+            [&download_id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE downloads SET progress_account=?1 WHERE id=?2",
+            rusqlite::params![old.account, download_id],
+        )
+        .unwrap();
+        let local = engine
+            .completed_download(saved.id.clone(), "42".into(), Some("cut".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.id, download_id);
+        assert!(local.progress_owner.is_none());
+        let (_, offline) = engine
+            .prepare_video_playback(
+                saved.id.clone(),
+                "42".into(),
+                Some("cut".into()),
+                TranscodeQuality::Original,
+            )
+            .await
+            .unwrap();
+        assert!(offline.is_offline && offline.progress_owner.is_none());
         assert!(!crate::storage::matches_download_edition(
             &download,
             "different"
@@ -5436,6 +5479,34 @@ mod home_tests {
             .reject_manual_request(&(&manual).into(), "other")
             .unwrap();
         let manual_owner = ProgressOwner::from(&manual);
+        let later = engine
+            .storage
+            .stage_watch_timeline(&manual_owner, "ordered", 18, false, Some(100))
+            .unwrap();
+        let latest = engine
+            .storage
+            .stage_watch_timeline(&owner, "ordered", 38, false, Some(100))
+            .unwrap();
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "ordered", Some(later))
+                .unwrap()
+        );
+        assert!(
+            engine
+                .storage
+                .pending_in_other_plex_mode(&owner, "ordered", Some(latest))
+                .unwrap()
+        );
+        engine.storage.delete_offline_watch_entry(later).unwrap();
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&owner, "ordered", Some(latest))
+                .unwrap()
+        );
+        engine.storage.delete_offline_watch_entry(latest).unwrap();
         tokio::select! {
             _ = listener.accept() => panic!("a competing timeline was delivered"),
             result = engine.report_playback_progress(manual_owner, "43".into(), 98, 100, "stopped".into()) => result.unwrap(),
