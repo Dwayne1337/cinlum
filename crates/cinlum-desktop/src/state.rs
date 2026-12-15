@@ -1379,6 +1379,16 @@ impl DetailViewState {
         self.retry_pending_watch = self.pending_watch_key.is_some();
     }
 
+    pub fn install_pending_choice(&mut self, choice: &cinlum_core::engine::WatchedChoice) {
+        if self
+            .pending_watch_key
+            .as_ref()
+            .is_some_and(|(owner, item)| *owner == choice.owner && *item == choice.item_id)
+        {
+            self.pending_watched = Some(choice.watched);
+        }
+    }
+
     pub fn finish_pending_watch(&mut self, value: cinlum_core::error::Result<Option<bool>>) {
         if let Ok(value) = value {
             self.retry_pending_watch = false;
@@ -3398,6 +3408,15 @@ mod tests {
         assert!(view.retry_pending_watch);
         assert!(!view.waiting_for_watch_choice());
         assert!(!view.watched_action(false).1);
+        let reversal = cinlum_core::engine::WatchedChoice {
+            request_id: "reverse".into(),
+            owner: owner.clone().unwrap(),
+            item_id: "film".into(),
+            watched: false,
+        };
+        view.install_pending_choice(&reversal);
+        view.finish_pending_watch(Err(busy()));
+        assert_eq!(view.watched_action(false), ("Unwatched · Pending", true));
         view.read_pending_watch(owner.clone(), |_, _| Ok(None));
         assert!(!view.retry_pending_watch && view.pending_watched.is_none());
         view.read_pending_watch(owner.clone(), |_, _| Ok(Some(true)));

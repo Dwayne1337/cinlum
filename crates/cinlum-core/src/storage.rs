@@ -204,6 +204,19 @@ pub(crate) fn legacy_plex_download_owner(saved: &ProgressOwner, current: &Progre
             == Some(saved.account.as_str())
 }
 
+// Completed media may be played across registration modes, but its
+// progress owner, partial transfers and write authority never cross over.
+fn same_plex_viewer(saved: &ProgressOwner, current: &ProgressOwner) -> bool {
+    fn digest(account: &str) -> Option<&str> {
+        account
+            .strip_prefix(LINKED_PLEX_ACCOUNT)
+            .or_else(|| account.strip_prefix(MANUAL_PLEX_ACCOUNT))
+    }
+    saved.profile_id == current.profile_id
+        && saved.server_id == current.server_id
+        && digest(&saved.account).is_some_and(|id| Some(id) == digest(&current.account))
+}
+
 pub(crate) fn matches_download_edition(row: &DownloadItem, edition_id: &str) -> bool {
     if row.id == edition_id {
         return true;
@@ -1978,28 +1991,41 @@ impl Storage {
             Err(CinlumError::NotFound { .. }) => None,
             Err(error) => return Err(error),
         };
-        Ok(self.list_downloads(profile_id)?.into_iter().filter(|d| {
-            d.server_id == server_id
-                && d.item_id == item_id
-                // Check download eligibility before stripping an ambiguous
-                // legacy history owner from the returned playback record.
-                && (allow_ownerless || d.progress_owner.is_some())
-                && !matches!((&d.progress_owner, &current), (Some(saved), Some(now)) if saved != now && !legacy_plex_download_owner(saved, now))
-                && selected.as_ref().is_none_or(|id| matches_download_edition(d, id))
-                && d.status == DownloadStatus::Completed
-                && d.local_path
-                    .as_ref()
-                    .map(|p| Path::new(p).is_file())
-                    .unwrap_or(false)
-        }).min_by_key(|row| (row.progress_owner.is_none(), row.progress_owner != current))
-          .map(|mut row| {
-              // The original file is usable, but its registration mode is
-              // unknown. Never infer a history owner from the reconnect.
-              if current.is_some() && row.progress_owner != current {
-                  row.progress_owner = None;
-              }
-              row
-          }))
+        let eligible = |row: &DownloadItem| match (&row.progress_owner, &current) {
+            (None, _) => allow_ownerless,
+            (Some(_), None) => true,
+            (Some(saved), Some(now)) => {
+                saved == now
+                    || legacy_plex_download_owner(saved, now)
+                    || (allow_ownerless && same_plex_viewer(saved, now))
+            }
+        };
+        let mut copy = self
+            .list_downloads(profile_id)?
+            .into_iter()
+            .filter(|row| {
+                row.server_id == server_id
+                    && row.item_id == item_id
+                    && row.status == DownloadStatus::Completed
+                    && eligible(row)
+                    && selected
+                        .as_ref()
+                        .is_none_or(|id| matches_download_edition(row, id))
+                    && row
+                        .local_path
+                        .as_ref()
+                        .is_some_and(|p| Path::new(p).is_file())
+            })
+            .min_by_key(|row| (row.progress_owner.is_none(), row.progress_owner != current));
+        // Eligibility is evaluated before stripping the history owner. Neither
+        // a legacy file nor a peer registration can assign playback history.
+        if let Some(row) = &mut copy
+            && current.is_some()
+            && row.progress_owner != current
+        {
+            row.progress_owner = None;
+        }
+        Ok(copy)
     }
 
     pub(crate) fn shared_download_path(&self, id: &str, path: &str) -> Result<bool> {
@@ -2391,6 +2417,10 @@ impl Storage {
                 "SELECT EXISTS(SELECT 1 FROM offline_watch_queue
                  WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4
                  AND (?5 IS NULL OR id < ?5)
+                 AND NOT EXISTS (SELECT 1 FROM manual_watch_changes AS receipt
+                    WHERE receipt.profile_id=?1 AND receipt.server_id=?2 AND receipt.account=?3
+                    AND receipt.item_id=?4 AND receipt.accepted=1
+                    AND receipt.checkpoint_id=offline_watch_queue.id)
                  UNION ALL SELECT 1 FROM manual_watch_changes
                  WHERE profile_id=?1 AND server_id=?2 AND account=?3 AND item_id=?4 AND accepted=0)",
                 params![owner.profile_id, owner.server_id, account, item, before],

@@ -486,41 +486,77 @@ enum WatchNoticeCheck {
     Terminal(bool),
 }
 
-// The writer is serialized, but desktop callbacks can run out of order.
-// Only a persisted replacement supersedes an earlier submission.
+// Callbacks can arrive out of order. A newer journal entry supersedes
+// pending feedback, but only a provider confirmation replaces a confirmation.
 #[derive(Default)]
-struct WatchSubmissions(Vec<(WatchedChoice, WatchNoticeCheck)>);
+struct WatchSubmissions(Vec<WatchSubmission>);
+
+struct WatchSubmission {
+    choice: WatchedChoice,
+    check: WatchNoticeCheck,
+    replaced_by: Option<String>,
+}
 
 impl WatchSubmissions {
     fn start(&mut self, choice: WatchedChoice) {
-        self.0.push((choice, WatchNoticeCheck::Queued));
+        self.0.push(WatchSubmission {
+            choice,
+            check: WatchNoticeCheck::Queued,
+            replaced_by: None,
+        });
     }
 
     fn replay(&mut self, choice: &WatchedChoice, check: WatchNoticeCheck) {
-        if let Some(index) = self.0.iter().position(|(other, _)| other == choice) {
-            // A replay proves this request reached the journal even when
-            // the writer callback hasn't run. Older confirmations are stale.
-            self.0[index].1 = check;
-            self.supersede_before(index, choice);
+        let confirmed = matches!(
+            check,
+            WatchNoticeCheck::ReceiptFailed | WatchNoticeCheck::Terminal(true)
+        );
+        if confirmed {
+            self.0
+                .retain(|entry| entry.replaced_by.as_ref() != Some(&choice.request_id));
+        }
+        if let Some(index) = self.0.iter().position(|entry| entry.choice == *choice) {
+            self.0[index].check = check;
+            self.supersede_before(index, choice, confirmed);
         }
     }
 
-    fn supersede_before(&mut self, index: usize, choice: &WatchedChoice) {
+    fn supersede_before(&mut self, index: usize, choice: &WatchedChoice, confirmed: bool) {
         for i in (0..index).rev() {
-            let other = &self.0[i].0;
-            if other.owner == choice.owner && other.item_id == choice.item_id {
-                self.0.remove(i);
+            let other = &mut self.0[i];
+            if other.choice.owner == choice.owner && other.choice.item_id == choice.item_id {
+                if confirmed {
+                    self.0.remove(i);
+                } else {
+                    other.replaced_by = Some(choice.request_id.clone());
+                }
             }
         }
     }
 
-    fn finish(&mut self, choice: &WatchedChoice, persisted: bool) -> Option<WatchNoticeCheck> {
-        let index = self.0.iter().position(|(other, _)| other == choice)?;
-        let (_, check) = self.0.remove(index);
-        if persisted {
-            self.supersede_before(index, choice);
+    fn replaced(&self, choice: &WatchedChoice) -> bool {
+        self.0
+            .iter()
+            .any(|entry| entry.choice == *choice && entry.replaced_by.is_some())
+    }
+
+    fn finish(&mut self, choice: &WatchedChoice, confirmed: bool) -> Option<WatchNoticeCheck> {
+        let index = self.0.iter().position(|entry| entry.choice == *choice)?;
+        let entry = self.0.remove(index);
+        if confirmed {
+            self.supersede_before(index, choice, true);
+        } else if entry.replaced_by.is_some() {
+            return None;
         }
-        Some(check)
+        Some(entry.check)
+    }
+
+    fn queued(&mut self, choice: &WatchedChoice) -> Option<WatchNoticeCheck> {
+        let index = self.0.iter().position(|entry| entry.choice == *choice)?;
+        if self.0[index].replaced_by.is_none() {
+            self.supersede_before(index, choice, false);
+        }
+        self.finish(choice, false)
     }
 }
 
@@ -557,10 +593,9 @@ impl WatchNotices {
             *error =
                 Some("The server rejected a watched change. Cinlum stopped retrying it.".into());
         }
+        submissions.replay(choice, check.clone());
         if let Some(notice) = self.0.iter_mut().find(|n| n.choice == *choice) {
             notice.check = Some(check);
-        } else {
-            submissions.replay(choice, check);
         }
     }
 
@@ -679,6 +714,21 @@ fn replay_settles_only_the_matching_watch_notice() {
         Some(WatchNoticeCheck::Terminal(true))
     );
 
+    for accepted in [false, true] {
+        submissions.start(choice.clone());
+        submissions.start(replacement.clone());
+        assert_eq!(
+            submissions.queued(&replacement),
+            Some(WatchNoticeCheck::Queued)
+        );
+        submissions.replay(&replacement, WatchNoticeCheck::Terminal(accepted));
+        assert_eq!(submissions.finish(&choice, true).is_some(), !accepted);
+    }
+    submissions.start(choice.clone());
+    submissions.start(replacement.clone());
+    submissions.queued(&replacement);
+    assert!(submissions.replaced(&choice));
+    assert!(submissions.queued(&choice).is_none());
     let mut notices = WatchNotices::default();
     let mut toast = None;
     let mut error = None;
@@ -757,6 +807,7 @@ fn replay_settles_only_the_matching_watch_notice() {
 #[derive(Debug, PartialEq, Eq)]
 enum WatchedOutcome {
     Accepted(Option<String>),
+    ReceiptFailed,
     Queued,
     InvalidInput(String),
     Rejected,
@@ -767,6 +818,7 @@ impl From<Result<WatchedDelivery, cinlum_core::CinlumError>> for WatchedOutcome 
         match result {
             Ok(WatchedDelivery::Accepted) => Self::Accepted(None),
             Ok(WatchedDelivery::Queued(_)) => Self::Queued,
+            Ok(WatchedDelivery::ReceiptFailed(_)) => Self::ReceiptFailed,
             Err(cinlum_core::CinlumError::WatchedChangeAccepted { message }) => {
                 Self::Accepted(Some(message))
             }
@@ -782,6 +834,14 @@ fn watched_cleanup_failure_still_confirms_the_provider_change() {
     assert_eq!(
         WatchedOutcome::from(Ok(WatchedDelivery::Accepted)),
         WatchedOutcome::Accepted(None)
+    );
+    assert_eq!(
+        WatchedOutcome::from(Ok(WatchedDelivery::ReceiptFailed(
+            CinlumError::WatchedChangeAccepted {
+                message: "missing receipt".into()
+            }
+        ))),
+        WatchedOutcome::ReceiptFailed
     );
     let message = "Could not acknowledge local history".to_owned();
     assert_eq!(
@@ -3815,20 +3875,39 @@ impl CinlumApp {
                 // direct confirmation wins even between two UI ticks.
                 app.refresh_watched_replays(cx);
                 app.reload_pending_watched();
-                let persisted = matches!(
+                let confirmed = matches!(
                     result,
-                    Ok(WatchedOutcome::Accepted(_) | WatchedOutcome::Queued)
+                    Ok(WatchedOutcome::Accepted(_) | WatchedOutcome::ReceiptFailed)
                 );
-                let Some(check) = app.watch_submissions.finish(&choice, persisted) else {
-                    return;
+                let queued = matches!(result, Ok(WatchedOutcome::Queued));
+                let replaced = app.watch_submissions.replaced(&choice);
+                let check = if queued {
+                    app.watch_submissions.queued(&choice)
+                } else {
+                    app.watch_submissions.finish(&choice, confirmed)
                 };
+                let Some(check) = check else { return };
                 app.watch_notices.recheck();
                 let warning = match result {
                     Ok(WatchedOutcome::Accepted(warning)) => warning,
-                    Ok(WatchedOutcome::Queued) => {
+                    // A late confirmation still updates the provider state,
+                    // but its receipt cannot displace a newer pending choice.
+                    Ok(WatchedOutcome::ReceiptFailed) if replaced => None,
+                    Ok(WatchedOutcome::ReceiptFailed) | Ok(WatchedOutcome::Queued) => {
+                        let check = if confirmed && check == WatchNoticeCheck::Queued {
+                            WatchNoticeCheck::ReceiptFailed
+                        } else {
+                            check
+                        };
+                        if !matches!(check, WatchNoticeCheck::Terminal(_)) {
+                            app.detail_view.install_pending_choice(&choice);
+                        }
                         app.watch_notices.queue(choice, check);
-                        cx.notify();
-                        return;
+                        if queued {
+                            cx.notify();
+                            return;
+                        }
+                        None
                     }
                     Ok(WatchedOutcome::InvalidInput(message)) => {
                         app.error_banner = Some(message);

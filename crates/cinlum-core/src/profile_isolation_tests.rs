@@ -1302,6 +1302,41 @@ async fn manual_ack_failure_recovers_without_replaying_the_old_checkpoint() {
 }
 
 #[tokio::test]
+async fn direct_acceptance_with_missing_receipt_remains_retryable() {
+    let (data, engine) = engine();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut server = server("default", "A", ServerType::Jellyfin);
+    server.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(server.clone()).unwrap();
+    let owner = ProgressOwner::from(&server);
+    let db = rusqlite::Connection::open(crate::storage::database_path(data.path())).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_cleanup BEFORE DELETE ON manual_watch_changes
+        BEGIN SELECT RAISE(ABORT,'cleanup'); END;
+        CREATE TRIGGER reject_receipt BEFORE UPDATE OF accepted ON manual_watch_changes
+        BEGIN SELECT RAISE(ABORT,'receipt'); END;",
+    )
+    .unwrap();
+    let change = engine
+        .prepare_watched_change(owner.clone(), "1".into(), true)
+        .unwrap();
+    let request_id = change.request_id.clone();
+    let (result, ()) = tokio::join!(
+        engine.deliver_watched_change_outcome(change),
+        respond_to_manual_change(&listener, "POST", "204 No Content")
+    );
+    assert!(matches!(result, Ok(WatchedDelivery::ReceiptFailed(_))));
+    assert_eq!(
+        engine
+            .pending_watched_request(&owner, "1")
+            .unwrap()
+            .unwrap()
+            .request_id,
+        request_id
+    );
+}
+
+#[tokio::test]
 async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fails() {
     let (data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

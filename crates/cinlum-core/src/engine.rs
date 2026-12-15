@@ -207,6 +207,8 @@ pub enum WatchedReplay {
 #[derive(Debug)]
 pub enum WatchedDelivery {
     Accepted,
+    // Provider confirmed, but a missing durable receipt permits a resend.
+    ReceiptFailed(CinlumError),
     Queued(CinlumError),
 }
 
@@ -2531,7 +2533,7 @@ impl CinlumEngine {
     pub async fn deliver_watched_change(&self, change: WatchedChange) -> Result<()> {
         match self.deliver_watched_change_outcome(change).await? {
             WatchedDelivery::Accepted => Ok(()),
-            WatchedDelivery::Queued(error) => Err(error),
+            WatchedDelivery::Queued(error) | WatchedDelivery::ReceiptFailed(error) => Err(error),
         }
     }
 
@@ -2623,7 +2625,19 @@ impl CinlumEngine {
         let receipt = self
             .storage
             .acknowledge_watched_change(&owner, &item_id, pending);
-        if let Err(error) = receipt.and_then(crate::storage::WatchReceipt::cleanup_result) {
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Ok(WatchedDelivery::ReceiptFailed(
+                    CinlumError::WatchedChangeAccepted {
+                        message: format!(
+                            "The server saved your change. Cinlum may resend it because the confirmation could not be saved. {error}"
+                        ),
+                    },
+                ));
+            }
+        };
+        if let Err(error) = receipt.cleanup_result() {
             return Err(CinlumError::WatchedChangeAccepted {
                 message: format!(
                     "The server saved your change. Local playback history still needs to sync. {error}"
@@ -5454,6 +5468,27 @@ mod home_tests {
         assert_eq!(download.downloaded_bytes, 7);
         assert_eq!(download.progress_owner.as_ref(), Some(&current));
         assert_eq!(download.id, download_id);
+        let mut linked_user = saved.clone();
+        linked_user.plex_linked = true;
+        let peer = ProgressOwner::from(&linked_user);
+        db.execute(
+            "UPDATE downloads SET progress_account=?1 WHERE id=?2",
+            rusqlite::params![peer.account, download_id],
+        )
+        .unwrap();
+        let local = engine
+            .completed_download(saved.id.clone(), "42".into(), Some("cut".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.id, download_id);
+        assert!(local.progress_owner.is_none());
+        assert!(
+            engine
+                .storage
+                .completed_copy("default", &saved.id, "42", Some("cut"), false)
+                .unwrap()
+                .is_none()
+        );
         // Simulate a file left unclassified by a disconnected upgrade.
         db.execute(
             "UPDATE downloads SET progress_account=NULL WHERE id=?1",
@@ -5578,6 +5613,43 @@ mod home_tests {
             .reject_manual_request(&(&manual).into(), "other")
             .unwrap();
         let manual_owner = ProgressOwner::from(&manual);
+        let receipt_id = engine
+            .storage
+            .stage_watch_timeline(&owner, "receipt", 15, false, Some(100))
+            .unwrap();
+        engine
+            .storage
+            .journal_watched_change(&owner, "receipt", true, Some(receipt_id))
+            .unwrap();
+        let receipt_db =
+            rusqlite::Connection::open(crate::storage::database_path(dir.path())).unwrap();
+        receipt_db.execute_batch("CREATE TRIGGER defer_checkpoint BEFORE DELETE ON offline_watch_queue WHEN OLD.item_id='receipt' BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        assert!(matches!(
+            engine
+                .storage
+                .acknowledge_watched_change(&owner, "receipt", Some(receipt_id))
+                .unwrap(),
+            crate::storage::WatchReceipt::CleanupPending(_)
+        ));
+        assert!(
+            !engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "receipt", None)
+                .unwrap()
+        );
+        receipt_db
+            .execute_batch("DROP TRIGGER defer_checkpoint")
+            .unwrap();
+        engine
+            .storage
+            .stage_watch_timeline(&owner, "receipt", 35, false, Some(100))
+            .unwrap();
+        assert!(
+            engine
+                .storage
+                .pending_in_other_plex_mode(&manual_owner, "receipt", None)
+                .unwrap()
+        );
         let later = engine
             .storage
             .stage_watch_timeline(&manual_owner, "ordered", 18, false, Some(100))
