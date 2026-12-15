@@ -619,10 +619,18 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
                 Plex::Match { name, .. } => format!("Replace the server metadata with {name}?"),
                 _ => "Remove the current metadata match for everyone on this server?".into(),
             };
-            menu.show(vec![
-                Row::note(text),
-                Row::new("icons/check.svg", "Confirm", Action::Plex(command)),
-            ]);
+            let mut rows = vec![Row::note(text)];
+            if matches!(command, Plex::Match { .. } | Plex::Unmatch) {
+                rows.push(Row::note(
+                    "Older Cinlum versions can edit the wrong Watchlist title while Plex updates the match. Use this version until you verify the change.",
+                ));
+            }
+            rows.push(Row::new(
+                "icons/check.svg",
+                "Confirm",
+                Action::Plex(command),
+            ));
+            menu.show(rows);
             app.media_menu = Some(menu);
         }
         Action::Share => {
@@ -963,6 +971,11 @@ fn run_plex(app: &mut CinlumApp, mut menu: Menu, command: Plex, cx: &mut Context
                             Action::Open(link),
                         ));
                     }
+                }
+                _ if matches!(command, Plex::Match { .. } | Plex::Unmatch) => {
+                    app.error_banner = Some(
+                        "Plex did not confirm the change. Verify the match in Plex before editing your Watchlist in an older version.".into(),
+                    );
                 }
                 _ => {
                     app.error_banner = Some(

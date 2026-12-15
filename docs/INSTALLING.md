@@ -8,6 +8,14 @@ Stable versions use names such as 3.0.0. Nightlies use names such as 3.0.0-night
 
 The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
+## Switching desktop versions after a Plex match change
+
+After using **Fix Match** or **Unmatch**, stay on a version that checks pending Plex matches. Older versions can open the same database but ignore these checks. A Watchlist edit from Library details in an older version can add or remove the previous title.
+
+If Plex did not confirm a change, check the movie or series in Plex Web. A delayed request can still take effect after a retry. While the result is uncertain, use Plex Web to edit your Watchlist directly from the intended title. Avoid running older desktop versions against the same data directory.
+
+Restoring local data cannot cancel a request Plex received. If you already switched versions, review the affected titles in your Plex Watchlist and correct any unintended edits there. Reinstalling a newer Cinlum version cannot reverse those edits.
+
 ## macOS
 
 Download the archive for Apple silicon (arm64) or Intel (x64), unzip it, and move Cinlum.app into Applications. Install the playback runtime:
