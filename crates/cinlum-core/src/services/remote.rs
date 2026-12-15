@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,8 +12,7 @@ use tokio_tungstenite::{
 };
 
 const MAX_CONTROLLERS: usize = 8;
-const RESERVED_PAIRINGS: usize = 8;
-const MAX_PAIRINGS: usize = RESERVED_PAIRINGS + 2;
+const MAX_PAIRINGS: usize = 10;
 const MAX_PAIRINGS_PER_ADDRESS: usize = 2;
 const MAX_PENDING_COMMANDS: usize = 128;
 
@@ -166,28 +165,44 @@ async fn serve(listener: TcpListener, commands: Arc<Mutex<VecDeque<String>>>, co
     serve_with_accept(|| listener.accept(), commands, code).await;
 }
 
-// The first eight retain their places. Keep a small rotating tail for new
-// addresses even when every reserved place is occupied. Removing a completed
-// attempt automatically promotes the oldest waiting entry into its place.
-fn queue_pairing<T>(waiting: &mut VecDeque<(IpAddr, T)>, address: IpAddr, attempt: T) {
-    let mut matching = waiting
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (ip, _))| (*ip == address).then_some(index));
-    if let Some(oldest) = matching.next()
-        && (waiting.len() >= RESERVED_PAIRINGS || matching.count() + 1 >= MAX_PAIRINGS_PER_ADDRESS)
-    {
-        waiting.remove(oldest);
-        // A retry can replace its own reserved place without dropping
-        // into the rotating tail or displacing another address.
-        if oldest < RESERVED_PAIRINGS {
-            waiting.insert(waiting.len().min(RESERVED_PAIRINGS - 1), (address, attempt));
+// Once admitted, a pairing keeps its place through completion or timeout.
+// Two devices can pair concurrently behind one address. Give one more a
+// turn as soon as either finishes, without starting its handshake timer yet.
+struct PendingPairings<T> {
+    active: VecDeque<(IpAddr, T)>,
+    next: HashMap<IpAddr, T>,
+}
+
+impl<T> PendingPairings<T> {
+    fn new() -> Self {
+        Self {
+            active: VecDeque::new(),
+            next: HashMap::new(),
+        }
+    }
+
+    fn has_capacity(&self) -> bool {
+        self.active.len() + self.next.len() < MAX_PAIRINGS
+    }
+
+    fn admit(&mut self, address: IpAddr, attempt: T) {
+        if !self.has_capacity() {
             return;
         }
-    } else if waiting.len() == MAX_PAIRINGS {
-        waiting.remove(RESERVED_PAIRINGS);
+        let count = self.active.iter().filter(|(ip, _)| *ip == address).count();
+        if count < MAX_PAIRINGS_PER_ADDRESS {
+            self.active.push_back((address, attempt));
+        } else {
+            self.next.entry(address).or_insert(attempt);
+        }
     }
-    waiting.push_back((address, attempt));
+
+    fn finish(&mut self, index: usize) {
+        let (address, _) = self.active.remove(index).expect("completed pairing");
+        if let Some(attempt) = self.next.remove(&address) {
+            self.active.push_back((address, attempt));
+        }
+    }
 }
 
 type Controller = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
@@ -236,18 +251,18 @@ async fn serve_with_accept<F>(
     F: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>>,
 {
     let mut clients = JoinSet::new();
-    let mut waiting = VecDeque::new();
+    let mut waiting = PendingPairings::new();
     loop {
         tokio::select! {
             biased;
             _ = clients.join_next(), if !clients.is_empty() => {}
             (paired, index) = async {
                 let (paired, index, _) = futures_util::future::select_all(
-                    waiting.iter_mut().map(|(_, attempt)| attempt)
+                    waiting.active.iter_mut().map(|(_, attempt)| attempt)
                 ).await;
                 (paired, index)
-            }, if !waiting.is_empty() => {
-                waiting.remove(index);
+            }, if !waiting.active.is_empty() => {
+                waiting.finish(index);
                 let Some(mut ws): Option<Controller> = paired else { continue };
                 if clients.len() >= MAX_CONTROLLERS { continue; }
                 let queue = commands.clone();
@@ -262,14 +277,16 @@ async fn serve_with_accept<F>(
                     }
                 });
             }
-            accepted = accept() => {
+            // Leave further arrivals in the TCP backlog while all places
+            // are occupied. Completed pairings are polled before admissions.
+            accepted = async { accept().await }, if waiting.has_capacity() => {
                 let Ok((stream, address)) = accepted else {
                     // The outer shutdown select cancels this delay as well as accept.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
                 if clients.len() < MAX_CONTROLLERS {
-                    queue_pairing(&mut waiting, address.ip(), Box::pin(pair_controller(stream, &code)));
+                    waiting.admit(address.ip(), Box::pin(pair_controller(stream, &code)));
                 }
             }
         }
@@ -500,54 +517,65 @@ mod tests {
     }
 
     #[test]
-    fn pending_pairings_rotate_by_address_without_using_controller_slots() {
+    fn shared_address_pairings_keep_their_turn_and_progress_in_order() {
         let first = IpAddr::from([192, 0, 2, 1]);
         let second = IpAddr::from([192, 0, 2, 2]);
-        let mut waiting = VecDeque::new();
-        for index in 0..MAX_PAIRINGS {
-            queue_pairing(&mut waiting, first, index);
+        let mut waiting = PendingPairings::new();
+        for index in 0..100 {
+            waiting.admit(first, index);
         }
-        queue_pairing(&mut waiting, second, MAX_PAIRINGS);
-        assert_eq!(waiting.len(), MAX_PAIRINGS_PER_ADDRESS + 1);
-        assert_eq!(
-            waiting.front(),
-            Some(&(first, MAX_PAIRINGS - MAX_PAIRINGS_PER_ADDRESS))
-        );
-        for index in 0..MAX_PAIRINGS {
-            queue_pairing(&mut waiting, first, index);
-        }
-        assert_eq!(waiting.len(), MAX_PAIRINGS_PER_ADDRESS + 1);
-        assert_eq!(waiting.front(), Some(&(second, MAX_PAIRINGS)));
+        waiting.admit(second, 100);
+        assert_eq!(waiting.active, [(first, 0), (first, 1), (second, 100)]);
+        assert_eq!(waiting.next.get(&first), Some(&2));
+        waiting.finish(1);
+        assert_eq!(waiting.active, [(first, 0), (second, 100), (first, 2)]);
+        assert!(waiting.next.is_empty());
+        waiting.admit(first, 101);
+        waiting.finish(1);
+        assert_eq!(waiting.next.get(&first), Some(&101));
+        waiting.finish(0);
+        assert_eq!(waiting.active, [(first, 2), (first, 101)]);
+        assert!(waiting.next.is_empty());
     }
 
     #[test]
-    fn full_pairing_pool_admits_new_addresses_without_displacing_reserved_attempts() {
-        let mut waiting = VecDeque::new();
-        for id in 0..MAX_PAIRINGS + 4 {
-            queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, id as u8]), id);
-            assert_eq!(waiting.back().unwrap().1, id);
-            assert!(waiting.len() <= MAX_PAIRINGS);
+    fn full_pairing_pool_applies_backpressure_without_evicting_any_attempt() {
+        let mut waiting = PendingPairings::new();
+        let address = |id| IpAddr::from([192, 0, 2, id as u8]);
+        for id in 0..MAX_PAIRINGS {
+            assert!(waiting.has_capacity());
+            waiting.admit(address(id), id);
         }
-        let reserved = |queue: &VecDeque<(IpAddr, usize)>| {
-            queue
-                .iter()
-                .take(RESERVED_PAIRINGS)
-                .map(|(_, id)| *id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            reserved(&waiting),
-            (0..RESERVED_PAIRINGS).collect::<Vec<_>>()
-        );
-        let promoted = waiting[RESERVED_PAIRINGS];
-        waiting.pop_front();
-        for id in 40..50 {
-            queue_pairing(&mut waiting, IpAddr::from([192, 0, 2, id as u8]), id);
+        for id in MAX_PAIRINGS..100 {
+            assert!(!waiting.has_capacity());
+            waiting.admit(address(id), id);
         }
-        assert!(reserved(&waiting).contains(&promoted.1));
-        queue_pairing(&mut waiting, promoted.0, 99);
-        assert!(reserved(&waiting).contains(&99));
-        assert_eq!(waiting.len(), MAX_PAIRINGS);
+        assert!(waiting.active.iter().map(|(_, id)| *id).eq(0..MAX_PAIRINGS));
+        // Once the first attempt completes, the next arrival also receives
+        // a full turn, even if the remaining original attempts are still open.
+        waiting.finish(0);
+        assert!(waiting.has_capacity());
+        waiting.admit(address(100), 100);
+        for id in 101..150 {
+            waiting.admit(address(id), id);
+        }
+        assert_eq!(waiting.active.back(), Some(&(address(100), 100)));
+        assert!(!waiting.has_capacity());
+    }
+
+    #[test]
+    fn deferred_pairings_share_the_same_bounded_budget() {
+        let mut waiting = PendingPairings::new();
+        for index in 0..MAX_PAIRINGS {
+            waiting.admit(IpAddr::from([192, 0, 2, (index / 3) as u8]), index);
+        }
+        assert_eq!(waiting.next.len(), 3);
+        assert!(!waiting.has_capacity());
+        for _ in 0..MAX_PAIRINGS {
+            waiting.finish(0);
+            assert!(waiting.has_capacity());
+        }
+        assert!(waiting.active.is_empty() && waiting.next.is_empty());
     }
 
     #[test]

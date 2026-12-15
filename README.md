@@ -37,6 +37,8 @@ On desktop, iPhone, iPad and Apple TV, turn on **Companion Remote** in Settings 
 
 A compatible controller connects to `ws://<player-address>:<port>` using the port shown in Settings (default `48632`). After the player sends its welcome message, send `{"pair":"<code>"}` as a text message within 30 seconds. Keep any leading zeros. Send one command per message, for example `{"command":"pause"}`. The available commands are `play`, `pause`, `toggle`, `seek_forward` and `seek_backward`. Each seek moves ten seconds.
 
+Once pairing starts, new connections cannot take your place, even if they share your IP address. If the player is busy, you may need to wait for the welcome message or reconnect.
+
 Turning the remote off or switching profiles ends the session. Apple apps also end the session when they leave the foreground. Reconnect with the new code when the listener restarts.
 
 ## Install
