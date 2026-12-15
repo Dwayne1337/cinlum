@@ -4493,6 +4493,18 @@
         {
           "path": "licenses/standard/Apache-2.0.txt",
           "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        },
+        {
+          "description": "Upstream Public Suffix List notice for assets/PublicSuffixDatabase.list.",
+          "path": "licenses/android-upstream/okhttp-android-5.5.1/PublicSuffixList-NOTICE.txt",
+          "sha256": "362ad8b05fc7042f86ac08a5747452052fe422d35cd19a36a28da3f42efffa01",
+          "source": "https://raw.githubusercontent.com/square/okhttp/be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE"
+        },
+        {
+          "description": "Mozilla Public License 2.0 for the bundled Public Suffix List data.",
+          "path": "licenses/standard/MPL-2.0.txt",
+          "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+          "source": "https://mozilla.org/MPL/2.0/"
         }
       ],
       "scopes": [
