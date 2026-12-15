@@ -1,8 +1,12 @@
 name: Maintainer triage
 
 on:
-  pull_request_target:
-    types: [labeled, unlabeled, reopened]
+  workflow_run:
+    workflows: [PR metadata event]
+    types: [requested]
+  # Recover missed events, including PRs with merge conflicts.
+  schedule:
+    - cron: '53 4 * * *'
   issues:
     types: [labeled, unlabeled, reopened]
   push:
@@ -10,7 +14,9 @@ on:
     paths:
       - .github/labels.json
       - .github/workflows/triage.yml
+      - .github/workflows/triage-item.yml
       - scripts/github_triage.py
+      - scripts/pr_metadata.py
   workflow_dispatch:
     inputs:
       number:
@@ -23,17 +29,13 @@ permissions:
   contents: read
 
 jobs:
-  triage:
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
-       github.event.action == 'reopened' ||
-       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
-       startsWith(github.event.label.name, 'takeover:'))
+  catalog:
+    # Reject oversized sweeps before changing repository-wide definitions.
+    needs: select
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Catalog runs may touch any item. Queue all writers without dropping
-    # unrelated pending issue/PR events.
+    timeout-minutes: 5
+    # Catalog and item writes share the previous workflow's queue.
     concurrency:
       group: cinlum-maintainer-triage
       cancel-in-progress: false
@@ -41,24 +43,94 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: write
     steps:
-      # Only reviewed policy from the default branch runs with this write token.
-      # Never checkout a contributor head, download its artifacts, or run its code.
+      # Match the exact default branch before pinning the helper to this workflow.
+      - name: Verify default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: Synchronize managed label definitions
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/github_triage.py --sync-labels
-      - name: Reconcile takeover states and route maintainer decisions
+
+  select:
+    # A missing or unfamiliar hint still gets the full live-head check.
+    # The hint cannot select an item or decide how to reconcile it.
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.display_title != 'PR metadata only') &&
+      (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) &&
+      (github.event_name != 'issues' ||
+       github.event.action == 'reopened' ||
+       github.event.label.name == 'takeover' || github.event.label.name == 'needs-dwayne' ||
+       startsWith(github.event.label.name, 'takeover:'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      numbers: ${{ steps.targets.outputs.numbers }}
+      incomplete: ${{ steps.targets.outputs.incomplete }}
+    steps:
+      # Match the exact default branch before pinning the helper to this workflow.
+      - name: Verify default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - id: targets
         env:
           GH_TOKEN: ${{ github.token }}
           ITEM_NUMBER: ${{ inputs.number }}
-        run: python3 scripts/github_triage.py --number "$ITEM_NUMBER"
+        run: python3 scripts/github_triage.py --plan --number "$ITEM_NUMBER"
+
+  discovery:
+    name: Report incomplete PR discovery
+    needs: select
+    if: needs.select.outputs.incomplete == 'true'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "::error::Could not finish listing open PRs. Verified matches can proceed. Retry the workflow to discover missing PRs."
+          exit 1
+
+  triage:
+    needs: [catalog, select]
+    if: >-
+      !cancelled() && needs.select.result == 'success' &&
+      (needs.catalog.result == 'success' || needs.catalog.result == 'skipped') &&
+      needs.select.outputs.numbers != '' && needs.select.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        number: ${{ fromJSON(needs.select.outputs.numbers) }}
+    # Coalesce duplicate notifications for one item before entering the
+    # shared writer queue. Keep the active call until reconciliation finishes.
+    concurrency:
+      group: cinlum-maintainer-triage-${{ matrix.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/triage-item.yml
+    with:
+      number: ${{ matrix.number }}

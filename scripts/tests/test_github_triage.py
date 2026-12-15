@@ -1,14 +1,16 @@
+import base64
 import contextlib
 import copy
-from functools import partial
 import io
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 SPEC = importlib.util.spec_from_file_location("github_triage", Path(__file__).resolve().parents[1] / "github_triage.py")
 triage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(triage)
@@ -63,6 +65,25 @@ class MemoryAPI:
 
 
 class TriageTests(unittest.TestCase):
+    def test_sweep_admission_precedes_catalog_and_item_writes(self):
+        api = mock.Mock(spec=triage.GitHub)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output"
+            for count in (257, 256):
+                api.pages.return_value = [dict(item([]), number=n) for n in range(1, count + 1)]
+                with mock.patch.dict(triage.os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True), \
+                        mock.patch.object(triage, "GitHub", return_value=api), \
+                        mock.patch.object(triage.sys, "argv", ["triage", "--plan"]):
+                    if count == 257:
+                        with self.assertRaisesRegex(ValueError, "matrix limit"):
+                            triage.main()
+                        self.assertFalse(output.exists())
+                    else:
+                        triage.main()
+                        self.assertEqual(json.loads(output.read_text().removeprefix("numbers=")),
+                                         list(range(1, 257)))
+                api.request.assert_not_called()
+
     def test_bulk_retry_recovers_pr_with_no_remaining_triage_labels(self):
         status = "takeover:blocked"
         api = MemoryAPI(item(["bug"]), [event(1, "labeled", status),
@@ -261,6 +282,17 @@ class TriageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             triage.plan(item(["takeover:ready", "takeover:blocked"]), [])
 
+    def test_concurrent_size_and_vouch_labels_do_not_disrupt_triage(self):
+        class ConcurrentLabels(MemoryAPI):
+            def request(self, method, path, payload=None):
+                if method == "GET" and self.reads == 1:
+                    self.item["labels"].extend([{"name": "size:S"}, {"name": "vouch:trusted"}])
+                return super().request(method, path, payload)
+
+        api = ConcurrentLabels(item(["needs-dwayne"]))
+        self.assertTrue(triage.reconcile(api, 7)["assign"])
+        self.assertEqual(api.item["labels"], item(["needs-dwayne", "size:S", "vouch:trusted"])["labels"])
+
     def test_concurrent_human_edit_prevents_writes(self):
         api = MemoryAPI(item(["needs-dwayne"]))
         api.race = True
@@ -334,17 +366,131 @@ class TriageTests(unittest.TestCase):
 
     def test_reopen_routes_using_live_labels_without_an_event_label(self):
         workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("types: [labeled, unlabeled, reopened]"), 2)
+        self.assertIn("types: [labeled, unlabeled, reopened]", workflow)
         self.assertIn("github.event.action == 'reopened'", workflow)
-        for trigger, key in (("issues", "issue"), ("pull_request_target", "pull_request")):
-            payload = {"action": "reopened", key: {"number": 7, "labels": []}}
-            pr = key == "pull_request"
+        self.assertIsNone(triage.event_targets("schedule", {}))
+        for trigger in ("issues", "workflow_run"):
+            pr = trigger == "workflow_run"
+            payload = {"action": "reopened", "issue": {"number": 7, "labels": []}}
             label = "takeover:needs-dwayne" if pr else "needs-dwayne"
             api = MemoryAPI(item([label], pr=pr), [event(1, "labeled", label)])
-            for target in triage.event_targets(trigger, payload):
+            if pr:
+                payload = {"repository": {"id": 1}, "workflow_run": {
+                    "path": ".github/workflows/pr-metadata-event.yml", "event": "pull_request",
+                    "repository": {"id": 1}, "head_repository": {"id": 2}, "head_branch": "fix",
+                    "head_sha": "a" * 40, "pull_requests": []}}
+                pages = api.pages
+                pull = dict(api.item, head={"ref": "fix", "sha": "a" * 40, "repo": {"id": 2}})
+                api.pages = lambda path: [pull] if path == "/pulls?state=open" else pages(path)
+            for target in triage.event_targets(trigger, payload, api=api):
                 triage.reconcile(api, target)
             self.assertEqual(api.item["assignees"], [{"login": "Dwayne1337"}])
             self.assertEqual("takeover" in {entry["name"] for entry in api.item["labels"]}, pr)
+
+    def test_notification_waits_for_interrupted_cleanup_before_deciding_on_requeue(self):
+        bot = {"login": "github-actions[bot]"}
+        api = MemoryAPI(item(["bug", "takeover"]), [
+            dict(event(1, "labeled", "takeover"), actor=bot),
+            event(2, "unlabeled", "takeover"), event(3, "labeled", "takeover"),
+        ])
+        # The requeue already looks correct, but an older DELETE is in flight.
+        self.assertFalse(any(triage.plan(api.item, api.events).values()))
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text("{}")
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output)}
+            with mock.patch.dict(triage.os.environ, env, clear=True), \
+                    mock.patch.object(triage, "GitHub", return_value=api), \
+                    mock.patch.object(triage, "event_targets", side_effect=[[], [7]]) as select:
+                with mock.patch.object(triage.sys, "argv", ["triage", "--plan"]):
+                    triage.main()  # superseded notification
+                    triage.main()  # live requeue
+                self.assertEqual(output.read_text().splitlines(), ["numbers=[]", "numbers=[7]"])
+                self.assertFalse(api.calls)
+                # The older job stops immediately after its DELETE. Only the
+                # pending writer gets a chance to see the removal and repair it.
+                api.request("DELETE", "/issues/7/labels/takeover")
+                api.events.append(dict(event(4, "unlabeled", "takeover"), actor=bot))
+                with mock.patch.object(triage.sys, "argv", ["triage", "--item", "7"]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    triage.main()
+                    self.assertEqual(select.call_count, 2)
+                self.assertEqual(api.item["labels"], [{"name": "bug"}, {"name": "takeover"}])
+
+    def test_shared_head_read_and_history_failures_do_not_block_other_prs(self):
+        head = {"ref": "topic", "sha": "a" * 40, "repo": {"id": 2}}
+        run = {"path": ".github/workflows/pr-metadata-event.yml", "event": "pull_request",
+               "repository": {"id": 1}, "head_repository": head["repo"],
+               "head_branch": head["ref"], "head_sha": head["sha"]}
+        pulls = [dict(item([]), number=n, head=head) for n in range(7, 12)]
+        api = mock.Mock(spec=triage.GitHub)
+        healthy = MemoryAPI(dict(item(["takeover:ready"]), number=8), [event(1, "labeled", "takeover:ready")])
+
+        def request(method, path, payload=None):
+            if path.startswith("/issues/8"):
+                return healthy.request(method, path, payload)
+            self.assertEqual(method, "GET")
+            if path == "/issues/7":
+                raise RuntimeError("item read failed")
+            if path == "/issues/9":
+                return item(["takeover:ready", "takeover:blocked"])
+            return item(["bug"])
+
+        def pages(path):
+            if path == "/pulls?state=open":
+                yield from pulls
+                raise RuntimeError("private API response from next page")
+            if path == "/issues/8/events":
+                yield from healthy.pages(path)
+            if path == "/issues/10/events":
+                raise OSError("history read failed")
+
+        api.request.side_effect = request
+        api.pages.side_effect = pages
+        with tempfile.TemporaryDirectory() as folder:
+            payload = Path(folder) / "event"
+            payload.write_text(json.dumps({"repository": {"id": 1}, "workflow_run": run}))
+            output = Path(folder) / "output"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_EVENT_NAME": "workflow_run",
+                   "GITHUB_OUTPUT": str(output)}
+            with mock.patch.dict(triage.os.environ, env, clear=True), \
+                    mock.patch.object(triage, "GitHub", return_value=api), \
+                    mock.patch.object(triage.sys, "argv", ["triage", "--plan"]), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                triage.main()
+            self.assertEqual(output.read_text().splitlines(),
+                             ["numbers=[7, 8, 9, 10, 11]", "incomplete=true"])
+            self.assertNotIn("private API response", errors.getvalue())
+            api.request.assert_not_called()
+        for target, error in ((7, RuntimeError), (9, ValueError), (10, OSError)):
+            with self.subTest(target=target), self.assertRaises(error):
+                triage.reconcile(api, target)
+        self.assertFalse(any(triage.reconcile(api, 11).values()))
+        self.assertEqual(triage.reconcile(api, 8)["add"], ["takeover"])
+        self.assertIn(("POST", "/issues/8/labels", {"labels": ["takeover"]}), healthy.calls)
+        workflow = (triage.ROOT / ".github/workflows/triage.yml").read_text()
+        writer = workflow.split("\n  triage:\n")[1]
+        self.assertIn("fail-fast: false", writer)
+        self.assertIn("needs: [catalog, select]", writer)
+        self.assertIn("uses: ./.github/workflows/triage-item.yml", writer)
+        self.assertIn("number: ${{ matrix.number }}", writer)
+
+    def test_only_the_shared_writer_can_reconcile_a_selected_item(self):
+        workflows = triage.ROOT / ".github/workflows"
+        caller = (workflows / "triage.yml").read_text()
+        called = (workflows / "triage-item.yml").read_text()
+        self.assertIn("      - .github/workflows/triage-item.yml\n", caller)
+        self.assertNotIn("github_triage.py --item", caller)
+        self.assertIn("  workflow_call:\n    inputs:\n      number:\n        required: true\n"
+                      "        type: number\n", called)
+        job = called.split("\n  reconcile:\n", 1)[1]
+        self.assertIn("    concurrency:\n      group: cinlum-maintainer-triage\n"
+                      "      cancel-in-progress: false\n      queue: max\n", job.split("    steps:")[0])
+        self.assertIn("ref: ${{ github.workflow_sha }}", job)
+        self.assertIn('ITEM_NUMBER: ${{ inputs.number }}\n'
+                      '        run: python3 scripts/github_triage.py --item "$ITEM_NUMBER"', job)
 
     def test_irrelevant_and_unsupported_events_cannot_select_a_target(self):
         payload = {"action": "labeled", "label": {"name": "bug"}, "issue": {"number": 7}}
@@ -364,32 +510,59 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(triage.event_targets("issues", payload), [7])
 
     def test_catalog_is_complete_and_valid(self):
-        labels = triage.read_catalog()
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
         self.assertTrue(triage.STATES.issubset({entry["name"] for entry in labels}))
         self.assertEqual(len(labels), len({entry["name"].casefold() for entry in labels}))
 
+    @staticmethod
+    def catalog_response(entries):
+        raw = json.dumps(entries).encode()
+        return {"type": "file", "encoding": "base64", "size": len(raw),
+                "content": base64.encodebytes(raw).decode()}
+
+    def test_catalog_rerun_uses_current_default_branch_data_with_pinned_helper(self):
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
+        updated = dict(labels[0], color="abcdef", description="Updated on main")
+        current = [updated, *labels[1:]]
+        api = mock.Mock(spec=triage.GitHub)
+        api.request.return_value = self.catalog_response(current)
+        api.pages.side_effect = [labels, current]
+        with mock.patch.object(triage, "GitHub", return_value=api), \
+                mock.patch.object(triage.sys, "argv", ["github_triage.py", "--sync-labels"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            triage.main()
+            triage.main()  # A delayed rerun must leave the newer definitions alone.
+        read = mock.call("GET", "/contents/.github/labels.json")
+        update = mock.call("PATCH", "/labels/" + triage.quote(updated["name"], safe=""),
+                           {"new_name": updated["name"], "color": "abcdef", "description": "Updated on main"})
+        self.assertEqual(api.request.call_args_list, [read, update, read])
+
     def test_sync_validates_the_entire_catalog_before_any_api_write(self):
-        labels = triage.read_catalog()
+        labels = triage.parse_catalog((triage.ROOT / ".github/labels.json").read_text())
         api = mock.Mock(spec=triage.GitHub)
         api.pages.return_value = []
         with mock.patch.object(triage, "GitHub", return_value=api), \
                 mock.patch.object(triage.sys, "argv", ["github_triage.py", "--sync-labels"]), \
-                contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "labels.json"
-            for changed in (
-                labels + [dict(labels[0])],
-                [dict(labels[0], color="not-a-color")] + labels[1:],
-                [dict(labels[0], description="x" * 101)] + labels[1:],
-                [entry for entry in labels if entry["name"] != "needs-dwayne"],
+                contextlib.redirect_stdout(io.StringIO()):
+            valid = self.catalog_response(labels)
+            for response in (
+                dict(valid, size=valid["size"] + 1), dict(valid, encoding="none"),
+                self.catalog_response(labels + [dict(labels[0])]),
+                self.catalog_response([dict(labels[0], color="not-a-color")] + labels[1:]),
+                self.catalog_response([dict(labels[0], description="x" * 101)] + labels[1:]),
+                self.catalog_response([entry for entry in labels if entry["name"] != "needs-dwayne"]),
             ):
-                path.write_text(json.dumps(changed), encoding="utf-8")
-                with mock.patch.object(triage, "read_catalog", partial(triage.read_catalog, path)), \
-                        self.assertRaises(ValueError):
+                api.request.return_value = response
+                with self.assertRaises(ValueError):
                     triage.main()
-                api.request.assert_not_called()
+                api.request.assert_called_once_with("GET", "/contents/.github/labels.json")
+                api.pages.assert_not_called()
+                api.reset_mock()
 
+            api.request.return_value = valid
             triage.main()
-            self.assertEqual(api.request.call_args_list, [mock.call("POST", "/labels", entry) for entry in labels])
+            self.assertEqual(api.request.call_args_list, [mock.call("GET", "/contents/.github/labels.json")] +
+                             [mock.call("POST", "/labels", entry) for entry in labels])
 
     def test_repository_cannot_inject_an_api_host_or_path(self):
         for repository in ("https://attacker.invalid/repo", "owner/repo/../../user", "-H X:y", "o/r?x=1"):
