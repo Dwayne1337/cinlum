@@ -259,6 +259,8 @@ fn attach_debug_bridge(cx: &mut App) {
                         "transitioning": video.transitioning,
                         "has_frame": video.current_frame.is_some(),
                         "menu_trigger": video.menu_trigger,
+                        "show_controls": video.show_controls,
+                        "seek_preview_ms": video.seek_preview_ms,
                         "menu_open": video.panel.is_some() || video.show_audio_menu || video.show_sub_menu || video.show_chapters_menu,
                         "timeline_bounds": video.scrub_bounds.lock().unwrap().map(|b| [
                             f32::from(b.origin.x), f32::from(b.origin.y),
@@ -478,7 +480,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         if visible {
                             app.video_touch_hud(cx);
                         } else if let Some(v) = &mut app.active_video {
-                            v.show_controls = false;
+                            v.hide_controls();
                             v.last_interaction =
                                 std::time::Instant::now() - std::time::Duration::from_secs(10);
                         }
