@@ -3933,6 +3933,8 @@ mod home_tests {
                 expected_revision: None,
             })
             .unwrap();
+        // Committing the link assigns the provider user ID used by history.
+        let saved = engine.storage.get_server(&saved.id).unwrap();
         (engine, saved)
     }
 
@@ -4108,6 +4110,7 @@ mod home_tests {
         let machine = Cell::new("test");
         let lookups = Cell::new(0);
         let writes = RefCell::new(Vec::new());
+        let refusal = Cell::new(None::<&str>);
         let provider = async {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -4143,6 +4146,12 @@ mod home_tests {
                 } else {
                     assert!(url.starts_with(&format!("{numeric}/:/")), "{url}");
                     writes.borrow_mut().push(url.to_owned());
+                    if !url.contains("/:/timeline?")
+                        && let Some(headers) = refusal.get()
+                    {
+                        socket.write_all(format!("HTTP/1.1 {headers}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                        continue;
+                    }
                     "{}".into()
                 };
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
@@ -4185,6 +4194,60 @@ mod home_tests {
             assert!(writes.borrow()[2].contains("/:/unscrobble?"));
             assert!(writes.borrow()[3].contains("/:/timeline?ratingKey=queued"));
             assert!(writes.borrow()[3].contains("offline=1"));
+            let owner = ProgressOwner::from(&saved);
+            for watched in [true, false] {
+                let item = "refused";
+                writes.borrow_mut().clear();
+                let old = engine
+                    .storage
+                    .stage_watch_timeline(&owner, item, 22, false, Some(100))
+                    .unwrap();
+                refusal.set(Some("403 Forbidden"));
+                let result = engine
+                    .set_watched(saved.id.clone(), item.into(), watched)
+                    .await;
+                assert!(matches!(result, Err(CinlumError::Network { .. })));
+                assert_eq!(writes.borrow().len(), 1);
+                for status in [
+                    "404 Not Found",
+                    "302 Found",
+                    "403 Forbidden\r\nX-Plex-Machine-Identifier: other",
+                ] {
+                    refusal.set(Some(status));
+                    assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 0);
+                    assert_eq!(
+                        engine.storage.manual_watch_change(&owner, item).unwrap(),
+                        Some((watched, Some(old), false))
+                    );
+                    assert_eq!(
+                        engine.storage.item_watch_update_id(&saved, item).unwrap(),
+                        Some(old)
+                    );
+                }
+                assert!(
+                    writes
+                        .borrow()
+                        .iter()
+                        .all(|url| !url.contains("/:/timeline?"))
+                );
+                // A later success supersedes the older checkpoint. An explicit
+                // Plex rejection instead releases the checkpoint for replay.
+                refusal.set((!watched).then_some("403 Forbidden\r\nX-Plex-Protocol: 1.0"));
+                assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+                assert_eq!(
+                    writes.borrow().last().unwrap().contains("/:/timeline?"),
+                    !watched
+                );
+                assert_eq!(
+                    engine.storage.manual_watch_change(&owner, item).unwrap(),
+                    None
+                );
+                assert_eq!(
+                    engine.storage.item_watch_update_id(&saved, item).unwrap(),
+                    None
+                );
+            }
+
             let stored = engine.storage.get_server(&saved.id).unwrap();
             assert_eq!(stored.base_url, saved.base_url);
             assert_eq!(stored.alternate_urls, saved.alternate_urls);

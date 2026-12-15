@@ -1534,6 +1534,26 @@ impl PlexClient {
             .headers(self.base_headers(Some(&server.access_token)))
             .send()
             .await?;
+        // A proxy can serve /identity but refuse the history path. On a
+        // request-scoped numeric route a bare 4xx or redirect must not
+        // retire the user's journal and release an older checkpoint.
+        let status = response.status();
+        if (status.is_client_error() || status.is_redirection())
+            && Self::requires_numeric_confirmation(server, &route)
+        {
+            let headers = response.headers();
+            let plex_reply = match headers.get("x-plex-machine-identifier") {
+                Some(id) => id.as_bytes() == server.machine_id.as_bytes(),
+                None => headers.get("x-plex-protocol").is_some_and(|v| v == "1.0"),
+            };
+            if status.is_redirection() || !plex_reply {
+                return Err(CinlumError::Network {
+                    message: format!(
+                        "Plex did not confirm the watched change ({status}). It remains queued for sync."
+                    ),
+                });
+            }
+        }
         super::http_policy::confirmed_watch_write(response)
     }
 
