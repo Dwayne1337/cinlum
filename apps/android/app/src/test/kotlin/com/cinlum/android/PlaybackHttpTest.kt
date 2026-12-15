@@ -1,6 +1,9 @@
 package com.cinlum.android
 
+import com.sun.net.httpserver.HttpServer
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentLinkedQueue
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.*
@@ -74,6 +77,43 @@ class PlaybackHttpTest {
         assertNull(captions.request(caption))
         assertThrows(IOException::class.java) { captions.request(caption, hls) }
         assertThrows(IOException::class.java) { captions.request("$cdn&X-Plex-Token=fixture") }
+    }
+
+    @Test fun playbackFollowsPlaylistRedirectsAndPreservesByteRanges() {
+        val provider = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val media = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val url = "http://127.0.0.1:${provider.address.port}/stream"
+        val observations = ConcurrentLinkedQueue<Pair<String?, String?>>()
+        try {
+            provider.createContext("/stream") { exchange ->
+                exchange.use {
+                    observations.add(it.requestHeaders.getFirst(name) to it.requestHeaders.getFirst("Range"))
+                    it.responseHeaders.add("Location", "http://127.0.0.1:${media.address.port}/segment")
+                    it.sendResponseHeaders(302, -1)
+                }
+            }
+            media.createContext("/segment") { exchange ->
+                exchange.use {
+                    observations.add(it.requestHeaders.getFirst(name) to it.requestHeaders.getFirst("Range"))
+                    it.responseHeaders.add("Content-Range", "bytes 2-4/5")
+                    it.sendResponseHeaders(206, 3)
+                    it.responseBody.write("abc".toByteArray())
+                }
+            }
+            provider.start()
+            media.start()
+            val session = PlaybackSessionInfo(url, null, null, true, false, listOf(KeyValue(name, "fixture")),
+                "1", emptyList(), emptyList(), emptyList(), emptyList(), 0, null, null, null)
+            val request = Request.Builder().url(url).header("Range", "bytes=2-4").build()
+            session.playbackHttpClient().newCall(request).execute().use {
+                assertEquals(206, it.code)
+                assertEquals("abc", it.body.string())
+            }
+            assertEquals(listOf("fixture" to "bytes=2-4", null to "bytes=2-4"), observations.toList())
+        } finally {
+            provider.stop(0)
+            media.stop(0)
+        }
     }
 
     @Test fun onlyOnlineSessionsInstallTheirOwnPerExchangePolicy() {

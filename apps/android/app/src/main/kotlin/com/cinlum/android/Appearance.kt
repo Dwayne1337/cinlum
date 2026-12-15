@@ -84,6 +84,16 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
 }
 
 @Composable
+internal fun ZoomSlider(
+    zoom: Float, onZoom: (Float) -> Unit, enabled: Boolean = true, onFinished: (() -> Unit)? = null
+) {
+    val state = remember { SliderState(zoom, steps = 49, trackRange = 0.5f..3f) }
+    // Reset and failed saves can both change the value outside a drag.
+    state.value = zoom
+    Slider(state = state, onValueChange = onZoom, enabled = enabled, onValueChangeFinished = onFinished)
+}
+
+@Composable
 internal fun ZoomSetting(saved: Double, saving: Boolean, save: (Double) -> Unit) {
     var preview by remember(saved, saving) { mutableStateOf<Float?>(null) }
     val zoom = preview ?: saved.toFloat()
@@ -93,11 +103,10 @@ internal fun ZoomSetting(saved: Double, saving: Boolean, save: (Double) -> Unit)
             Text(zoomLabel(zoom))
             TextButton(enabled = !saving, onClick = { save(1.0) }) { Text("Reset") }
         }
-        Slider(zoom, { preview = it }, valueRange = 0.5f..3f, steps = 49,
-            enabled = !saving, onValueChangeFinished = {
-                preview?.let { save(it.toDouble()) }
-                preview = null
-            })
+        ZoomSlider(zoom, { preview = it }, enabled = !saving, onFinished = {
+            preview?.let { save(it.toDouble()) }
+            preview = null
+        })
     }
 }
 

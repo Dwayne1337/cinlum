@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Cinlum version and channel
-      placeholder: 3.0.0 stable
+      placeholder: 1.0.0 stable
     validations:
       required: true
   - type: input

@@ -20,9 +20,14 @@ allprojects { project ->
                                 entry.scopes.add(name)
                             }
                         }
-                        configuration.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-                            def id = artifact.moduleVersion.id
-                            def key = "${id.group}:${id.name}:${id.version}".toString()
+                        // Test configurations also expose the app's own AGP variants.
+                        // Only external modules belong in the dependency inventory.
+                        def external = configuration.incoming.artifactView {
+                            componentFilter { it instanceof ModuleComponentIdentifier }
+                        }
+                        external.artifacts.artifacts.each { artifact ->
+                            def id = artifact.id.componentIdentifier
+                            def key = "${id.group}:${id.module}:${id.version}".toString()
                             def entry = modules[key]
                             if (entry != null) entry.artifacts.add(artifact.file.absolutePath)
                         }

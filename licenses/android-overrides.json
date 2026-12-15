@@ -52,7 +52,7 @@
       }
     ]
   },
-  "net.java.dev.jna:jna:5.17.0": {
+  "net.java.dev.jna:jna:5.19.1": {
     "licenses": [
       {
         "name": "Apache-2.0",
@@ -66,19 +66,35 @@
     "choice": "Apache-2.0 OR LGPL-2.1-or-later",
     "notices": [
       {
-        "path": "licenses/android-upstream/jna-5.17.0/native/libffi/LICENSE",
-        "source": "https://raw.githubusercontent.com/java-native-access/jna/695ae749e7bfd92f88324147c5d96b7129efec3e/native/libffi/LICENSE",
+        "path": "licenses/android-upstream/jna-5.19.1/native/libffi/LICENSE",
+        "source": "https://raw.githubusercontent.com/java-native-access/jna/1a91122853f6ab6f1fb2a4a284a6cf2ed8af0a4d/native/libffi/LICENSE",
         "sha256": "2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388"
       }
     ]
   },
-  "androidx.graphics:graphics-path:1.0.1": {
+  "androidx.graphics:graphics-path:1.1.0": {
     "notices": [
       {
         "description": "Unmodified native source copyright/license headers, with file mapping.",
-        "path": "licenses/android-upstream/graphics-path-1.0.1/NOTICE.txt",
-        "sha256": "b80c512d5c44274db3deb50519b584b73f20fdf87477d2e07877f5c7ef18b0af",
-        "source": "https://android.googlesource.com/platform/frameworks/support/+archive/8a05a22af450d589ef911d772a001a49dcb05b71/graphics/graphics-path.tar.gz"
+        "path": "licenses/android-upstream/graphics-path-1.1.0/NOTICE.txt",
+        "sha256": "fe0ec815e76075b3e3f80eb6834489338513d5a2f43e0b41891191b2b91431f3",
+        "source": "https://android.googlesource.com/platform/frameworks/support/+archive/1c44f0be720ff16cd30357ad2375239bf97a1da8/graphics/graphics-path.tar.gz"
+      }
+    ]
+  },
+  "com.squareup.okhttp3:okhttp-android:5.5.1": {
+    "notices": [
+      {
+        "description": "Upstream Public Suffix List notice for assets/PublicSuffixDatabase.list.",
+        "path": "licenses/android-upstream/okhttp-android-5.5.1/PublicSuffixList-NOTICE.txt",
+        "source": "https://raw.githubusercontent.com/square/okhttp/be5151ac3b63d3db405b9dbb62632c36cc6a657e/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE",
+        "sha256": "362ad8b05fc7042f86ac08a5747452052fe422d35cd19a36a28da3f42efffa01"
+      },
+      {
+        "description": "Mozilla Public License 2.0 for the bundled Public Suffix List data.",
+        "path": "licenses/standard/MPL-2.0.txt",
+        "source": "https://mozilla.org/MPL/2.0/",
+        "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
       }
     ]
   }

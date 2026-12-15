@@ -4,7 +4,7 @@ Use [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases) for stable 
 
 ## Choose a channel
 
-Stable versions use names such as 3.0.0. Nightlies use names such as 3.0.0-nightly.20261212.101. Each nightly is a separate immutable prerelease tied to one commit. A nightly can have regressions and is never marked as the latest stable release.
+Stable versions use names such as 1.0.0. Nightlies use names such as 1.0.0-nightly.20261212.101. Each nightly is a separate immutable prerelease tied to one commit. A nightly can have regressions and is never marked as the latest stable release.
 
 The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
