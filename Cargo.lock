@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "cinlum-core"
-version = "3.0.0"
+version = "1.0.0"
 dependencies = [
  "futures-util",
  "jni",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "cinlum-desktop"
-version = "3.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cinlum-core",
@@ -6399,7 +6399,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "3.0.0"
+version = "1.0.0"
 dependencies = [
  "uniffi",
 ]
