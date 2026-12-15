@@ -5142,6 +5142,18 @@ mod home_tests {
                 );
                 assert_eq!(fallback_tracks[1].external_url, tracks[1].external_url);
                 assert_eq!(fallback_tracks[2].external_url, tracks[2].external_url);
+                // A later resource refresh removes the original playback
+                // address altogether, while retaining this edition.
+                rotated.alternate_urls.clear();
+                engine.add_manual_server(rotated.clone()).unwrap();
+                let removed = engine
+                    .refresh_playback_detail("plex".into(), "movie".into(), &session)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    removed.versions[1].streams[0].external_url,
+                    fallback_tracks[0].external_url
+                );
             }
             let mut unrelated = session.clone();
             unrelated.stream_url = session.stream_url.replace("edition=2", "edition=3");
