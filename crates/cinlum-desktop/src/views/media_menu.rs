@@ -159,14 +159,13 @@ fn open(
     app.hovered_media_card = None;
     app.detail_view.version_menu_open = false;
     window.focus(&app.focus_handle, cx);
-    if !app.secondary.explore_loaded
-        && (lookup.is_some() || app.media_menu.as_ref().is_some_and(|m| m.catalog.is_some()))
+    if (lookup.is_some() || app.media_menu.as_ref().is_some_and(|m| m.catalog.is_some()))
         && app
             .servers
             .iter()
             .any(|s| s.server_type == ServerType::Plex)
     {
-        app.load_explore(cx);
+        app.load_watchlist(association.clone(), cx);
     }
     // A season/episode belongs on Watchlist through its series, never its
     // server-local rating key. Sparse Home rows can also omit the Plex GUID.
@@ -275,12 +274,14 @@ impl Menu {
             .item
             .as_ref()
             .is_some_and(|i| app.plex_metadata_pending(i));
+        let other = self
+            .association
+            .as_ref()
+            .and_then(WatchlistAssociation::other_watchlist);
         if updating {
             rows.push(Row::note("Updating Plex metadata…"));
         } else if self.catalog_lookup.is_some()
-            || (self.catalog.is_some()
-                && app.secondary.explore_loading
-                && !app.secondary.explore_loaded)
+            || (self.catalog.is_some() && app.secondary.watchlist_loading_for(other))
         {
             rows.push(Row::note("Checking Watchlist…"));
         } else if let Some(c) = self
@@ -294,7 +295,7 @@ impl Menu {
                 .is_some_and(|view| view.watchlist_busy)
             {
                 rows.push(Row::note("Updating Watchlist…"));
-            } else if let Some(exists) = app.secondary.watchlist_membership(c) {
+            } else if let Some(exists) = app.secondary.watchlist_membership_for(c, other) {
                 let series = self.item.as_ref().is_some_and(|i| {
                     matches!(i.media_type, MediaType::Episode | MediaType::Season)
                 });
@@ -556,8 +557,8 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
         }
         Action::Library(server, id) => app.open_detail(server, id, cx),
         Action::RetryWatchlist => {
+            app.load_watchlist(menu.association.clone(), cx);
             app.media_menu = Some(menu);
-            app.load_explore(cx);
         }
         Action::Watchlist(add) => {
             if menu
@@ -567,20 +568,22 @@ fn choose(app: &mut CinlumApp, action: Action, window: &mut Window, cx: &mut Con
             {
                 return;
             }
-            let Some(mut catalog) = menu.catalog else {
+            let Some(catalog) = menu.catalog else {
                 return;
             };
-            if app.secondary.watchlist_membership(&catalog) != Some(!add) {
+            let other = menu
+                .association
+                .as_ref()
+                .and_then(WatchlistAssociation::other_watchlist);
+            if app.secondary.watchlist_membership_for(&catalog, other) != Some(!add) {
                 return;
             }
             let key = catalog_key(&catalog);
-            catalog.in_watchlist = !add;
             let view = app
                 .catalog_views
                 .entry(key.clone())
                 .or_insert_with(|| CatalogViewState::new(catalog));
             if !view.watchlist_busy {
-                view.detail.item.in_watchlist = !add;
                 app.toggle_catalog_watchlist(key, profile, !add, menu.association, cx);
             }
         }

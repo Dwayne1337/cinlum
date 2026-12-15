@@ -2654,34 +2654,79 @@ impl CinlumEngine {
         server: &ServerConnection,
         item_id: &str,
     ) -> Result<WatchlistAssociation> {
+        self.watchlist_context(server, item_id)
+            .map(|(association, _)| association)
+    }
+
+    fn watchlist_context(
+        &self,
+        server: &ServerConnection,
+        item_id: &str,
+    ) -> Result<(WatchlistAssociation, String)> {
+        use sha2::{Digest, Sha256};
         let key = MetadataScope::for_server(server).item_key(item_id);
-        Ok(WatchlistAssociation {
-            owner: server.into(),
-            item_id: item_id.into(),
-            revision: self.storage.plex_match_revision(&key)?,
-            key,
-        })
+        let token = self.watchlist_token(server)?;
+        let primary = self
+            .storage
+            .list_servers(&server.profile_id)?
+            .into_iter()
+            .find(|s| s.server_type == ServerType::Plex);
+        // Servers linked to the same member share a Watchlist even when
+        // Plex issues different server tokens. Keep member tokens out of UI state.
+        let other_watchlist = if let Some(first) = primary
+            && first.id != server.id
+            && self.watchlist_token(&first)? != token
+        {
+            Some(crate::encoding::hex_lower(&Sha256::digest(
+                token.as_bytes(),
+            )))
+        } else {
+            None
+        };
+        Ok((
+            WatchlistAssociation {
+                owner: server.into(),
+                item_id: item_id.into(),
+                revision: self.storage.plex_match_revision(&key)?,
+                key,
+                other_watchlist,
+            },
+            token,
+        ))
     }
 
     fn watchlist_server(
         &self,
         profile_id: &str,
         expected: &WatchlistAssociation,
-    ) -> Result<ServerConnection> {
+    ) -> Result<(ServerConnection, String)> {
         let server = self.mutation_server(&expected.owner)?;
-        if server.server_type != ServerType::Plex
-            || expected.owner.profile_id != profile_id
-            || self.plex_watchlist_association(&server, &expected.item_id)? != *expected
-        {
+        if server.server_type != ServerType::Plex || expected.owner.profile_id != profile_id {
             return Err(changed_plex_match());
         }
-        Ok(server)
+        let (current, token) = self.watchlist_context(&server, &expected.item_id)?;
+        if current != *expected {
+            return Err(changed_plex_match());
+        }
+        Ok((server, token))
     }
 
     fn watchlist_token(&self, server: &ServerConnection) -> Result<String> {
         Ok(self
             .plex_session(server)?
             .unwrap_or_else(|| server.access_token.clone()))
+    }
+
+    pub async fn watchlist_for_association(
+        &self,
+        association: &WatchlistAssociation,
+    ) -> Result<Vec<(MediaType, String)>> {
+        let (_, token) = self.watchlist_server(&association.owner.profile_id, association)?;
+        let items = self.explore.plex_discover_watchlist(&token).await?;
+        Ok(items
+            .into_iter()
+            .map(|item| (item.media_type, item.id))
+            .collect())
     }
 
     pub async fn toggle_resolved_watchlist(
@@ -2692,8 +2737,8 @@ impl CinlumEngine {
         association: Option<WatchlistAssociation>,
     ) -> Result<()> {
         self.require_active_profile(&profile_id)?;
-        let server = if let Some(expected) = &association {
-            let server = self.watchlist_server(&profile_id, expected)?;
+        let token = if let Some(expected) = &association {
+            let (server, token) = self.watchlist_server(&profile_id, expected)?;
             if expected.needs_lookup() {
                 // Plex may apply an older request after a retry without
                 // changing the local journal. Never retarget the user's edit.
@@ -2702,21 +2747,22 @@ impl CinlumEngine {
                     return Err(changed_plex_match());
                 }
                 // A local rematch or account switch can race that read.
-                self.watchlist_server(&profile_id, expected)?
+                self.watchlist_server(&profile_id, expected)?.1
             } else {
-                server
+                token
             }
         } else {
             // Profile-wide Discover actions have no local library owner.
-            self.storage
+            let server = self
+                .storage
                 .list_servers(&profile_id)?
                 .into_iter()
                 .find(|s| s.server_type == ServerType::Plex)
                 .ok_or_else(|| CinlumError::Auth {
                     message: "No Plex account connected for watchlist".into(),
-                })?
+                })?;
+            self.watchlist_token(&server)?
         };
-        let token = self.watchlist_token(&server)?;
         self.explore
             .toggle_plex_watchlist(&token, &rating_key, add)
             .await

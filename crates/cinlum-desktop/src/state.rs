@@ -1693,6 +1693,10 @@ pub struct SecondaryData {
     pub live_refresh: Refresh,
     pub playlists: Vec<MediaItem>,
     pub explore_rows: Vec<CatalogRow>,
+    // Explore belongs to the profile's first Plex member. Other members
+    // need only their own membership IDs for local Library actions.
+    pub(crate) other_watchlists: HashMap<String, HashSet<(cinlum_core::MediaType, String)>>,
+    pub(crate) loading_watchlists: HashSet<String>,
     // Only changes confirmed during the single in-flight Explore read.
     pub(crate) watchlist_changes: Vec<CatalogItem>,
     // A confirmed removal survives failed reads even without a complete list.
@@ -1926,6 +1930,38 @@ impl SecondaryData {
         true
     }
 
+    pub fn watchlist_loading_for(&self, account: Option<&str>) -> bool {
+        match account {
+            Some(key) => self.loading_watchlists.contains(key),
+            None => self.explore_loading && !self.explore_loaded,
+        }
+    }
+
+    pub fn watchlist_membership_for(
+        &self,
+        item: &CatalogItem,
+        account: Option<&str>,
+    ) -> Option<bool> {
+        match account {
+            Some(key) => self
+                .other_watchlists
+                .get(key)
+                .map(|ids| ids.contains(&(item.media_type, item.id.clone()))),
+            None => self.watchlist_membership(item),
+        }
+    }
+
+    pub fn update_other_watchlist(&mut self, account: &str, item: &CatalogItem) {
+        if let Some(ids) = self.other_watchlists.get_mut(account) {
+            let key = (item.media_type, item.id.clone());
+            if item.in_watchlist {
+                ids.insert(key);
+            } else {
+                ids.remove(&key);
+            }
+        }
+    }
+
     /// Recommendations carry a placeholder flag. Trust Watchlist reads and confirmed edits.
     pub fn watchlist_membership(&self, item: &CatalogItem) -> Option<bool> {
         if item.source != cinlum_core::CatalogSource::PlexDiscover {
@@ -2123,6 +2159,41 @@ fn old_catalog_success_and_failure_leave_the_replacement_search_running() {
     );
     assert!(data.finish_catalog_search(current, current, Ok(vec![item])));
     assert!(!data.catalog_search_loading && data.catalog_search.len() == 1);
+}
+
+#[test]
+fn secondary_watchlist_edits_do_not_change_explore_or_another_member() {
+    let mut data = SecondaryData::default();
+    let mut item: CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"a","source":"PlexDiscover","media_type":"Movie","title":"Movie",
+        "external_ids":{},"in_watchlist":true,"matched_local_items":[]
+    }))
+    .unwrap();
+    data.update_watchlist(item.clone());
+    assert_eq!(data.watchlist_membership_for(&item, Some("second")), None);
+    data.other_watchlists
+        .insert("second".into(), HashSet::new());
+    data.other_watchlists.insert("third".into(), HashSet::new());
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    data.update_other_watchlist("second", &item);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(true)
+    );
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("third")),
+        Some(false)
+    );
+    item.in_watchlist = false;
+    data.update_other_watchlist("second", &item);
+    assert_eq!(
+        data.watchlist_membership_for(&item, Some("second")),
+        Some(false)
+    );
+    assert_eq!(data.watchlist_membership_for(&item, None), Some(true));
 }
 
 #[test]

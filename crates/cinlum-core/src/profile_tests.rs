@@ -625,6 +625,30 @@ async fn local_watchlist_actions_use_the_selected_member_and_profile_actions_kee
     let association = engine
         .plex_watchlist_association(&servers[1], "42")
         .unwrap();
+    assert!(
+        engine
+            .plex_watchlist_association(&servers[0], "42")
+            .unwrap()
+            .other_watchlist()
+            .is_none()
+    );
+    assert!(association.other_watchlist().is_some());
+    fixture.requests.lock().unwrap().clear();
+    assert!(
+        engine
+            .watchlist_for_association(&association)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        *fixture.requests.lock().unwrap(),
+        [(
+            "/library/sections/watchlist/all?X-Plex-Container-Start=0&X-Plex-Container-Size=100"
+                .into(),
+            selected.clone()
+        )]
+    );
     fixture.requests.lock().unwrap().clear();
     for add in [true, false] {
         engine
@@ -682,8 +706,8 @@ async fn retained_watchlist_action_rechecks_plex_after_a_delayed_match() {
         .unwrap();
     let server = engine.list_servers().unwrap().remove(0);
     let key = MetadataScope::for_server(&server).item_key("42");
-    // Simulate an earlier request with an unknown outcome. The fixture
-    // returns the earlier title after the retry, then the intended title.
+    // The fixture always reports "current". After an uncertain request,
+    // only a retry targeting that same title may change the Watchlist.
     engine
         .storage
         .begin_plex_match(&key, Some("uncertain"))

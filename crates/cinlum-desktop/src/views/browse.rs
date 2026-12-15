@@ -493,7 +493,6 @@ pub fn catalog_actions(
         && let Some(profile) = this.active_profile.as_ref().map(|p| p.id.clone())
     {
         let key = key.to_string();
-        let membership = this.secondary.watchlist_membership(item);
         let busy = view.watchlist_busy;
         // A standalone Discover card is independent of the last local detail.
         let association = if allow_request {
@@ -501,6 +500,8 @@ pub fn catalog_actions(
         } else {
             this.detail_view.watchlist_association.clone()
         };
+        let other = association.as_ref().and_then(|a| a.other_watchlist());
+        let membership = this.secondary.watchlist_membership_for(item, other);
         actions = actions.child(secondary_icon_button(
             "catalog-watchlist",
             Some(if membership == Some(true) {
@@ -512,7 +513,7 @@ pub fn catalog_actions(
                 _ if busy => "Updating…",
                 Some(true) => "In Watchlist",
                 Some(false) => "Add to Watchlist",
-                None if this.secondary.explore_loading => "Checking Watchlist…",
+                None if this.secondary.watchlist_loading_for(other) => "Checking Watchlist…",
                 None => "Retry Watchlist",
             },
             p,
@@ -529,7 +530,7 @@ pub fn catalog_actions(
                         cx,
                     )
                 } else {
-                    app.load_explore(cx);
+                    app.load_watchlist(association.clone(), cx);
                     cx.notify();
                 }
             },

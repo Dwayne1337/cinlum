@@ -3118,9 +3118,7 @@ impl CinlumApp {
                 .entry(key.clone())
                 .or_insert_with(|| crate::state::CatalogViewState::new(item));
             self.detail_view.catalog_key = Some(key);
-            if !self.secondary.explore_loaded {
-                self.load_explore(cx);
-            }
+            self.load_watchlist(self.detail_view.watchlist_association.clone(), cx);
         }
     }
 
@@ -5222,6 +5220,48 @@ impl CinlumApp {
         true
     }
 
+    pub(crate) fn load_watchlist(
+        &mut self,
+        association: Option<WatchlistAssociation>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((association, key)) = association.and_then(|association| {
+            let key = association.other_watchlist()?.to_owned();
+            Some((association, key))
+        }) else {
+            if !self.secondary.explore_loaded {
+                self.load_explore(cx);
+            }
+            return;
+        };
+        if self.secondary.other_watchlists.contains_key(&key)
+            || !self.secondary.loading_watchlists.insert(key.clone())
+        {
+            return;
+        }
+        let engine = self.engine.clone();
+        let tk = self.tokio.clone();
+        let generation = self.profile_generation;
+        cx.spawn(async move |weak, cx| {
+            let result = tk
+                .spawn(async move { engine.watchlist_for_association(&association).await })
+                .await;
+            let _ = weak.update(cx, |app, cx| {
+                if app.profile_generation != generation {
+                    return;
+                }
+                app.secondary.loading_watchlists.remove(&key);
+                if let Ok(Ok(items)) = result {
+                    app.secondary
+                        .other_watchlists
+                        .insert(key, items.into_iter().collect());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn toggle_catalog_watchlist(
         &mut self,
         key: String,
@@ -5233,11 +5273,18 @@ impl CinlumApp {
         if self.active_profile.as_ref().map(|p| &p.id) != Some(&profile) || self.profile_loading {
             return;
         }
+        let other = association
+            .as_ref()
+            .and_then(WatchlistAssociation::other_watchlist)
+            .map(str::to_owned);
         let Some(view) = self.catalog_views.get_mut(&key) else {
             return;
         };
         if view.watchlist_busy
-            || self.secondary.watchlist_membership(&view.detail.item) != Some(saved)
+            || self
+                .secondary
+                .watchlist_membership_for(&view.detail.item, other.as_deref())
+                != Some(saved)
         {
             return;
         }
@@ -5270,11 +5317,6 @@ impl CinlumApp {
                 match response {
                     Ok(Ok(())) => {
                         item.in_watchlist = add;
-                        for view in app.catalog_views.values_mut().filter(|v| {
-                            v.detail.item.id == item.id && v.detail.item.source == item.source
-                        }) {
-                            view.detail.item.in_watchlist = add;
-                        }
                         app.toast = Some(
                             if add {
                                 "Added to Watchlist"
@@ -5283,7 +5325,16 @@ impl CinlumApp {
                             }
                             .into(),
                         );
-                        app.secondary.update_watchlist(item);
+                        if let Some(key) = other {
+                            app.secondary.update_other_watchlist(&key, &item);
+                        } else {
+                            for view in app.catalog_views.values_mut().filter(|v| {
+                                v.detail.item.id == item.id && v.detail.item.source == item.source
+                            }) {
+                                view.detail.item.in_watchlist = add;
+                            }
+                            app.secondary.update_watchlist(item);
+                        }
                     }
                     Ok(Err(e)) => app.error_banner = Some(e.to_string()),
                     Err(e) => app.error_banner = Some(e.to_string()),
