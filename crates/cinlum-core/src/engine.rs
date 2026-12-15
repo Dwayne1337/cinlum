@@ -3351,15 +3351,15 @@ impl CinlumEngine {
             }
             .into());
         }
-        let direct_plex = server.server_type == ServerType::Plex && session.is_direct_play;
-        let member = if direct_plex {
+        let plex_session = server.server_type == ServerType::Plex && !session.is_offline;
+        let member = if plex_session {
             self.plex.route_member(&server)?
         } else {
             None
         };
         let (mut detail, mut resolved, resources) =
             self.playback_detail_for_server(&server, &item_id).await?;
-        if direct_plex {
+        if plex_session {
             if detail.item.id != item_id {
                 return Err(CinlumError::Protocol {
                     message: "Plex returned a different title during subtitle refresh.".into(),
@@ -4794,7 +4794,7 @@ mod home_tests {
                     }
                     let url = request.split_whitespace().nth(1).unwrap();
                     let body = if url.starts_with("http://account.invalid/api/v2/resources?") {
-                        reconfirmed.set(season.get());
+                        reconfirmed.set(reconfirmed.get() || season.get());
                         let refreshed = matches!(case, "new_https" | "relinked");
                         let mut connections = vec![json!({"uri":alias}),json!({"uri":"http://stale.invalid"})];
                         if !refreshed || !season.get() {
@@ -4838,13 +4838,23 @@ mod home_tests {
             };
             let result = tokio::select! {
                 _ = provider => unreachable!(),
-                result = engine.prepare_video_playback(saved.id.clone(), "episode".into(), None, TranscodeQuality::P720Mbps4) => result,
+                result = async {
+                    let result = engine.prepare_video_with_part(saved.id.clone(), "episode".into(), None, TranscodeQuality::P720Mbps4).await;
+                    if case == "available" {
+                        let (_, session, part) = result.as_ref().unwrap();
+                        season.set(false);
+                        let refreshed = engine.refresh_playback_detail(saved.id.clone(), "episode".into(), session, part.as_ref()).await.unwrap();
+                        assert_eq!(refreshed.versions[0].streams[0].external_url, session.subtitle_streams[0].external_url);
+                        season.set(true);
+                    }
+                    result
+                } => result,
                 _ = tokio::time::sleep(Duration::from_secs(8)) => panic!("HLS recovery stalled"),
             };
             assert!(season.get());
             assert_eq!(reconfirmed.get(), case != "relinked");
             if matches!(case, "available" | "new_https") {
-                let (_, session) = result.unwrap();
+                let (_, session, _) = result.unwrap();
                 assert!(!session.is_direct_play);
                 assert!(
                     session
@@ -6349,6 +6359,7 @@ mod home_tests {
             assert!(!part.matches("movie", &session, &changed));
             assert!(part.changed(&changed));
             assert!(!part.changed(&[]));
+            assert!(part.changed(&changed[..1]));
             changed[1].part_id.clear();
             assert!(!part.changed(&changed));
             assert!(!part.matches("other", &session, &versions));

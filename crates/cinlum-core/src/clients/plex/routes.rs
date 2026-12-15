@@ -343,6 +343,7 @@ pub struct PlexPlaybackPart {
 
 #[derive(Clone, PartialEq, Eq)]
 enum PartIdentity {
+    Transcode,
     Id(String),
     Key([u8; 32]),
 }
@@ -368,8 +369,18 @@ impl PlexPlaybackPart {
         session: &PlaybackSessionInfo,
     ) -> Option<Self> {
         let version = versions.iter().find(|v| v.id == session.version_id)?;
-        if !session.is_direct_play || session.is_offline {
+        if session.is_offline {
             return None;
+        }
+        if !session.is_direct_play {
+            // The handoff has already verified the transcoder mount. It
+            // identifies an edition, without using a direct-file URL.
+            return Some(Self {
+                route: server_url(base)?,
+                version_id: version.id.clone(),
+                part: PartIdentity::Transcode,
+                item_id: item_id.to_owned(),
+            });
         }
         // URL normalization may fold a part path into a proxy prefix.
         // Validate against the selected route, never infer it from the path.
@@ -387,10 +398,10 @@ impl PlexPlaybackPart {
     }
 
     pub(crate) fn changed(&self, versions: &[MediaVersion]) -> bool {
-        let current = versions
-            .iter()
-            .find(|v| v.id == self.version_id)
-            .and_then(PartIdentity::from_version);
+        let Some(version) = versions.iter().find(|v| v.id == self.version_id) else {
+            return !versions.is_empty();
+        };
+        let current = PartIdentity::from_version(version);
         match (&self.part, current) {
             (PartIdentity::Id(a), Some(PartIdentity::Id(b))) => a != &b,
             (PartIdentity::Key(a), Some(PartIdentity::Key(b))) => a != &b,
@@ -406,12 +417,14 @@ impl PlexPlaybackPart {
     ) -> bool {
         self.item_id == item_id
             && self.version_id == session.version_id
-            && versions
-                .iter()
-                .find(|v| v.id == self.version_id)
-                .and_then(PartIdentity::from_version)
-                .as_ref()
-                == Some(&self.part)
+            && versions.iter().any(|version| {
+                version.id == self.version_id
+                    && if session.is_direct_play {
+                        PartIdentity::from_version(version).as_ref() == Some(&self.part)
+                    } else {
+                        self.part == PartIdentity::Transcode
+                    }
+            })
     }
 }
 
@@ -440,37 +453,38 @@ impl PlexClient {
     // Discovery lists HTTPS first. Reserve one slot for the first permitted
     // LAN HTTP address so a long list of slow HTTPS probes cannot starve it.
     pub(super) async fn probe_discovery(&self, urls: &[String], machine: &str) -> Option<String> {
-        let split = urls.partition_point(|url| url.starts_with("https://"));
+        let split =
+            urls.partition_point(|url| server_url(url).is_some_and(|url| url.scheme() == "https"));
         if split < MAX_ROUTES || split == urls.len() {
             return self.probe_urls(urls, machine).await;
         }
+        // Start one HTTP candidate early, then reuse every released slot.
+        // Selection still follows the original HTTPS-first preference order.
+        let mut order: Vec<_> = (0..urls.len()).collect();
+        order[MAX_ROUTES - 1..=split].rotate_right(1);
+        let probes = stream::iter(order)
+            .map(|index| async move { (index, self.probe_identity(&urls[index], machine).await) })
+            .buffer_unordered(MAX_ROUTES);
+        tokio::pin!(probes);
         let deadline = Instant::now() + Duration::from_secs(9);
-        let probe =
-            |url: String| async move { self.probe_identity(&url, machine).await.then_some(url) };
-        let secure = async {
-            stream::iter(urls[..split].to_vec())
-                .map(probe)
-                .buffered(MAX_ROUTES - 1)
-                .filter_map(std::future::ready)
-                .next()
-                .await
-        };
-        let fallback = async {
-            for url in &urls[split..] {
-                if self.probe_identity(url, machine).await {
-                    return Some(url.clone());
-                }
+        let mut finished = vec![false; urls.len()];
+        let mut first_pending = 0;
+        let mut best = urls.len();
+        while let Ok(Some((index, matches))) =
+            tokio::time::timeout_at(deadline, probes.next()).await
+        {
+            finished[index] = true;
+            if matches {
+                best = best.min(index);
             }
-            None
-        };
-        tokio::pin!(secure, fallback);
-        tokio::select! {
-            result = tokio::time::timeout_at(deadline, &mut secure) => match result {
-                Ok(Some(url)) => Some(url),
-                _ => tokio::time::timeout_at(deadline, fallback).await.ok().flatten(),
-            },
-            result = &mut fallback => tokio::time::timeout_at(deadline, secure).await.ok().flatten().or(result),
+            while first_pending < best && finished[first_pending] {
+                first_pending += 1;
+            }
+            if first_pending == best {
+                break;
+            }
         }
+        urls.get(best).cloned()
     }
 
     pub(super) async fn probe_urls(&self, urls: &[String], machine_id: &str) -> Option<String> {
@@ -1259,13 +1273,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discovery_reuses_slots_for_later_lan_addresses() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
+        let mut urls: Vec<_> = (0..8)
+            .map(|i| format!("HTTPS://server{i}.invalid"))
+            .collect();
+        urls.extend((1..=4).map(|i| format!("http://10.0.0.{i}")));
+        let provider = async {
+            let mut stalled = Vec::new();
+            for _ in 0..12 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = super::super::read_fixture_headers(&mut socket).await;
+                if request.starts_with("CONNECT ") {
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                } else if request.starts_with("GET http://10.0.0.4/identity ") {
+                    let body = r#"{"MediaContainer":{"machineIdentifier":"m"}}"#;
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                } else {
+                    stalled.push(socket);
+                }
+            }
+            assert_eq!(stalled.len(), 3);
+        };
+        let (winner, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(client.probe_discovery(&urls, "m"), provider)
+        })
+        .await
+        .expect("later LAN addresses must start before earlier requests time out");
+        assert_eq!(winner, urls.last().cloned());
+    }
+
+    #[tokio::test]
     async fn discovery_saves_all_advertisements_and_probes_local_http_within_budget() {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
             PlexClient::with_fixture_proxy(&format!("http://{}", listener.local_addr().unwrap()));
         let local = "http://10.20.30.40:32400";
-        let public = "https://public.invalid";
+        let public = "HTTPS://public.invalid";
         let mut connections: Vec<_> = (0..12).map(|id| json!({
             "uri":format!("https://10-20-30-{id}.certificate.plex.direct:32400"), "local":true
         })).collect();
