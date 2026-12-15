@@ -929,6 +929,7 @@ Their original repositories provide their source, license, and attribution.
 | --- | --- |
 | `Swatinem/rust-cache` | [d1527c8f67ef](https://github.com/Swatinem/rust-cache/tree/d1527c8f67ef9af357290475d4af4b0fab8f12e0) |
 | `actions/attest` | [1e69f48acb82](https://github.com/actions/attest/tree/1e69f48acb82d1966a394da916b4c1698aa569d6) |
+| `actions/cache` | [55cc8345863c](https://github.com/actions/cache/tree/55cc8345863c7cc4c66a329aec7e433d2d1c52a9) |
 | `actions/checkout` | [3d3c42e5aac5](https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1) |
 | `actions/dependency-review-action` | [bbc44d14a204](https://github.com/actions/dependency-review-action/tree/bbc44d14a204704ccc493733616cd1e93a0321ec) |
 | `actions/download-artifact` | [9000827ccba6](https://github.com/actions/download-artifact/tree/9000827ccba6bdab643e8b6fd33ac0654aef8333) |
