@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application") version "9.1.0"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("com.android.application") version "9.5.3"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 dependencyLocking {
@@ -57,7 +57,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "3.0.0"
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters += abis.split(",")
     }
@@ -75,7 +75,7 @@ android {
     }
 }
 
-val buildCore by tasks.registering(Exec::class) {
+val buildCore = tasks.register<Exec>("buildCore") {
     val script = repository.resolve("scripts/android-core.sh")
     inputs.files(script, repository.resolve("Cargo.lock"), repository.resolve("Cargo.toml"))
     inputs.file(repository.resolve("rust-toolchain.toml"))
@@ -90,7 +90,7 @@ val buildCore by tasks.registering(Exec::class) {
 }
 tasks.named("preBuild") { dependsOn(buildCore) }
 
-val prepareNotices by tasks.registering(Sync::class) {
+val prepareNotices = tasks.register<Sync>("prepareNotices") {
     from(repository) {
         include("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md", "licenses/**")
     }
@@ -103,8 +103,8 @@ val verifierVersion = repository.resolve("Cargo.lock").readText()
 
 dependencies {
     implementation("org.rustls:rustls-platform-verifier:$verifierVersion")
-    implementation("net.java.dev.jna:jna:5.17.0@aar")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
@@ -115,15 +115,15 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("androidx.media3:media3-ui:1.8.0")
     constraints {
-        implementation("com.google.guava:guava:33.7.2-android") {
+        implementation("com.google.guava:guava:33.8.0-android") {
             because("Fix GHSA-xxph-c9ww-hj94 in Media3's transitive Guava dependency")
         }
     }
     testImplementation("junit:junit:4.13.2")
-    testRuntimeOnly("net.java.dev.jna:jna:5.17.0@jar")
+    testRuntimeOnly("net.java.dev.jna:jna:5.19.1@jar")
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
@@ -131,7 +131,7 @@ dependencies {
 }
 
 // Exercise the generated bindings and real SQLite/profile logic on the host JVM.
-val hostCore by tasks.registering(Exec::class) {
+val hostCore = tasks.register<Exec>("hostCore") {
     workingDir(repository)
     commandLine("cargo", "build", "--locked", "--profile", "ci", "-p", "cinlum-core")
 }

@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>org.jetbrains.kotlinx</groupId>
   <artifactId>kotlinx-coroutines-bom</artifactId>
-  <version>1.10.2</version>
+  <version>1.11.0</version>
   <packaging>pom</packaging>
   <name>kotlinx-coroutines-bom</name>
   <description>Coroutines support libraries for Kotlin</description>
@@ -32,87 +32,87 @@
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-android</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-core-jvm</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-core</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-debug</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-guava</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-javafx</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-jdk8</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-jdk9</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-play-services</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-reactive</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-reactor</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-rx2</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-rx3</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-slf4j</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-swing</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-test-jvm</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
       <dependency>
         <groupId>org.jetbrains.kotlinx</groupId>
         <artifactId>kotlinx-coroutines-test</artifactId>
-        <version>1.10.2</version>
+        <version>1.11.0</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
