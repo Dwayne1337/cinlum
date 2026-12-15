@@ -22,7 +22,7 @@ fn server_url(route: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn same_route(a: &str, b: &str) -> bool {
+pub(super) fn same_route(a: &str, b: &str) -> bool {
     server_url(a).is_some_and(|url| Some(url) == server_url(b))
 }
 
@@ -166,21 +166,14 @@ pub(super) fn metadata_routes(server: &ServerConnection, linked: bool) -> Vec<St
     routes
 }
 
-pub(super) fn https_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = saved_routes(server, true);
-    routes.retain(|route| server_url(route).is_some_and(|url| url.scheme() == "https"));
-    routes.sort_by_key(|route| !same_route(route, &server.base_url));
-    routes
-}
-
 // A custom proxy can answer /identity yet synthesize a success or a
-// refusal for the write. Only trust the advertised Plex Direct TLS endpoint
-// to settle linked history. Manual servers keep their configured transport.
-pub(super) fn history_routes(server: &ServerConnection) -> Vec<String> {
-    let mut routes = https_routes(server);
+// refusal for the write. Manual servers keep their configured transport.
+pub(super) fn linked_write_routes(server: &ServerConnection) -> Vec<String> {
+    let mut routes = metadata_routes(server, true);
     routes.retain(|route| {
-        server_url(route)
-            .is_some_and(|url| url.path() == "/" && plex_direct_address(&url).is_some())
+        server_url(route).is_some_and(|url| {
+            url.scheme() == "https" && url.path() == "/" && plex_direct_address(&url).is_some()
+        })
     });
     routes
 }
@@ -1492,7 +1485,7 @@ mod tests {
                 direct.into(),
             ],
         );
-        assert_eq!(history_routes(&server), [direct]);
+        assert_eq!(linked_write_routes(&server), [direct]);
     }
 
     #[tokio::test]
@@ -1505,35 +1498,34 @@ mod tests {
             PlexClient::new("fixture".into()).with_linked_member(|_| Ok(Some("member".into())));
         let key = super::super::plex_connection_key(&server);
         for (key, route) in [
-            (format!("direct-history:{key}"), https),
+            (format!("direct-write:{key}"), https),
             (format!("linked:{key}"), http),
         ] {
             let slot = client.connections.get(key);
             *slot.lock().await = Some((std::time::Instant::now(), Some(route.into())));
         }
         assert_eq!(client.verified_base(&server).await.unwrap(), http);
-        assert_eq!(
-            client.history_base(&server).await.unwrap(),
-            (https.to_owned(), true)
-        );
+        let write = client.server_write_base(&server).await.unwrap();
+        assert!(write.linked);
+        assert_eq!(write.base, https);
         let unlinked = client.with_linked_member(|_| {
             Err(crate::CinlumError::Network {
                 message: "retired".into(),
             })
         });
-        assert!(unlinked.history_base(&server).await.is_err());
+        assert!(unlinked.server_write_base(&server).await.is_err());
     }
 
     #[test]
     fn linked_write_routes_exclude_saved_http_even_when_it_serves_metadata() {
         let http = "http://10.0.0.1:32400";
-        let https = "https://public.invalid";
+        let https = "https://10-0-0-1.cert.plex.direct:32400";
         let mut server = fixture(http, vec![https.into()]);
         server.id = "plex-scoped-m".into();
         assert_eq!(metadata_routes(&server, false), [http, https]);
-        assert_eq!(https_routes(&server), [https]);
+        assert_eq!(linked_write_routes(&server), [https]);
         server.alternate_urls.clear();
-        assert!(https_routes(&server).is_empty());
+        assert!(linked_write_routes(&server).is_empty());
     }
 
     #[test]

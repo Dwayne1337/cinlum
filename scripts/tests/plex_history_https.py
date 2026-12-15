@@ -14,6 +14,14 @@ class Proxy(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_PUT(self):
+        target = (self.server.direct_updates if self.headers["Host"]
+                  == f"127-0-0-1.fixture.plex.direct:{self.server.server_port}"
+                  else self.server.proxy_writes)
+        target.append(urlsplit(self.path).path)
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         url = urlsplit(self.path)
         body = b""
@@ -55,6 +63,7 @@ def main():
             server.socket = context.wrap_socket(server.socket, server_side=True)
             server.writes = []
             server.proxy_writes = []
+            server.direct_updates = []
             server.timelines = []
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -69,6 +78,9 @@ def main():
                 server.shutdown()
                 thread.join()
             assert not server.proxy_writes
+            assert server.direct_updates == [
+                "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash",
+            ], server.direct_updates
             assert server.timelines == [["standalone"]], server.timelines
             assert server.writes == [("/:/scrobble", ["42"])] * 4 + [("/:/unscrobble", ["42"])]
 

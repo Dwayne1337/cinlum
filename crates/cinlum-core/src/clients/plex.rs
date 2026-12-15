@@ -41,7 +41,15 @@ type LinkedMember = dyn Fn(&ServerConnection) -> Result<Option<String>> + Send +
 enum RouteScope {
     Manual,
     LinkedMetadata,
-    LinkedHistory,
+    LinkedWrite,
+}
+
+// Keep the linked registration stable from the final eligibility check
+// through the request. Never hold a SQLite transaction over the network.
+struct ServerWriteRoute {
+    base: String,
+    linked: bool,
+    _registration: Option<std::fs::File>,
 }
 
 pub struct PlexClient {
@@ -546,7 +554,7 @@ impl PlexClient {
         match scope {
             RouteScope::Manual => {}
             RouteScope::LinkedMetadata => key.insert_str(0, "linked:"),
-            RouteScope::LinkedHistory => key.insert_str(0, "direct-history:"),
+            RouteScope::LinkedWrite => key.insert_str(0, "direct-write:"),
         }
         let slot = self.connections.get(key);
         let mut connection = slot.lock().await;
@@ -558,7 +566,7 @@ impl PlexClient {
         let urls = match scope {
             RouteScope::Manual => routes::metadata_routes(server, false),
             RouteScope::LinkedMetadata => routes::metadata_routes(server, true),
-            RouteScope::LinkedHistory => routes::history_routes(server),
+            RouteScope::LinkedWrite => routes::linked_write_routes(server),
         };
         let result = self.probe_urls(&urls, &server.machine_id).await;
         *connection = Some((Instant::now(), result.clone()));
@@ -573,50 +581,56 @@ impl PlexClient {
             })
     }
 
-    // A media endpoint's self-reported identity cannot settle a durable
-    // history entry. Leave it queued if the linked server has no Plex Direct HTTPS route.
-    async fn history_base(&self, server: &ServerConnection) -> Result<(String, bool)> {
+    async fn server_write_base(&self, server: &ServerConnection) -> Result<ServerWriteRoute> {
+        let member = self.route_member(server)?;
+        let linked = member.is_some();
         let unavailable = || CinlumError::Network {
-            message: format!(
-                "Plex history is waiting for a verified connection to {}. Linked servers require Plex Direct HTTPS.",
-                server.name
-            ),
+            message: if linked {
+                format!(
+                    "Plex changes require a verified Plex Direct HTTPS connection to {}.",
+                    server.name
+                )
+            } else {
+                format!("Could not verify a route to {}.", server.name)
+            },
         };
-        // Failure to read the current link is not a provider rejection.
-        let member = self.route_member(server).map_err(|_| unavailable())?;
-        let scope = if member.is_some() {
-            RouteScope::LinkedHistory
+        let scope = if linked {
+            RouteScope::LinkedWrite
         } else {
             RouteScope::Manual
         };
-        self.cached_route(server, scope)
+        let base = self
+            .cached_route(server, scope)
             .await
-            .filter(|_| self.route_link_current(server, member.as_deref()))
-            .map(|route| (route, member.is_some()))
-            .ok_or_else(unavailable)
-    }
-
-    // Only an explicitly manual connection can use its configured HTTP route.
-    async fn server_write_base(&self, server: &ServerConnection) -> Result<String> {
-        let member = self.route_member(server)?;
-        let route = if member.is_some() {
-            self.probe_urls(&routes::https_routes(server), &server.machine_id)
-                .await
+            .ok_or_else(unavailable)?;
+        // Discovery can replace the address list without changing either
+        // credential. Check the selected endpoint after the anonymous probe,
+        // including cache hits. Reordering the same routes is harmless.
+        let registration = if linked && let Some(storage) = &self.storage {
+            let lock = storage
+                .plex_link_lock(&server.profile_id, false)
+                .map_err(|_| unavailable())?;
+            let current = storage
+                .get_server_for_profile(&server.id, &server.profile_id)
+                .map_err(|_| unavailable())?;
+            if !routes::linked_write_routes(&current)
+                .iter()
+                .any(|url| routes::same_route(url, &base))
+            {
+                return Err(unavailable());
+            }
+            lock
         } else {
-            self.cached_route(server, RouteScope::Manual).await
+            None
         };
-        route
-            .filter(|_| self.route_link_current(server, member.as_deref()))
-            .ok_or_else(|| CinlumError::Network {
-                message: if member.is_some() {
-                    format!(
-                        "Plex server changes require a verified HTTPS connection to {}.",
-                        server.name
-                    )
-                } else {
-                    format!("Could not verify a route to {}.", server.name)
-                },
-            })
+        if !self.route_link_current(server, member.as_deref()) {
+            return Err(unavailable());
+        }
+        Ok(ServerWriteRoute {
+            base,
+            linked,
+            _registration: registration,
+        })
     }
 
     async fn get_json(&self, server: &ServerConnection, path: &str) -> Result<Value> {
@@ -1583,8 +1597,8 @@ impl PlexClient {
         state: &str,
         updated: Option<i64>,
     ) -> Result<()> {
-        let (route, _) = self.history_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let item = urlencoding(item_id);
         let state = urlencoding(state);
         let mut url = format!(
@@ -1619,8 +1633,8 @@ impl PlexClient {
         watched: bool,
         before_send: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let (route, linked) = self.history_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let route = self.server_write_base(server).await?;
+        let base = route.base.trim_end_matches('/');
         let endpoint = if watched { "scrobble" } else { "unscrobble" };
         let url = format!(
             "{}/:/{}?identifier=com.plexapp.plugins.library&key={}",
@@ -1636,7 +1650,7 @@ impl PlexClient {
         // A reverse proxy may serve /identity but refuse the history path.
         // An unmarked refusal cannot release an older checkpoint.
         let status = response.status();
-        if linked && (status.is_client_error() || status.is_redirection()) {
+        if route.linked && (status.is_client_error() || status.is_redirection()) {
             let from_plex = response
                 .headers()
                 .get("x-plex-machine-identifier")
@@ -1694,7 +1708,7 @@ impl PlexClient {
         download_key: &str,
     ) -> Result<()> {
         let route = self.server_write_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}/subtitles?key={}",
             base,
@@ -1717,33 +1731,6 @@ impl PlexClient {
         item_id: &str,
         payload: &MetadataEditFields,
     ) -> Result<()> {
-        let route = self.server_write_base(server).await?;
-        // Legacy clients submit the entire list. Sparse edits omit untouched genres.
-        if let Some(proposed) = &payload.genres {
-            let current = self
-                .get_json_at(
-                    server,
-                    &route,
-                    &format!("/library/metadata/{}", urlencoding(item_id)),
-                )
-                .await?;
-            let metadata = current["MediaContainer"]["Metadata"]
-                .as_array()
-                .and_then(|items| items.first())
-                .ok_or_else(|| CinlumError::NotFound {
-                    message: "The Plex item is no longer available.".into(),
-                })?;
-            let genres = metadata["Genre"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|g| g["tag"].as_str());
-            if !genres.eq(proposed.iter().map(String::as_str)) {
-                return Err(CinlumError::InvalidInput {
-                message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
-            });
-            }
-        }
         let mut qs = vec![format!("id={}", urlencoding(item_id))];
         if let Some(title) = &payload.title {
             qs.push(format!("title.value={}", urlencoding(title)));
@@ -1764,10 +1751,40 @@ impl PlexClient {
         if let Some(cr) = &payload.content_rating {
             qs.push(format!("contentRating.value={}", urlencoding(cr)));
         }
+        if qs.len() == 1 && payload.genres.is_none() {
+            return Ok(());
+        }
+        let route = self.server_write_base(server).await?;
+        // Legacy clients submit the entire list. Sparse edits omit untouched genres.
+        if let Some(proposed) = &payload.genres {
+            let current = self
+                .get_json_at(
+                    server,
+                    &route.base,
+                    &format!("/library/metadata/{}", urlencoding(item_id)),
+                )
+                .await?;
+            let metadata = current["MediaContainer"]["Metadata"]
+                .as_array()
+                .and_then(|items| items.first())
+                .ok_or_else(|| CinlumError::NotFound {
+                    message: "The Plex item is no longer available.".into(),
+                })?;
+            let genres = metadata["Genre"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| g["tag"].as_str());
+            if !genres.eq(proposed.iter().map(String::as_str)) {
+                return Err(CinlumError::InvalidInput {
+                message: "Changing genres is not supported. Reload the Plex item before editing other fields.".into(),
+            });
+            }
+        }
         if qs.len() == 1 {
             return Ok(());
         }
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/library/metadata/{}?{}",
             base,
@@ -2266,7 +2283,7 @@ impl PlexClient {
         reason: &str,
     ) -> Result<()> {
         let route = self.server_write_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let url = format!(
             "{}/status/sessions/terminate?sessionId={}&reason={}",
             base,
@@ -2419,7 +2436,7 @@ impl PlexClient {
         force_metadata: bool,
     ) -> Result<()> {
         let route = self.server_write_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let url = if force_metadata {
             format!("{}/library/sections/{}/refresh?force=1", base, library_id)
         } else {
@@ -2436,7 +2453,7 @@ impl PlexClient {
 
     pub async fn empty_trash(&self, server: &ServerConnection, library_id: &str) -> Result<()> {
         let route = self.server_write_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let url = format!("{}/library/sections/{}/emptyTrash", base, library_id);
         let response = self
             .write_http
@@ -2454,7 +2471,7 @@ impl PlexClient {
         action: &str,
     ) -> Result<()> {
         let route = self.server_write_base(server).await?;
-        let base = route.trim_end_matches('/');
+        let base = route.base.trim_end_matches('/');
         let path = match action {
             "optimize" => "/butler/OptimizeDatabase",
             "clean_bundles" => "/butler/CleanOldBundles",

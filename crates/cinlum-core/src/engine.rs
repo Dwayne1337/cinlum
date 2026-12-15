@@ -4340,6 +4340,35 @@ mod home_tests {
         ));
         saved.alternate_urls = vec![format!("https://127.0.0.1:{port}")];
         store_linked_server(&engine, &saved);
+        let edit = |json| serde_json::from_value::<MetadataEditFields>(json).unwrap();
+        engine
+            .edit_metadata_fields(saved.id.clone(), "42".into(), edit(serde_json::json!({})))
+            .await
+            .unwrap();
+        for result in [
+            engine
+                .edit_metadata_fields(
+                    saved.id.clone(),
+                    "42".into(),
+                    edit(serde_json::json!({"genres":[]})),
+                )
+                .await,
+            engine
+                .edit_metadata_fields(
+                    saved.id.clone(),
+                    "42".into(),
+                    edit(serde_json::json!({"year":2024})),
+                )
+                .await,
+            engine
+                .download_online_subtitle(saved.id.clone(), "42".into(), "fixture".into())
+                .await,
+            engine.admin_empty_trash(saved.id.clone(), "1".into()).await,
+        ] {
+            assert!(
+                matches!(result, Err(CinlumError::Network { message }) if message.contains("Plex Direct HTTPS"))
+            );
+        }
         // A custom proxy with a working /identity must not settle either
         // kind of history, even with a success or a marked rejection.
         let standalone = engine
@@ -4358,10 +4387,60 @@ mod home_tests {
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             Some((true, Some(old), false))
         );
+        let proxy_only = saved.clone();
         saved
             .alternate_urls
             .push(format!("https://127-0-0-1.fixture.plex.direct:{port}"));
         store_linked_server(&engine, &saved);
+        // A second engine withdraws only the endpoint while the first
+        // engine awaits /identity. Neither member nor credentials change.
+        let other = open();
+        {
+            let sync = engine.sync_offline_watch_states();
+            tokio::pin!(sync);
+            assert!(futures_util::poll!(&mut sync).is_pending());
+            store_linked_server(&other, &proxy_only);
+            assert_eq!(sync.await.unwrap(), 0);
+        }
+        // The verified route is cached, but no longer registered.
+        assert!(
+            engine
+                .plex
+                .report_timeline(&saved, "stale", 1, 100, "paused", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .plex
+                .download_subtitle(&saved, "42", "stale")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            engine.storage.manual_watch_change(&owner, "42").unwrap(),
+            Some((true, Some(old), false))
+        );
+        assert_eq!(
+            engine
+                .storage
+                .item_watch_update_id(&saved, "standalone")
+                .unwrap(),
+            Some(standalone)
+        );
+        // Reordering a still-registered endpoint does not invalidate it.
+        let mut reordered = saved.clone();
+        reordered.alternate_urls.reverse();
+        store_linked_server(&other, &reordered);
+        engine
+            .plex
+            .download_subtitle(&saved, "42", "fixture")
+            .await
+            .unwrap();
+        engine
+            .admin_empty_trash(saved.id.clone(), "1".into())
+            .await
+            .unwrap();
         // The first actual delivery gets an unmarked 404. A generic
         // protocol header on the next 404 cannot establish rejection either.
         let change = engine
