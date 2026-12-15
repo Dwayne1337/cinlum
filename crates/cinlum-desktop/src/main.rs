@@ -257,6 +257,10 @@ fn attach_debug_bridge(cx: &mut App) {
                         "has_frame": video.current_frame.is_some(),
                         "menu_trigger": video.menu_trigger,
                         "menu_open": video.panel.is_some() || video.show_audio_menu || video.show_sub_menu || video.show_chapters_menu,
+                        "timeline_bounds": video.scrub_bounds.lock().unwrap().map(|b| [
+                            f32::from(b.origin.x), f32::from(b.origin.y),
+                            f32::from(b.size.width), f32::from(b.size.height),
+                        ]),
                         "position_ms": video.current_time_ms,
                         "confirmed_position_ms": video.player.as_ref()
                             .filter(|_| !video.transitioning && video.error.is_none())
