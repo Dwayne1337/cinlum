@@ -240,7 +240,7 @@ private struct iOSLibrariesIndexView: View {
     var body: some View {
         List {
             if !appState.libraries.isEmpty && appState.visibleLibraries.isEmpty {
-                ContentUnavailableView("Libraries Hidden", systemImage: "eye.slash", description: Text("Show libraries in Settings → Navigation."))
+                ContentUnavailableView("Libraries Hidden", systemImage: "eye.slash", description: Text("Show libraries in Settings → Layout → Sidebar."))
             } else if appState.libraries.isEmpty {
                 ContentUnavailableView("No Libraries", systemImage: "server.rack", description: Text("Connect a Plex, Jellyfin, or Emby server to browse your libraries."))
             } else {

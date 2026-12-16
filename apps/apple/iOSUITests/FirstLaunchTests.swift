@@ -19,6 +19,7 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["Password"].exists)
         XCTAssertTrue(app.buttons["Quick Connect"].exists)
         XCTAssertFalse(app.buttons["Quick Connect"].isEnabled)
+        XCTAssertGreaterThanOrEqual(app.buttons["Quick Connect"].frame.minY - app.buttons["Connect"].frame.maxY, 10)
 
         app.segmentedControls.buttons["Emby"].tap()
         XCTAssertTrue(app.textFields["Server URL"].exists)
@@ -34,8 +35,21 @@ final class FirstLaunchTests: XCTestCase {
             XCTAssertTrue(destination.wait(for: \.isHittable, toEqual: true, timeout: 5))
             destination.tap()
         }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            selectDestination("Playlists")
+            XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: 5))
+        }
         selectDestination("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.buttons["Home Screen"].tap()
+        XCTAssertTrue(app.navigationBars["Home Screen"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.switches["Featured Banner"].exists)
+        app.navigationBars["Home Screen"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Sidebar"].waitForExistence(timeout: 5))
+        app.buttons["Sidebar"].tap()
+        XCTAssertTrue(app.navigationBars["Sidebar"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["Downloads"].exists)
+        app.navigationBars["Sidebar"].buttons.firstMatch.tap()
         selectDestination("Home")
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
         app.terminate()
