@@ -312,6 +312,7 @@ final class AppState: ObservableObject {
             discordRpcEnabled: false,
             companionRemoteEnabled: false,
             companionRemotePort: 48632,
+            disabledPlexTimelineProxies: [],
             watchTogetherRelayUrl: "wss://relay.openwatch.party",
             downloadDirectory: "",
             dvrTargetLibraryId: nil,
