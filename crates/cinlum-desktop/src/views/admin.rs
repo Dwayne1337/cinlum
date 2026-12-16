@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cinlum_core::AdminDashboardSnapshot;
+use cinlum_core::{AdminActiveSession, AdminDashboardSnapshot, ProgressOwner};
 use gpui::{
     AnyElement, Context, ImageSource, ObjectFit, SharedString, div, img, prelude::*, px, rgba,
 };
@@ -28,13 +28,13 @@ pub fn render_admin(
         .admin_snapshot
         .as_ref()
         .filter(|s| s.server_id == server_id);
+    // Keep local observations out of the server snapshot and its management actions.
+    let local = snap.and_then(|s| local_video_session(this, s));
+    let stream_count = snap.map_or(0, |s| s.active_sessions.len()) + usize::from(local.is_some());
     let owner = cx.entity().downgrade();
     let refresh_owner = owner.clone();
 
-    let np_count = snap
-        .map(|s| s.active_sessions.len())
-        .unwrap_or(0)
-        .to_string();
+    let np_count = stream_count.to_string();
     let prof_count = snap.map(|s| s.users.len()).unwrap_or(0).to_string();
     let lib_count = snap.map(|s| s.libraries.len()).unwrap_or(0).to_string();
 
@@ -50,6 +50,8 @@ pub fn render_admin(
         .on_change(move |&tab, _, cx| {
             let _ = owner.update(cx, |app, cx| {
                 app.admin_tab = tab;
+                // Other tabs depend on the complete dashboard, including share permissions.
+                app.load_admin_dashboard(tab == AdminTab::NowPlaying, cx);
                 cx.notify();
             });
         });
@@ -95,12 +97,8 @@ pub fn render_admin(
                                 SharedString::from(format!(
                                     "{} • {} active stream{} • {} profiles",
                                     s.server_name,
-                                    s.active_sessions.len(),
-                                    if s.active_sessions.len() == 1 {
-                                        ""
-                                    } else {
-                                        "s"
-                                    },
+                                    stream_count,
+                                    if stream_count == 1 { "" } else { "s" },
                                     s.users.len()
                                 )),
                             ))
@@ -160,7 +158,13 @@ pub fn render_admin(
         );
     }
 
-    if let Some(err) = &this.secondary.admin_error {
+    let session_error = this
+        .secondary
+        .admin_refresh
+        .error
+        .as_ref()
+        .filter(|_| this.admin_tab == AdminTab::NowPlaying);
+    if let Some(err) = this.secondary.admin_error.as_ref().or(session_error) {
         body = body.child(
             div()
                 .p(px(14.0))
@@ -200,7 +204,7 @@ pub fn render_admin(
         );
     } else if let Some(s) = snap {
         body = match this.admin_tab {
-            AdminTab::NowPlaying => body.child(render_now_playing(this, s, p, cx)),
+            AdminTab::NowPlaying => body.child(render_now_playing(this, s, local.as_ref(), p, cx)),
             AdminTab::Profiles => body.child(render_profiles(this, s, p, cx)),
             AdminTab::Libraries => body.child(render_libraries(this, s, p, cx)),
             AdminTab::History => body.child(render_history(this, s, p, cx)),
@@ -218,36 +222,84 @@ pub fn render_admin(
     page.into_any_element()
 }
 
+fn local_video_session(
+    this: &CinlumApp,
+    snap: &AdminDashboardSnapshot,
+) -> Option<AdminActiveSession> {
+    let v = this.active_video.as_ref()?;
+    let profile = this.active_profile.as_ref()?;
+    let owner = v.session.progress_owner.as_ref()?;
+    let server = this.servers.iter().find(|s| s.id == snap.server_id)?;
+    if this.profile_loading
+        || owner.profile_id != profile.id
+        || owner != &ProgressOwner::from(server)
+        || v.item.server_id != snap.server_id
+        || v.session.is_offline
+        || v.player.is_none()
+        || v.ended_notified
+        || v.transitioning
+        || v.error.is_some()
+        || snap
+            .active_sessions
+            .iter()
+            .any(|s| s.item_id == v.item.id && s.current_client != Some(false))
+    {
+        return None;
+    }
+    let position = v.confirmed_ms?;
+    Some(AdminActiveSession {
+        current_client: Some(true),
+        session_id: String::new(),
+        item_id: v.item.id.clone(),
+        title: v.item.title.clone(),
+        subtitle: v.item.subtitle.clone(),
+        library_title: v
+            .item
+            .library_title
+            .clone()
+            .or_else(|| v.detail.as_ref()?.item.library_title.clone()),
+        user_name: profile.name.clone(),
+        user_thumb: None,
+        thumb_url: v.item.thumb_url.clone(),
+        player_name: "Cinlum".into(),
+        player_platform: "This device".into(),
+        player_state: if v.is_buffering {
+            "buffering"
+        } else if v.is_playing {
+            "playing"
+        } else {
+            "paused"
+        }
+        .into(),
+        view_offset_ms: position,
+        duration_ms: v.duration_ms,
+        is_transcoding: !v.session.is_direct_play,
+        video_decision: String::new(),
+        audio_decision: String::new(),
+        bandwidth_kbps: 0,
+        location: String::new(),
+    })
+}
+
 fn render_now_playing(
     this: &CinlumApp,
     snap: &AdminDashboardSnapshot,
+    local: Option<&AdminActiveSession>,
     p: Palette,
     cx: &mut Context<CinlumApp>,
 ) -> AnyElement {
-    let total_bw = snap
-        .active_sessions
-        .iter()
-        .map(|s| s.bandwidth_kbps)
-        .sum::<i64>() as f64
-        / 1000.0;
-    let transcode_count = snap
-        .active_sessions
-        .iter()
-        .filter(|s| s.is_transcoding)
-        .count();
-    let direct_count = snap.active_sessions.len() - transcode_count;
+    let sessions = snap.active_sessions.iter().chain(local);
+    let count = sessions.clone().count();
+    let total_bw = sessions.clone().map(|s| s.bandwidth_kbps).sum::<i64>() as f64 / 1000.0;
+    let transcode_count = sessions.clone().filter(|s| s.is_transcoding).count();
+    let direct_count = count - transcode_count;
 
     let mut col = div().flex_none().flex().flex_col().gap(px(20.0)).child(
         div()
             .flex_none()
             .flex()
             .gap(px(14.0))
-            .child(stat_tile(
-                "Active Streams",
-                format!("{}", snap.active_sessions.len()),
-                p.accent,
-                p,
-            ))
+            .child(stat_tile("Active Streams", count.to_string(), p.accent, p))
             .child(stat_tile(
                 "Direct Play",
                 format!("{direct_count}"),
@@ -268,7 +320,12 @@ fn render_now_playing(
             )),
     );
 
-    if snap.active_sessions.is_empty() {
+    if count == 0
+        && (this.secondary.admin_refresh.error.is_some() || this.secondary.admin_error.is_some())
+    {
+        return col.into_any_element();
+    }
+    if count == 0 {
         col = col.child(
             div()
                 .p(px(40.0))
@@ -296,7 +353,8 @@ fn render_now_playing(
                 ),
         );
     } else {
-        for s in &snap.active_sessions {
+        for (index, s) in sessions.enumerate() {
+            let is_local = index == snap.active_sessions.len();
             let thumb = s
                 .thumb_url
                 .as_deref()
@@ -421,14 +479,26 @@ fn render_now_playing(
                                     .text_color(p.text)
                                     .child(SharedString::from(s.title.clone())),
                             )
+                            .when_some(s.library_title.as_ref(), |el, library| {
+                                el.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(p.text_muted)
+                                        .child(format!("Library: {library}")),
+                                )
+                            })
                             .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
-                                SharedString::from(format!(
-                                    "{} ({}) • Video: {} • Audio: {}",
-                                    s.player_name,
-                                    s.player_platform,
-                                    s.video_decision,
-                                    s.audio_decision
-                                )),
+                                if is_local {
+                                    "Cinlum on this device • Awaiting Plex confirmation".to_owned()
+                                } else {
+                                    format!(
+                                        "{} ({}) • Video: {} • Audio: {}",
+                                        s.player_name,
+                                        s.player_platform,
+                                        s.video_decision,
+                                        s.audio_decision
+                                    )
+                                },
                             ))
                             .child(
                                 div()
