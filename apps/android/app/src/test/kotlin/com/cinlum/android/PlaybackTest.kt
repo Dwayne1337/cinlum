@@ -8,6 +8,19 @@ import uniffi.cinlum_core.StreamKind
 import org.junit.Test
 
 class PlaybackTest {
+    @Test fun changingReadAheadKeepsTheByteLimitAndRestoresAutomatic() {
+        val target = BufferTarget(1024)
+        assertNull(target.continueLoading(45_000_000, 512))
+        target.seconds = 30
+        assertEquals(false, target.continueLoading(45_000_000, 512))
+        target.seconds = 300
+        assertEquals(true, target.continueLoading(45_000_000, 512))
+        assertEquals(false, target.continueLoading(300_000_000, 512))
+        assertEquals(false, target.continueLoading(45_000_000, 1024))
+        target.seconds = null
+        assertNull(target.continueLoading(45_000_000, 512))
+    }
+
     @Test fun onlySupportedSidecarsBecomeSubtitleConfigurations() {
         val stream = MediaStream("1", 1, StreamKind.SUBTITLE, "SRT", "English", "English", "en",
             false, false, false, true, "https://example.invalid/library/streams/1", null, null, null, null)

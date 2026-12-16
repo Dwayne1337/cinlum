@@ -65,15 +65,7 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                             model.updateSettings { copy(transcodeQuality = quality) }
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        Choice("Buffer ahead", settings.cacheAhead, mapOf(
-                            CacheAhead.AUTOMATIC to "Automatic",
-                            CacheAhead.THIRTY_SECONDS to "30 seconds",
-                            CacheAhead.ONE_MINUTE to "1 minute",
-                            CacheAhead.TWO_MINUTES to "2 minutes",
-                            CacheAhead.FIVE_MINUTES to "5 minutes",
-                        )) { target ->
-                            model.updateSettings { copy(cacheAhead = target) }
-                        }
+                        BufferChoice(model)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Video fit", defaults.fit, VideoFit.entries.associateWith { it.label }) { mode ->
                             model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(fit = mode)) }
@@ -89,7 +81,7 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                     }
                 }
             }
-            item { Caption("Pinch to zoom. Double-tap either side to skip 10 seconds.") }
+            item { Caption("Buffer ahead updates during playback, within memory limits. Quality applies to the next stream. Pinch to zoom. Double-tap either side to skip 10 seconds.") }
         }
     }
 }
@@ -118,6 +110,20 @@ internal fun ZoomSetting(saved: Double, saving: Boolean, save: (Double) -> Unit)
             preview?.let { save(it.toDouble()) }
             preview = null
         })
+    }
+}
+
+@Composable
+internal fun BufferChoice(model: LibraryModel) {
+    val settings = model.settings ?: return
+    Choice("Buffer ahead", settings.cacheAhead, mapOf(
+        CacheAhead.AUTOMATIC to "Automatic",
+        CacheAhead.THIRTY_SECONDS to "30 seconds",
+        CacheAhead.ONE_MINUTE to "1 minute",
+        CacheAhead.TWO_MINUTES to "2 minutes",
+        CacheAhead.FIVE_MINUTES to "5 minutes",
+    )) { target ->
+        model.updateSettings { copy(cacheAhead = target) }
     }
 }
 

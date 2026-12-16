@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -186,6 +187,24 @@ fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
     }
 }
 
+// Compose writes the target on the UI thread. ExoPlayer reads it on its playback
+// thread without replacing the player, allocator, tracks or progress session.
+internal class BufferTarget(private val budget: Int) {
+    @Volatile var seconds: Int? = null
+
+    fun continueLoading(bufferedUs: Long, allocated: Int): Boolean? =
+        seconds?.let { bufferedUs < it * 1_000_000L && allocated < budget }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class LiveLoadControl : DefaultLoadControl() {
+    val target = BufferTarget(minOf(Runtime.getRuntime().maxMemory() / 5, 64L * 1024 * 1024).toInt())
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
+        target.continueLoading(parameters.bufferedDurationUs, allocator.totalBytesAllocated)
+            ?: super.shouldContinueLoading(parameters)
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PlayerScreen(
@@ -204,31 +223,24 @@ private fun PlayerScreen(
         }) { session ->
             val context = LocalContext.current
             var failed by remember { mutableStateOf(false) }
-            var zoom by remember { mutableFloatStateOf(defaults?.zoom?.toFloat() ?: 1f) }
-            var fit by remember { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
+            var zoom by remember(defaults?.zoom) { mutableFloatStateOf(defaults?.zoom?.toFloat() ?: 1f) }
+            var fit by remember(defaults?.fit) { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val buffer = model.settings?.cacheAhead
+            val seconds = remember(buffer) { buffer?.let(::cacheAheadSeconds) }
+            val control = remember(session, lifecycle) { LiveLoadControl().apply { target.seconds = seconds } }
+            SideEffect { control.target.seconds = seconds }
             val player = remember(session, lifecycle) {
                 ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
-                    .apply {
-                        model.settings?.cacheAhead?.let(::cacheAheadSeconds)?.let { seconds ->
-                            val targetMs = seconds * 1000
-                            // Keep startup thresholds independent of read-ahead. Limit encoded
-                            // samples even when a high bitrate prevents reaching the target.
-                            val budget = minOf(Runtime.getRuntime().maxMemory() / 5, 64L * 1024 * 1024)
-                            setLoadControl(DefaultLoadControl.Builder()
-                                .setBufferDurationsMs(targetMs, targetMs,
-                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
-                                .setTargetBufferBytes(budget.toInt())
-                                .setPrioritizeTimeOverSizeThresholds(false)
-                                .build())
-                        }
-                    }
+                    .setLoadControl(control)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true).build()
+            }
+            LaunchedEffect(defaults?.speed) {
+                if (!isMusic) defaults?.let { player.setPlaybackSpeed(it.speed.toFloat().coerceIn(0.25f, 3f)) }
             }
             var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
             val progress = remember(player) {
@@ -341,7 +353,7 @@ private fun PlayerScreen(
                 }
                 if (panel) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
-                        { zoom = it }, { panel = false })
+                        { zoom = it }, { panel = false }, model)
                 }
             }
         }
@@ -359,12 +371,13 @@ private fun PlayerScreen(
 internal fun PlayerOptions(
     player: ExoPlayer, tracks: Tracks, session: PlaybackSessionInfo, music: Boolean,
     fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
-    dismiss: () -> Unit
+    dismiss: () -> Unit, model: LibraryModel? = null
 ) {
     ModalBottomSheet(onDismissRequest = dismiss) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item { Section("Playback") }
+            if (model != null) item { BufferChoice(model) }
             if (!music) {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
