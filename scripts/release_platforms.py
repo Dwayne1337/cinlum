@@ -74,12 +74,15 @@ def expected_kinds(data: dict) -> set[str]:
 
 
 def historical_kinds(manifest: dict) -> set[str]:
-    """Published macOS releases before the ARM-only transition required both archives."""
+    """Read frozen drafts and releases independently of the current Mac runner matrix."""
     kinds = expected_kinds(manifest)
-    if "macos-arm64" in kinds:
+    if "macos" in release_platforms(manifest):
+        kinds.add("macos-arm64")
         if "macos_architectures" not in manifest:
             kinds.add("macos-x64")
-        elif manifest["macos_architectures"] != ["arm64"]:
+        elif manifest["macos_architectures"] == ["arm64"]:
+            kinds.discard("macos-x64")
+        else:
             raise ValueError("Invalid macOS release architectures")
     return kinds
 

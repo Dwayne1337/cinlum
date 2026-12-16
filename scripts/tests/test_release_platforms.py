@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,6 +36,13 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             platforms.historical_kinds({**old, "macos_architectures": ["x64"]})
         self.assertIsNone(release.classify("Cinlum-1.0.0-macos-x64.zip", "1.0.0"))
+
+    def test_restoring_an_intel_runner_does_not_change_frozen_arm_inventory(self):
+        restored = (*platforms.DESKTOP, {"platform": "macos-x64"})
+        manifest = {"platforms": ["macos"], "macos_architectures": ["arm64"]}
+        with mock.patch.object(platforms, "DESKTOP", restored):
+            self.assertIn("macos-x64", platforms.expected_kinds(manifest))
+            self.assertEqual(platforms.historical_kinds(manifest), {"macos-arm64", "source"})
 
     def selections(self):
         for count in range(1, len(platforms.ALL_OS) + 1):

@@ -94,6 +94,10 @@ Change publish to true only when you intend the workflow to make the completed r
 
 ## Publish a tested existing draft
 
+The inspected manifest determines which Mac archives must be present. Legacy macOS drafts without `macos_architectures` require both ARM64 and Intel. Drafts declaring `["arm64"]` require only ARM64 and reject extra Intel files. Both formats undergo the same checksum, attestation and publication-order checks.
+
+If you roll back packaging changes, retain the dual-format readers in release selection, history reconstruction and draft finalization. Restoring an older runner matrix cannot change existing manifests. Before resuming releases, run the release tests against both formats. Never edit a tested manifest or remove an archive to fit a different matrix.
+
 Stable notes use the previous stable tag and the exact commit it resolved to at selection. The manifest records both in `previous_tag` and `previous_commit`. The workflow checks the commit around note generation and rechecks the baseline before publication. If the tag moves to another commit, a newer baseline appears, or the draft names a baseline without recording its commit, prepare a fresh draft and review its updated notes.
 
 When a release was created with **Publish** off, keep that exact draft for testing. Download its packages, matching source, `release-manifest.json`, and `SHA256SUMS`; verify the checksums and attestations, inspect the release notes, and test every selected platform. The attested manifest binds the exact UTF-8 Markdown body in `release_notes_sha256`. Edits to the notes, including line endings, prevent publication. Rebuild drafts created before this field was added. Record the SHA-256 of the manifest you inspected:

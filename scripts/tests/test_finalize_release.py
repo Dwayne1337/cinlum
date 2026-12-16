@@ -23,7 +23,7 @@ def digest(value: bytes) -> str:
 
 
 def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=7, published=False, base="3.0.0",
-                    manifest_updates=None):
+                    manifest_updates=None, legacy_mac=False):
     platforms = platforms or (["macos"] if channel == "nightly" else list(CHANNEL.ALL_OS))
     version = base if channel == "stable" else f"{base}-nightly.20261213.{build}"
     body = "Reviewed changes and contributors"
@@ -36,15 +36,18 @@ def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=
         "source_nightly": f"v{base}-nightly.20261213.101" if channel == "stable" else "",
         "source_nightly_platforms": ["macos"] if channel == "stable" else [],
     }
-    if "macos" in platforms:
+    if "macos" in platforms and not legacy_mac:
         manifest["macos_architectures"] = ["arm64"]
     if channel == "stable":
-        source, _, _ = release_fixture(build=101, identifier=8, published=True, base=base)
+        source, _, _ = release_fixture(build=101, identifier=8, published=True, base=base, legacy_mac=legacy_mac)
         manifest["source_nightly_identity"] = CHANNEL.nightly_identity(source)
     if "android" in platforms:
         manifest["android_signing_certificate_sha256"] = "e" * 64
     contents, entries = {}, []
-    for kind in sorted(CHANNEL.expected_kinds(manifest)):
+    kinds = CHANNEL.expected_kinds(manifest)
+    if legacy_mac and "macos" in platforms:
+        kinds.add("macos-x64")
+    for kind in sorted(kinds):
         suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
         name = f"Cinlum-{version}-{kind}{suffix}"
         value = ("test-only passive fixture: " + kind).encode()
@@ -72,15 +75,15 @@ class Repository:
     repository = "owner/repo"
     root = Path.cwd()
 
-    def __init__(self, *, channel="nightly", platforms=None, manifest_updates=None):
+    def __init__(self, *, channel="nightly", platforms=None, manifest_updates=None, legacy_mac=False):
         self.item, self.candidate, self.contents = release_fixture(
-            channel=channel, platforms=platforms, manifest_updates=manifest_updates)
+            channel=channel, platforms=platforms, manifest_updates=manifest_updates, legacy_mac=legacy_mac)
         self.data = [self.item]
         self.manifests = {self.item["id"]: self.candidate}
         self.tags = {self.item["tag_name"]: B}
         self.published, self.downloaded, self.events = [], [], []
         if channel == "stable":
-            self.add_published(build=101, identifier=8)
+            self.add_published(build=101, identifier=8, legacy_mac=legacy_mac)
 
     def add_published(self, **kwargs):
         item, manifest, contents = release_fixture(published=True, **kwargs)
@@ -152,6 +155,26 @@ class FinalizeTests(unittest.TestCase):
                 self.assertEqual(repository.item, before)
                 self.assertEqual(set(repository.downloaded), {asset["name"] for asset in before["assets"]})
                 self.assertEqual(verify.call_count, len(before["assets"]))
+
+    def test_legacy_mac_drafts_keep_both_archives_and_verify_every_asset(self):
+        for channel in ("nightly", "stable"):
+            with self.subTest(channel=channel):
+                repository = Repository(channel=channel, legacy_mac=True)
+                before = copy.deepcopy(repository.item)
+                verify = mock.Mock()
+                self.finish(repository, verify=verify)
+                self.assertEqual(repository.published, [before])
+                self.assertEqual(verify.call_count, len(before["assets"]))
+                for arch in ("arm64", "x64"):
+                    self.assertTrue(any(name.endswith(f"-macos-{arch}.zip") for name in repository.downloaded))
+
+    def test_mismatched_mac_contract_cannot_publish(self):
+        for legacy, declaration in ((True, ["arm64"]), (False, ["x64"]), (False, [])):
+            with self.subTest(legacy=legacy, declaration=declaration):
+                repo = Repository(legacy_mac=legacy, manifest_updates={"macos_architectures": declaration})
+                with self.assertRaisesRegex(ValueError, "architectures|cover exactly"):
+                    self.finish(repo)
+                self.assertFalse(repo.published)
 
     def test_stable_rechecks_history_and_signer_with_one_verified_manifest_download(self):
         repository = Repository(channel="stable")
