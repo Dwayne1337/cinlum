@@ -86,6 +86,17 @@ pub enum MediaType {
     Unknown,
 }
 
+/// Only leaf videos can skip their details page. Explicit play and details
+/// actions are independent of this preference.
+#[uniffi::export]
+pub fn play_selected_video(kind: MediaType, enabled: bool) -> bool {
+    enabled
+        && matches!(
+            kind,
+            MediaType::Movie | MediaType::Episode | MediaType::Clip
+        )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct ExternalIds {
     #[serde(default, deserialize_with = "ExternalIds::read_tmdb")]
@@ -896,6 +907,9 @@ pub struct AppSettings {
     pub force_tv_mode: bool,
     pub corner_spotlight_backdrop: bool,
     pub language_code: String,
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub play_on_video_select: bool,
     pub transcode_quality: TranscodeQuality,
     pub audio_quality: AudioQualityPreset,
     pub hdr_enabled: bool,
@@ -961,6 +975,7 @@ impl Default for AppSettings {
             force_tv_mode: false,
             corner_spotlight_backdrop: true,
             language_code: "en".to_string(),
+            play_on_video_select: false,
             transcode_quality: TranscodeQuality::Original,
             audio_quality: AudioQualityPreset::Original,
             hdr_enabled: true,
