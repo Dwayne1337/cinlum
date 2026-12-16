@@ -169,12 +169,12 @@ equivalent security settings page). Both settings are separate from the YAML.
 
 Gradle alert coverage requires dependency submission. **Android dependency
 graph** publishes the exact committed Maven inventory only after successful
-push-to-main CI for the current main SHA. The helper validates the inventory
+scheduled nightly checks or a successful manual CI run for the current main SHA. The helper validates the inventory
 against all three recorded Gradle classpaths and includes runtime and test-only
 packages. The snapshot reports known versions and scope; it does not invent
 direct/transitive edges that the inventory does not contain. If main advances,
-an older completion cannot replace its graph. Manual dispatch still requires
-successful full CI for that exact current main commit.
+an older completion cannot replace its graph. Dispatching the graph workflow directly requires
+a successful manual CI run for that exact current main commit.
 
 Dependabot can propose supported fixes; not every transitive Gradle issue can
 be fixed automatically. The independent RustSec and Android OSV checks continue

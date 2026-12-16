@@ -109,7 +109,18 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
                       "android, android-emulator]", workflow_job(ci, "required"))
 
-    def test_release_consumes_ci_caches_without_publishing_them(self):
+    def test_ci_skips_pushes_and_limits_shared_cache_writes(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        triggers = ci.split("permissions:", 1)[0]
+        self.assertNotIn("  push:", triggers)
+        for event in ("pull_request", "workflow_dispatch", "workflow_call"):
+            self.assertIn(f"  {event}:", triggers)
+        self.assertIn("github.ref == 'refs/heads/main' &&", ci)
+        self.assertIn("github.event_name == 'workflow_dispatch' && !inputs.ref", ci)
+        self.assertIn("github.event_name == 'schedule' && inputs.ref == github.sha", ci)
+        self.assertNotIn("'push'", ci)
+
+    def test_release_packaging_consumes_ci_caches_without_publishing_them(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         release = (ROOT / ".github/workflows/release.yml").read_text()
         for job, key in (("desktop", "desktop-${{ matrix.runner }}"), ("android", "android-all-abis")):
@@ -119,7 +130,7 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow_job(release, "checks"))
         for step in re.split(r"(?m)^      - ", ci):
             if "uses: actions/cache/save@" in step:
-                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref", step)
+                self.assertIn("env.SAVE_MAIN_CACHE == 'true'", step)
         device = workflow_job(ci, "apple-device")
         self.assertNotIn("matrix:", device)
         for platform in ("iOS", "tvOS"):
@@ -215,6 +226,13 @@ class WorkflowQueues(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/android-dependencies.yml").read_text(encoding="utf-8")
         self.assertIn("\nconcurrency:\n  group: android-dependency-graph\n"
                       "  cancel-in-progress: false\n  queue: max\n\n", workflow)
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        inventory = workflow_job(release, "android-dependencies")
+        self.assertIn("needs: [prepare, checks]", inventory)
+        self.assertIn("github.event_name == 'schedule' && needs.prepare.outputs.sha == github.sha", inventory)
+        self.assertIn("uses: ./.github/workflows/android-dependencies.yml", inventory)
+        self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", workflow)
+        self.assertIn('-f event=workflow_dispatch -f branch=main -f head_sha="$SOURCE_SHA" -f status=success', workflow)
         prepare, submit = workflow.split("      - name: Submit exact main snapshot")
         for stage in (prepare, submit):
             self.assertIn('git/ref/heads/main" --jq \'.object.sha\'', stage)

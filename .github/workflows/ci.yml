@@ -2,8 +2,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
   workflow_call:
     outputs:
@@ -31,11 +29,15 @@ concurrency:
     ci-${{ github.workflow }}-${{ github.event_name }}-${{
       (inputs.ref || github.run_attempt != 1) && github.run_id ||
       github.event.pull_request.number ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) ||
       github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Only direct manual CI and scheduled nightly checks of the main tip can write.
+  SAVE_MAIN_CACHE: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && !inputs.ref) ||
+         (github.event_name == 'schedule' && inputs.ref == github.sha)) }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   PYTHONUTF8: '1'
@@ -146,7 +148,7 @@ jobs:
           "$GOBIN/actionlint" -version | grep -Fx 'v1.7.12'
           "$GOBIN/actionlint" -color
       - name: Save pinned workflow linter
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.actionlint.outputs.cache-hit != 'true'
+        if: env.SAVE_MAIN_CACHE == 'true' && steps.actionlint.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/lint/actionlint
@@ -180,7 +182,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: desktop-${{ matrix.runner }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/github-linux-deps.sh
@@ -255,7 +257,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-${{ matrix.platform }}-${{ matrix.family }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
       - &apple-toolchain
         name: Identify Xcode and iOS SDKs
         id: xcode
@@ -305,14 +307,14 @@ jobs:
           CINLUM_REUSE_IOS_SIM: ${{ steps.first.outputs.ios_sim_ready }}
         run: bash scripts/ci/github-apple.sh iOS simulator iPad
       - name: Save pinned Apple packages and generator archive
-        if: matrix.platform == 'iOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.packages.outputs.cache-hit != 'true'
+        if: matrix.platform == 'iOS' && env.SAVE_MAIN_CACHE == 'true' && steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - &save-codecs
         name: Save supplemental iOS codec outputs
-        if: env.CODEC_SDK != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref && steps.codecs.outputs.cache-hit != 'true'
+        if: env.CODEC_SDK != '' && env.SAVE_MAIN_CACHE == 'true' && steps.codecs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cinlum-apple-build/codecs
@@ -349,7 +351,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: apple-devices
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
       - *apple-toolchain
       - *apple-packages
       - *apple-codecs
@@ -387,13 +389,13 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
+          cache-read-only: ${{ env.SAVE_MAIN_CACHE != 'true' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-all-abis
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+          save-if: ${{ env.SAVE_MAIN_CACHE == 'true' }}
       - name: Test JNI host bindings, lint and check release ABIs on full builds
         working-directory: apps/android
         env:
@@ -441,13 +443,13 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          cache-read-only: ${{ matrix.api != 36 || github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.ref != '' }}
+          cache-read-only: ${{ matrix.api != 36 || env.SAVE_MAIN_CACHE != 'true' }}
       - name: Install Rust and Android targets
         run: bash scripts/ci/github-android-setup.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-emulator-x86_64
-          save-if: ${{ matrix.api == 36 && github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.ref }}
+          save-if: ${{ matrix.api == 36 && env.SAVE_MAIN_CACHE == 'true' }}
       - name: Enable hardware acceleration
         run: |
           sudo chmod a+rw /dev/kvm

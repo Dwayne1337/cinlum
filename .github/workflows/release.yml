@@ -153,6 +153,14 @@ jobs:
       ref: ${{ needs.prepare.outputs.sha }}
       platforms: ${{ needs.prepare.outputs.platforms }}
 
+  android-dependencies:
+    needs: [prepare, checks]
+    if: github.event_name == 'schedule' && needs.prepare.outputs.sha == github.sha
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/android-dependencies.yml
+
   desktop:
     name: Package ${{ matrix.platform }}
     needs: [prepare, checks]

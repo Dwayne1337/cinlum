@@ -10,7 +10,7 @@
     <a href="CONTRIBUTING.md">Contribute</a>
   </p>
   <p>
-    <a href="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml"><img src="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml/badge.svg?branch=main" alt="Build and test status"></a>
+    <a href="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml"><img src="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml/badge.svg?event=pull_request" alt="Pull request CI status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-63e5e8" alt="GPL-3.0-only"></a>
     <a href="https://github.com/Dwayne1337/cinlum/releases/latest"><img src="https://img.shields.io/badge/download-stable%20or%20nightly-63e5e8" alt="Download the latest stable release or browse nightly builds"></a>
   </p>
