@@ -1,0 +1,43 @@
+name: Download site
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'scripts/tests/download-site.test.cjs'
+      - '.github/workflows/download-site.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'scripts/tests/download-site.test.cjs'
+      - '.github/workflows/download-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check release selection and site scripts
+        run: |
+          node --test scripts/tests/download-site.test.cjs
+          node --check site/site.js
+          node --check site/releases.js
+          test -z "$(find site -type l -print -quit)"
+      - name: Check preview and production destinations
+        run: |
+          VERCEL_ENV=preview node site/build.cjs
+          grep -Fq 'id="repository" href="https://github.com/Dwayne1337/cinlum-release-test"' site/dist/index.html
+          test ! -e site/dist/robots.txt
+          test ! -e site/dist/sitemap.xml
+          VERCEL_ENV=production node site/build.cjs
+          grep -Fq 'id="repository" href="https://github.com/Dwayne1337/cinlum"' site/dist/index.html
+          test -s site/dist/robots.txt
+          test -s site/dist/sitemap.xml
