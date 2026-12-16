@@ -222,12 +222,6 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, open: (P
         }
         return
     }
-    val featured = remember(state.hubs) {
-        val candidates = state.hubs.asSequence().flatMap { it.items }.filter {
-            it.artUrl != null && (it.mediaType == MediaType.MOVIE || it.mediaType == MediaType.EPISODE)
-        }
-        candidates.firstOrNull { it.viewOffsetMs == 0L } ?: candidates.firstOrNull()
-    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
         if (state.unavailable.isNotEmpty()) item {
             Caption("Couldn't refresh " + state.unavailable.joinToString())
@@ -247,7 +241,6 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, open: (P
             }
             if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
         } else {
-            if (featured != null) item { Spotlight(featured, open) }
             items(state.hubs, key = { it.id }) { hub ->
                 val library = state.libraries.find { "recent_library:" + it.serverId + ":" + it.id == hub.hubKey }
                 Shelf(library?.title ?: hub.title, hub.items, open,
