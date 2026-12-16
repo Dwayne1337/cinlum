@@ -192,6 +192,8 @@ fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
 internal class BufferTarget(private val budget: Int) {
     @Volatile var seconds: Int? = null
 
+    fun atLimit(allocated: Int) = seconds != null && allocated >= budget
+
     fun continueLoading(bufferedUs: Long, allocated: Int): Boolean? =
         seconds?.let { bufferedUs < it * 1_000_000L && allocated < budget }
 }
@@ -203,6 +205,11 @@ private class LiveLoadControl : DefaultLoadControl() {
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
         target.continueLoading(parameters.bufferedDurationUs, allocator.totalBytesAllocated)
             ?: super.shouldContinueLoading(parameters)
+
+    // A high bitrate can fill the manual byte budget before ExoPlayer's usual
+    // startup threshold. Do not wait for bytes we have stopped requesting.
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        target.atLimit(allocator.totalBytesAllocated) || super.shouldStartPlayback(parameters)
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

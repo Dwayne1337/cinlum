@@ -17,7 +17,9 @@ class PlaybackTest {
         assertEquals(true, target.continueLoading(45_000_000, 512))
         assertEquals(false, target.continueLoading(300_000_000, 512))
         assertEquals(false, target.continueLoading(45_000_000, 1024))
+        assertEquals(true, target.atLimit(1024))
         target.seconds = null
+        assertEquals(false, target.atLimit(1024))
         assertNull(target.continueLoading(45_000_000, 512))
     }
 
