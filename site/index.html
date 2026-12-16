@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="Download Cinlum, a free, open-source native player for movies, shows, and music on Plex, Jellyfin, and Emby.">
+  <title>Download Cinlum — Native media player for Plex, Jellyfin and Emby</title>
+  <link rel="icon" href="assets/mark.svg?v=amber" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css?v=buttons1">
+  <script defer src="releases.js?v=gallery3"></script>
+  <script defer src="site.js?v=gallery3"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 20 20 4M5 4h15v15"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 2v19M3 12l9 9 9-9"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 1v15M5 9l7 7 7-7M2 21h20"/></symbol>
+  </svg>
+
+  <a class="skip" href="#downloads">Skip to downloads</a>
+  <header>
+    <a class="brand" href="#top"><img src="assets/mark.svg?v=amber" width="36" height="36" alt="">Cinlum</a>
+    <nav aria-label="Main">
+      <a href="#downloads">Downloads</a>
+      <a data-path="/blob/main/docs/INSTALLING.md">Installation</a>
+      <a id="repository" href="https://github.com/Dwayne1337/cinlum-release-test">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline">Cinlum</h1>
+        <p class="lead">One native player for your movies, shows and music. Connect Plex, Jellyfin or Emby.</p>
+        <div class="actions">
+          <a id="primary" href="#downloads"><span>Get Cinlum</span><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a class="manual" href="#downloads">All platforms <svg aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+        <p id="status" role="status"></p>
+      </div>
+      <figure aria-label="Cinlum on macOS">
+        <div class="stage">
+          <div class="notebook">
+            <div class="display">
+              <img src="assets/player.webp" alt="Solstice playing with the video controls visible" fetchpriority="high">
+            </div>
+            <div class="base" aria-hidden="true"></div>
+          </div>
+        </div>
+        <figcaption hidden>
+          <div class="sections" role="group" aria-label="App sections"></div>
+          <div class="screens" role="group" aria-label="Mac screenshots"></div>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="downloads" aria-labelledby="download-heading">
+      <div class="release">
+        <h2 id="download-heading">Downloads</h2>
+        <div id="channels" role="group" aria-label="Release channel" hidden></div>
+        <div id="release-info" aria-live="polite"></div>
+        <noscript>Visit the <a href="https://github.com/Dwayne1337/cinlum-release-test/releases">GitHub releases</a> to download Cinlum.</noscript>
+        <div class="resources">
+          <a data-path="/blob/main/docs/INSTALLING.md">Installation guide <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a data-path="/releases">All releases <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a id="source" hidden>Source archive <svg aria-hidden="true"><use href="#download"/></svg></a>
+        </div>
+      </div>
+      <div class="platforms">
+        <div id="packages"></div>
+        <div class="platform">
+          <div><h3>iPhone, iPad &amp; Apple TV</h3><p>iOS, iPadOS or tvOS 17+ · Xcode required</p></div>
+          <a data-path="/blob/main/docs/BUILDING.md">Build from source <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <p>Cinlum is free and open source.</p>
+    <a data-path="/blob/main/LICENSE">GPL-3.0</a>
+    <a data-path="/blob/main/docs/BUILDING.md">Build guide</a>
+    <a data-path="/blob/main/SECURITY.md">Security</a>
+  </footer>
+</body>
+</html>
