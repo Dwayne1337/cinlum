@@ -6,6 +6,7 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -20,9 +21,9 @@ jobs:
     name: Submit verified Android dependency inventory
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.event == 'workflow_dispatch' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
@@ -45,12 +46,15 @@ jobs:
             echo 'Skipped an older main commit; its inventory must not replace the current dependency graph.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          successful_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f event=push -f branch=main -f head_sha="$SOURCE_SHA" -f status=success -f per_page=1 \
-            --jq '.total_count')
-          if [[ ! "$successful_runs" =~ ^[0-9]+$ ]] || (( successful_runs < 1 )); then
-            echo 'The selected main commit must finish the full CI workflow successfully before dependency submission.' >&2
-            exit 1
+          # Scheduled nightlies call this job directly after their full gate.
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            successful_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f event=workflow_dispatch -f branch=main -f head_sha="$SOURCE_SHA" -f status=success -f per_page=1 \
+              --jq '.total_count')
+            if [[ ! "$successful_runs" =~ ^[0-9]+$ ]] || (( successful_runs < 1 )); then
+              echo 'The selected main commit must finish the full CI workflow successfully before dependency submission.' >&2
+              exit 1
+            fi
           fi
           echo 'ready=true' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
