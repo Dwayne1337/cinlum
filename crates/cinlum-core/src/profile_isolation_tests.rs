@@ -979,6 +979,7 @@ async fn plex_replay_preserves_original_duration_and_update_time_across_restart(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     connection.base_url = format!("http://{}", listener.local_addr().unwrap());
     engine.add_manual_server(connection.clone()).unwrap();
+    let name = engine.active_profile().unwrap().name;
     let endpoint = tokio::spawn(async move {
         for replay in [false, true] {
             crate::clients::plex::serve_test_identity(&listener, "fixture-machine").await;
@@ -986,6 +987,12 @@ async fn plex_replay_preserves_original_duration_and_update_time_across_restart(
             let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
             let line = request.lines().next().unwrap();
             assert!(line.starts_with("GET /:/timeline?"));
+            assert_eq!(
+                request
+                    .lines()
+                    .any(|h| h.eq_ignore_ascii_case(&format!("X-Plex-Device-Name: {name}"))),
+                !replay
+            );
             assert!(line.contains("&time=1200&duration=30000"));
             assert_eq!(line.contains("&offline=1&updated=12345678"), replay);
             let status = if replay { "204 No Content" } else { "503 Busy" };

@@ -218,7 +218,9 @@ fun Controls(engine: CinlumEngine, server: ServerConnection) {
     Load({ engine.adminGetDashboard(server.id) }) { dashboard ->
         Form {
             Section("Active sessions · " + dashboard.activeSessions.size)
-            dashboard.activeSessions.forEach { Caption(it.userName + " · " + it.title) }
+            dashboard.activeSessions.forEach {
+                Caption(listOfNotNull(it.userName, it.title, it.libraryTitle).joinToString(" · "))
+            }
             Section("Libraries")
             val scope = rememberCoroutineScope()
             var status by remember { mutableStateOf<String?>(null) }

@@ -1504,7 +1504,7 @@ impl PlexClient {
         let res = quality.resolution().unwrap_or("1920x1080");
         let hls_url = if quality == TranscodeQuality::Original {
             format!(
-                "{}/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F{}&mediaIndex={media_index}&partIndex=0&protocol=hls&directPlay=0&directStream=1&directStreamAudio=1&fastSeek=1&hasMDE=1&session={}&X-Plex-Session-Identifier={}&X-Plex-Product=Cinlum&X-Plex-Platform=iOS&X-Plex-Client-Identifier={}&X-Plex-Token={}",
+                "{}/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F{}&mediaIndex={media_index}&partIndex=0&protocol=hls&directPlay=0&directStream=1&directStreamAudio=1&fastSeek=1&hasMDE=1&session={}&X-Plex-Session-Identifier={}&X-Plex-Product=Cinlum&X-Plex-Platform={PLEX_PLATFORM}&X-Plex-Client-Identifier={}&X-Plex-Token={}",
                 base,
                 detail.item.id,
                 session_id,
@@ -1514,7 +1514,7 @@ impl PlexClient {
             )
         } else {
             format!(
-                "{}/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F{}&mediaIndex={media_index}&partIndex=0&protocol=hls&directPlay=0&directStream=1&fastSeek=1&hasMDE=1&maxVideoBitrate={}&videoResolution={}&session={}&X-Plex-Session-Identifier={}&X-Plex-Product=Cinlum&X-Plex-Platform=iOS&X-Plex-Client-Identifier={}&X-Plex-Token={}",
+                "{}/video/:/transcode/universal/start.m3u8?path=%2Flibrary%2Fmetadata%2F{}&mediaIndex={media_index}&partIndex=0&protocol=hls&directPlay=0&directStream=1&fastSeek=1&hasMDE=1&maxVideoBitrate={}&videoResolution={}&session={}&X-Plex-Session-Identifier={}&X-Plex-Product=Cinlum&X-Plex-Platform={PLEX_PLATFORM}&X-Plex-Client-Identifier={}&X-Plex-Token={}",
                 base,
                 detail.item.id,
                 bitrate,
@@ -1572,6 +1572,44 @@ impl PlexClient {
         })
     }
 
+    // Use the owning profile even when an old player's final report arrives
+    // after a switch. Account discovery and downloads don't need this name.
+    fn playback_name(&self, server: &ServerConnection) -> String {
+        self.storage
+            .as_ref()
+            .and_then(|store| store.list_profiles().ok())
+            .and_then(|profiles| profiles.into_iter().find(|p| p.id == server.profile_id))
+            .map(|p| {
+                p.name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| DEVICE.to_owned())
+    }
+
+    pub(crate) fn identify_playback(
+        &self,
+        server: &ServerConnection,
+        session: &mut PlaybackSessionInfo,
+    ) {
+        let name = urlencoding(&self.playback_name(server));
+        // Players may open the URL without forwarding custom HTTP headers.
+        if session.is_direct_play {
+            session.stream_url.push_str(&format!("&X-Plex-Product=Cinlum&X-Plex-Platform={PLEX_PLATFORM}&X-Plex-Client-Identifier={}", urlencoding(&self.client_id)));
+        }
+        for url in std::iter::once(&mut session.stream_url).chain(session.hls_stream_url.iter_mut())
+        {
+            url.push_str(&format!(
+                "&X-Plex-Device={DEVICE}&X-Plex-Device-Name={name}"
+            ));
+        }
+    }
+
     pub async fn report_progress(
         &self,
         server: &ServerConnection,
@@ -1607,12 +1645,13 @@ impl PlexClient {
         if let Some(timestamp) = updated {
             url.push_str(&format!("&offline=1&updated={timestamp}"));
         }
-        let response = self
-            .write_http
-            .get(url)
-            .headers(self.base_headers(Some(&server.access_token)))
-            .send()
-            .await?;
+        let mut headers = self.base_headers(Some(&server.access_token));
+        if updated.is_none()
+            && let Ok(name) = header::HeaderValue::from_str(&self.playback_name(server))
+        {
+            headers.insert("X-Plex-Device-Name", name);
+        }
+        let response = self.write_http.get(url).headers(headers).send().await?;
         Self::require_success(response)
     }
 
@@ -1981,6 +2020,103 @@ impl PlexClient {
 
     // ---- Plex Server Admin APIs ----
 
+    pub(crate) async fn active_sessions(
+        &self,
+        server: &ServerConnection,
+        libraries: &[LibrarySection],
+    ) -> Result<Vec<AdminActiveSession>> {
+        let (json, resolved) = self
+            .get_json_with_server(server, "/status/sessions")
+            .await?;
+        Ok(Self::session_rows(
+            plex_inventory_rows(json, "Metadata")?,
+            &resolved,
+            libraries,
+        ))
+    }
+
+    fn session_rows(
+        sessions: Vec<Value>,
+        session_server: &ServerConnection,
+        libraries: &[LibrarySection],
+    ) -> Vec<AdminActiveSession> {
+        sessions
+            .into_iter()
+            .map(|m| {
+                let player = &m["Player"];
+                let user = &m["User"];
+                let session = &m["Session"];
+                let transcode = m["TranscodeSession"].as_object();
+                let media_part = m["Media"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|md| md["Part"].as_array())
+                    .and_then(|p| p.first());
+                let decision = media_part
+                    .and_then(|p| p["decision"].as_str())
+                    .unwrap_or("directplay");
+                let video_decision = transcode
+                    .and_then(|t| t.get("videoDecision"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(decision)
+                    .to_string();
+                let audio_decision = transcode
+                    .and_then(|t| t.get("audioDecision"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(decision)
+                    .to_string();
+                let is_transcoding = transcode.is_some()
+                    || video_decision.to_lowercase().contains("transcode")
+                    || audio_decision.to_lowercase().contains("transcode");
+
+                let subtitle = if m["type"].as_str() == Some("episode") {
+                    let gp = m["grandparentTitle"].as_str().unwrap_or("");
+                    let s = m["parentIndex"].as_i64().unwrap_or(0);
+                    let e = m["index"].as_i64().unwrap_or(0);
+                    Some(format!("{} • S{:02}E{:02}", gp, s, e))
+                } else {
+                    m["year"].as_i64().map(|y| y.to_string())
+                };
+
+                AdminActiveSession {
+                    library_title: session_library(&m, libraries),
+                    session_id: session["id"].as_str().unwrap_or("").to_string(),
+                    item_id: m["ratingKey"].as_str().unwrap_or("").to_string(),
+                    title: m["title"].as_str().unwrap_or("Untitled").to_string(),
+                    subtitle,
+                    user_name: user["title"].as_str().unwrap_or("Unknown").to_string(),
+                    user_thumb: Self::image_url_sized(
+                        session_server,
+                        user["thumb"].as_str(),
+                        256,
+                        256,
+                    ),
+                    player_name: player["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| player["product"].as_str())
+                        .unwrap_or("Player")
+                        .to_string(),
+                    player_platform: player["platform"].as_str().unwrap_or("").to_string(),
+                    player_state: player["state"].as_str().unwrap_or("playing").to_string(),
+                    view_offset_ms: m["viewOffset"].as_i64().unwrap_or(0),
+                    duration_ms: m["duration"].as_i64().unwrap_or(0),
+                    is_transcoding,
+                    video_decision,
+                    audio_decision,
+                    bandwidth_kbps: session["bandwidth"].as_i64().unwrap_or(0),
+                    location: session["location"].as_str().unwrap_or("lan").to_string(),
+                    thumb_url: Self::image_url(
+                        session_server,
+                        m["grandparentThumb"]
+                            .as_str()
+                            .or_else(|| m["thumb"].as_str()),
+                    ),
+                }
+            })
+            .collect()
+    }
+
     pub async fn get_admin_dashboard(
         &self,
         server: &ServerConnection,
@@ -2020,79 +2156,8 @@ impl PlexClient {
             }
         }
 
-        let active_sessions = sessions
-            .into_iter()
-            .map(|m| {
-                let player = &m["Player"];
-                let user = &m["User"];
-                let session = &m["Session"];
-                let transcode = m["TranscodeSession"].as_object();
-                let media_part = m["Media"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|md| md["Part"].as_array())
-                    .and_then(|p| p.first());
-                let decision = media_part
-                    .and_then(|p| p["decision"].as_str())
-                    .unwrap_or("directplay");
-                let video_decision = transcode
-                    .and_then(|t| t.get("videoDecision"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(decision)
-                    .to_string();
-                let audio_decision = transcode
-                    .and_then(|t| t.get("audioDecision"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(decision)
-                    .to_string();
-                let is_transcoding = transcode.is_some()
-                    || video_decision.to_lowercase().contains("transcode")
-                    || audio_decision.to_lowercase().contains("transcode");
-
-                let subtitle = if m["type"].as_str() == Some("episode") {
-                    let gp = m["grandparentTitle"].as_str().unwrap_or("");
-                    let s = m["parentIndex"].as_i64().unwrap_or(0);
-                    let e = m["index"].as_i64().unwrap_or(0);
-                    Some(format!("{} • S{:02}E{:02}", gp, s, e))
-                } else {
-                    m["year"].as_i64().map(|y| y.to_string())
-                };
-
-                AdminActiveSession {
-                    session_id: session["id"].as_str().unwrap_or("").to_string(),
-                    item_id: m["ratingKey"].as_str().unwrap_or("").to_string(),
-                    title: m["title"].as_str().unwrap_or("Untitled").to_string(),
-                    subtitle,
-                    user_name: user["title"].as_str().unwrap_or("Unknown").to_string(),
-                    user_thumb: Self::image_url_sized(
-                        &session_server,
-                        user["thumb"].as_str(),
-                        256,
-                        256,
-                    ),
-                    player_name: player["title"]
-                        .as_str()
-                        .or_else(|| player["product"].as_str())
-                        .unwrap_or("Player")
-                        .to_string(),
-                    player_platform: player["platform"].as_str().unwrap_or("").to_string(),
-                    player_state: player["state"].as_str().unwrap_or("playing").to_string(),
-                    view_offset_ms: m["viewOffset"].as_i64().unwrap_or(0),
-                    duration_ms: m["duration"].as_i64().unwrap_or(0),
-                    is_transcoding,
-                    video_decision,
-                    audio_decision,
-                    bandwidth_kbps: session["bandwidth"].as_i64().unwrap_or(0),
-                    location: session["location"].as_str().unwrap_or("lan").to_string(),
-                    thumb_url: Self::image_url(
-                        &session_server,
-                        m["grandparentThumb"]
-                            .as_str()
-                            .or_else(|| m["thumb"].as_str()),
-                    ),
-                }
-            })
-            .collect();
+        let libraries = libs_res.unwrap_or_default();
+        let active_sessions = Self::session_rows(sessions, &session_server, &libraries);
 
         let rows = acts_res.and_then(|json| plex_container_rows(json, "Activity"));
         let activities_loaded = rows.is_ok();
@@ -2232,7 +2297,7 @@ impl PlexClient {
             activities,
             activities_loaded,
             recent_history,
-            libraries: libs_res.unwrap_or_default(),
+            libraries,
             shared_servers_loaded,
             shareable_sections_loaded: catalog.is_some(),
             shareable_sections: catalog.unwrap_or_default(),
@@ -3013,6 +3078,25 @@ fn dashboard_history_distinguishes_empty_from_unavailable() {
             .1,
         42
     );
+}
+
+fn session_library(row: &Value, libraries: &[LibrarySection]) -> Option<String> {
+    if let Some(title) = row["librarySectionTitle"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(title.to_owned());
+    }
+    let id = match &row["librarySectionID"] {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+        _ => return None,
+    };
+    libraries
+        .iter()
+        .find(|l| l.id == id)
+        .map(|l| l.title.clone())
 }
 
 // Full inventories are authoritative for removals. A paged history response,
@@ -3803,13 +3887,13 @@ mod detail_loading_tests {
                     .unwrap();
                 let body = match path {
                     "/status/sessions" => {
-                        r#"{"MediaContainer":{"Metadata":[{"grandparentThumb":"/series","User":{"thumb":"/user"}}]}}"#
+                        r#"{"MediaContainer":{"Metadata":[{"librarySectionID":1,"grandparentThumb":"/series","User":{"thumb":"/user"}},{"librarySectionID":"1"},{"librarySectionTitle":"Kids","librarySectionID":1},{}]}}"#
                     }
                     "/status/sessions/history/all" => {
                         r#"{"MediaContainer":{"Metadata":[{"thumb":"/movie"},{"thumb":"https://images.example/history"}]}}"#
                     }
                     "/library/sections" => {
-                        r#"{"MediaContainer":{"Directory":[{"key":"1","art":"/library"}]}}"#
+                        r#"{"MediaContainer":{"Directory":[{"key":"1","title":"Series","art":"/library"}]}}"#
                     }
                     "/activities" | "/accounts" => r#"{"MediaContainer":{"size":0}}"#,
                     "/api/v2/home/users" => r#"{"users":[]}"#,
@@ -3832,6 +3916,14 @@ mod detail_loading_tests {
         .await
         .unwrap();
         assert!(dashboard.history_loaded);
+        assert_eq!(
+            dashboard
+                .active_sessions
+                .iter()
+                .map(|s| s.library_title.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Series"), Some("Series"), Some("Kids"), None]
+        );
         assert_eq!(dashboard.total_history_count, -1);
         for url in [
             &dashboard.active_sessions[0].thumb_url,
@@ -4041,14 +4133,33 @@ mod detail_loading_tests {
         )]).await;
         let route = std::mem::replace(&mut original.base_url, "http://127.0.0.1:1".into());
         original.alternate_urls = vec![route.clone()];
-        let client = PlexClient::new("test".into());
+        let store = std::sync::Arc::new(crate::storage::Storage::open(":memory:").unwrap());
+        let profile = store
+            .create_profile("Zoë & Jo".into(), None, None, None)
+            .unwrap();
+        original.profile_id = profile.id;
+        store.upsert_server(&original).unwrap();
+        let client = PlexClient::new("test".into()).with_storage(store);
         let (detail, resolved, _) = client
             .resolved_playback_detail(&original, "episode")
             .await
             .unwrap();
-        let session = client
+        let mut session = client
             .build_playback_session(&resolved, &detail, None, TranscodeQuality::Original)
             .unwrap();
+        client.identify_playback(&resolved, &mut session);
+        for raw in [
+            &session.stream_url,
+            session.hls_stream_url.as_ref().unwrap(),
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            let query = url
+                .query_pairs()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(query["X-Plex-Device-Name"], "Zoë & Jo");
+            assert_eq!(query["X-Plex-Client-Identifier"], "test");
+            assert_eq!(query["X-Plex-Platform"], PLEX_PLATFORM);
+        }
         for url in [
             &session.stream_url,
             session.hls_stream_url.as_ref().unwrap(),

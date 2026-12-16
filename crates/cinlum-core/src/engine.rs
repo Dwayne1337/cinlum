@@ -2489,6 +2489,16 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    /// Refresh Now Playing without waiting for account, share and history requests.
+    pub async fn admin_active_sessions(
+        &self,
+        server_id: &str,
+        libraries: &[LibrarySection],
+    ) -> Result<Vec<AdminActiveSession>> {
+        let server = self.admin_server(server_id).await?;
+        self.plex.active_sessions(&server, libraries).await
+    }
+
     // Serialize provider delivery across launches sharing a database. Keep
     // checkpoint staging independent so a slow request cannot prevent a Stop
     // from reaching SQLite. Each waiter owns a fresh descriptor and dropping
@@ -3619,6 +3629,9 @@ impl CinlumEngine {
                 &session,
             )
         });
+        if handoff.is_some() {
+            self.plex.identify_playback(&resolved, &mut session);
+        }
         Ok((Some(detail), session, part, Some(resolved)))
     }
 

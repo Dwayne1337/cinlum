@@ -476,6 +476,9 @@ struct AdminDashboardView: View {
 
                 Text(s.title)
                     .font(.system(size: 16, weight: .bold))
+                if let library = s.libraryTitle {
+                    Label(library, systemImage: "books.vertical").font(.caption).foregroundStyle(.secondary)
+                }
                 if let sub = s.subtitle {
                     Text(sub).font(.subheadline).foregroundStyle(.secondary)
                 }

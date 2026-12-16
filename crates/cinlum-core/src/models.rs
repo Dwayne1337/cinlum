@@ -1150,6 +1150,8 @@ pub struct ScopedTrackPref {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct AdminActiveSession {
+    #[serde(default)]
+    pub library_title: Option<String>,
     pub session_id: String,
     pub item_id: String,
     pub title: String,
