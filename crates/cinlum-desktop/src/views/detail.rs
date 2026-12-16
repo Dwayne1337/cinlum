@@ -934,13 +934,10 @@ fn render_episode_row(
         .items_center()
         .gap(px(14.0))
         .on_activate(p.text, cx, move |app, window, cx| {
-            if matches!(
-                ep_clone.media_type,
-                MediaType::Album | MediaType::Artist | MediaType::Season
-            ) {
-                app.open_detail(ep_clone.server_id.clone(), ep_clone.id.clone(), cx);
-            } else {
+            if ep_clone.media_type == MediaType::Track {
                 app.play_item(ep_clone.clone(), None, window, cx);
+            } else {
+                app.select_media(&ep_clone, window, cx);
             }
         })
         .child(

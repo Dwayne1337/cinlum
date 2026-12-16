@@ -3347,6 +3347,16 @@ impl CinlumApp {
 
     // ---- Media Detail ----
 
+    /// Primary card and row selection. Explicit Play and View Details commands
+    /// go directly to their respective actions.
+    pub fn select_media(&mut self, item: &MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+        if cinlum_core::play_selected_video(item.media_type, self.settings.play_on_video_select) {
+            self.play_item(item.clone(), None, window, cx);
+        } else {
+            self.open_detail(item.server_id.clone(), item.id.clone(), cx);
+        }
+    }
+
     pub fn open_detail(&mut self, server_id: String, item_id: String, cx: &mut Context<Self>) {
         self.open_detail_with_history(
             server_id,

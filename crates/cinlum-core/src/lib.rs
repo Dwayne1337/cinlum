@@ -21,6 +21,45 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn video_selection_defaults_to_details_and_is_profile_scoped() {
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("play_on_video_select");
+        legacy["hardware_decoding"] = false.into();
+        let mut settings: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!settings.play_on_video_select && !settings.hardware_decoding);
+        let dir = tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();
+        let first = engine.active_profile().unwrap();
+        settings.play_on_video_select = true;
+        engine.save_settings(settings).unwrap();
+        let second = engine
+            .create_profile("Other".into(), None, None, None)
+            .unwrap();
+        engine.switch_profile(second.id, None).unwrap();
+        assert!(!engine.get_settings().unwrap().play_on_video_select);
+        engine.switch_profile(first.id, None).unwrap();
+        assert!(engine.get_settings().unwrap().play_on_video_select);
+    }
+
+    #[test]
+    fn selection_only_autoplays_individual_videos() {
+        use MediaType::*;
+        for kind in [Movie, Episode, Clip] {
+            assert!(!play_selected_video(kind, false));
+            assert!(play_selected_video(kind, true));
+        }
+        for kind in [
+            Show, Season, Folder, Collection, Playlist, Artist, Album, Track, Photo, PhotoAlbum,
+            Channel, Unknown,
+        ] {
+            assert!(!play_selected_video(kind, true));
+        }
+    }
+
+    #[test]
     fn cache_ahead_preserves_old_profiles_and_round_trips_each_target() {
         let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
         legacy.as_object_mut().unwrap().remove("cache_ahead");
