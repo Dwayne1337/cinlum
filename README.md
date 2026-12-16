@@ -5,14 +5,14 @@
   <p>
     <a href="https://cinlum.com">Website</a> ·
     <a href="https://github.com/Dwayne1337/cinlum/releases/latest">Download</a> ·
-    <a href="https://github.com/Dwayne1337/cinlum/releases">Nightly builds</a> ·
+    <a href="https://github.com/Dwayne1337/cinlum/releases">All releases</a> ·
     <a href="docs/BUILDING.md">Build from source</a> ·
     <a href="CONTRIBUTING.md">Contribute</a>
   </p>
   <p>
     <a href="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml"><img src="https://github.com/Dwayne1337/cinlum/actions/workflows/ci.yml/badge.svg?branch=main" alt="Build and test status"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-63e5e8" alt="GPL-3.0-only"></a>
-    <a href="https://github.com/Dwayne1337/cinlum/releases"><img src="https://img.shields.io/github/v/release/Dwayne1337/cinlum?label=release" alt="Latest release"></a>
+    <a href="https://github.com/Dwayne1337/cinlum/releases/latest"><img src="https://img.shields.io/badge/download-stable%20or%20nightly-63e5e8" alt="Download the latest stable release or browse nightly builds"></a>
   </p>
 </div>
 
@@ -43,7 +43,9 @@ Turning the remote off or switching profiles ends the session. Apple apps also e
 
 ## Install
 
-Get a build from [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases). **Nightly** builds preview changes on main. A manual nightly can target selected platforms such as macOS only; each release lists its available downloads. After testing a nightly, a maintainer promotes that exact source commit to **stable**, with a fresh full-platform build and test gate; newer changes stay in nightly until they are ready.
+[Download Cinlum](https://github.com/Dwayne1337/cinlum/releases/latest) opens the latest **stable** release. Until the first stable release, GitHub opens the releases list, where you can choose the newest published **nightly**.
+
+Nightly builds preview changes on main. A manual nightly can target selected platforms such as macOS only; each release lists its available downloads. After testing a nightly, a maintainer promotes that exact source commit to **stable**, with a fresh full-platform build and test gate; newer changes stay in nightly until they are ready.
 
 | Platform | Distribution | Playback requirements |
 | --- | --- | --- |
