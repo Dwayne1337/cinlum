@@ -28,6 +28,7 @@ class PublicationTests(unittest.TestCase):
         self.directory.mkdir()
         self.repo = Repository()
         self.write_files()
+        self.real_gh = publish.gh
         self.gh = self.enterContext(mock.patch.object(publish, "gh"))
         self.paused = self.enterContext(mock.patch.object(publish, "nightly_paused", return_value=False))
 
@@ -226,6 +227,28 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(self.repo.published, [])
             self.assertEqual(self.gh.call_args.args[:2], ("release", "upload"))
 
+    def test_tag_credential_is_scoped_to_the_frozen_ref(self):
+        with mock.patch.dict(os.environ, GH_TOKEN="builtin"), mock.patch.object(publish.subprocess, "run") as run:
+            self.gh.side_effect = self.real_gh
+            publish.create_release(self.repo, self.repo.candidate, self.directory, event="workflow_dispatch",
+                                   publish=False, tag_token="tag-only")
+            tag, *later = run.call_args_list
+            self.assertEqual(tag.kwargs["env"]["GH_TOKEN"], "tag-only")
+            self.assertEqual(tag.args[0][-3:], ["ref=refs/tags/" + self.repo.candidate["tag"],
+                                                "-f", "sha=" + self.repo.candidate["commit"]])
+            self.assertNotIn("tag-only", tag.args[0])
+            self.assertTrue(later)
+            self.assertTrue(all(call.kwargs["env"] is None for call in later))
+            self.assertEqual(os.environ["GH_TOKEN"], "builtin")
+
+    def test_tag_denial_stops_before_draft_creation(self):
+        self.gh.side_effect = publish.subprocess.CalledProcessError(1, ["gh", "api"])
+        with self.assertRaisesRegex(ValueError, "RELEASE_TAG_TOKEN"):
+            self.run_release()
+        self.gh.assert_called_once()
+        self.assertEqual(self.gh.call_args.kwargs["token"], "")
+        self.assertEqual(self.repo.published, [])
+
     def test_verified_draft_only_publishes_when_requested(self):
         for public in (False, True):
             with self.subTest(public=public):
@@ -328,7 +351,7 @@ class PublicationTests(unittest.TestCase):
                 self.repo.add_published(platforms=["android"], build=99, identifier=9)
                 publish.validate_manifest_signer(self.repo, self.repo.candidate)
 
-                def upload(*args):
+                def upload(*args, **kwargs):
                     if args[:2] == ("release", "upload") and changed:
                         self.repo.add_published(platforms=["android"], build=100, identifier=10,
                                                 manifest_updates={"android_signing_certificate_sha256": "f" * 64})
@@ -392,7 +415,7 @@ class PublicationTests(unittest.TestCase):
             self.repo.clear_tag_cache = cached.clear
             self.repo.tag_sha = lambda name: cached.get(name, self.repo.tags[name])
 
-            def upload(*args):
+            def upload(*args, **kwargs):
                 if args[:2] != ("release", "upload"):
                     return
                 if changed == "tag":
@@ -422,7 +445,7 @@ class PublicationTests(unittest.TestCase):
         self.repo.add_published(channel="stable", base="2.9.9", build=99, identifier=9)
         self.write_files()
 
-        def upload(*args):
+        def upload(*args, **kwargs):
             if args[:2] == ("release", "upload"):
                 self.repo.tags[baseline["previous_tag"]] = "a" * 40
 
@@ -432,7 +455,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.repo.published, [])
 
     def test_confirmed_publication_needs_no_display_request_and_patch_failure_propagates(self):
-        def no_view(*args):
+        def no_view(*args, **kwargs):
             if args[:2] == ("release", "view"):
                 raise AssertionError("Unexpected display request")
 
@@ -492,7 +515,7 @@ class PublicationTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "signer"):
                     publish.main()
                 self.gh.assert_not_called()
-                def create_tag(*args):
+                def create_tag(*args, **kwargs):
                     if args[0] == "api":
                         self.repo.tags[manifest["tag"]] = manifest["commit"]
 

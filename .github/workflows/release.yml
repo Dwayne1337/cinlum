@@ -71,7 +71,7 @@ jobs:
       source_nightly: ${{ steps.version.outputs.source_nightly }}
       previous_tag: ${{ steps.version.outputs.previous_tag }}
       previous_commit: ${{ steps.version.outputs.previous_commit }}
-      should_release: ${{ steps.version.outputs.should_release }}
+      should_release: ${{ steps.version.outputs.should_release == 'true' && steps.access.outputs.paused != 'true' }}
       platforms: ${{ steps.version.outputs.platforms }}
       source_nightly_platforms: ${{ steps.version.outputs.source_nightly_platforms }}
       source_nightly_identity: ${{ steps.version.outputs.source_nightly_identity }}
@@ -123,6 +123,20 @@ jobs:
             --nightly-manifest-sha256 "$TESTED_MANIFEST_SHA256" \
             --platforms "$PLATFORMS" \
             --output "$RUNNER_TEMP/release-candidate.json" --github-output
+      - name: Check scheduled publication access before building
+        id: access
+        if: github.event_name == 'schedule' && steps.version.outputs.should_release == 'true'
+        env:
+          NIGHTLY_VARIABLES_READ_TOKEN: ${{ secrets.NIGHTLY_VARIABLES_READ_TOKEN }}
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from publish_release import nightly_paused
+          if nightly_paused(os.environ["GITHUB_REPOSITORY"], os.environ.pop("NIGHTLY_VARIABLES_READ_TOKEN")):
+              print("Skipping scheduled build because PAUSE_NIGHTLY is now set.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print("paused=true", file=output)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-metadata
@@ -471,5 +485,6 @@ jobs:
       - name: Draft, attach, verify and optionally publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN }}
           NIGHTLY_VARIABLES_READ_TOKEN: ${{ github.event_name == 'schedule' && secrets.NIGHTLY_VARIABLES_READ_TOKEN || '' }}
         run: python3 .release-tools/scripts/publish_release.py
