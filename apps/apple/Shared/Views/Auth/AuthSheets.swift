@@ -30,6 +30,8 @@ struct AddServerSheet: View {
         Group {
             #if os(tvOS)
             TVServerSetup(provider: $selectedTab) { form }
+            #elseif os(iOS)
+            mobileSetup
             #else
             compactSetup
             #endif
@@ -71,6 +73,44 @@ struct AddServerSheet: View {
         auth.cancel()
     }
 
+    #if !os(tvOS)
+    private var providerPicker: some View {
+        Picker("Server Type", selection: $selectedTab) {
+            Text("Plex").tag(0)
+            Text("Jellyfin").tag(1)
+            Text("Emby").tag(2)
+        }
+        .pickerStyle(.segmented)
+    }
+    #endif
+
+    #if os(iOS)
+    private var mobileSetup: some View {
+        GeometryReader { space in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Text("Connect Media Server")
+                        .font(.title.bold())
+                        .multilineTextAlignment(.center)
+                    providerPicker
+                    form
+                }
+                .frame(maxWidth: 440)
+                .padding(24)
+                .frame(maxWidth: .infinity, minHeight: space.size.height)
+            }
+            .clipped()
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close") { dismiss() }
+            }
+        }
+    }
+    #elseif os(macOS)
     private var compactSetup: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
@@ -79,12 +119,7 @@ struct AddServerSheet: View {
                 Button("Close") { dismiss() }
             }
 
-            Picker("Server Type", selection: $selectedTab) {
-                Text("Plex").tag(0)
-                Text("Jellyfin").tag(1)
-                Text("Emby").tag(2)
-            }
-            .pickerStyle(.segmented)
+            providerPicker
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) { form }
@@ -94,10 +129,9 @@ struct AddServerSheet: View {
         }
         .padding(24)
         .frame(maxWidth: 500)
-        #if os(macOS)
         .frame(width: 500, height: 540)
-        #endif
     }
+    #endif
 
     @ViewBuilder private var form: some View {
         if selectedTab == 0 {
@@ -137,11 +171,7 @@ struct AddServerSheet: View {
             }
         }
         #else
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Sign in with your Plex account to automatically discover all your owned and shared Plex servers and Plex Home profiles.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
+        VStack(spacing: 20) {
             if let pin = auth.plexPin {
                 VStack(spacing: 14) {
                     ProgressView()
@@ -152,32 +182,37 @@ struct AddServerSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        Button("Re-open Browser") {
+                    VStack(spacing: 16) {
+                        Button {
                             if let url = URL(string: pin.authUrl) { PlatformURL.open(url) }
+                        } label: {
+                            Label("Re-open Browser", systemImage: "safari").frame(maxWidth: .infinity)
                         }
                         .cinlumProminent()
-                        .cinlumControlTint(CinlumTheme.accent(from: appState.settings.accentHex))
-
-                        Button("Cancel") {
-                            cancelAuth()
+                        Button(role: .cancel) { cancelAuth() } label: {
+                            Text("Cancel").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.large)
                     }
+                    .padding(.top, 6)
                 }
+                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-                .padding(20)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             } else {
+                Text("Sign in to find your Plex servers and shared libraries, then choose a Plex Home profile.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
                 Button {
                     startPlexAuth()
                 } label: {
-                    Label("Sign In with Plex", systemImage: "safari.fill")
+                    Label(auth.isPollingPlex ? "Connecting…" : "Sign In with Plex", systemImage: "safari.fill")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .cinlumProminent()
                 .cinlumControlTint(CinlumTheme.accent(from: appState.settings.accentHex))
+                .disabled(auth.isPollingPlex)
             }
         }
         #endif
@@ -205,10 +240,15 @@ struct AddServerSheet: View {
                         statusMessage = servers.isEmpty ? "No \(isEmby ? "Emby" : "Jellyfin") servers found. Enter the server URL instead." : nil
                     }
                 }
+                #if os(iOS)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .fixedSize(horizontal: true, vertical: false)
+                #endif
             }
 
             #if os(iOS)
-            Text("Scan LAN needs local network access and a build provisioned for multicast. You can always enter the server URL manually.")
+            Text("Enter the full URL, including http:// or https:// and the port. Scanning requires local network access.")
                 .font(.footnote).foregroundStyle(.secondary)
             #endif
             if !discovered.isEmpty {
@@ -233,9 +273,6 @@ struct AddServerSheet: View {
             SecureField("Password", text: $password, prompt: prompt("Password", .password))
                 .cinlumFieldStyle().focused($focusedField, equals: .password)
             #else
-            #if os(iOS)
-            Text("Include http:// or https:// and the port, if needed.").font(.footnote).foregroundStyle(.secondary)
-            #endif
             TextField("Username", text: $username).cinlumFieldStyle()
                 #if os(iOS)
                 .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -243,18 +280,34 @@ struct AddServerSheet: View {
             SecureField("Password", text: $password).cinlumFieldStyle()
             #endif
 
-            HStack(spacing: CinlumLayout.tv(8, 32)) {
-                Button(auth.isConnecting ? "Connecting…" : "Connect") {
+            #if os(iOS)
+            let actions = AnyLayout(VStackLayout(spacing: 16))
+            #else
+            let actions = AnyLayout(HStackLayout(spacing: CinlumLayout.tv(8, 32)))
+            #endif
+            actions {
+                Button {
                     connectJellyfin(isEmby: isEmby)
+                } label: {
+                    Text(auth.isConnecting ? "Connecting…" : "Connect")
+                        #if os(iOS)
+                        .frame(maxWidth: .infinity)
+                        #endif
                 }
                 .cinlumProminent()
                 .disabled(serverUrl.isEmpty || username.isEmpty || auth.isConnecting || auth.quickConnect != nil)
 
                 if !isEmby {
-                    Button("Quick Connect") {
-                        startQuickConnect()
+                    Button { startQuickConnect() } label: {
+                        Text("Quick Connect")
+                            #if os(iOS)
+                            .frame(maxWidth: .infinity)
+                            #endif
                     }
                     .buttonStyle(.bordered)
+                    #if os(iOS)
+                    .controlSize(.large)
+                    #endif
                     .disabled(serverUrl.isEmpty || auth.isConnecting || auth.quickConnect != nil)
                 }
             }
@@ -285,10 +338,27 @@ struct AddServerSheet: View {
                 #else
                 SecureField("PIN for \(member.name)", text: $auth.memberPIN).cinlumFieldStyle()
                 #endif
+                #if os(iOS)
+                VStack(spacing: 16) {
+                    Button { select(member, from: link) } label: {
+                        Text("Unlock").frame(maxWidth: .infinity)
+                    }
+                    .cinlumProminent()
+                    .disabled(auth.memberPIN.isEmpty)
+                    Button {
+                        auth.protectedMember = nil
+                        auth.memberPIN = ""
+                        errorMessage = nil
+                    } label: { Text("Back").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+                #else
                 HStack {
                     Button("Unlock") { select(member, from: link) }.disabled(auth.memberPIN.isEmpty)
                     Button("Back") { auth.protectedMember = nil; auth.memberPIN = ""; errorMessage = nil }
                 }
+                #endif
             } else {
                 ForEach(link.profiles(), id: \.id) { member in
                     Button {
@@ -302,7 +372,14 @@ struct AddServerSheet: View {
                             Spacer()
                             if member.isPinProtected { Image(systemName: "lock.fill") }
                         }
+                        #if os(iOS)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                        #endif
                     }
+                    #if os(iOS)
+                    .buttonStyle(.bordered)
+                    #endif
                 }
             }
             if auth.isConnecting { ProgressView("Connecting…") }

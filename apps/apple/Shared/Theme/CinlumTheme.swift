@@ -23,6 +23,15 @@ enum CinlumTheme {
         #endif
     }
 
+    #if os(iOS)
+    // Match the desktop light palette. Keep link ink independent from solid button fills.
+    static let canvas = Color(red: 245/255, green: 246/255, blue: 249/255)
+    static let sidebar = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 10/255, alpha: 1)
+            : UIColor(red: 235/255, green: 238/255, blue: 244/255, alpha: 1)
+    })
+    #endif
+
     static func background(for mode: ThemeMode) -> Color {
         switch mode {
         case .oled:
@@ -31,13 +40,13 @@ enum CinlumTheme {
             #if os(macOS)
             return Color(nsColor: .windowBackgroundColor)
             #elseif os(iOS)
-            return Color(uiColor: .systemBackground)
+            return canvas
             #else
             return Color(white: 0.96)
             #endif
         case .system:
             #if os(iOS)
-            return Color(uiColor: .systemBackground)
+            return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : UIColor(canvas) })
             #elseif os(macOS)
             return Color(nsColor: .windowBackgroundColor)
             #else
@@ -58,13 +67,13 @@ enum CinlumTheme {
             #if os(macOS)
             return Color(nsColor: .controlBackgroundColor)
             #elseif os(iOS)
-            return Color(uiColor: .secondarySystemBackground)
+            return .white
             #else
             return Color.white
             #endif
         case .system:
             #if os(iOS)
-            return Color(uiColor: .secondarySystemBackground)
+            return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .secondarySystemBackground : .white })
             #elseif os(macOS)
             return Color(nsColor: .windowBackgroundColor)
             #else
@@ -252,13 +261,15 @@ struct TVArtworkShade: View {
 
 #if os(iOS)
 private struct PhonePrimaryAction: ViewModifier {
-    @Environment(\.colorScheme) var scheme
     @EnvironmentObject var appState: AppState
 
     func body(content: Content) -> some View {
+        let fill = Color(hex: appState.settings.accentHex) ?? .orange
+        let rgb = fill.resolve(in: EnvironmentValues())
+        let luminance = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
         content.buttonStyle(.borderedProminent)
-            .tint(CinlumTheme.accent(from: appState.settings.accentHex))
-            .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+            .tint(fill)
+            .foregroundStyle(luminance > 0.179 ? Color.black : Color.white)
             .controlSize(.large)
     }
 }
