@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadReleases, selectReleases, detectDevice, recommendedPackage } = require("../../site/releases.js");
 const repo = "https://github.com/example/cinlum-test";
-const platforms = ["macos-arm64.zip", "macos-x64.zip", "windows-x64.zip", "linux-x64.tar.gz",
+const platforms = ["macos-arm64.zip", "windows-x64.zip", "linux-x64.tar.gz",
   "linux-arm64.tar.gz", "android.apk", "source.tar.gz"];
 
 function release(version, day, files = platforms) {
@@ -44,6 +44,14 @@ test("partial nightly fallback never mixes builds or invents links", () => {
   assert.equal(recommendedPackage(picked, { os: "macos", arch: "arm64" }), "macos-arm64");
   assert.equal(recommendedPackage(picked, { os: "macos", arch: "x64" }), null);
   assert.equal(recommendedPackage(picked, { os: "windows", arch: "x64" }), null);
+});
+
+test("older releases never offer Intel Mac downloads", () => {
+  const [picked] = selectReleases(repo, [release("1.0.0", 12, [...platforms, "macos-x64.zip"])]);
+  assert.equal(picked.downloads["macos-x64"], undefined);
+  assert.equal(recommendedPackage(picked, { os: "macos", arch: "x64" }), null);
+  assert.equal(recommendedPackage(picked, { os: "macos", arch: null }), null);
+  assert.ok(picked.downloads["linux-x64"] && picked.downloads["windows-x64"]);
 });
 
 test("invalid assets cannot become direct downloads", () => {
