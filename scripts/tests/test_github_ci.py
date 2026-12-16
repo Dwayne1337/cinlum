@@ -194,8 +194,22 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("    needs: [prepare, checks]", job)
         self.assertIn("    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'", job)
         self.assertIn("    environment: android-release", job)
+        self.assertIn("      CINLUM_CI_CENTRAL_MIRROR: 'true'", job)
+        self.assertLess(job.index(":app:help"), job.index("secrets.ANDROID_"))
+        self.assertIn("./gradlew --no-daemon :app:assembleRelease", job)
         self.assertEqual(job.count("secrets.ANDROID_"), 4)
         self.assertEqual(release.count("secrets.ANDROID_"), 4)
+
+    def test_release_credentials_are_limited_to_their_steps(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        prepare = workflow_job(release, "prepare")
+        self.assertIn("github.event_name == 'schedule' && steps.version.outputs.should_release == 'true'", prepare)
+        self.assertIn("steps.access.outputs.paused != 'true'", prepare)
+        self.assertIn("secrets.NIGHTLY_VARIABLES_READ_TOKEN", prepare)
+        self.assertEqual(release.count("secrets.RELEASE_TAG_TOKEN"), 1)
+        publication = workflow_job(release, "publish").split("Draft, attach, verify and optionally publish")[1]
+        self.assertIn("secrets.RELEASE_TAG_TOKEN", publication)
+        self.assertIn("secrets.NIGHTLY_VARIABLES_READ_TOKEN", publication)
 
     def test_android_inventory_queue_rechecks_main_before_submission(self):
         workflow = (ROOT / ".github/workflows/android-dependencies.yml").read_text(encoding="utf-8")

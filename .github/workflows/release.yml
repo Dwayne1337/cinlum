@@ -71,7 +71,7 @@ jobs:
       source_nightly: ${{ steps.version.outputs.source_nightly }}
       previous_tag: ${{ steps.version.outputs.previous_tag }}
       previous_commit: ${{ steps.version.outputs.previous_commit }}
-      should_release: ${{ steps.version.outputs.should_release }}
+      should_release: ${{ steps.version.outputs.should_release == 'true' && steps.access.outputs.paused != 'true' }}
       platforms: ${{ steps.version.outputs.platforms }}
       source_nightly_platforms: ${{ steps.version.outputs.source_nightly_platforms }}
       source_nightly_identity: ${{ steps.version.outputs.source_nightly_identity }}
@@ -123,6 +123,20 @@ jobs:
             --nightly-manifest-sha256 "$TESTED_MANIFEST_SHA256" \
             --platforms "$PLATFORMS" \
             --output "$RUNNER_TEMP/release-candidate.json" --github-output
+      - name: Check scheduled publication access before building
+        id: access
+        if: github.event_name == 'schedule' && steps.version.outputs.should_release == 'true'
+        env:
+          NIGHTLY_VARIABLES_READ_TOKEN: ${{ secrets.NIGHTLY_VARIABLES_READ_TOKEN }}
+        run: |
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from publish_release import nightly_paused
+          if nightly_paused(os.environ["GITHUB_REPOSITORY"], os.environ.pop("NIGHTLY_VARIABLES_READ_TOKEN")):
+              print("Skipping scheduled build because PAUSE_NIGHTLY is now set.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print("paused=true", file=output)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-metadata
@@ -220,6 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      CINLUM_CI_CENTRAL_MIRROR: 'true'
       RUSTUP_TOOLCHAIN: ${{ needs.checks.outputs.rust_toolchain }}
       RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       RELEASE_BUILD: ${{ needs.prepare.outputs.build }}
@@ -261,6 +276,14 @@ jobs:
           save-if: 'false'
       - name: Stamp this release only
         run: python3 .release-tools/scripts/version.py --root . stamp --channel "$RELEASE_CHANNEL" --build "$RELEASE_BUILD" --sha "$RELEASE_SHA" --date "$RELEASE_DATE" --base-version "$RELEASE_BASE_VERSION" --source-nightly "$SOURCE_NIGHTLY" --previous-tag "$PREVIOUS_TAG" --previous-commit "$PREVIOUS_COMMIT" --workflow-sha "$GITHUB_SHA" --platforms "$RELEASE_PLATFORMS" --source-nightly-platforms "$SOURCE_NIGHTLY_PLATFORMS" --source-nightly-identity "$SOURCE_NIGHTLY_IDENTITY"
+      - name: Resolve Android plugins before loading signing secrets
+        working-directory: apps/android
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --info --stacktrace :app:help; then exit 0; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
       - name: Decode private signing material
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -462,5 +485,6 @@ jobs:
       - name: Draft, attach, verify and optionally publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_TOKEN: ${{ secrets.RELEASE_TAG_TOKEN }}
           NIGHTLY_VARIABLES_READ_TOKEN: ${{ github.event_name == 'schedule' && secrets.NIGHTLY_VARIABLES_READ_TOKEN || '' }}
         run: python3 .release-tools/scripts/publish_release.py

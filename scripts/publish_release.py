@@ -46,12 +46,13 @@ def nightly_paused(repository: str, reader: str) -> bool:
     return pause == "true"
 
 
-def gh(*args):
-    subprocess.run(["gh", *args], check=True)
+def gh(*args, token: str = ""):
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    subprocess.run(["gh", *args], check=True, env=env)
 
 
 def create_release(repository, manifest: dict, directory: Path, *, event: str,
-                   publish: bool, reader: str = "") -> None:
+                   publish: bool, reader: str = "", tag_token: str = "") -> None:
     repo = repository.repository
     tag, sha = manifest["tag"], manifest["commit"]
     nightly = manifest["channel"] == "nightly"
@@ -65,7 +66,13 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
                       if name != CHECKSUMS})
     if event == "schedule" and nightly_paused(repo, reader):
         raise ScheduledNightlySkipped("PAUSE_NIGHTLY is set; no tag created")
-    gh("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+    # Historical commits can require Workflows write access when main has advanced.
+    ref = ("api", "--method", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+    try:
+        gh(*ref, token=tag_token)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Could not create {tag} at {sha}. Check tag rules and RELEASE_TAG_TOKEN "
+                         "permissions (Contents and Workflows write) if GitHub returned 403.") from error
     args = ["release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
             "--target", sha, "--title", f"Cinlum {manifest['version']}", "--notes-file", str(notes)]
     if nightly:
@@ -102,6 +109,7 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
 
 
 def main() -> None:
+    tag_token = os.environ.pop("RELEASE_TAG_TOKEN", "")
     reader = os.environ.pop("NIGHTLY_VARIABLES_READ_TOKEN", "")
     event = os.environ["GITHUB_EVENT_NAME"]
     repository = FinalizationRepository(os.environ["GITHUB_REPOSITORY"], Path.cwd())
@@ -117,7 +125,7 @@ def main() -> None:
         raise ValueError("Publication metadata differs from the selected main-branch candidate")
     validate_publication(repository, candidate, event=event)
     validate_manifest_signer(repository, manifest)
-    create_release(repository, manifest, directory, event=event, reader=reader,
+    create_release(repository, manifest, directory, event=event, reader=reader, tag_token=tag_token,
                    publish=os.environ["PUBLISH_RELEASE"] == "true")
 
 
