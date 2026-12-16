@@ -1,4 +1,6 @@
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use std::time::Duration;
+
+use gpui::{AnyElement, Context, TimedTransformation, div, prelude::*, px, svg};
 
 use crate::app::CinlumApp;
 use crate::state::visible_home_hubs;
@@ -6,6 +8,74 @@ use crate::theme::Palette;
 use crate::views::{
     horizontal_media_row, icon_only_button, icon_svg, primary_icon_button, retry_banner,
 };
+
+const REFRESH_TURN: Duration = Duration::from_millis(700);
+
+fn refreshing(refresh: &crate::state::Refresh, feedback: bool) -> bool {
+    refresh.loading() || feedback
+}
+
+fn refresh_home(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
+    if refreshing(&app.home_refresh, app.home_refresh_feedback) {
+        return;
+    }
+    // Give fast responses one visible turn without delaying the new rows.
+    app.home_refresh_feedback = true;
+    app.refresh_all(cx);
+    cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(REFRESH_TURN).await;
+        let _ = weak.update(cx, |app, cx| {
+            app.home_refresh_feedback = false;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn refresh_button(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
+    let icon = "icons/refresh-cw.svg";
+    if refreshing(&this.home_refresh, this.home_refresh_feedback) {
+        return div()
+            .size(px(34.0))
+            .flex_none()
+            .rounded(px(9.0))
+            .bg(p.accent_soft())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(15.0))
+                    .text_color(p.accent)
+                    .with_timed_transformation(TimedTransformation::rotation(
+                        REFRESH_TURN,
+                        Default::default(),
+                    )),
+            )
+            .into_any_element();
+    }
+    icon_only_button(
+        "refresh-home-btn",
+        icon,
+        p,
+        |app, _, cx| refresh_home(app, cx),
+        cx,
+    )
+    .into_any_element()
+}
+
+#[test]
+fn refresh_feedback_covers_fast_responses_and_waits_for_slow_servers() {
+    let mut refresh = crate::state::Refresh::default();
+    let request = refresh.start(2);
+    assert!(refreshing(&refresh, true));
+    assert!(refresh.finish(request));
+    assert!(refreshing(&refresh, false));
+    assert!(refresh.finish(request));
+    assert!(refreshing(&refresh, true));
+    assert!(!refreshing(&refresh, false));
+}
 
 fn show_failure_alone(
     refresh: &crate::state::Refresh,
@@ -64,13 +134,7 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
             .items_center()
             .justify_between()
             .child(super::page_title("Home", p))
-            .child(icon_only_button(
-                "refresh-home-btn",
-                "icons/refresh-cw.svg",
-                p,
-                |app, _, cx| app.refresh_all(cx),
-                cx,
-            )),
+            .child(refresh_button(this, p, cx)),
     );
 
     let errors = this
@@ -83,10 +147,10 @@ fn home_content(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> An
         })
         .chain(this.home_refresh.error.iter().cloned())
         .collect::<Vec<_>>();
-    if !errors.is_empty() {
+    if !errors.is_empty() && !refreshing(&this.home_refresh, this.home_refresh_feedback) {
         content = content.child(retry_banner(
             format!("Could not refresh Home: {}", errors.join(" • ")),
-            CinlumApp::refresh_all,
+            refresh_home,
             p,
             cx,
         ));

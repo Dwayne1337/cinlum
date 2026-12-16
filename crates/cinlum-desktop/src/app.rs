@@ -1476,6 +1476,7 @@ pub struct CinlumApp {
     pub libraries: Vec<LibrarySection>,
     pub all_hubs: Vec<Hub>,
     pub home_refresh: crate::state::Refresh,
+    pub home_refresh_feedback: bool,
     server_home_snapshots: HashMap<String, cinlum_core::ServerHomeSnapshot>,
 
     pub library_view: LibraryViewState,
@@ -1802,6 +1803,7 @@ impl CinlumApp {
             libraries: Vec::new(),
             all_hubs: Vec::new(),
             home_refresh: Default::default(),
+            home_refresh_feedback: false,
             server_home_snapshots: HashMap::new(),
             library_view: LibraryViewState::default(),
             detail_view: DetailViewState::default(),
