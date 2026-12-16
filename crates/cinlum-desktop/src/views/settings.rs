@@ -619,7 +619,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 ),
                 setting_row(
                     "Buffer Ahead",
-                    "Updates during playback. High bitrates may reach the memory limit sooner.",
+                    "Updates during playback. Uses up to 4 GiB of RAM depending on the target and available memory.",
                     setting_select(
                         this,
                         "cache-ahead",

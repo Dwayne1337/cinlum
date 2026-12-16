@@ -948,6 +948,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

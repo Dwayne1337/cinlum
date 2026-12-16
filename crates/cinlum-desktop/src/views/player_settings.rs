@@ -339,7 +339,10 @@ pub fn render_panel(
                     cx,
                 ));
             }
-            rows.push(note(p, "High bitrates may reach the memory limit sooner."));
+            rows.push(note(
+                p,
+                "Uses up to 4 GiB of RAM depending on the target and available memory.",
+            ));
             if v.item.media_type == cinlum_core::MediaType::Channel {
                 rows.push(note(p, "Live channel · tuner quality"));
             } else if v.session.is_offline {
