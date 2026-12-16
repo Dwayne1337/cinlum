@@ -839,102 +839,99 @@ fn render_profiles(
                                 )),
                         ),
                 )
-                .child(div().flex().items_center().gap_2().when(
-                    user.is_managed || user.is_admin,
-                    |el| {
-                        el.child(secondary_icon_button(
-                            SharedString::from(format!("manage-pin-{}", user.user_id)),
-                            Some("icons/lock.svg"),
-                            if user.is_pin_protected {
-                                "Manage PIN"
-                            } else {
-                                "Set PIN"
-                            },
-                            p,
-                            move |app, _, cx| {
-                                app.dialog_request.start(0);
-                                app.profile_error = None;
-                                app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
-                                app.admin_current_pin_input
-                                    .update(cx, |i, cx| i.set_value("", cx));
-                                app.modal = Some(ActiveModal::ManageProfilePin {
-                                    server_id: pin_server.clone(),
-                                    profile_uuid: pin_user.uuid.clone(),
-                                    name: pin_user.name.clone(),
-                                    protected: pin_user.is_pin_protected,
-                                    owner: pin_user.is_admin,
-                                });
-                                cx.notify();
-                            },
-                            cx,
-                        ))
-                    },
-                ))
-                .when(!user.is_admin, |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .when(editable, |r| {
-                                r.child(secondary_icon_button(
-                                    SharedString::from(format!("edit-access-{}", user.user_id)),
-                                    Some("icons/sliders.svg"),
-                                    "Manage Libraries",
-                                    p,
-                                    move |app, _, cx| {
-                                        app.dialog_request.start(0);
-                                        app.profile_error = None;
-                                        let enabled: HashSet<i64> = user_edit
-                                            .sections
-                                            .iter()
-                                            .filter(|s| s.is_shared)
-                                            .map(|s| s.section_id)
-                                            .collect();
-                                        app.admin_filter_movies_input.update(cx, |i, cx| {
-                                            i.set_value(user_edit.filter_movies.clone(), cx)
-                                        });
-                                        app.admin_filter_tv_input.update(cx, |i, cx| {
-                                            i.set_value(user_edit.filter_television.clone(), cx)
-                                        });
-                                        app.admin_filter_music_input.update(cx, |i, cx| {
-                                            i.set_value(user_edit.filter_music.clone(), cx)
-                                        });
-                                        app.modal = Some(ActiveModal::EditUserAccess {
-                                            server_id: srv_edit.clone(),
-                                            // Preserve the initial Plex share default until edited.
-                                            allow_sync: user_edit.shared_server_id.is_none()
-                                                || user_edit.allow_sync,
-                                            allow_channels: user_edit.allow_channels,
-                                            allow_tuners: user_edit.allow_tuners,
-                                            allow_camera_upload: user_edit.allow_camera_upload,
-                                            allow_subtitle_admin: user_edit.allow_subtitle_admin,
-                                            user: Box::new(user_edit.clone()),
-                                            enabled_sections: enabled,
-                                        });
-                                        cx.notify();
-                                    },
-                                    cx,
-                                ))
-                            })
-                            .when(user.is_managed, |r| {
-                                r.child(danger_icon_button(
-                                    SharedString::from(format!("del-usr-{}", user.user_id)),
-                                    Some("icons/trash.svg"),
-                                    "Delete",
-                                    p,
-                                    move |app, _, cx| {
-                                        app.modal = Some(ActiveModal::ConfirmDeleteManagedUser {
-                                            server_id: srv_del.clone(),
-                                            user_id: uid_del.clone(),
-                                            name: uname_del.clone(),
-                                        });
-                                        cx.notify();
-                                    },
-                                    cx,
-                                ))
-                            }),
-                    )
-                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .when(user.is_managed || user.is_admin, |el| {
+                            el.child(secondary_icon_button(
+                                SharedString::from(format!("manage-pin-{}", user.user_id)),
+                                Some("icons/lock.svg"),
+                                if user.is_pin_protected {
+                                    "Manage PIN"
+                                } else {
+                                    "Set PIN"
+                                },
+                                p,
+                                move |app, _, cx| {
+                                    app.dialog_request.start(0);
+                                    app.profile_error = None;
+                                    app.admin_pin_input.update(cx, |i, cx| i.set_value("", cx));
+                                    app.admin_current_pin_input
+                                        .update(cx, |i, cx| i.set_value("", cx));
+                                    app.modal = Some(ActiveModal::ManageProfilePin {
+                                        server_id: pin_server.clone(),
+                                        profile_uuid: pin_user.uuid.clone(),
+                                        name: pin_user.name.clone(),
+                                        protected: pin_user.is_pin_protected,
+                                        owner: pin_user.is_admin,
+                                    });
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(!user.is_admin && editable, |r| {
+                            r.child(secondary_icon_button(
+                                SharedString::from(format!("edit-access-{}", user.user_id)),
+                                Some("icons/sliders.svg"),
+                                "Manage Libraries",
+                                p,
+                                move |app, _, cx| {
+                                    app.dialog_request.start(0);
+                                    app.profile_error = None;
+                                    let enabled: HashSet<i64> = user_edit
+                                        .sections
+                                        .iter()
+                                        .filter(|s| s.is_shared)
+                                        .map(|s| s.section_id)
+                                        .collect();
+                                    app.admin_filter_movies_input.update(cx, |i, cx| {
+                                        i.set_value(user_edit.filter_movies.clone(), cx)
+                                    });
+                                    app.admin_filter_tv_input.update(cx, |i, cx| {
+                                        i.set_value(user_edit.filter_television.clone(), cx)
+                                    });
+                                    app.admin_filter_music_input.update(cx, |i, cx| {
+                                        i.set_value(user_edit.filter_music.clone(), cx)
+                                    });
+                                    app.modal = Some(ActiveModal::EditUserAccess {
+                                        server_id: srv_edit.clone(),
+                                        // Preserve the initial Plex share default until edited.
+                                        allow_sync: user_edit.shared_server_id.is_none()
+                                            || user_edit.allow_sync,
+                                        allow_channels: user_edit.allow_channels,
+                                        allow_tuners: user_edit.allow_tuners,
+                                        allow_camera_upload: user_edit.allow_camera_upload,
+                                        allow_subtitle_admin: user_edit.allow_subtitle_admin,
+                                        user: Box::new(user_edit.clone()),
+                                        enabled_sections: enabled,
+                                    });
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(!user.is_admin && user.is_managed, |r| {
+                            r.child(danger_icon_button(
+                                SharedString::from(format!("del-usr-{}", user.user_id)),
+                                Some("icons/trash.svg"),
+                                "Delete",
+                                p,
+                                move |app, _, cx| {
+                                    app.modal = Some(ActiveModal::ConfirmDeleteManagedUser {
+                                        server_id: srv_del.clone(),
+                                        user_id: uid_del.clone(),
+                                        name: uname_del.clone(),
+                                    });
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        }),
+                )
                 .into_any_element()
         })
         .collect();
