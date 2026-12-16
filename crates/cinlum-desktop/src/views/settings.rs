@@ -1203,21 +1203,10 @@ fn setting_number(
 }
 
 fn discord_setting(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
-    let unavailable = if !cfg!(target_os = "macos") {
-        Some("Rich Presence is currently supported on macOS only.")
-    } else if !std::env::var("CINLUM_DISCORD_APP_ID")
-        .is_ok_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    {
-        Some(
-            "Set CINLUM_DISCORD_APP_ID to a numeric Discord application ID before starting Cinlum.",
-        )
-    } else {
-        None
-    };
-    if let Some(reason) = unavailable {
+    if !cfg!(target_os = "macos") {
         return setting_row(
             "Discord Rich Presence",
-            reason,
+            "Rich Presence is currently supported on macOS only.",
             div()
                 .text_color(p.text_muted)
                 .child("Unavailable")

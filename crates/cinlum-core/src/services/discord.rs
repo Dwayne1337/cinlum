@@ -135,16 +135,22 @@ mod imp {
         }
     }
 
+    const CINLUM_APP_ID: &str = "1582751370354757754";
+
+    fn application_id(override_id: Option<&str>) -> &str {
+        override_id
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(CINLUM_APP_ID)
+    }
+
     fn connect() -> Option<UnixStream> {
-        let id = std::env::var("CINLUM_DISCORD_APP_ID").ok()?;
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
+        let override_id = std::env::var("CINLUM_DISCORD_APP_ID").ok();
+        let id = application_id(override_id.as_deref());
         let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
         (0..10).find_map(|i| {
             let path = format!("{}/discord-ipc-{}", tmp.trim_end_matches('/'), i);
             let stream = UnixStream::connect(path).ok()?;
-            handshake(stream, &id).ok()
+            handshake(stream, id).ok()
         })
     }
 
@@ -233,6 +239,14 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn application_id_defaults_to_cinlum_unless_overridden() {
+            for value in [None, Some(""), Some("not-an-id")] {
+                assert_eq!(application_id(value), CINLUM_APP_ID);
+            }
+            assert_eq!(application_id(Some("123")), "123");
+        }
 
         #[test]
         fn handshake_requires_ready_dispatch() {
