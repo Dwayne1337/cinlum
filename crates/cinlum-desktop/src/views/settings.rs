@@ -495,12 +495,12 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                     move |app, _, cx| app.remove_server(sid.clone(), cx),
                     cx,
                 ));
-            let Some(key) = srv.plex_timeline_trust_key() else {
+            let Some(key) = srv.plex_timeline_proxy_key() else {
                 return server_row.into_any_element();
             };
-            let trusted = this.settings.trusted_plex_timeline_routes.contains(&key);
+            let trusted = !this.settings.disabled_plex_timeline_proxies.contains(&key);
             let description = format!(
-                "If Plex Direct is unavailable, let {} confirm live playback and queued positions. Enable only if you trust this server.",
+                "If Plex Direct is unavailable, let {} confirm live playback and queued positions. Turn this off if you don’t trust this proxy.",
                 srv.base_url
             );
             let toggle = toggle_switch(

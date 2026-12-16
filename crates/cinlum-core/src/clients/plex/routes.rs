@@ -168,8 +168,8 @@ pub(super) fn metadata_routes(server: &ServerConnection, linked: bool) -> Vec<St
 }
 
 impl ServerConnection {
-    /// Consent follows this profile, Plex member, machine and exact saved HTTPS base.
-    pub fn plex_timeline_trust_key(&self) -> Option<String> {
+    /// Keep an opt-out across address changes for this profile, Plex member and machine.
+    pub fn plex_timeline_proxy_key(&self) -> Option<String> {
         let url = server_url(&self.base_url)?;
         if !self.plex_linked
             || self.server_type != crate::models::ServerType::Plex
@@ -178,7 +178,7 @@ impl ServerConnection {
         {
             return None;
         }
-        serde_json::to_string(&(crate::models::ProgressOwner::from(self), url.as_str())).ok()
+        serde_json::to_string(&crate::models::ProgressOwner::from(self)).ok()
     }
 }
 
@@ -2604,7 +2604,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_history_excludes_custom_proxies_and_unrelated_https_hosts() {
+    fn linked_write_routes_exclude_custom_proxies_and_unrelated_https_hosts() {
         let direct = "https://203-0-113-4.cert.plex.direct:32400";
         let server = fixture(
             "https://proxy.invalid",

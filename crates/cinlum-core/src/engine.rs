@@ -5499,8 +5499,7 @@ mod home_tests {
                 matches!(result, Err(CinlumError::Network { message }) if message.contains("Plex Direct HTTPS"))
             );
         }
-        // A custom proxy with a working /identity must not settle either
-        // kind of history, even with a success or a marked rejection.
+        // A custom HTTPS alternate is never a fallback for the saved HTTP base.
         let standalone = engine
             .storage
             .stage_watch_timeline(&owner, "standalone", 31, false, Some(100))
@@ -5660,23 +5659,10 @@ mod home_tests {
             None
         );
 
-        // Consent is for the exact saved base and timeline only. Even after
-        // a successful probe, revoking consent must disable the cached route.
+        // A saved HTTPS base works automatically for live and queued timelines.
         let both = metadata_first.clone();
         metadata_first.alternate_urls.clear();
         let proxy = store_linked_server(&engine, &metadata_first);
-        assert!(
-            engine
-                .plex
-                .report_timeline(&proxy, "live", 25, 100, "playing", None)
-                .await
-                .is_err()
-        );
-        let mut settings = engine.get_settings().unwrap();
-        settings
-            .trusted_plex_timeline_routes
-            .push(proxy.plex_timeline_trust_key().unwrap());
-        engine.save_settings(settings.clone()).unwrap();
         engine
             .plex_heartbeat(&owner, "live", 25, 100, true)
             .await
@@ -5693,11 +5679,15 @@ mod home_tests {
             .await
             .unwrap();
         assert_eq!(
-            both.plex_timeline_trust_key(),
-            proxy.plex_timeline_trust_key()
+            both.plex_timeline_proxy_key(),
+            proxy.plex_timeline_proxy_key()
         );
         store_linked_server(&engine, &proxy);
-        settings.trusted_plex_timeline_routes.clear();
+        // An opt-out must also disable a cached proxy.
+        let mut settings = engine.get_settings().unwrap();
+        settings
+            .disabled_plex_timeline_proxies
+            .push(proxy.plex_timeline_proxy_key().unwrap());
         engine.save_settings(settings).unwrap();
         assert!(
             engine

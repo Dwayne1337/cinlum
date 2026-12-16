@@ -590,12 +590,12 @@ impl PlexClient {
     }
 
     fn timeline_trusted(&self, server: &ServerConnection) -> Result<bool> {
-        let (Some(storage), Some(key)) = (&self.storage, server.plex_timeline_trust_key()) else {
+        let (Some(storage), Some(key)) = (&self.storage, server.plex_timeline_proxy_key()) else {
             return Ok(false);
         };
-        Ok(storage
+        Ok(!storage
             .get_settings(&server.profile_id)?
-            .trusted_plex_timeline_routes
+            .disabled_plex_timeline_proxies
             .contains(&key))
     }
 
