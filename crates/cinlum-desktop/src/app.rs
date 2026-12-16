@@ -488,6 +488,53 @@ const WATCH_QUEUED: &str = "Watched status saved locally. Cinlum will retry auto
 
 const WATCH_RECEIPT_FAILED: &str = "The server saved your watched status. Cinlum will retry because it couldn't save the confirmation.";
 
+const WATCHLIST_ADDED: &str = "Added to Watchlist";
+const WATCHLIST_REMOVED: &str = "Removed from Watchlist";
+
+fn expire_watchlist_toast(
+    toast: &mut Option<String>,
+    deadline: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !deadline.is_some_and(|end| now >= end) {
+        return false;
+    }
+    *deadline = None;
+    if matches!(toast.as_deref(), Some(WATCHLIST_ADDED | WATCHLIST_REMOVED)) {
+        *toast = None;
+        return true;
+    }
+    false
+}
+
+#[test]
+fn watchlist_toast_expires_only_after_the_latest_action_and_preserves_other_notices() {
+    let now = Instant::now();
+    for message in [WATCHLIST_ADDED, WATCHLIST_REMOVED] {
+        let mut toast = Some(message.into());
+        let mut deadline = Some(now + Duration::from_secs(3));
+        assert!(!expire_watchlist_toast(&mut toast, &mut deadline, now));
+        assert_eq!(toast.as_deref(), Some(message));
+        assert!(expire_watchlist_toast(
+            &mut toast,
+            &mut deadline,
+            now + Duration::from_secs(3)
+        ));
+        assert!(toast.is_none() && deadline.is_none());
+    }
+    for replacement in [
+        None,
+        Some(WATCH_QUEUED.to_owned()),
+        Some("Link copied".to_owned()),
+    ] {
+        let mut toast = replacement.clone();
+        let mut deadline = Some(now);
+        assert!(!expire_watchlist_toast(&mut toast, &mut deadline, now));
+        assert_eq!(toast, replacement);
+        assert!(deadline.is_none());
+    }
+}
+
 fn is_watch_notice(toast: Option<&str>) -> bool {
     matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
 }
@@ -1449,6 +1496,7 @@ pub struct CinlumApp {
     room_generation: u64,
     observed_media: Option<RoomMedia>,
     pub toast: Option<String>,
+    watchlist_toast_deadline: Option<Instant>,
     pub error_banner: Option<String>,
 
     // Reusable GPUI text inputs
@@ -1778,6 +1826,7 @@ impl CinlumApp {
             room_generation: 0,
             observed_media: None,
             toast: None,
+            watchlist_toast_deadline: None,
             error_banner: None,
             search_input,
             search_scroll: gpui::ScrollHandle::new(),
@@ -1857,6 +1906,14 @@ impl CinlumApp {
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if expire_watchlist_toast(
+            &mut self.toast,
+            &mut self.watchlist_toast_deadline,
+            Instant::now(),
+        ) {
+            self.watch_notices.show_deferred(&mut self.toast);
+            cx.notify();
+        }
         // 1. Drain any pending cinlum:// deep links
         if self
             .dialog_request
@@ -6275,12 +6332,14 @@ impl CinlumApp {
                         item.in_watchlist = add;
                         app.toast = Some(
                             if add {
-                                "Added to Watchlist"
+                                WATCHLIST_ADDED
                             } else {
-                                "Removed from Watchlist"
+                                WATCHLIST_REMOVED
                             }
                             .into(),
                         );
+                        app.watchlist_toast_deadline =
+                            Some(Instant::now() + Duration::from_secs(3));
                         if app.secondary.explore_member.as_deref() != Some(&member) {
                             app.secondary.update_other_watchlist(&member, &item);
                         } else {
