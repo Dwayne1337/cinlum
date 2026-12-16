@@ -1037,7 +1037,7 @@ impl PlexClient {
         library_id: &str,
     ) -> Result<Vec<MediaItem>> {
         let path = format!("/library/sections/{}/collections", library_id);
-        self.required_items(server, &path, MediaType::Collection)
+        self.required_items(server, &path, MediaType::Collection, None)
             .await
     }
 
@@ -1046,8 +1046,10 @@ impl PlexClient {
         server: &ServerConnection,
         path: &str,
         parent: MediaType,
+        child_count: Option<i32>,
     ) -> Result<Vec<MediaItem>> {
         use crate::services::library::{MissingTotal, PlaylistPage, collect_declared_items};
+        let unpaged_ids = &tokio::sync::Mutex::new(None::<Vec<String>>);
         collect_declared_items(
             MissingTotal::ContinueUntilEmpty,
             |offset, limit| async move {
@@ -1057,7 +1059,29 @@ impl PlexClient {
                     format!("{path}?X-Plex-Container-Start={offset}&X-Plex-Container-Size={limit}")
                 };
                 let (json, resolved) = self.get_json_with_server(server, &path).await?;
-                let page = plex_library_page(&resolved, &json, offset)?;
+                let mut page = plex_library_page(&resolved, &json, offset)?;
+                // Some Plex TV endpoints ignore range requests and repeat the
+                // entire list. Only recognize an exact first-page replay when
+                // neither response advertises paging or a larger parent count.
+                if matches!(parent, MediaType::Show | MediaType::Season) {
+                    let unpaged = page.total_count.is_none()
+                        && json["MediaContainer"].get("offset").is_none();
+                    if offset == 0 && limit == 0 {
+                        if unpaged
+                            && child_count.is_some_and(|count| count as usize == page.items.len())
+                        {
+                            page.total_count = child_count;
+                        }
+                        *unpaged_ids.lock().await = (unpaged && child_count.is_none())
+                            .then(|| page.items.iter().map(|item| item.id.clone()).collect());
+                    } else if let Some(ids) = unpaged_ids.lock().await.take()
+                        && unpaged
+                        && offset as usize == ids.len()
+                        && ids.iter().eq(page.items.iter().map(|item| &item.id))
+                    {
+                        page.items.clear();
+                    }
+                }
                 let playlist = (parent == MediaType::Playlist).then(|| {
                     let container = &json["MediaContainer"];
                     PlaylistPage::new(
@@ -1280,7 +1304,14 @@ impl PlexClient {
             _ => None,
         };
         let children = if let Some(path) = child_path {
-            let result = self.required_items(source, &path, item.media_type).await;
+            let child_count = match item.media_type {
+                MediaType::Show => item.child_count,
+                MediaType::Season => item.leaf_count,
+                _ => None,
+            };
+            let result = self
+                .required_items(source, &path, item.media_type, child_count)
+                .await;
             if require_children || item.media_type == MediaType::Season {
                 result?
             } else {
@@ -4963,7 +4994,8 @@ mod detail_loading_tests {
             ("GET /playlists/1/items?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", r#"{"MediaContainer":{"size":0}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
-        let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
+        let load =
+            || client.required_items(&server, "/playlists/1/items", MediaType::Playlist, None);
         for _ in 0..2 {
             assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
         }
@@ -4998,7 +5030,8 @@ mod detail_loading_tests {
             (boundary, "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"B"},{"ratingKey":"C"}]}}"#),
         ]).await;
         let client = PlexClient::new("test".into());
-        let load = || client.required_items(&server, "/playlists/1/items", MediaType::Playlist);
+        let load =
+            || client.required_items(&server, "/playlists/1/items", MediaType::Playlist, None);
         for _ in 0..2 {
             assert!(matches!(load().await, Err(CinlumError::Protocol { .. })));
         }
@@ -5056,6 +5089,113 @@ mod detail_loading_tests {
                 .collect::<Vec<_>>(),
             ["1", "2", "3"]
         );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_details_accept_an_unpaged_season_list() {
+        let show = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","title":"High Potential","leafCount":31}]}}"#,
+        );
+        let seasons = r#"{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"2","type":"season"},{"ratingKey":"3","type":"season"}]}}"#;
+        let (server, task) = plex_responses(vec![
+            show,
+            ("GET /library/metadata/1/children ", "200 OK", seasons),
+            ("GET /library/metadata/1/children?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", seasons),
+        ]).await;
+        let detail = PlexClient::new("test".into())
+            .get_detail(&server, "1")
+            .await
+            .unwrap();
+        assert_eq!(detail.children.len(), 2);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn show_details_reject_overlaps_and_duplicates_at_confirmed_offsets() {
+        for next in [
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"3"},{"ratingKey":"4"}]}}"#,
+            r#"{"MediaContainer":{"offset":2,"Metadata":[{"ratingKey":"2"},{"ratingKey":"3"}]}}"#,
+        ] {
+            let (server, task) = plex_responses(vec![
+                ("GET /library/metadata/1?", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show"}]}}"#),
+                ("GET /library/metadata/1/children ", "200 OK", r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2"},{"ratingKey":"3"}]}}"#),
+                ("GET /library/metadata/1/children?X-Plex-Container-Start=2&X-Plex-Container-Size=2 ", "200 OK", next),
+            ]).await;
+            let client = PlexClient::new("test".into());
+            assert!(matches!(
+                client.get_detail(&server, "1").await,
+                Err(CinlumError::Protocol { .. })
+            ));
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tv_details_use_the_correct_parent_count_for_unpaged_children() {
+        let show = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":1,"leafCount":12}]}}"#,
+        );
+        let seasons = (
+            "GET /library/metadata/1/children ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2","type":"season"}]}}"#,
+        );
+        let season = (
+            "GET /library/metadata/2?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2","type":"season","leafCount":1}]}}"#,
+        );
+        let episodes = (
+            "GET /library/metadata/2/children ",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"3","type":"episode"}]}}"#,
+        );
+        let (server, task) =
+            plex_responses(vec![show, seasons, show, seasons, season, episodes]).await;
+        let client = PlexClient::new("test".into());
+        assert_eq!(
+            client.get_overview(&server, "1").await.unwrap().children[0].id,
+            "2"
+        );
+        assert_eq!(
+            client.get_detail(&server, "1").await.unwrap().children[0].id,
+            "2"
+        );
+        assert_eq!(
+            client
+                .get_playback_detail(&server, "2")
+                .await
+                .unwrap()
+                .children[0]
+                .id,
+            "3"
+        );
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tv_details_reject_repeated_pages_when_more_children_are_expected() {
+        let show = (
+            "GET /library/metadata/1?",
+            "200 OK",
+            r#"{"MediaContainer":{"Metadata":[{"ratingKey":"1","type":"show","childCount":2}]}}"#,
+        );
+        let seasons = r#"{"MediaContainer":{"Metadata":[{"ratingKey":"2","type":"season"}]}}"#;
+        let (server, task) = plex_responses(vec![
+            show,
+            ("GET /library/metadata/1/children ", "200 OK", seasons),
+            ("GET /library/metadata/1/children?X-Plex-Container-Start=1&X-Plex-Container-Size=1 ", "200 OK", seasons),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        assert!(matches!(
+            client.get_detail(&server, "1").await,
+            Err(CinlumError::Protocol { .. })
+        ));
         task.await.unwrap();
     }
 
