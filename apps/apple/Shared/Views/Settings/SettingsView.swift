@@ -211,9 +211,11 @@ struct SettingsView: View {
                     }.padding(.vertical, 4)
                 }.buttonStyle(.plain)
                 NavigationLink { MobileServersView() } label: {
-                    mobileLabel(.servers)
-                    Spacer()
-                    Text("\(appState.servers.count)").foregroundStyle(.secondary)
+                    HStack {
+                        mobileLabel(.servers)
+                        Spacer()
+                        Text("\(appState.servers.count)").foregroundStyle(.secondary)
+                    }
                 }
             }
             Section("Player") {

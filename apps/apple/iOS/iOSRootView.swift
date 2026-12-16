@@ -52,11 +52,7 @@ struct iOSRootView: View {
             }
         }
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
-        .sheet(isPresented: $appState.showAddServerSheet) {
-            NavigationStack {
-                AddServerSheet()
-            }
-        }
+        .modifier(ServerSetupPresentation(isPresented: $appState.showAddServerSheet))
         .sheet(item: Binding(
             get: { appState.copyPickerScene == window.id ? appState.copyPickerItem : nil },
             set: { if appState.copyPickerScene == window.id { appState.copyPickerItem = $0 } }
@@ -220,6 +216,22 @@ struct iOSRootView: View {
                 }
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
+        }
+    }
+}
+
+private struct ServerSetupPresentation: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            content.fullScreenCover(isPresented: $isPresented) {
+                NavigationStack { AddServerSheet() }
+            }
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                NavigationStack { AddServerSheet() }
+            }
         }
     }
 }
