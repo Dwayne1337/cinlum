@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,15 @@ import uniffi.cinlum_core.*
 private fun Form(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+}
+
+@Composable
+private fun SetupForm(content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(vertical = 24.dp),
+        contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    }
 }
 
 @Composable
@@ -53,9 +63,12 @@ private fun Members(users: List<UserProfile>, current: String?, select: (UserPro
         AlertDialog(onDismissRequest = { protected = null }, title = { Text(user.name) },
             text = { SecretField("PIN", pin) },
             confirmButton = {
-                Button({ protected = null; select(user, pin.text.toString()) }, enabled = pin.text.isNotBlank()) { Text("Continue") }
-            },
-            dismissButton = { TextButton({ protected = null }) { Text("Cancel") } })
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button({ protected = null; select(user, pin.text.toString()) },
+                        modifier = Modifier.fillMaxWidth(), enabled = pin.text.isNotBlank()) { Text("Continue") }
+                    OutlinedButton({ protected = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                }
+            })
     }
 }
 
@@ -117,7 +130,7 @@ val ServerType.label get() = when (this) {
 }
 
 @Composable
-fun Connect(model: LibraryModel, page: Page.Connect, open: (Page) -> Unit) = Form {
+fun Connect(model: LibraryModel, page: Page.Connect, open: (Page) -> Unit) = SetupForm {
     when (val provider = if (page.account != null) ServerType.PLEX else page.provider) {
         null -> {
             Caption("Choose a service to add to your Cinlum profile.")

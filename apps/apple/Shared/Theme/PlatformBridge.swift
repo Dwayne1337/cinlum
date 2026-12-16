@@ -165,6 +165,17 @@ extension View {
     func cinlumFieldStyle() -> some View {
         #if os(tvOS)
         self.textFieldStyle(.plain)
+        #elseif os(iOS)
+        self.textFieldStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 50)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13)
+                    .strokeBorder(.primary.opacity(0.13))
+                    .allowsHitTesting(false)
+            }
         #else
         self.textFieldStyle(.roundedBorder)
         #endif

@@ -30,6 +30,7 @@ struct HomeCustomizationView: View {
             Divider().opacity(0.3)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    #if !os(iOS)
                     VStack(alignment: .leading, spacing: 14) {
                         Text("FEATURED").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         HStack(spacing: 16) {
@@ -45,6 +46,7 @@ struct HomeCustomizationView: View {
                     }
                     .padding(18).frame(maxWidth: .infinity, alignment: .leading)
                     .background(surface, in: RoundedRectangle(cornerRadius: 14))
+                    #endif
 
                     VStack(alignment: .leading, spacing: 14) {
                         Text("SECTIONS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)

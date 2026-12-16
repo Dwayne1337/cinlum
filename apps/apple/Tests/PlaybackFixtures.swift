@@ -541,6 +541,10 @@ enum PlaybackFixtures {
         let saved = ["A", "B", "C", "D"]
         precondition(saved.swapping("D", with: "C", visible: visible) == ["A", "B", "D", "C", "E"])
         precondition(saved.swapping("E", with: "D", visible: visible) == ["A", "B", "C", "E", "D"])
+        precondition(saved.replacingOrder(of: visible, with: ["E", "A", "C", "D"]) == ["E", "B", "A", "C", "D"])
+        let mixedOrder = ["shortcut:home", "server::1", "shortcut:search"]
+        precondition(mixedOrder.replacingOrder(of: ["shortcut:home", "shortcut:search"],
+            with: ["shortcut:search", "shortcut:home"]) == ["shortcut:search", "server::1", "shortcut:home"])
         let blank = try MetadataEditPayload.editedYear(" ", previous: nil)
         let replacement = try MetadataEditPayload.editedYear(" 2026 ", previous: 2020)
         precondition(blank == nil && replacement == 2026)

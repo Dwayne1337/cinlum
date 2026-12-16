@@ -16,11 +16,7 @@ struct SettingsView: View {
     enum SettingsSection: String, CaseIterable, Identifiable {
         case appearance = "Appearance"
         case servers = "Servers"
-        #if os(iOS)
-        case sidebar = "Navigation"
-        #else
         case sidebar = "Sidebar"
-        #endif
         case home = "Home Screen"
         case playback = "Playback"
         case audioSubtitles = "Audio & Subtitles"
@@ -87,6 +83,14 @@ struct SettingsView: View {
         ("Coral", "#F97316"),
         ("Teal", "#14B8A6")
     ]
+
+    private func fieldWidth(tv: CGFloat) -> CGFloat {
+        #if os(iOS)
+        return .infinity
+        #else
+        return CinlumLayout.tv(320, tv)
+        #endif
+    }
 
     private var accentColor: Color {
         CinlumTheme.accent(from: appState.settings.accentHex)
@@ -206,29 +210,46 @@ struct SettingsView: View {
                         Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary)
                     }.padding(.vertical, 4)
                 }.buttonStyle(.plain)
-                NavigationLink { MobileServersView() } label: {
-                    mobileLabel(.servers)
-                    Spacer()
-                    Text("\(appState.servers.count)").foregroundStyle(.secondary)
+                NavigationLink(value: SettingsSection.servers) {
+                    HStack {
+                        mobileLabel(.servers)
+                        Spacer()
+                        Text("\(appState.servers.count)").foregroundStyle(.secondary)
+                    }
                 }
             }
             Section("Player") {
-                NavigationLink { mobilePlayback } label: { mobileLabel(.playback) }
-                NavigationLink { mobileAudio } label: { mobileLabel(.audioSubtitles) }
+                mobilePage(.playback)
+                mobilePage(.audioSubtitles)
             }
             Section("Personalize") {
                 mobilePage(.appearance)
-                Button { showHomeEditor = true } label: { mobileLabel(.home) }.buttonStyle(.plain)
-                Button { showSidebarEditor = true } label: { mobileLabel(.sidebar) }.buttonStyle(.plain)
+            }
+            Section("Layout") {
+                mobilePage(.home)
+                mobilePage(.sidebar)
             }
             Section {
                 mobilePage(.services)
                 mobilePage(.data)
             }
         }
+        // Keep the forms out of the tab's initial view hierarchy.
+        .navigationDestination(for: SettingsSection.self) { section in
+            switch section {
+            case .servers: MobileServersView()
+            case .playback: mobilePlayback
+            case .audioSubtitles: mobileAudio
+            case .home, .sidebar: MobileLayoutSettings(home: section == .home)
+            case .appearance, .services, .data, .shortcuts:
+                ScrollView { sectionBody(for: section).padding(16) }
+                    .background(CinlumTheme.background(for: appState.settings.themeMode))
+                    .navigationTitle(section.rawValue).navigationBarTitleDisplayMode(.inline)
+            }
+        }
         .navigationTitle("Settings")
-        .sheet(isPresented: $showSidebarEditor) { SidebarCustomizationView() }
-        .sheet(isPresented: $showHomeEditor) { HomeCustomizationView() }
+        .scrollContentBackground(.hidden)
+        .background(CinlumTheme.background(for: appState.settings.themeMode))
     }
 
     private func mobileLabel(_ section: SettingsSection) -> some View {
@@ -242,11 +263,7 @@ struct SettingsView: View {
     }
 
     private func mobilePage(_ section: SettingsSection) -> some View {
-        NavigationLink {
-            ScrollView { sectionBody(for: section).padding(16) }
-                .background(Color(uiColor: .systemGroupedBackground))
-                .navigationTitle(section.rawValue).navigationBarTitleDisplayMode(.inline)
-        } label: { mobileLabel(section) }
+        NavigationLink(value: section) { mobileLabel(section) }
     }
 
     private var mobilePlayback: some View {
@@ -891,7 +908,7 @@ struct SettingsView: View {
                     settingsRow(title: "Watch Together Relay", subtitle: "Custom or public Open Watch Party relay URL", stacked: true) {
                         TextField("wss://...", text: $appState.settings.watchTogetherRelayUrl)
                             .cinlumFieldStyle()
-                            .frame(maxWidth: CinlumLayout.tv(320, 600))
+                            .frame(maxWidth: fieldWidth(tv: 600))
                     }
                 }
             }
@@ -901,7 +918,7 @@ struct SettingsView: View {
                     settingsRow(title: "Seerr URL", subtitle: "Overseerr or Jellyseerr instance URL", stacked: true) {
                         TextField("https://seerr.example.com", text: $appState.settings.seerrAddress)
                             .cinlumFieldStyle()
-                            .frame(maxWidth: CinlumLayout.tv(320, 600))
+                            .frame(maxWidth: fieldWidth(tv: 600))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     if appState.settings.seerrHTTPAddress != nil {
@@ -914,13 +931,13 @@ struct SettingsView: View {
                     settingsRow(title: "Seerr API Key", subtitle: "Used for submitting 4K and season requests", stacked: true) {
                         SecureField("API Key", text: optionalBinding(\.seerrApiKey))
                             .cinlumFieldStyle()
-                            .frame(maxWidth: CinlumLayout.tv(320, 600))
+                            .frame(maxWidth: fieldWidth(tv: 600))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "MDBList API Key", subtitle: "IMDb, Rotten Tomatoes, Metacritic & Letterboxd scores", stacked: true) {
                         SecureField("API Key", text: optionalBinding(\.mdblistApiKey))
                             .cinlumFieldStyle()
-                            .frame(maxWidth: CinlumLayout.tv(320, 600))
+                            .frame(maxWidth: fieldWidth(tv: 600))
                     }
                 }
             }
@@ -928,13 +945,13 @@ struct SettingsView: View {
             settingsCard(title: "Trackers & Scrobbling") {
                 VStack(spacing: 0) {
                     settingsRow(title: "Trakt", subtitle: "Client ID for catalogs and optional access token", stacked: true) {
-                        TextField("Client ID", text: optionalBinding(\.traktClientId)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
-                        SecureField("Access Token", text: optionalBinding(\.traktToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                        TextField("Client ID", text: optionalBinding(\.traktClientId)).cinlumFieldStyle().frame(maxWidth: fieldWidth(tv: 540))
+                        SecureField("Access Token", text: optionalBinding(\.traktToken)).cinlumFieldStyle().frame(maxWidth: fieldWidth(tv: 540))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "Simkl", subtitle: "Saved preference only. This build does not sync with this service.", stacked: true) {
                         SecureField("Saved token", text: optionalBinding(\.simklToken))
-                            .cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                            .cinlumFieldStyle().frame(maxWidth: fieldWidth(tv: 540))
                         if appState.settings.simklToken != nil {
                             Button("Remove Saved Token", role: .destructive) { appState.settings.simklToken = nil }
                         }
@@ -942,14 +959,14 @@ struct SettingsView: View {
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "MyAnimeList", subtitle: "Saved preference only. This build does not sync with this service.", stacked: true) {
                         SecureField("Saved token", text: optionalBinding(\.malToken))
-                            .cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                            .cinlumFieldStyle().frame(maxWidth: fieldWidth(tv: 540))
                         if appState.settings.malToken != nil {
                             Button("Remove Saved Token", role: .destructive) { appState.settings.malToken = nil }
                         }
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
                     settingsRow(title: "AniList", subtitle: "Anime tracking & trending", stacked: true) {
-                        SecureField("Access Token", text: optionalBinding(\.anilistToken)).cinlumFieldStyle().frame(maxWidth: CinlumLayout.tv(320, 540))
+                        SecureField("Access Token", text: optionalBinding(\.anilistToken)).cinlumFieldStyle().frame(maxWidth: fieldWidth(tv: 540))
                     }
                 }
             }
@@ -996,7 +1013,7 @@ struct SettingsView: View {
                 settingsRow(title: "Download Folder", subtitle: "Leave empty to use default App Support folder", stacked: true) {
                     TextField("Default", text: $appState.settings.downloadDirectory)
                         .cinlumFieldStyle()
-                        .frame(maxWidth: CinlumLayout.tv(320, 600))
+                        .frame(maxWidth: fieldWidth(tv: 600))
                 }
             }
 

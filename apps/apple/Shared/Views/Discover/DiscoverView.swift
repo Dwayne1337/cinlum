@@ -25,7 +25,11 @@ private struct MediaFeedView: View {
 
     private var availableHubs: [Hub] { isHome ? appState.orderedHomeHubs : appState.discoveryHubs }
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
+    #if os(iOS)
+    private var showsFeatured: Bool { !isHome }
+    #else
     private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
+    #endif
     private var heroItem: MediaItem? { isHome ? appState.homeFeaturedItem : appState.discoveryFeaturedItem }
 
     var body: some View {
@@ -157,13 +161,6 @@ private struct MediaFeedView: View {
         .background(usesSceneBackdrop ? Color.clear : CinlumTheme.background(for: appState.settings.themeMode))
         #if os(iOS)
         .navigationTitle(page.title)
-        .toolbar {
-            if isHome && !appState.servers.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Customize Home", systemImage: "slider.horizontal.3") { showHomeCustomization = true }
-                }
-            }
-        }
         .refreshable { await appState.refreshAll() }
         #elseif os(macOS)
         .ignoresSafeArea(edges: .top)
@@ -171,7 +168,16 @@ private struct MediaFeedView: View {
         .navigationDestination(item: $selectedItem) { item in
             MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
         }
-        .sheet(isPresented: $showHomeCustomization) { HomeCustomizationView() }
+        .sheet(isPresented: $showHomeCustomization) {
+            #if os(iOS)
+            NavigationStack {
+                MobileLayoutSettings(home: true)
+                    .toolbar { Button("Done") { showHomeCustomization = false } }
+            }
+            #else
+            HomeCustomizationView()
+            #endif
+        }
         #if os(macOS)
         .sheet(item: $appState.copyPickerItem) { item in
             CopyPickerSheet(item: item)
