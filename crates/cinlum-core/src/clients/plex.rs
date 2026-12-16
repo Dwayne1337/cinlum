@@ -2028,14 +2028,11 @@ impl PlexClient {
         let (json, resolved) = self
             .get_json_with_server(server, "/status/sessions")
             .await?;
-        Ok(Self::session_rows(
-            plex_inventory_rows(json, "Metadata")?,
-            &resolved,
-            libraries,
-        ))
+        Ok(self.session_rows(plex_inventory_rows(json, "Metadata")?, &resolved, libraries))
     }
 
     fn session_rows(
+        &self,
         sessions: Vec<Value>,
         session_server: &ServerConnection,
         libraries: &[LibrarySection],
@@ -2079,6 +2076,10 @@ impl PlexClient {
                 };
 
                 AdminActiveSession {
+                    current_client: player["machineIdentifier"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| id == self.client_id),
                     library_title: session_library(&m, libraries),
                     session_id: session["id"].as_str().unwrap_or("").to_string(),
                     item_id: m["ratingKey"].as_str().unwrap_or("").to_string(),
@@ -2157,7 +2158,7 @@ impl PlexClient {
         }
 
         let libraries = libs_res.unwrap_or_default();
-        let active_sessions = Self::session_rows(sessions, &session_server, &libraries);
+        let active_sessions = self.session_rows(sessions, &session_server, &libraries);
 
         let rows = acts_res.and_then(|json| plex_container_rows(json, "Activity"));
         let activities_loaded = rows.is_ok();
@@ -3867,6 +3868,29 @@ mod detail_loading_tests {
     }
 
     #[tokio::test]
+    async fn live_inventory_refresh_reads_only_sessions_and_distinguishes_empty_from_failure() {
+        let (server, task) = plex_responses(vec![
+            ("GET /status/sessions ", "200 OK", r#"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"14","librarySectionTitle":"Films","Player":{"state":"paused","machineIdentifier":"test"}}]}}"#),
+            ("GET /status/sessions ", "200 OK", r#"{"MediaContainer":{"size":0}}"#),
+            ("GET /status/sessions ", "200 OK", r#"{"MediaContainer":{"size":1}}"#),
+        ]).await;
+        let client = PlexClient::new("test".into());
+        let rows = client.active_sessions(&server, &[]).await.unwrap();
+        assert_eq!(rows[0].library_title.as_deref(), Some("Films"));
+        assert_eq!(rows[0].player_state, "paused");
+        assert_eq!(rows[0].current_client, Some(true));
+        assert!(
+            client
+                .active_sessions(&server, &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(client.active_sessions(&server, &[]).await.is_err());
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn dashboard_artwork_follows_the_serving_route_and_keeps_uncounted_history() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let route = format!("http://{}", listener.local_addr().unwrap());
@@ -3887,7 +3911,7 @@ mod detail_loading_tests {
                     .unwrap();
                 let body = match path {
                     "/status/sessions" => {
-                        r#"{"MediaContainer":{"Metadata":[{"librarySectionID":1,"grandparentThumb":"/series","User":{"thumb":"/user"}},{"librarySectionID":"1"},{"librarySectionTitle":"Kids","librarySectionID":1},{}]}}"#
+                        r#"{"MediaContainer":{"Metadata":[{"librarySectionID":1,"Player":{"machineIdentifier":"another-player"},"grandparentThumb":"/series","User":{"thumb":"/user"}},{"librarySectionID":"1"},{"librarySectionTitle":"Kids","librarySectionID":1},{}]}}"#
                     }
                     "/status/sessions/history/all" => {
                         r#"{"MediaContainer":{"Metadata":[{"thumb":"/movie"},{"thumb":"https://images.example/history"}]}}"#
@@ -3916,6 +3940,8 @@ mod detail_loading_tests {
         .await
         .unwrap();
         assert!(dashboard.history_loaded);
+        assert_eq!(dashboard.active_sessions[0].current_client, Some(false));
+        assert_eq!(dashboard.active_sessions[1].current_client, None);
         assert_eq!(
             dashboard
                 .active_sessions

@@ -2778,6 +2778,37 @@ impl CinlumEngine {
             .await
     }
 
+    /// Keep a live Plex timeline visible between durable checkpoints. Never
+    /// queue a failed heartbeat for offline replay or supersede a user edit.
+    pub async fn plex_heartbeat(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        position: i64,
+        duration: i64,
+        playing: bool,
+    ) -> Result<()> {
+        let _write = self.watch_writer().await?;
+        let Some(server) = self.playback_server(owner)? else {
+            return Ok(());
+        };
+        if server.server_type != ServerType::Plex
+            || self.storage.pending_in_other_plex_mode(owner, item, None)?
+            || self.storage.item_watch_update_id(&server, item)?.is_some()
+            || self.storage.manual_watch_change(owner, item)?.is_some()
+        {
+            return Ok(());
+        }
+        self.send_progress(
+            &server,
+            item,
+            position,
+            duration,
+            if playing { "playing" } else { "paused" },
+        )
+        .await
+    }
+
     fn playback_server(&self, owner: &ProgressOwner) -> Result<Option<ServerConnection>> {
         match self
             .storage

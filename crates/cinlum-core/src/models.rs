@@ -1150,6 +1150,9 @@ pub struct ScopedTrackPref {
 
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct AdminActiveSession {
+    /// None when Plex did not identify the player.
+    #[serde(default)]
+    pub current_client: Option<bool>,
     #[serde(default)]
     pub library_title: Option<String>,
     pub session_id: String,

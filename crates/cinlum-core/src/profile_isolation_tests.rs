@@ -971,6 +971,63 @@ async fn expect_request(mut task: tokio::task::JoinHandle<()>, request: &str) {
 }
 
 #[tokio::test]
+async fn paused_plex_heartbeat_is_live_only_and_preserves_a_pending_checkpoint() {
+    use tokio::io::AsyncWriteExt;
+    let (_data, engine) = engine();
+    let profile = engine.active_profile().unwrap();
+    let mut connection = server(&profile.id, "fixture", ServerType::Plex);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connection.base_url = format!("http://{}", listener.local_addr().unwrap());
+    engine.add_manual_server(connection.clone()).unwrap();
+    let owner = ProgressOwner::from(&connection);
+    let endpoint = tokio::spawn(async move {
+        crate::clients::plex::serve_test_identity(&listener, "fixture-machine").await;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+        assert!(
+            request
+                .lines()
+                .next()
+                .unwrap()
+                .contains("&state=paused&time=1200&duration=30000")
+        );
+        socket
+            .write_all(b"HTTP/1.1 503 Busy\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    assert!(
+        engine
+            .plex_heartbeat(&owner, "item", 1200, 30000, false)
+            .await
+            .is_err()
+    );
+    expect_request(endpoint, "paused timeline").await;
+    assert_eq!(
+        engine
+            .storage
+            .item_watch_update_id(&connection, "item")
+            .unwrap(),
+        None
+    );
+    let pending = engine
+        .storage
+        .stage_watch_update(&connection, "item", 8000, false)
+        .unwrap();
+    engine
+        .plex_heartbeat(&owner, "item", 1200, 30000, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        engine
+            .storage
+            .item_watch_update_id(&connection, "item")
+            .unwrap(),
+        Some(pending)
+    );
+}
+
+#[tokio::test]
 async fn plex_replay_preserves_original_duration_and_update_time_across_restart() {
     use tokio::io::AsyncWriteExt;
     let (data, engine) = engine();
