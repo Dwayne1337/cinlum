@@ -57,10 +57,10 @@ To start one manually:
 1. Open **Actions → Release → Run workflow**.
 2. Select branch **main** and channel **nightly**.
 3. Leave **nightly_tag** and **nightly_manifest_sha256** empty.
-4. Check only the operating systems you want: **macos** (Apple silicon and Intel), **windows** (x64), **linux** (x64 and ARM64), and/or **android** (signed APK). All four are checked by default. At least one must remain selected.
+4. Check only the operating systems you want: **macos** (Apple silicon), **windows** (x64), **linux** (x64 and ARM64), and/or **android** (signed APK). All four are checked by default. At least one must remain selected.
 5. Leave **Publish** off to inspect a draft, or enable it to publish after the selected checks succeed.
 
-For a **macOS-only nightly**, leave **macos** checked and uncheck **windows**, **linux**, and **android**. The resulting downloads include both Apple silicon and Intel app archives, plus the required source and integrity files.
+For a **macOS-only nightly**, leave **macos** checked and uncheck **windows**, **linux**, and **android**. The resulting downloads include the Apple silicon app archive, plus the required source and integrity files.
 
 A partial nightly runs only the selected OS-specific CI and packaging jobs, plus shared source, version, dependency and security checks. macOS/Linux playback jobs run only for the corresponding selected OS. The Apple mobile simulator/device checks run with the full selection only; iOS, iPadOS and tvOS are source-build targets, not downloadable release options. The matching complete source archive, manifest, checksums and attestations are always included. Release notes and the signed manifest explicitly record which platforms were built.
 
@@ -68,15 +68,17 @@ Scheduled nightlies publish automatically with all platforms. Manual dispatch de
 
 ## Promote a tested nightly to stable
 
+Stable selection checks the desktop build script at the nightly’s exact source commit, even for a partial nightly that omitted macOS. Both the default deployment target and the app’s `LSMinimumSystemVersion` must be 15.0. If either still specifies macOS 14, preparation stops before building. Publish and test a newer nightly, then select that tag and digest. The `highest` shortcut stops on an incompatible selection without falling back. This check applies to new builds only. Already inspected drafts retain their original inventory.
+
 1. Download and test a **published** nightly. Verify the packages against its checksums and retain the SHA-256 of the exact `release-manifest.json` you tested. Run `shasum -a 256 release-manifest.json` to print the digest. Check its source commit, selected platform builds, and relevant platform limitations.
 2. Open **Actions → Release → Run workflow**, using branch **main**.
 3. Choose channel **stable**.
 4. Enter the exact **nightly_tag** you tested, for example **v1.0.0-nightly.20261212.101**, and its 64 lowercase hex digits in **nightly_manifest_sha256**. A missing or mismatched digest stops selection. To select the highest-version published nightly independently of prior testing, explicitly enter `highest` and leave the digest blank. Preparation resolves that choice once and pins the exact tag, commit and asset identities. Check the selected tag before approving publication.
 5. Leave **Publish** off for a draft, or enable it to publish after the full release gate succeeds.
 
-The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, platform scope, and previous release. Promotion requires a published nightly from main history with a matching manifest and the exact declared asset set (selected OS packages plus source, manifest, checksums and any declared full notes file). Older manifests without a platform selection still require all nine assets. Selection and scheduled coverage checks verify the manifest and SHA256SUMS bytes against GitHub’s digests. The checksum list must match the manifest digest and every declared package and full notes digest, with exactly one entry per file. The stable stamp and signed manifest retain the nightly release ID and each uploaded file’s ID, size and digest in `source_nightly_identity`. Publication and inspected-draft finalization reject replaced assets, including a replaced manifest or checksum file. A stable draft missing this identity requires a fresh build. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
+The preparation job's **Release selection** summary and **candidate-metadata** artifact show the chosen nightly, source commit, version, platform scope, and previous release. Promotion requires a published nightly from main history with a matching manifest and the exact declared asset set (selected OS packages plus source, manifest, checksums and any declared full notes file). Published macOS manifests predating `macos_architectures` still require both the Intel and Apple silicon archives for verification. New macOS builds record `["arm64"]`. Selection and scheduled coverage checks verify the manifest and SHA256SUMS bytes against GitHub’s digests. The checksum list must match the manifest digest and every declared package and full notes digest, with exactly one entry per file. The stable stamp and signed manifest retain the nightly release ID and each uploaded file’s ID, size and digest in `source_nightly_identity`. Publication and inspected-draft finalization reject replaced assets, including a replaced manifest or checksum file. A stable draft missing this identity requires a fresh build. Draft, missing, incomplete, divergent, or already superseded stable candidates fail before packaging. The workflow never silently substitutes current main for the tested snapshot.
 
-Stable always runs the full CI gate and rebuilds all five desktop packages, the signed Android APK and the source archive from the same application source, regardless of the OS checkboxes or the selected nightly's scope. A partial published nightly can be promoted, but the omitted platforms must pass the full stable gate; the release notes record the tested nightly's narrower scope. Stable uses stable version/build metadata and a new Android upgrade code. It is not a relabeling of nightly binary files. The reviewed release tooling comes from the dispatch commit on main, which can be newer than the application commit; both identities are recorded in the manifest.
+Stable always runs the full CI gate and rebuilds all four desktop packages, the signed Android APK and the source archive from the same application source, regardless of the OS checkboxes or the selected nightly's scope. A partial published nightly can be promoted, but the omitted platforms must pass the full stable gate; the release notes record the tested nightly's narrower scope. Stable uses stable version/build metadata and a new Android upgrade code. It is not a relabeling of nightly binary files. The reviewed release tooling comes from the dispatch commit on main, which can be newer than the application commit; both identities are recorded in the manifest.
 
 Equivalent commands:
 
@@ -93,6 +95,10 @@ gh workflow run release.yml --repo Dwayne1337/cinlum --ref main -f channel=stabl
 Change publish to true only when you intend the workflow to make the completed release public. Dispatching from a branch other than main is rejected, and an existing release tag is never overwritten.
 
 ## Publish a tested existing draft
+
+The inspected manifest determines which Mac archives must be present. Legacy macOS drafts without `macos_architectures` require both ARM64 and Intel. Drafts declaring `["arm64"]` require only ARM64 and reject extra Intel files. Both formats undergo the same checksum, attestation and publication-order checks.
+
+If you roll back packaging changes, retain the dual-format readers in release selection, history reconstruction and draft finalization. Restoring an older runner matrix cannot change existing manifests. Before resuming releases, run the release tests against both formats. Never edit a tested manifest or remove an archive to fit a different matrix.
 
 Stable notes use the previous stable tag and the exact commit it resolved to at selection. The manifest records both in `previous_tag` and `previous_commit`. The workflow checks the commit around note generation and rechecks the baseline before publication. If the tag moves to another commit, a newer baseline appears, or the draft names a baseline without recording its commit, prepare a fresh draft and review its updated notes.
 
@@ -136,7 +142,7 @@ The release workflow calls the same reusable CI workflow as a pull request. Ordi
 
 Only after the gate succeeds does it build release artifacts from the frozen source. A full release requires all seven outputs; a partial nightly requires exactly the selected OS packages and the source archive:
 
-- macOS Apple silicon and Intel app archives.
+- macOS Apple silicon app archive.
 - Windows x64 portable archive.
 - Linux x64 and ARM64 archives.
 - Signed Android APK containing both supported ABIs.
@@ -146,8 +152,8 @@ Missing selected artifacts and extra unselected artifacts both fail publication.
 
 | Selection | Binary artifacts | Required source and integrity files | Total uploaded files |
 | --- | --- | --- | --- |
-| Full nightly or stable | Five desktop archives and one Android APK | Source archive, release manifest, SHA256SUMS | 9 |
-| macOS-only nightly | Apple silicon and Intel app archives | Source archive, release manifest, SHA256SUMS | 5 |
+| Full nightly or stable | Four desktop archives and one Android APK | Source archive, release manifest, SHA256SUMS | 8 |
+| macOS-only nightly | Apple silicon app archive | Source archive, release manifest, SHA256SUMS | 4 |
 | Android-only nightly | One signed APK | Source archive, release manifest, SHA256SUMS | 4 |
 
 Add one file to the totals above when the manifest includes `full_release_notes`.

@@ -12,12 +12,12 @@ Pull requests always run source quality (including the Python automation tests a
 
 **Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
 
-The complete gate adds desktop Linux ARM64 and native macOS Intel, production packaging and archive checks on all five desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 26 emulator. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
+The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 26 emulator. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
 | Source quality | Ubuntu, pinned Rust, Python | Rustfmt, synchronized versions, dependency credits, packaging/release helper tests, workflow syntax |
-| Desktop | Linux x64/ARM64; Windows x64; macOS Apple silicon/Intel | Locked workspace tests, strict Clippy, production build, package resources/licenses, debug-bridge exclusion |
+| Desktop | Linux x64/ARM64; Windows x64; macOS Apple silicon | Locked workspace tests, strict Clippy, production build, package resources/licenses, debug-bridge exclusion |
 | Desktop media | macOS ARM and Linux x64, mpv/FFmpeg | Generated video/audio/subtitle fixtures, decode/resize, media transitions, resume state, and audio-stop lifetime without personal media |
 | iOS simulator | iPhone and iPad on ARM macOS | Native SwiftUI first-launch/provider-form tests with XCTest |
 | tvOS simulator | Apple TV on ARM macOS | Native navigation tests with XCTest |
@@ -29,7 +29,7 @@ The complete gate adds desktop Linux ARM64 and native macOS Intel, production pa
 
 An aggregate **All supported platforms passed** check fails if a required job fails, is cancelled, or does not run. Simulator/JUnit helpers additionally reject zero-test results. A compile-only job is labeled as such.
 
-For a partial nightly, the aggregate verifies the selected CI scope and requires unselected jobs to be skipped. macOS selects Apple silicon and Intel desktop checks plus macOS playback tests; Linux selects x64 and ARM64 plus Linux playback tests. Windows selects its x64 desktop checks, and Android selects its build/lint/unit and emulator jobs. Apple mobile simulator and unsigned device checks run when the full platform set is selected. Shared source, version, dependency and security checks remain required for every selection.
+For a partial nightly, the aggregate verifies the selected CI scope and requires unselected jobs to be skipped. macOS selects Apple silicon desktop checks plus macOS playback tests; Linux selects x64 and ARM64 plus Linux playback tests. Windows selects its x64 desktop checks, and Android selects its build/lint/unit and emulator jobs. Apple mobile simulator and unsigned device checks run when the full platform set is selected. Shared source, version, dependency and security checks remain required for every selection.
 
 ## Runner and cache usage
 

@@ -13,6 +13,7 @@ from finalize_release import (FinalizationRepository, draft_snapshot, finish_ver
                               verify_artifact_inventory)
 from release_channel import CHECKSUMS, MANIFEST, ScheduledNightlySkipped, validate_publication, verify_checksums
 from release_notes import verify_notes
+from release_platforms import expected_kinds, historical_kinds
 
 
 def nightly_paused(repository: str, reader: str) -> bool:
@@ -60,6 +61,9 @@ def create_release(repository, manifest: dict, directory: Path, *, event: str,
     verify_notes(manifest, notes.read_bytes().decode("utf-8"))
     files = sorted(path for path in directory.iterdir() if path.is_file())
     expected = {path.name: {"size": path.stat().st_size, "digest": "sha256:" + sha256_file(path)} for path in files}
+    # Only existing drafts can use a retired packaging contract.
+    if historical_kinds(manifest) != expected_kinds(manifest):
+        raise ValueError("New release inventory differs from the current build platforms")
     verify_artifact_inventory(manifest, expected)
     verify_checksums((directory / CHECKSUMS).read_bytes(),
                      {name: asset["digest"].removeprefix("sha256:") for name, asset in expected.items()

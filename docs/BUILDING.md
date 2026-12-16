@@ -17,7 +17,7 @@ Clone the repository and use the exact Rust toolchain from rust-toolchain.toml. 
 
 Repository tools require Python 3.11 or later with `tarfile` extraction filters. Stock CPython 3.11 gained this support in 3.11.4. The preflight also accepts builds with the filter backport. Run it before using the tools or running the helper tests.
 
-On Linux, install the build dependencies in scripts/ci/github-linux-deps.sh (review the package list before running a script that invokes sudo). On macOS, install the Xcode command line tools. Windows requires the Visual Studio C++ build tools and Windows SDK.
+On Linux, install the build dependencies in scripts/ci/github-linux-deps.sh (review the package list before running a script that invokes sudo). On an Apple silicon Mac running macOS 15 or newer, install the Xcode command line tools and use a native ARM64 terminal. Windows requires the Visual Studio C++ build tools and Windows SDK.
 
 ~~~bash
 git clone https://github.com/Dwayne1337/cinlum.git

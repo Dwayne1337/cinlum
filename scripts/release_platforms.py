@@ -13,14 +13,13 @@ DESKTOP = (
     {"platform": "linux-arm64", "runner": "ubuntu-24.04-arm", "name": "Linux ARM64"},
     {"platform": "windows-x64", "runner": "windows-2025", "name": "Windows x64"},
     {"platform": "macos-arm64", "runner": "macos-26", "name": "macOS Apple silicon"},
-    {"platform": "macos-x64", "runner": "macos-15-intel", "name": "macOS Intel"},
 )
 ALL_OS = ("macos", "windows", "linux", "android")
 PR_SCOPES = ("desktop", "apple", "android")
 ALL_KINDS = {item["platform"] for item in DESKTOP} | {"android", "source"}
 OS_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux", "android": "Android"}
 DOWNLOAD_NAMES = {
-    "macos": "macOS Apple silicon/Intel",
+    "macos": "macOS Apple silicon",
     "windows": "Windows x64",
     "linux": "Linux x64/ARM64",
     "android": "a signed Android APK",
@@ -58,7 +57,7 @@ def source_nightly_platforms(data: dict) -> list[str]:
 
 
 def artifact_suffix(kind: str) -> str:
-    if kind not in ALL_KINDS:
+    if kind not in ALL_KINDS and kind != "macos-x64":
         raise ValueError(f"Unknown release artifact kind: {kind}")
     if kind == "android":
         return ".apk"
@@ -72,6 +71,20 @@ def expected_kinds(data: dict) -> set[str]:
     return {item["platform"] for item in DESKTOP if item["platform"].split("-")[0] in selected} | (
         {"android"} if "android" in selected else set()
     ) | {"source"}
+
+
+def historical_kinds(manifest: dict) -> set[str]:
+    """Read frozen drafts and releases independently of the current Mac runner matrix."""
+    kinds = expected_kinds(manifest)
+    if "macos" in release_platforms(manifest):
+        kinds.add("macos-arm64")
+        if "macos_architectures" not in manifest:
+            kinds.add("macos-x64")
+        elif manifest["macos_architectures"] == ["arm64"]:
+            kinds.discard("macos-x64")
+        else:
+            raise ValueError("Invalid macOS release architectures")
+    return kinds
 
 
 def ci_selection(platforms: list[str], pull_request: bool) -> list[str]:
@@ -93,7 +106,7 @@ def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
     desktop = []
     for item in DESKTOP:
         if fast:
-            if "desktop" not in selected or item["platform"] in ("linux-arm64", "macos-x64"):
+            if "desktop" not in selected or item["platform"] == "linux-arm64":
                 continue
         elif item["platform"].split("-")[0] not in selected:
             continue

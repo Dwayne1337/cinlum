@@ -10,7 +10,7 @@ const packages = document.querySelector("#packages");
 const channels = document.querySelector("#channels");
 const source = document.querySelector("#source");
 const platforms = [
-  ["macos", "macOS", "macOS 14+ · Requires mpv", { arm64: "Apple silicon", x64: "Intel" }],
+  ["macos", "macOS", "macOS 15+ · Requires mpv", { arm64: "Apple silicon" }],
   ["windows", "Windows", "Portable ZIP · Requires libmpv-2.dll", { x64: "x64" }],
   ["linux", "Linux", "tar.gz archive · Requires libmpv", { x64: "x64", arm64: "ARM64" }],
   ["android", "Android", "Android 8+ · ARM64 and x86_64" + (testSite ? " · Test signing key" : ""), { universal: "APK" }],
@@ -64,7 +64,15 @@ function showPlatforms(release, device) {
     } else if (row.children.length === 1) {
       row.append(element("span", "Unavailable in this release"));
     } else if (os === device.os && !recommendation) {
-      setAction("Choose " + name + " build", "#downloads", "down");
+      if (os === "macos" && !device.arch) {
+        setAction("Download for Apple silicon", release.downloads["macos-arm64"], "download");
+        statusLine.textContent += " · macOS 15+";
+      } else if (os === "macos") {
+        setAction("All downloads", "#downloads", "down");
+        statusLine.textContent += " · Requires Apple silicon";
+      } else {
+        setAction("Choose " + name + " build", "#downloads", "down");
+      }
     }
     packages.append(row);
   }

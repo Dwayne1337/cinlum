@@ -64,7 +64,7 @@ Nightly builds preview changes on main. A manual nightly can target selected pla
 
 | Platform | Distribution | Playback requirements |
 | --- | --- | --- |
-| macOS 14+ | Apple silicon and Intel app archives | Install mpv with Homebrew; see the installation guide |
+| macOS 15+ | Apple silicon (ARM64) app archive | Install mpv with Homebrew; see the installation guide |
 | Windows | x64 portable archive | Place a compatible libmpv-2.dll beside the app |
 | Linux | x64 and ARM64 archives | Install libmpv and your distribution's GUI runtime libraries |
 | Android 8+ | Signed APK for ARM64 and x86_64 | Media3 is included |

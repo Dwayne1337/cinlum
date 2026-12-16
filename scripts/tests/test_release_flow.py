@@ -32,13 +32,13 @@ MIRRORS = (
     "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh",
 )
 OS_TARGETS = {
-    "macos": {"macos-arm64", "macos-x64"},
+    "macos": {"macos-arm64"},
     "windows": {"windows-x64"},
     "linux": {"linux-x64", "linux-arm64"},
     "android": {"android"},
 }
 EXTENSIONS = {
-    "macos-arm64": ".zip", "macos-x64": ".zip", "windows-x64": ".zip",
+    "macos-arm64": ".zip", "windows-x64": ".zip",
     "linux-x64": ".tar.gz", "linux-arm64": ".tar.gz", "android": ".apk",
     "source": ".tar.gz",
 }
@@ -62,6 +62,9 @@ class PublishedRepository:
 
     def is_ancestor(self, older, newer):
         return older == newer or (older == SOURCE_SHA and newer == NEWER_MAIN_SHA)
+
+    def desktop_build_script(self, sha):
+        return (Path(__file__).resolve().parents[2] / "scripts/build-desktop.sh").read_text(encoding="utf-8")
 
     def source_version(self, sha):
         if sha not in {SOURCE_SHA, NEWER_MAIN_SHA}:

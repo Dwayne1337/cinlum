@@ -4,7 +4,6 @@
 const Cinlum = (() => {
   const packages = {
     "macos-arm64": ".zip",
-    "macos-x64": ".zip",
     "windows-x64": ".zip",
     "linux-x64": ".tar.gz",
     "linux-arm64": ".tar.gz",
