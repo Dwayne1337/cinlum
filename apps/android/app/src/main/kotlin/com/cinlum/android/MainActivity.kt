@@ -75,7 +75,7 @@ sealed class Page(val title: String) {
         var media by mutableStateOf(emptyList<MediaItem>())
         var more by mutableStateOf(true)
     }
-    class Details(val media: MediaItem) : Page(media.title)
+    class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
     class Play(val media: MediaItem) : Page(media.title)
     class Controls(val server: ServerConnection) : Page(server.name)
     class Connect(val account: LinkedPlexAccount? = null, val provider: ServerType? = null) :
@@ -100,7 +100,14 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             if (current is Page.Play) model.reload()
         }
     }
-    val open: (Page) -> Unit = { if (!model.saving) nav.add(it) }
+    val open: (Page) -> Unit = { page ->
+        if (!model.saving) {
+            val destination = if (page is Page.Details && !page.explicit &&
+                playSelectedVideo(page.media.mediaType, model.settings?.playOnVideoSelect == true)
+            ) Page.Play(page.media) else page
+            nav.add(destination)
+        }
+    }
     val select: (Tab) -> Unit = {
         if (!model.saving) {
             model.saveError = null

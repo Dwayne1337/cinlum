@@ -61,6 +61,12 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
             item {
                 Surface(shape = cardShape) {
                     Column {
+                        Choice("When selecting a video", settings.playOnVideoSelect,
+                            mapOf(false to "Show details", true to "Play or resume")) { play ->
+                            model.updateSettings { copy(playOnVideoSelect = play) }
+                        }
+                        if (settings.playOnVideoSelect) Caption("Press and hold a poster to see details.")
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Quality", settings.transcodeQuality, qualities) { quality ->
                             model.updateSettings { copy(transcodeQuality = quality) }
                         }

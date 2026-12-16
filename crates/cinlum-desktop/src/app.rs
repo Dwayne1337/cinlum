@@ -488,6 +488,53 @@ const WATCH_QUEUED: &str = "Watched status saved locally. Cinlum will retry auto
 
 const WATCH_RECEIPT_FAILED: &str = "The server saved your watched status. Cinlum will retry because it couldn't save the confirmation.";
 
+const WATCHLIST_ADDED: &str = "Added to Watchlist";
+const WATCHLIST_REMOVED: &str = "Removed from Watchlist";
+
+fn expire_watchlist_toast(
+    toast: &mut Option<String>,
+    deadline: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !deadline.is_some_and(|end| now >= end) {
+        return false;
+    }
+    *deadline = None;
+    if matches!(toast.as_deref(), Some(WATCHLIST_ADDED | WATCHLIST_REMOVED)) {
+        *toast = None;
+        return true;
+    }
+    false
+}
+
+#[test]
+fn watchlist_toast_expires_only_after_the_latest_action_and_preserves_other_notices() {
+    let now = Instant::now();
+    for message in [WATCHLIST_ADDED, WATCHLIST_REMOVED] {
+        let mut toast = Some(message.into());
+        let mut deadline = Some(now + Duration::from_secs(3));
+        assert!(!expire_watchlist_toast(&mut toast, &mut deadline, now));
+        assert_eq!(toast.as_deref(), Some(message));
+        assert!(expire_watchlist_toast(
+            &mut toast,
+            &mut deadline,
+            now + Duration::from_secs(3)
+        ));
+        assert!(toast.is_none() && deadline.is_none());
+    }
+    for replacement in [
+        None,
+        Some(WATCH_QUEUED.to_owned()),
+        Some("Link copied".to_owned()),
+    ] {
+        let mut toast = replacement.clone();
+        let mut deadline = Some(now);
+        assert!(!expire_watchlist_toast(&mut toast, &mut deadline, now));
+        assert_eq!(toast, replacement);
+        assert!(deadline.is_none());
+    }
+}
+
 fn is_watch_notice(toast: Option<&str>) -> bool {
     matches!(toast, Some(WATCH_QUEUED | WATCH_RECEIPT_FAILED))
 }
@@ -948,6 +995,7 @@ fn watched_cleanup_failure_still_confirms_the_provider_change() {
 // Commit in callback order. Only network delivery is serialized on Tokio.
 // A stalled delivery must never delay the final local write during quit.
 enum ProgressWork {
+    Heartbeat(Instant, Arc<CinlumEngine>, Progress),
     Report(Option<cinlum_core::engine::StagedProgress>, Progress),
     Watched(
         Arc<CinlumEngine>,
@@ -955,6 +1003,8 @@ enum ProgressWork {
         tokio::sync::oneshot::Sender<WatchedOutcome>,
     ),
 }
+
+const PLEX_HEARTBEAT: Duration = Duration::from_secs(5);
 
 struct ProgressQueue {
     sender: tokio::sync::mpsc::UnboundedSender<ProgressWork>,
@@ -975,6 +1025,20 @@ impl ProgressQueue {
             while let Some(work) = receiver.recv().await {
                 match work {
                     ProgressWork::Report(id, report) => deliver(id, report).await,
+                    ProgressWork::Heartbeat(sent, engine, report) => {
+                        // Skip stale ticks behind a slow provider. Preserve FIFO with Stop.
+                        if sent.elapsed() < PLEX_HEARTBEAT {
+                            let _ = engine
+                                .plex_heartbeat(
+                                    &report.owner,
+                                    &report.item,
+                                    report.position,
+                                    report.duration,
+                                    report.state == "playing",
+                                )
+                                .await;
+                        }
+                    }
                     ProgressWork::Watched(engine, change, result) => {
                         let _ =
                             result.send(engine.deliver_watched_change_outcome(change).await.into());
@@ -1412,6 +1476,7 @@ pub struct CinlumApp {
     pub libraries: Vec<LibrarySection>,
     pub all_hubs: Vec<Hub>,
     pub home_refresh: crate::state::Refresh,
+    pub home_refresh_feedback: bool,
     server_home_snapshots: HashMap<String, cinlum_core::ServerHomeSnapshot>,
 
     pub library_view: LibraryViewState,
@@ -1449,6 +1514,7 @@ pub struct CinlumApp {
     room_generation: u64,
     observed_media: Option<RoomMedia>,
     pub toast: Option<String>,
+    watchlist_toast_deadline: Option<Instant>,
     pub error_banner: Option<String>,
 
     // Reusable GPUI text inputs
@@ -1485,6 +1551,7 @@ pub struct CinlumApp {
     last_admin_poll: Instant,
     last_wt_poll: Instant,
     last_stats_poll: Instant,
+    last_plex_heartbeat: Instant,
     _quit_sub: gpui::Subscription,
     _appearance_sub: gpui::Subscription,
 }
@@ -1736,6 +1803,7 @@ impl CinlumApp {
             libraries: Vec::new(),
             all_hubs: Vec::new(),
             home_refresh: Default::default(),
+            home_refresh_feedback: false,
             server_home_snapshots: HashMap::new(),
             library_view: LibraryViewState::default(),
             detail_view: DetailViewState::default(),
@@ -1778,6 +1846,7 @@ impl CinlumApp {
             room_generation: 0,
             observed_media: None,
             toast: None,
+            watchlist_toast_deadline: None,
             error_banner: None,
             search_input,
             search_scroll: gpui::ScrollHandle::new(),
@@ -1810,6 +1879,7 @@ impl CinlumApp {
             last_admin_poll: Instant::now(),
             last_wt_poll: Instant::now(),
             last_stats_poll: Instant::now(),
+            last_plex_heartbeat: Instant::now(),
             _quit_sub: quit_sub,
             _appearance_sub: appearance_sub,
         };
@@ -1857,6 +1927,14 @@ impl CinlumApp {
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if expire_watchlist_toast(
+            &mut self.toast,
+            &mut self.watchlist_toast_deadline,
+            Instant::now(),
+        ) {
+            self.watch_notices.show_deferred(&mut self.toast);
+            cx.notify();
+        }
         // 1. Drain any pending cinlum:// deep links
         if self
             .dialog_request
@@ -1967,13 +2045,12 @@ impl CinlumApp {
             }
         }
 
-        // 5. Auto-refresh Admin Now Playing every 6s while visible
+        // Refresh just the live inventory while Now Playing is visible.
         if matches!(self.selection, Destination::ServerControls { .. })
             && self.admin_tab == AdminTab::NowPlaying
             && self.modal.is_none()
-            && self.last_admin_poll.elapsed() >= Duration::from_secs(6)
+            && self.last_admin_poll.elapsed() >= Duration::from_secs(3)
         {
-            self.last_admin_poll = Instant::now();
             self.load_admin_dashboard(true, cx);
         }
         #[cfg(target_os = "macos")]
@@ -2037,7 +2114,23 @@ impl CinlumApp {
         }
     }
 
+    fn send_heartbeat(&self, report: Option<Progress>) {
+        if let (Some(queue), Some(report)) = (&self.progress_queue, report) {
+            let _ = queue.sender.send(ProgressWork::Heartbeat(
+                Instant::now(),
+                self.engine.clone(),
+                report,
+            ));
+        }
+    }
+
     fn poll_video_and_audio_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Plex expires idle timelines by wall time. A paused or slow player
+        // may never reach the usual media-position reporting threshold.
+        let heartbeat = self.last_plex_heartbeat.elapsed() >= PLEX_HEARTBEAT;
+        if heartbeat {
+            self.last_plex_heartbeat = Instant::now();
+        }
         // Video stats
         let mut remember_subtitle = false;
         let mut video_start = None;
@@ -2277,6 +2370,20 @@ impl CinlumApp {
             self.remember_video_tracks();
         }
         self.submit_progress(video_start);
+        if heartbeat
+            && report_payload.is_none()
+            && let Some(v) = &self.active_video
+            && !v.transitioning
+            && !v.ended_notified
+            && v.player.is_some()
+            && v.item.server_type == ServerType::Plex
+            && !v.session.is_offline
+        {
+            self.send_heartbeat(Progress::video(
+                v,
+                if v.is_playing { "playing" } else { "paused" },
+            ));
+        }
         self.submit_progress(report_payload);
         if play_next {
             self.video_step_episode(1, window, cx);
@@ -2333,6 +2440,19 @@ impl CinlumApp {
             }
         }
         self.submit_progress(audio_start);
+        if heartbeat
+            && audio_report.is_none()
+            && !advance_audio
+            && let Some(a) = &self.active_audio
+            && a.offline_session.is_none()
+            && a.current_track()
+                .is_some_and(|track| track.server_type == ServerType::Plex)
+        {
+            self.send_heartbeat(Progress::audio(
+                a,
+                if a.is_playing { "playing" } else { "paused" },
+            ));
+        }
         self.submit_progress(audio_report);
         if advance_audio && !self.step_audio(1, cx) {
             self.stop_audio(cx);
@@ -3226,6 +3346,16 @@ impl CinlumApp {
     }
 
     // ---- Media Detail ----
+
+    /// Primary card and row selection. Explicit Play and View Details commands
+    /// go directly to their respective actions.
+    pub fn select_media(&mut self, item: &MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+        if cinlum_core::play_selected_video(item.media_type, self.settings.play_on_video_select) {
+            self.play_item(item.clone(), None, window, cx);
+        } else {
+            self.open_detail(item.server_id.clone(), item.id.clone(), cx);
+        }
+    }
 
     pub fn open_detail(&mut self, server_id: String, item_id: String, cx: &mut Context<Self>) {
         self.open_detail_with_history(
@@ -6287,12 +6417,14 @@ impl CinlumApp {
                         item.in_watchlist = add;
                         app.toast = Some(
                             if add {
-                                "Added to Watchlist"
+                                WATCHLIST_ADDED
                             } else {
-                                "Removed from Watchlist"
+                                WATCHLIST_REMOVED
                             }
                             .into(),
                         );
+                        app.watchlist_toast_deadline =
+                            Some(Instant::now() + Duration::from_secs(3));
                         if app.secondary.explore_member.as_deref() != Some(&member) {
                             app.secondary.update_other_watchlist(&member, &item);
                         } else {
@@ -7158,6 +7290,15 @@ impl CinlumApp {
         {
             return;
         }
+        self.last_admin_poll = Instant::now();
+        let live_libraries = self
+            .secondary
+            .admin_snapshot
+            .as_ref()
+            .filter(|snap| {
+                silent && snap.server_id == *server_id && self.secondary.admin_error.is_none()
+            })
+            .map(|snap| snap.libraries.clone());
         let target = self.selection.clone();
         let srv_id = server_id.clone();
 
@@ -7172,9 +7313,25 @@ impl CinlumApp {
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
         cx.spawn(async move |weak, cx| {
+            enum Update {
+                Full(cinlum_core::AdminDashboardSnapshot),
+                Live(Vec<cinlum_core::AdminActiveSession>),
+            }
+            let live = live_libraries.is_some();
             let res = tk
-                .spawn(async move { engine.admin_get_dashboard(srv_id).await })
-                .await;
+                .spawn(async move {
+                    if let Some(libraries) = live_libraries {
+                        engine
+                            .admin_active_sessions(&srv_id, &libraries)
+                            .await
+                            .map(Update::Live)
+                    } else {
+                        engine.admin_get_dashboard(srv_id).await.map(Update::Full)
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
             let _ = weak.update(cx, |app, cx| {
                 if app.profile_generation != generation
                     || !app.secondary.admin_refresh.finish(request)
@@ -7185,12 +7342,22 @@ impl CinlumApp {
                 }
 
                 match res {
-                    Ok(Ok(snap)) => {
+                    Ok(Update::Full(snap)) => {
                         app.secondary.admin_snapshot = Some(snap);
                         app.secondary.admin_error = None;
                     }
-                    Ok(Err(e)) => app.secondary.dashboard_refresh_failed(silent, e),
-                    Err(e) => app.secondary.dashboard_refresh_failed(silent, e),
+                    Ok(Update::Live(sessions)) => {
+                        if let Some(snap) = &mut app.secondary.admin_snapshot {
+                            snap.active_sessions = sessions;
+                        }
+                    }
+                    Err(_) if live => {
+                        app.secondary.admin_refresh.error = Some(
+                            "Now Playing could not refresh. Showing the last known sessions."
+                                .into(),
+                        );
+                    }
+                    Err(e) => app.secondary.dashboard_refresh_failed(false, e),
                 }
                 app.secondary.sync_profile_sections(app.modal.as_mut());
                 cx.notify();

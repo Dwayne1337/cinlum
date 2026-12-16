@@ -2489,6 +2489,16 @@ impl CinlumEngine {
 // Rust desktop uses this first, then loads extras and tracker scores in the background.
 // Keep the complete detail API used by the Apple clients and playback unchanged.
 impl CinlumEngine {
+    /// Refresh Now Playing without waiting for account, share and history requests.
+    pub async fn admin_active_sessions(
+        &self,
+        server_id: &str,
+        libraries: &[LibrarySection],
+    ) -> Result<Vec<AdminActiveSession>> {
+        let server = self.admin_server(server_id).await?;
+        self.plex.active_sessions(&server, libraries).await
+    }
+
     // Serialize provider delivery across launches sharing a database. Keep
     // checkpoint staging independent so a slow request cannot prevent a Stop
     // from reaching SQLite. Each waiter owns a fresh descriptor and dropping
@@ -2766,6 +2776,37 @@ impl CinlumEngine {
         let _write = self.watch_writer().await?;
         self.send_staged_progress(id, owner, item_id, position_ms, duration_ms, state)
             .await
+    }
+
+    /// Keep a live Plex timeline visible between durable checkpoints. Never
+    /// queue a failed heartbeat for offline replay or supersede a user edit.
+    pub async fn plex_heartbeat(
+        &self,
+        owner: &ProgressOwner,
+        item: &str,
+        position: i64,
+        duration: i64,
+        playing: bool,
+    ) -> Result<()> {
+        let _write = self.watch_writer().await?;
+        let Some(server) = self.playback_server(owner)? else {
+            return Ok(());
+        };
+        if server.server_type != ServerType::Plex
+            || self.storage.pending_in_other_plex_mode(owner, item, None)?
+            || self.storage.item_watch_update_id(&server, item)?.is_some()
+            || self.storage.manual_watch_change(owner, item)?.is_some()
+        {
+            return Ok(());
+        }
+        self.send_progress(
+            &server,
+            item,
+            position,
+            duration,
+            if playing { "playing" } else { "paused" },
+        )
+        .await
     }
 
     fn playback_server(&self, owner: &ProgressOwner) -> Result<Option<ServerConnection>> {
@@ -3619,6 +3660,9 @@ impl CinlumEngine {
                 &session,
             )
         });
+        if handoff.is_some() {
+            self.plex.identify_playback(&resolved, &mut session);
+        }
         Ok((Some(detail), session, part, Some(resolved)))
     }
 
