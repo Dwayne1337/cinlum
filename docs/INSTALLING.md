@@ -82,3 +82,15 @@ Cinlum stores profiles and settings in its own `cinlum.sqlite3` database.
 The macOS app bundle and the iPhone, iPad and Apple TV source builds register
 `cinlum://` links. On Windows and Linux, pass the link as a command-line
 argument to the desktop executable. Android does not register this scheme.
+
+## Desktop installer experiment
+
+The [test releases](https://github.com/Dwayne1337/cinlum-release-test/releases) use a separate Velopack feed. Quit other instances first. Test installations share the normal profile unless you set `CINLUM_DATA_DIR` to an empty private directory before launching.
+
+1. Install test package 1.0.1. On Linux, save the AppImage in a writable location and make it executable.
+2. Open **Settings → General → Check for updates**.
+3. Choose **Update and restart**. After relaunch, confirm **Cinlum test 1.0.2** in Settings and check again.
+
+These package versions exercise replacement using the same Cinlum 1.0.0 application code. The CLI reports the underlying application version. The test packages include libmpv. Linux still requires compatible system libraries, graphics drivers and AppImage support. Windows builds lack Authenticode signing. Mac builds use ad-hoc signing and lack notarization.
+
+Only builds made with `CINLUM_RELEASE_TEST=1` through the desktop scripts enable the test updater. The controls require an installed package with Velopack metadata. The updater trusts the public test repository over HTTPS and verifies downloads against the release feed. There is no independent signing key for the feed. Keep this experiment separate from production distribution.

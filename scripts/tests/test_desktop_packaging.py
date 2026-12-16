@@ -321,6 +321,13 @@ class DesktopPackagingTests(unittest.TestCase):
         self.assertIn("forbidden debug-bridge marker", result.stderr)
         self.assertFalse((project / "target/ci/licenses").exists())
 
+    def test_installer_build_explicitly_opts_in_to_the_test_feed(self):
+        project, env = self.fixture_project("Linux")
+        self.assert_ok(self.run_project(project, dict(env, CINLUM_RELEASE_TEST="1")))
+        args = self.calls("cargo")[0][1]
+        self.assertEqual(args[args.index("--features") + 1], "cinlum-desktop/release-test")
+        self.assertIn("--locked", args)
+
     def test_linux_build_keeps_guard_and_selects_desktop_binary(self):
         project, env = self.fixture_project("Linux")
         result = self.run_project(project, env)
@@ -423,7 +430,8 @@ class DesktopPackagingTests(unittest.TestCase):
         dependency = Path(env["FIXTURE_VELORRA_MANIFEST"]).parent
         for name in ("LICENSE", "COPYRIGHT", "THIRD_PARTY_NOTICES.md", "licenses/nested/component.txt"):
             self.assertEqual((notices / name).read_bytes(), (dependency / name).read_bytes())
-        self.assertEqual(self.calls("cargo")[1][1], ["metadata", "--locked", "--format-version", "1"])
+        self.assertEqual(self.calls("cargo")[1][1], ["metadata", "--locked", "--features",
+                                                     "cinlum-desktop/release-test", "--format-version", "1"])
         self.assertEqual(len(self.calls("python3")), 4)
         self.assertEqual(len(self.calls("sips")), 10)
         self.assertEqual(len(self.calls("iconutil")), 1)
