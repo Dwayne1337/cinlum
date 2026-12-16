@@ -34,7 +34,7 @@ with open(os.environ["FIXTURE_CALLS"], "a") as log:
     build_env = {key: os.environ.get(key) for key in ("MACOSX_DEPLOYMENT_TARGET", "CINLUM_BUILD_COMMIT", "CINLUM_BUILD_NUMBER", "CINLUM_BUILD_CHANNEL")}
     log.write(json.dumps([name, args, os.environ.get("LC_ALL"), build_env]) + "\n")
 if name == "uname":
-    print(os.environ.get("FIXTURE_OS", "Darwin"))
+    print(os.environ.get("FIXTURE_ARCH", "arm64") if args == ["-m"] else os.environ.get("FIXTURE_OS", "Darwin"))
 elif name == "sw_vers":
     print(os.environ.get("FIXTURE_OS_BUILD", "26A428"))
 elif name == "cargo":
@@ -179,14 +179,21 @@ class DesktopPackagingTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(project / "scripts/version.py"), "stamp", "--channel", "nightly", "--build", "123", "--sha", "1" * 40, "--date", "20261212"], text=True, capture_output=True)
         self.assert_ok(result)
 
+    def test_intel_mac_stops_before_cargo(self):
+        project, env = self.fixture_project()
+        result = self.run_project(project, dict(env, FIXTURE_ARCH="x86_64"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Apple silicon", result.stderr)
+        self.assertFalse(self.calls("cargo"))
+
     def test_macos_build_pins_deployment_target_and_respects_explicit_override(self):
         project, env = self.fixture_project()
         env.pop("MACOSX_DEPLOYMENT_TARGET", None)
         self.assert_ok(self.run_project(project, env))
-        self.assertEqual(self.calls("cargo")[0][3]["MACOSX_DEPLOYMENT_TARGET"], "14.0")
-        self.calls_file.unlink()
-        self.assert_ok(self.run_project(project, dict(env, MACOSX_DEPLOYMENT_TARGET="15.0")))
         self.assertEqual(self.calls("cargo")[0][3]["MACOSX_DEPLOYMENT_TARGET"], "15.0")
+        self.calls_file.unlink()
+        self.assert_ok(self.run_project(project, dict(env, MACOSX_DEPLOYMENT_TARGET="26.0")))
+        self.assertEqual(self.calls("cargo")[0][3]["MACOSX_DEPLOYMENT_TARGET"], "26.0")
 
     def test_source_release_stamp_is_exported_to_compiler_and_ci_env_takes_priority(self):
         project, env = self.fixture_project("Linux")

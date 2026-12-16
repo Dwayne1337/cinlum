@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 
-from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_suffix, expected_kinds,
+from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_suffix, historical_kinds,
                                release_platforms, source_nightly_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,7 +176,7 @@ def listed_manifest(release: dict) -> dict | None:
             return None
         verified_companion(metadata, uploaded)
         artifacts = []
-        for kind in expected_kinds(metadata):
+        for kind in historical_kinds(metadata):
             filename = f"Cinlum-{metadata['version']}-{kind}{artifact_suffix(kind)}"
             asset = uploaded[filename]
             artifacts.append({"file": filename, "kind": kind, "bytes": asset["size"],

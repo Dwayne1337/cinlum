@@ -30,7 +30,7 @@ For a desktop downgrade, quit Cinlum and launch the older executable with `CINLU
 
 ## macOS
 
-Download the archive for Apple silicon (arm64) or Intel (x64), unzip it, and move Cinlum.app into Applications. Install the playback runtime:
+Download the Apple silicon (arm64) archive, unzip it, and move Cinlum.app into Applications. Install the playback runtime:
 
 ~~~bash
 brew install mpv
@@ -38,7 +38,7 @@ brew install mpv
 
 The current archive uses an ad-hoc signature and is not notarized with an Apple Developer ID. macOS may require approval through System Settings → Privacy & Security after you attempt to open it. Check the release provenance first; do not disable Gatekeeper globally.
 
-The app requires macOS 14 or newer. The archive does not bundle Homebrew libraries, so update mpv through Homebrew independently.
+Cinlum requires an Apple silicon Mac running macOS 15 Sequoia or newer. The archive does not bundle Homebrew libraries, so update mpv through Homebrew independently.
 
 ## Windows
 

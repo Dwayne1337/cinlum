@@ -77,7 +77,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertIn("@author9", item["body"])
                 self.assertIn("cinlum-history-v1", item["body"])
                 self.assertEqual(notes.listed_manifest(item), manifest)
-                self.assertEqual(len(item["assets"]), 10 if oversized else 9)
+                self.assertEqual(len(item["assets"]), 9 if oversized else 8)
                 if oversized:
                     self.assertIn("2000 changes from 10 contributors", item["body"])
                     self.assertIn("## Highlights", item["body"])

@@ -32,13 +32,13 @@ MIRRORS = (
     "apps/android/app/build.gradle.kts", "scripts/build-desktop.sh",
 )
 OS_TARGETS = {
-    "macos": {"macos-arm64", "macos-x64"},
+    "macos": {"macos-arm64"},
     "windows": {"windows-x64"},
     "linux": {"linux-x64", "linux-arm64"},
     "android": {"android"},
 }
 EXTENSIONS = {
-    "macos-arm64": ".zip", "macos-x64": ".zip", "windows-x64": ".zip",
+    "macos-arm64": ".zip", "windows-x64": ".zip",
     "linux-x64": ".tar.gz", "linux-arm64": ".tar.gz", "android": ".apk",
     "source": ".tar.gz",
 }

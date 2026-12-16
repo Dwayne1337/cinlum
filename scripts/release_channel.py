@@ -18,7 +18,7 @@ import sys
 import threading
 
 from release_notes import FULL_NOTES, history_manifest, resolve_tag_commit, verified_companion
-from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, output_value, plan,
+from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, historical_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -267,7 +267,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         raise ValueError("Nightly version is older than its source VERSION")
     expected_names = {MANIFEST, CHECKSUMS, *verified_companion(data, assets)}
     entries = data.get("artifacts")
-    required = expected_kinds(data)
+    required = historical_kinds(data)
     source_nightly_platforms(data)
     if not isinstance(entries, list) or len(entries) != len(required):
         raise ValueError("Nightly manifest must cover exactly the selected platform/source artifacts")
@@ -310,7 +310,9 @@ def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         raise ValueError("Invalid published release artifacts")
     uploaded = {asset["name"] for asset in release["assets"] if asset.get("state") == "uploaded"}
-    for kind in expected_kinds({"platforms": platforms}):
+    for kind in historical_kinds(manifest):
+        if kind != "source" and kind.split("-", 1)[0] not in platforms:
+            continue
         filename = f"Cinlum-{release['tag_name'][1:]}-{kind}{artifact_suffix(kind)}"
         if filename not in uploaded or not any(entry.get("kind") == kind and entry.get("file") == filename
                                                for entry in entries):
@@ -352,7 +354,7 @@ def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.da
             continue
         # A missing upload cannot prove coverage. Only skip a definite subset
         # here. Unexpected records, failed reads and bad checksums remain fatal.
-        required = {f"Cinlum-{tag[1:]}-{kind}{artifact_suffix(kind)}" for kind in ALL_KINDS}
+        required = {f"Cinlum-{tag[1:]}-{kind}{artifact_suffix(kind)}" for kind in historical_kinds(manifest)}
         if "full_release_notes" in manifest:
             required.add(FULL_NOTES)
         names = {asset["name"] for asset in assets}

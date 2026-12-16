@@ -239,7 +239,7 @@ class ReleaseNotesTests(unittest.TestCase):
         result = notes.render(promoted, REPO, "## What's Changed", NIGHTLY["tag"])
         self.assertIn("The selected nightly included only Windows", result)
         self.assertIn("rebuilt all release packages", result)
-        self.assertIn("- Downloads: macOS Apple silicon/Intel, Windows x64, Linux x64/ARM64", result)
+        self.assertIn("- Downloads: macOS Apple silicon, Windows x64, Linux x64/ARM64", result)
 
     def test_long_changelog_has_bounded_highlights_and_preserves_every_entry(self):
         body = "\n".join(f"* Change {n} by @alice in https://github.com/{REPO}/pull/{n}" for n in range(1, 21))
@@ -293,7 +293,7 @@ class ReleaseNotesTests(unittest.TestCase):
         notes.validate(metadata, REPO, "", "")
         result = notes.render(metadata, REPO, "## What's Changed")
         self.assertLess(result.index("**Downloads in this release:**"), result.index("## What's Changed"))
-        for expected in ("macOS Apple silicon/Intel", "matching source archive", "SHA256SUMS", "libmpv", "not notarized"):
+        for expected in ("macOS Apple silicon", "matching source archive", "SHA256SUMS", "libmpv", "not notarized"):
             self.assertIn(expected, result)
         for absent in ("Windows", "Linux", "Android APK", "Authenticode"):
             self.assertNotIn(absent, result)
@@ -316,13 +316,13 @@ class ReleaseNotesTests(unittest.TestCase):
         result = notes.render(metadata, REPO, "## What's Changed", NIGHTLY["tag"])
         self.assertIn("The selected nightly included only macOS", result)
         self.assertIn("Stable passed the full platform gate and rebuilt all release packages", result)
-        for expected in ("macOS Apple silicon/Intel", "Windows x64", "Linux x64/ARM64", "signed Android APK"):
+        for expected in ("macOS Apple silicon", "Windows x64", "Linux x64/ARM64", "signed Android APK"):
             self.assertIn(expected, result)
         self.assertNotIn("were not run for this partial nightly", result)
 
     def test_legacy_metadata_without_platforms_keeps_full_download_list(self):
         result = notes.render(STABLE, REPO, "## What's Changed")
-        for expected in ("macOS Apple silicon/Intel", "Windows x64", "Linux x64/ARM64", "signed Android APK", "matching source archive"):
+        for expected in ("macOS Apple silicon", "Windows x64", "Linux x64/ARM64", "signed Android APK", "matching source archive"):
             self.assertIn(expected, result)
         self.assertNotIn("**Downloads in this release:**", result)
 

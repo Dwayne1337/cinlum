@@ -48,7 +48,7 @@ def release_fixture(channel, base, sha, build, date, published, platforms):
     tag = "v" + version
     entries = []
     scope = {"channel": channel} if platforms is None else {"channel": channel, "platforms": platforms}
-    for kind in sorted(CHANNEL.expected_kinds(scope)):
+    for kind in sorted(CHANNEL.historical_kinds(scope)):
         suffix = ".apk" if kind == "android" else ".tar.gz" if kind in {"source", "linux-x64", "linux-arm64"} else ".zip"
         entries.append({"file": f"Cinlum-{version}-{kind}{suffix}", "kind": kind, "bytes": 123, "sha256": "a" * 64})
     manifest = {

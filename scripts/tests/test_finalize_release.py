@@ -36,6 +36,8 @@ def release_fixture(*, channel="nightly", platforms=None, build=202, identifier=
         "source_nightly": f"v{base}-nightly.20261213.101" if channel == "stable" else "",
         "source_nightly_platforms": ["macos"] if channel == "stable" else [],
     }
+    if "macos" in platforms:
+        manifest["macos_architectures"] = ["arm64"]
     if channel == "stable":
         source, _, _ = release_fixture(build=101, identifier=8, published=True, base=base)
         manifest["source_nightly_identity"] = CHANNEL.nightly_identity(source)
