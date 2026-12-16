@@ -27,6 +27,9 @@ regex.workspace = true
 roxmltree = "0.21"
 same-file = "1.0.6"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 

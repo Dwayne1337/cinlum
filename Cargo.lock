@@ -906,6 +906,7 @@ version = "1.0.0"
 dependencies = [
  "futures-util",
  "jni",
+ "libc",
  "rand 0.10.5",
  "regex",
  "reqwest",

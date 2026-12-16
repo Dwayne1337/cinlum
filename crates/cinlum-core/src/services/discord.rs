@@ -2,7 +2,10 @@
 mod imp {
     use serde_json::json;
     use std::io::{Read, Write};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
@@ -143,12 +146,42 @@ mod imp {
             .unwrap_or(CINLUM_APP_ID)
     }
 
+    fn private_runtime_dir() -> Option<PathBuf> {
+        // Ask macOS directly. TMPDIR may be overridden or point to shared /tmp.
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        // SAFETY: confstr receives a writable buffer and its exact byte capacity.
+        let len = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        };
+        if len <= 1 || len > buf.len() {
+            return None;
+        }
+        let dir = PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len - 1]));
+        let meta = dir.symlink_metadata().ok()?;
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        (dir.is_absolute() && meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0)
+            .then_some(dir)
+    }
+
+    fn is_local_socket(path: &Path) -> bool {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+    }
+
     fn connect() -> Option<UnixStream> {
         let override_id = std::env::var("CINLUM_DISCORD_APP_ID").ok();
         let id = application_id(override_id.as_deref());
-        let tmp = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into());
+        let tmp = private_runtime_dir()?;
         (0..10).find_map(|i| {
-            let path = format!("{}/discord-ipc-{}", tmp.trim_end_matches('/'), i);
+            let path = tmp.join(format!("discord-ipc-{i}"));
+            if !is_local_socket(&path) {
+                return None;
+            }
             let stream = UnixStream::connect(path).ok()?;
             handshake(stream, id).ok()
         })
@@ -239,6 +272,22 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn discovery_uses_private_macos_directory_and_skips_redirected_sockets() {
+            let dir = private_runtime_dir().unwrap();
+            assert_ne!(
+                dir.canonicalize().unwrap(),
+                Path::new("/tmp").canonicalize().unwrap()
+            );
+            let test_dir = tempfile::tempdir_in(dir).unwrap();
+            let socket = test_dir.path().join("socket");
+            let link = test_dir.path().join("link");
+            let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            std::os::unix::fs::symlink(&socket, &link).unwrap();
+            assert!(is_local_socket(&socket));
+            assert!(!is_local_socket(&link));
+        }
 
         #[test]
         fn application_id_defaults_to_cinlum_unless_overridden() {
