@@ -64,6 +64,11 @@ struct AVPlaybackRoute {
         self.hls = hls
     }
 
+    // A direct file requiring conversion still needs libmpv offline.
+    func prefersPictureInPicture(enabled: Bool, audioOnly: Bool, shader: String, needsConversion: Bool) -> Bool {
+        enabled && !audioOnly && shader == "none" && (!needsConversion || hls != nil)
+    }
+
     var hasFallback: Bool { hls != nil && preferred != hls }
 
     mutating func takeFallback() -> URL? {

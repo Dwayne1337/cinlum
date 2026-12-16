@@ -13,7 +13,7 @@ import SwiftUI
 /// Unified native Apple video player engine:
 /// - On macOS with `libmpv` available: plays ALL containers & codecs natively (MKV, HEVC, AV1,
 ///   VP9, DTS, TrueHD, AC3/EAC3, ASS/SSA/PGS subtitles, shaders) via `MpvBackend` OpenGL renderer.
-/// - On iOS, direct playback uses libmpv with Metal, including software decoding.
+/// - On iOS, AVKit supports Picture in Picture. Direct playback can fall back to libmpv with Metal.
 /// - On tvOS, iOS compatibility streams, or macOS without `libmpv`: uses `AVPlayer` with automatic HLS Direct Stream
 ///   selection when the container or codec requires server conversion.
 @MainActor
@@ -60,6 +60,8 @@ final class VideoPlayerEngine: ObservableObject {
     let mpvBackend = MobileMpv()
     @Published private(set) var audioOnly = false
     private var expectsVideo = false
+    var automaticPiP = false
+    private var canRetryWithMpv = false
     private var protectedStream = false
     #endif
 
@@ -270,26 +272,35 @@ final class VideoPlayerEngine: ObservableObject {
             (version?.streams.contains { $0.kind == .audio } == true || ["ac3", "dts"].contains(container)))
         expectsVideo = !video.isEmpty || version?.streams.contains { $0.kind == .video } == true
         protectedStream = video == "encv" || audio == "enca" || version?.audioCodec?.lowercased() == "enca"
-        if plexSubtitleID == nil, session.isDirectPlay && !["m3u8", "hls"].contains(container) {
-            let sound = AVAudioSession.sharedInstance()
-            try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
-            try? sound.setActive(true)
-            if mpvBackend.start(session: session, settings: settings, muted: isMuted, paused: !isPlaying,
-                                startMs: currentTimeMs, audioOnly: self.audioOnly) {
-                usesMpvBackend = true
-                usingHLS = false
-                backendName = "libmpv"
-                if !self.audioOnly {
-                    mpvBackend.fit(videoFit)
-                    setZoom(videoZoom, notify: false)
-                }
-                startMpvPolling()
-                return
-            }
-        }
+        let directFile = plexSubtitleID == nil && session.isDirectPlay && !["m3u8", "hls"].contains(container)
+        let preferNative = avRoute.prefersPictureInPicture(enabled: automaticPiP, audioOnly: self.audioOnly,
+            shader: settings.shaderPreset, needsConversion: needsConversion)
+        canRetryWithMpv = directFile && preferNative
+        if directFile && !preferNative && startMobileMpv(session, settings: settings) { return }
         #endif
         beginPlayback(restarting: false)
     }
+
+    #if os(iOS)
+    private func startMobileMpv(_ session: PlaybackSessionInfo, settings: AppSettings) -> Bool {
+        let sound = AVAudioSession.sharedInstance()
+        try? sound.setCategory(.playback, mode: self.audioOnly ? .default : .moviePlayback)
+        try? sound.setActive(true)
+        if mpvBackend.start(session: session, settings: settings, muted: isMuted, paused: !isPlaying,
+                            startMs: currentTimeMs, audioOnly: self.audioOnly) {
+            usesMpvBackend = true
+            usingHLS = false
+            backendName = "libmpv"
+            if !self.audioOnly {
+                mpvBackend.fit(videoFit)
+                setZoom(videoZoom, notify: false)
+            }
+            startMpvPolling()
+            return true
+        }
+        return false
+    }
+    #endif
 
     func retryPlayback() {
         isPlaying = true
@@ -401,7 +412,7 @@ final class VideoPlayerEngine: ObservableObject {
                         if self.pendingSeekMs == target { self.pendingSeekMs = nil }
                     }
                     #if os(iOS)
-                    if self.expectsVideo && !self.usingHLS && self.avRoute.hasFallback,
+                    if self.expectsVideo && !self.usingHLS && (self.avRoute.hasFallback || self.canRetryWithMpv),
                        let tracks = try? await asset.loadTracks(withMediaType: .video), tracks.isEmpty {
                         self.failAVItem(item)
                         return
@@ -448,6 +459,19 @@ final class VideoPlayerEngine: ObservableObject {
 
     private func failAVItem(_ item: AVPlayerItem) {
         guard avPlayer.currentItem === item else { return }
+        #if os(iOS)
+        // Try the original file once if the system decoder or conversion fails.
+        if canRetryWithMpv, plexSubtitleID == nil, let session = avSession, let settings = currentSettings {
+            canRetryWithMpv = false
+            if startMobileMpv(session, settings: settings) {
+                clearAVObservers()
+                avPlayer.pause()
+                avPlayer.replaceCurrentItem(with: nil)
+                pendingSeekMs = nil
+                return
+            }
+        }
+        #endif
         // Consume the alternate once. Never bounce back to a broken direct URL.
         if plexSubtitleID == nil, let session = avSession, let hls = avRoute.takeFallback() {
             startAVItem(hls, session: session)
@@ -1147,7 +1171,37 @@ struct NativeVideoSurfaceView: NSViewRepresentable {
     }
 }
 #else
+#if os(iOS)
+@MainActor
+final class PictureInPictureState: NSObject, ObservableObject, @MainActor AVPlayerViewControllerDelegate {
+    @Published private(set) var presenting = false
+
+    func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        presenting = true
+    }
+
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+                              failedToStartPictureInPictureWithError error: Error) {
+        presenting = false
+    }
+
+    func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        presenting = false
+    }
+
+    func playerViewController(_ playerViewController: AVPlayerViewController,
+                              restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        // The inline player stays mounted while the app is in the background.
+        completionHandler(playerViewController.viewIfLoaded?.window != nil)
+    }
+}
+#endif
+
 struct NativeVideoSurfaceView: UIViewControllerRepresentable {
+    #if os(iOS)
+    let pip: PictureInPictureState
+    let automaticPiP: Bool
+    #endif
     let player: AVPlayer
     let fit: VideoFit
     let refreshRateMatching: Bool
@@ -1163,7 +1217,9 @@ struct NativeVideoSurfaceView: UIViewControllerRepresentable {
         vc.showsPlaybackControls = false
         #if !os(tvOS)
         vc.allowsVideoFrameAnalysis = false
-        vc.allowsPictureInPicturePlayback = true
+        vc.delegate = pip
+        vc.allowsPictureInPicturePlayback = automaticPiP
+        vc.canStartPictureInPictureAutomaticallyFromInline = automaticPiP
         #endif
         vc.view.backgroundColor = .black
         return vc
@@ -1174,6 +1230,10 @@ struct NativeVideoSurfaceView: UIViewControllerRepresentable {
         if uiViewController.appliesPreferredDisplayCriteriaAutomatically != refreshRateMatching {
             uiViewController.appliesPreferredDisplayCriteriaAutomatically = refreshRateMatching
         }
+        #endif
+        #if os(iOS)
+        uiViewController.allowsPictureInPicturePlayback = automaticPiP
+        uiViewController.canStartPictureInPictureAutomaticallyFromInline = automaticPiP
         #endif
         uiViewController.player = player
         switch fit {
