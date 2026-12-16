@@ -616,6 +616,55 @@ impl CinlumApp {
         }
     }
 
+    // Compare preferences, not player state. Changing one default must leave
+    // session overrides (including remembered title sync) alone.
+    pub fn playback_settings_changed(
+        &mut self,
+        old: &cinlum_core::AppSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.persist_settings(cx);
+        if let Some(p) = self.active_audio.as_ref().and_then(|a| a.player.as_ref()) {
+            p.update_playback_options(old, &self.settings, false);
+        }
+        let Some(v) = &mut self.active_video else {
+            return;
+        };
+        let a = old.playback_defaults.normalized();
+        let b = self.settings.playback_defaults.normalized();
+        if let Some(p) = &v.player {
+            p.update_playback_options(old, &self.settings, true);
+            if a.volume != b.volume {
+                v.volume = b.volume;
+                p.set_double("volume", b.volume * 100.0);
+            }
+            if a.subtitle_position != b.subtitle_position {
+                v.subtitle_position = b.subtitle_position;
+                p.set_double("sub-pos", b.subtitle_position as f64);
+            }
+            if a.audio_delay_ms != b.audio_delay_ms {
+                v.audio_delay_ms = b.audio_delay_ms;
+                p.set_double("audio-delay", b.audio_delay_ms as f64 / 1000.0);
+            }
+            if a.subtitle_delay_ms != b.subtitle_delay_ms {
+                v.subtitle_delay_ms = b.subtitle_delay_ms;
+                p.set_double("sub-delay", b.subtitle_delay_ms as f64 / 1000.0);
+            }
+        }
+        if a.zoom != b.zoom {
+            self.video_set_zoom(b.zoom, cx);
+        }
+        if a.fit != b.fit {
+            self.video_set_fit(b.fit, cx);
+        }
+        if a.speed != b.speed {
+            self.video_set_speed(b.speed, cx);
+        }
+        if old.shader_preset != self.settings.shader_preset {
+            self.video_apply_shader(&self.settings.shader_preset.clone(), cx);
+        }
+    }
+
     pub fn video_set_zoom(&mut self, scale: f64, cx: &mut Context<Self>) {
         if let Some(v) = &mut self.active_video {
             v.zoom = scale.clamp(0.5, 3.0);
@@ -1449,8 +1498,10 @@ impl CinlumApp {
             return;
         }
         player.invalidate_frame();
-        self.settings.shader_preset = preset.to_string();
-        self.persist_settings(cx);
+        if self.settings.shader_preset != preset {
+            self.settings.shader_preset = preset.to_string();
+            self.persist_settings(cx);
+        }
     }
 }
 

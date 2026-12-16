@@ -600,13 +600,7 @@ impl MpvPlayer {
         set_opt("embeddedfonts", "yes");
         set_opt("sub-font-size", &settings.subtitle_font_size.to_string());
         set_opt("sub-color", &settings.subtitle_color_hex);
-        set_opt(
-            "sub-back-color",
-            &format!(
-                "#{:02X}000000",
-                (settings.subtitle_bg_opacity.clamp(0.0, 1.0) * 255.0) as u8
-            ),
-        );
+        set_opt("sub-back-color", &subtitle_background(settings));
         set_opt("ytdl", "no");
         set_opt("terminal", "no");
         // GPUI owns the clipboard. mpv's unused native clipboard backend can
@@ -1221,6 +1215,66 @@ impl MpvPlayer {
         self.frame_dirty.store(true, Ordering::Release);
     }
 
+    pub fn update_playback_options(&self, old: &AppSettings, new: &AppSettings, video: bool) {
+        if old.cache_ahead != new.cache_ahead {
+            self.set_string("cache-secs", &cache_seconds(new).to_string());
+        }
+        if old.audio_channel_limit != new.audio_channel_limit {
+            self.set_string("audio-channels", audio_channels(new));
+        }
+        if old.audio_passthrough != new.audio_passthrough {
+            if new.audio_passthrough {
+                unsafe {
+                    (self.api.mpv_request_log_messages)(self.handle, c"error".as_ptr());
+                }
+            }
+            self.audio_output_failed.store(false, Ordering::Release);
+            self.passthrough_enabled
+                .store(new.audio_passthrough, Ordering::Release);
+            self.set_string("audio-spdif", passthrough_codecs(new));
+        }
+        if old.loudness_normalization != new.loudness_normalization {
+            self.set_normalization(new.loudness_normalization);
+        }
+        if !video {
+            return;
+        }
+        if old.hardware_decoding != new.hardware_decoding {
+            self.set_string(
+                "hwdec",
+                if !new.hardware_decoding {
+                    "no"
+                } else if self.supports_shaders() {
+                    "auto-safe"
+                } else {
+                    "auto-copy"
+                },
+            );
+        }
+        if old.subtitle_font_size != new.subtitle_font_size {
+            self.set_double("sub-font-size", new.subtitle_font_size as f64);
+        }
+        if old.subtitle_color_hex != new.subtitle_color_hex {
+            self.set_string("sub-color", &new.subtitle_color_hex);
+        }
+        if old.subtitle_bg_opacity != new.subtitle_bg_opacity {
+            self.set_string("sub-back-color", &subtitle_background(new));
+        }
+        let a = old.playback_defaults.normalized();
+        let b = new.playback_defaults.normalized();
+        for (key, before, after) in [
+            ("brightness", a.brightness, b.brightness),
+            ("contrast", a.contrast, b.contrast),
+            ("saturation", a.saturation, b.saturation),
+            ("gamma", a.gamma, b.gamma),
+        ] {
+            if before != after {
+                self.set_double(key, after);
+            }
+        }
+        self.invalidate_frame();
+    }
+
     pub fn set_normalization(&self, enabled: bool) {
         if enabled == self.normalization_enabled.load(Ordering::Acquire) {
             return;
@@ -1521,6 +1575,25 @@ fn passthrough_codecs(settings: &AppSettings) -> &'static str {
     }
 }
 
+fn cache_seconds(settings: &AppSettings) -> i32 {
+    cinlum_core::cache_ahead_seconds(settings.cache_ahead).unwrap_or(3_600_000)
+}
+
+fn audio_channels(settings: &AppSettings) -> &'static str {
+    match settings.audio_channel_limit {
+        cinlum_core::AudioChannelLimit::Auto => "auto",
+        cinlum_core::AudioChannelLimit::Surround51 => "5.1",
+        cinlum_core::AudioChannelLimit::Stereo => "stereo",
+    }
+}
+
+fn subtitle_background(settings: &AppSettings) -> String {
+    format!(
+        "#{:02X}000000",
+        (settings.subtitle_bg_opacity.clamp(0.0, 1.0) * 255.0) as u8
+    )
+}
+
 fn apply_playback_options(
     mut set_opt: impl FnMut(&str, &str),
     session: &PlaybackSessionInfo,
@@ -1528,7 +1601,7 @@ fn apply_playback_options(
 ) {
     // A renderer can survive multiple streams. Restore mpv's default time
     // horizon on Automatic so the previous stream's target cannot carry over.
-    let seconds = cinlum_core::cache_ahead_seconds(settings.cache_ahead).unwrap_or(3_600_000);
+    let seconds = cache_seconds(settings);
     set_opt("cache", "yes");
     set_opt("cache-secs", &seconds.to_string());
     set_opt("demuxer-max-bytes", "150MiB");
@@ -1537,11 +1610,7 @@ fn apply_playback_options(
     // Core authenticates each provider URL. mpv's global headers would
     // also apply to redirects, sidecar subtitles and nested resources.
     let resume_ms = session.resume_position_ms;
-    match settings.audio_channel_limit {
-        cinlum_core::AudioChannelLimit::Auto => set_opt("audio-channels", "auto"),
-        cinlum_core::AudioChannelLimit::Surround51 => set_opt("audio-channels", "5.1"),
-        cinlum_core::AudioChannelLimit::Stereo => set_opt("audio-channels", "stereo"),
-    }
+    set_opt("audio-channels", audio_channels(settings));
     if resume_ms > 0 {
         set_opt("start", &format!("{:.3}", resume_ms as f64 / 1000.0));
     }
@@ -1701,6 +1770,49 @@ mod transition_tests {
             scrub_bif_url: None,
         };
         (dir, session)
+    }
+
+    #[test]
+    #[ignore = "requires local ffmpeg and libmpv"]
+    fn cache_target_changes_on_an_open_stream() {
+        use cinlum_core::CacheAhead;
+        use std::time::{Duration, Instant};
+        let (_dir, session) = audio_fixture("420");
+        let mut settings = AppSettings {
+            cache_ahead: CacheAhead::ThirtySeconds,
+            ..Default::default()
+        };
+        let player = MpvPlayer::start_audio(&session, &settings).unwrap();
+        let wait = |seconds| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let stats = player.poll_stats();
+                if stats.cache_duration_ms >= seconds * 1000 - 1000 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{stats:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(30_i64);
+        player.set_flag("pause", true);
+        for (target, seconds) in [(CacheAhead::FiveMinutes, 300), (CacheAhead::Automatic, 400)] {
+            let next = AppSettings {
+                cache_ahead: target,
+                ..settings.clone()
+            };
+            player.update_playback_options(&settings, &next, false);
+            assert_eq!(
+                player.get_double("options/cache-secs"),
+                Some(cache_seconds(&next) as f64)
+            );
+            if target == CacheAhead::FiveMinutes {
+                assert_eq!(player.get_flag("pause"), Some(true));
+                player.set_flag("pause", false);
+            }
+            wait(seconds);
+            settings = next;
+        }
     }
 
     #[test]

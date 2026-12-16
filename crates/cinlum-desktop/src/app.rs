@@ -4740,7 +4740,6 @@ impl CinlumApp {
         let tk = self.tokio.clone();
         let sid = item.server_id.clone();
         let iid = item.id.clone();
-        let settings = self.settings.clone();
         let generation = self.playback_generation;
         let restore = self
             .playback_restore
@@ -4750,7 +4749,7 @@ impl CinlumApp {
         let quality = restore
             .as_ref()
             .and_then(|r| r.replacement_quality(&sid, &iid))
-            .unwrap_or(settings.transcode_quality);
+            .unwrap_or(self.settings.transcode_quality);
 
         cx.spawn_in(window, async move |weak, cx| {
             let res = tk
@@ -4909,12 +4908,22 @@ impl CinlumApp {
                             if let Some(player) = previous_player.filter(|p| !p.is_loading()) {
                                 player
                                     .load_video(
-                                        &session, &settings, audio_ord, sub_ord, ext_sub, staged,
+                                        &session,
+                                        &app.settings,
+                                        audio_ord,
+                                        sub_ord,
+                                        ext_sub,
+                                        staged,
                                     )
                                     .map(|_| player)
                             } else {
                                 MpvPlayer::start_video(
-                                    &session, &settings, audio_ord, sub_ord, ext_sub, staged,
+                                    &session,
+                                    &app.settings,
+                                    audio_ord,
+                                    sub_ord,
+                                    ext_sub,
+                                    staged,
                                 )
                             };
                         if staged && let Err(error) = &loaded {
@@ -5660,7 +5669,6 @@ impl CinlumApp {
         let generation = self.audio_generation;
         let engine = Arc::clone(&self.engine);
         let tk = self.tokio.clone();
-        let settings = self.settings.clone();
         let sid = track.server_id.clone();
         let iid = track.id.clone();
         let fetch_lyrics = offline.is_none();
@@ -5692,7 +5700,7 @@ impl CinlumApp {
                         .map_err(|e| e.to_string())
                         .and_then(|result| result.map_err(|e| e.to_string()))
                         .and_then(|session| {
-                            MpvPlayer::start_audio(&session, &settings)
+                            MpvPlayer::start_audio(&session, &app.settings)
                                 .map(|player| (session, player))
                                 .map_err(|e| e.to_string())
                         });
