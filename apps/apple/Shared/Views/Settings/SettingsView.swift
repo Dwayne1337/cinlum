@@ -252,6 +252,11 @@ struct SettingsView: View {
     private var mobilePlayback: some View {
         Form {
             Section {
+                videoSelectionPicker
+            } footer: {
+                Text("Applies to movies, episodes and clips. Press and hold a poster for more options.")
+            }
+            Section {
                 Picker("Quality", selection: $appState.settings.transcodeQuality) {
                     Text("Original").tag(TranscodeQuality.original)
                     Text("1080p · 20 Mbps").tag(TranscodeQuality.p1080Mbps20)
@@ -631,6 +636,13 @@ struct SettingsView: View {
         }
     }
 
+    private var videoSelectionPicker: some View {
+        Picker("When selecting a video", selection: $appState.settings.playOnVideoSelect) {
+            Text("Show details").tag(false)
+            Text("Play or resume").tag(true)
+        }
+    }
+
     private var bufferPicker: some View {
         Picker("Buffer ahead", selection: $appState.settings.cacheAhead) {
             Text("Automatic").tag(CacheAhead.automatic)
@@ -643,6 +655,11 @@ struct SettingsView: View {
 
     private var playbackSection: some View {
         VStack(alignment: .leading, spacing: 18) {
+            settingsCard(title: "Playback") {
+                settingsRow(title: "When selecting a video", subtitle: "Movies, episodes and clips") {
+                    videoSelectionPicker.labelsHidden()
+                }
+            }
             settingsCard(title: "Streaming Quality") {
                 VStack(spacing: 0) {
                     settingsRow(title: "Video Quality", subtitle: "Direct Play or transcode preset") {

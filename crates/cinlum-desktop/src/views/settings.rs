@@ -568,6 +568,22 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
             p,
             vec![
                 setting_row(
+                    "When selecting a video",
+                    "Choose what happens when you click a movie, episode or clip.",
+                    setting_select(
+                        this,
+                        "video-selection",
+                        if s.play_on_video_select { "Play or resume" } else { "Show details" },
+                        vec![
+                            ("Show details", SettingValue::PlayOnVideoSelect(false)),
+                            ("Play or resume", SettingValue::PlayOnVideoSelect(true)),
+                        ],
+                        p,
+                        cx,
+                    ),
+                    p,
+                ),
+                setting_row(
                     "Streaming Quality",
                     "Choose original quality or use less bandwidth",
                     setting_select(
@@ -2615,6 +2631,7 @@ fn modal_shell(
 
 #[derive(Clone, Copy)]
 enum SettingValue {
+    PlayOnVideoSelect(bool),
     Quality(TranscodeQuality),
     CacheAhead(CacheAhead),
     Channels(AudioChannelLimit),
@@ -2631,6 +2648,7 @@ impl SettingValue {
     fn apply(self, settings: &mut AppSettings) {
         match self {
             Self::CacheAhead(v) => settings.cache_ahead = v,
+            Self::PlayOnVideoSelect(v) => settings.play_on_video_select = v,
             Self::Quality(v) => settings.transcode_quality = v,
             Self::Channels(v) => settings.audio_channel_limit = v,
             Self::Intro(v) => {

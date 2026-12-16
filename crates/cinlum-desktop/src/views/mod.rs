@@ -333,16 +333,11 @@ fn poster_card_inner(
     });
 
     let subtitle = media_subtitle_line(item);
-    let server_id = item.server_id.clone();
-    let item_id = item.id.clone();
     let item_clone = item.clone();
     let is_folder = matches!(this.selection, crate::state::Destination::Library { .. })
         && this.library_view.folder_mode
         && item.media_type == cinlum_core::MediaType::Folder;
-    let is_episode_or_track = matches!(
-        item.media_type,
-        cinlum_core::MediaType::Episode | cinlum_core::MediaType::Track
-    );
+    let play_track = item.media_type == cinlum_core::MediaType::Track && !open_details;
 
     let elem_id = SharedString::from(format!("{card_id_prefix}::{}::{}", item.server_id, item.id));
 
@@ -357,10 +352,10 @@ fn poster_card_inner(
         .on_click(cx.listener(move |app, _, window, cx| {
             if is_folder {
                 app.open_library_folder(&item_clone, cx);
-            } else if is_episode_or_track && !open_details {
+            } else if play_track {
                 app.play_item(item_clone.clone(), None, window, cx);
             } else {
-                app.open_detail(server_id.clone(), item_id.clone(), cx);
+                app.select_media(&item_clone, window, cx);
             }
         }))
         .child(
@@ -499,7 +494,11 @@ pub fn landscape_card(
         .gap(px(7.0))
         .cursor_pointer()
         .on_click(cx.listener(move |app, _, window, cx| {
-            app.play_item(item_clone.clone(), None, window, cx);
+            if item_clone.media_type == cinlum_core::MediaType::Track {
+                app.play_item(item_clone.clone(), None, window, cx);
+            } else {
+                app.select_media(&item_clone, window, cx);
+            }
         }))
         .child(
             div()

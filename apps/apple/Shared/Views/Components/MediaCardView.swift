@@ -184,10 +184,19 @@ struct MediaCardView: View {
         #else
         .onHover { hovering in isHovered = hovering }
         #endif
-        .onTapGesture(perform: onTap)
+        .onTapGesture {
+            if let playAction, playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
+                playAction()
+            } else {
+                onTap()
+            }
+        }
         .contextMenu {
             if let playAction {
                 Button("Play", systemImage: "play.fill", action: playAction)
+                if playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
+                    Button("Show details", systemImage: "info.circle", action: onTap)
+                }
             }
             Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
                 guard let action = appState.mediaAction(for: item) else { return }

@@ -1,7 +1,7 @@
 package com.cinlum.android
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -47,9 +47,15 @@ fun <T : Any> Load(fetch: suspend () -> T, content: @Composable (T) -> Unit) {
     }
 }
 
+private fun Modifier.mediaSelection(media: MediaItem, open: (Page) -> Unit) = combinedClickable(
+    onClick = { open(Page.Details(media)) },
+    onLongClickLabel = "Show details",
+    onLongClick = { open(Page.Details(media, explicit = true)) }
+)
+
 @Composable
 private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = Modifier, landscape: Boolean = false) {
-    Column(modifier.clickable { open(Page.Details(media)) }) {
+    Column(modifier.mediaSelection(media, open)) {
         val image = if (landscape) media.artUrl ?: media.thumbUrl else media.thumbUrl ?: media.artUrl
         Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9 else 2f / 3)
             .clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer)) {
@@ -76,7 +82,7 @@ private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = 
 @Composable
 fun Spotlight(item: MediaItem, open: (Page) -> Unit) {
     Box(Modifier.fillMaxWidth().clip(cardShape).background(Color(0xFF17191E))
-        .clickable { open(Page.Details(item)) }) {
+        .mediaSelection(item, open)) {
         AsyncImage(item.artUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         Column(Modifier.fillMaxWidth().heightIn(min = 220.dp), verticalArrangement = Arrangement.Bottom) {
             Spacer(Modifier.height(46.dp).fillMaxWidth().background(Brush.verticalGradient(
