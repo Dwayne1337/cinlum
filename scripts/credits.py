@@ -75,7 +75,7 @@ def read_overrides():
 
 def cargo_metadata():
     return json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT, text=True, encoding="utf-8"
+        ["cargo", "metadata", "--locked", "--features", "cinlum-desktop/release-test", "--format-version", "1"], cwd=ROOT, text=True, encoding="utf-8"
     ))
 
 

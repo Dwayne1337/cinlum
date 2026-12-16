@@ -2886,6 +2886,28 @@
     },
     {
       "authors": [
+        "mcarton <cartonmartin+git@gmail.com>"
+      ],
+      "homepage": null,
+      "license": "MIT/Apache-2.0",
+      "name": "derivative",
+      "notices": [
+        {
+          "path": "licenses/rust/derivative-2.2.0/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/rust/derivative-2.2.0/LICENSE-MIT",
+          "sha256": "e94997ba9934ce993406caf5d5002a99ac7b0692363cb801e777b961d1934b98"
+        }
+      ],
+      "repository": "https://github.com/mcarton/rust-derivative",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "fcc3dd5e9e9c0b295d6e1e4d811fb6f157d5ffd784b8d202fc62eac8035a770b",
+      "version": "2.2.0"
+    },
+    {
+      "authors": [
         "Jelte Fennema <github-tech@jeltef.nl>"
       ],
       "homepage": null,
@@ -7341,6 +7363,36 @@
     },
     {
       "authors": [
+        "dylni"
+      ],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "normpath",
+      "notices": [
+        {
+          "path": "licenses/rust/normpath-1.5.2/COPYRIGHT",
+          "sha256": "5efa35ce336ac08bd7a1b54fca03b07b303167d85c209cdbeb8aac4016dfd538"
+        },
+        {
+          "path": "licenses/rust/normpath-1.5.2/LICENSE-APACHE",
+          "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9"
+        },
+        {
+          "path": "licenses/rust/normpath-1.5.2/LICENSE-MIT",
+          "sha256": "e021c8dfcb52f12bc62d0405c14b5273fab253ae593852a23efc5a66b6bfc0f8"
+        },
+        {
+          "path": "licenses/rust/normpath-1.5.2/LICENSE-THIRD-PARTY",
+          "sha256": "6caa651183dd30c01d321ad676a7505ec533db132c8c0b081764621f77dfc6a0"
+        }
+      ],
+      "repository": "https://github.com/dylni/normpath",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "b11ce00d2594068e8a27c9146fdc5cf9f3ac38eb42c7cd34d05fea618873ac9f",
+      "version": "1.5.2"
+    },
+    {
+      "authors": [
         "Hendrik Sollich <hendrik@hoodie.de>"
       ],
       "homepage": null,
@@ -11604,6 +11656,28 @@
       "name": "syn",
       "notices": [
         {
+          "path": "licenses/rust/syn-1.0.109/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/rust/syn-1.0.109/LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "repository": "https://github.com/dtolnay/syn",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237",
+      "version": "1.0.109"
+    },
+    {
+      "authors": [
+        "David Tolnay <dtolnay@gmail.com>"
+      ],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "syn",
+      "notices": [
+        {
           "path": "licenses/rust/syn-2.0.119/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
@@ -12634,6 +12708,28 @@
       "version": "0.30.0"
     },
     {
+      "authors": [
+        "Chip Senkbeil <chip@senkbeil.org>"
+      ],
+      "homepage": "https://github.com/chipsenkbeil/typed-path",
+      "license": "MIT OR Apache-2.0",
+      "name": "typed-path",
+      "notices": [
+        {
+          "path": "licenses/rust/typed-path-0.12.4/LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "path": "licenses/rust/typed-path-0.12.4/LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "repository": "https://github.com/chipsenkbeil/typed-path",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c",
+      "version": "0.12.4"
+    },
+    {
       "authors": [],
       "homepage": null,
       "license": "MIT OR Apache-2.0",
@@ -13052,6 +13148,51 @@
     },
     {
       "authors": [
+        "Martin Algesten <martin@algesten.se>",
+        "Jacob Hoffman-Andrews <ureq@hoffman-andrews.com>"
+      ],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "ureq",
+      "notices": [
+        {
+          "path": "licenses/rust/ureq-3.6.0/LICENSE-APACHE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "licenses/rust/ureq-3.6.0/LICENSE-MIT",
+          "sha256": "7e5886959f67f8c75063a9d55cd3cb08c5a8cbea9a944fa1df2d4ae038f53721"
+        }
+      ],
+      "repository": "https://github.com/algesten/ureq",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4",
+      "version": "3.6.0"
+    },
+    {
+      "authors": [
+        "Martin Algesten <martin@algesten.se>"
+      ],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "ureq-proto",
+      "notices": [
+        {
+          "path": "licenses/rust/ureq-proto-0.7.2/LICENSE-APACHE.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/rust/ureq-proto-0.7.2/LICENSE-MIT.txt",
+          "sha256": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+        }
+      ],
+      "repository": "https://github.com/algesten/ureq-proto",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57",
+      "version": "0.7.2"
+    },
+    {
+      "authors": [
         "The rust-url developers"
       ],
       "homepage": null,
@@ -13091,6 +13232,29 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c",
       "version": "0.49.0"
+    },
+    {
+      "authors": [
+        "Simon Sapin <simon.sapin@exyr.org>",
+        "Martin Algesten <martin@algesten.se>"
+      ],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "utf8-zero",
+      "notices": [
+        {
+          "path": "licenses/rust/utf8-zero-0.8.1/LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "path": "licenses/rust/utf8-zero-0.8.1/LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "repository": "https://github.com/algesten/utf8-zero",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e",
+      "version": "0.8.1"
     },
     {
       "authors": [
@@ -13205,6 +13369,25 @@
       "version": "0.2.15"
     },
     {
+      "authors": [
+        "Velopack Ltd, Caelan Sayler <git@caesay.com>"
+      ],
+      "homepage": "https://velopack.io",
+      "license": "MIT",
+      "name": "velopack",
+      "notices": [
+        {
+          "path": "licenses/upstream/velopack-1.2.161/LICENSE",
+          "sha256": "91845db83551c877ebbb1118e0fb92e4e527290d23b995c55dcd438b3293943f",
+          "source": "https://raw.githubusercontent.com/velopack/velopack/92d6a1c91716729d449034df5c50307dcce39493/LICENSE"
+        }
+      ],
+      "repository": "https://github.com/velopack/velopack",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "4295172ffaad78f9adbab35f7ffefa97e4ceefee9d2c38bda37fdce4d6c66e5a",
+      "version": "1.2.161"
+    },
+    {
       "authors": [],
       "homepage": null,
       "license": "GPL-3.0-only",
@@ -13294,6 +13477,48 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150",
       "version": "0.1.3"
+    },
+    {
+      "authors": [
+        "Alex Crichton <alex@alexcrichton.com>"
+      ],
+      "homepage": "https://github.com/alexcrichton/wait-timeout",
+      "license": "MIT/Apache-2.0",
+      "name": "wait-timeout",
+      "notices": [
+        {
+          "path": "licenses/rust/wait-timeout-0.2.1/LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "licenses/rust/wait-timeout-0.2.1/LICENSE-MIT",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "repository": "https://github.com/alexcrichton/wait-timeout",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11",
+      "version": "0.2.1"
+    },
+    {
+      "authors": [],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "waitpid-any",
+      "notices": [
+        {
+          "path": "licenses/rust/waitpid-any-0.3.1/LICENSE-APACHE",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "path": "licenses/rust/waitpid-any-0.3.1/LICENSE-MIT",
+          "sha256": "fd80a26fbb3f644af1fa994134446702932968519797227e07a1368dea80f0bc"
+        }
+      ],
+      "repository": "https://github.com/oxalica/waitpid-any",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "a685d44caf6a303c7b19eb5783fc11c984e5c21b8de7fef4685898e1e4329030",
+      "version": "0.3.1"
     },
     {
       "authors": [
@@ -15552,6 +15777,25 @@
     },
     {
       "authors": [
+        "Vladimir Matveev <vmatveev@citrine.cc>",
+        "Kornel (https://github.com/kornelski)"
+      ],
+      "homepage": "https://lib.rs/crates/xml",
+      "license": "MIT",
+      "name": "xml",
+      "notices": [
+        {
+          "path": "licenses/rust/xml-1.4.0/LICENSE",
+          "sha256": "0dc18d924dc0a5f41172a393012843a5eaaef338e795b3645da9cc3b6068220b"
+        }
+      ],
+      "repository": "https://github.com/kornelski/xml-rs",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52",
+      "version": "1.4.0"
+    },
+    {
+      "authors": [
         "Vladimir Matveev <vmatveev@citrine.cc>"
       ],
       "homepage": "https://lib.rs/crates/xml",
@@ -16130,6 +16374,27 @@
       "version": "0.11.7"
     },
     {
+      "authors": [
+        "Mathijs van de Nes <git@mathijs.vd-nes.nl>",
+        "Marli Frost <marli@frost.red>",
+        "Ryan Levick <ryan.levick@gmail.com>",
+        "Chris Hennick <hennickc@amazon.com>"
+      ],
+      "homepage": null,
+      "license": "MIT",
+      "name": "zip",
+      "notices": [
+        {
+          "path": "licenses/rust/zip-8.6.0/LICENSE",
+          "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
+        }
+      ],
+      "repository": "https://github.com/zip-rs/zip2",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b",
+      "version": "8.6.0"
+    },
+    {
       "authors": [],
       "homepage": "https://github.com/trifectatechfoundation/zlib-rs",
       "license": "Zlib",
@@ -16162,6 +16427,22 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b",
       "version": "1.0.23"
+    },
+    {
+      "authors": [],
+      "homepage": null,
+      "license": "Apache-2.0",
+      "name": "zopfli",
+      "notices": [
+        {
+          "path": "licenses/rust/zopfli-0.8.4/COPYING",
+          "sha256": "018b1cb87efdf7a04c2fcc13d57ed63f62149113fb207b27ea13430d64f13513"
+        }
+      ],
+      "repository": "https://github.com/zopfli-rs/zopfli",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11",
+      "version": "0.8.4"
     },
     {
       "authors": [

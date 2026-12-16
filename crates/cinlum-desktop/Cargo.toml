@@ -12,8 +12,10 @@ path = "src/main.rs"
 [features]
 default = []
 debug-bridge = ["velorra/debug-bridge"]
+release-test = ["dep:velopack"]
 
 [dependencies]
+velopack = { version = "=1.2.161", optional = true }
 cinlum-core = { path = "../cinlum-core" }
 velorra = { git = "https://github.com/Dwayne1337/velorra", rev = "b4a292ec669583d6a643e47f16d1c6d056979ee8", features = ["image-cache"] }
 # Zed snapshot; keep every consumer on this exact release.

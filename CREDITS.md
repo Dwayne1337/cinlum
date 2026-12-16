@@ -129,7 +129,7 @@ The Rust 1.100.1 standard-library attribution inventory is retained in
 
 ## Complete Rust dependency inventory
 
-This build resolves **773 third-party Rust packages**. The list includes
+This build resolves **786 third-party Rust packages**. The list includes
 platform-specific, build, and test dependencies; an individual binary uses a subset.
 Versions and declared license expressions come from the locked source manifests.
 Multiple license choices remain choices; this list does not relicense dependencies.
@@ -271,6 +271,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [data-encoding](https://github.com/ia0/data-encoding) | 2.11.1 | MIT | [Texts](licenses/rust/data-encoding-2.11.1/LICENSE) |
 | [data-url](https://github.com/servo/rust-url) | 0.3.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/data-url-0.3.2/LICENSE-APACHE) |
 | [deranged](https://github.com/jhpratt/deranged) | 0.5.9 | MIT OR Apache-2.0 | [Texts](licenses/rust/deranged-0.5.9/LICENSE-Apache) |
+| [derivative](https://github.com/mcarton/rust-derivative) | 2.2.0 | MIT/Apache-2.0 | [Texts](licenses/rust/derivative-2.2.0/LICENSE-APACHE) |
 | [derive_more](https://github.com/JelteF/derive_more) | 2.1.1 | MIT | [Texts](licenses/rust/derive_more-2.1.1/LICENSE) |
 | [derive_more-impl](https://github.com/JelteF/derive_more) | 2.1.1 | MIT | [Texts](licenses/rust/derive_more-impl-2.1.1/LICENSE) |
 | [digest](https://github.com/RustCrypto/traits) | 0.10.7 | MIT OR Apache-2.0 | [Texts](licenses/rust/digest-0.10.7/LICENSE-APACHE) |
@@ -484,6 +485,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [nom](https://github.com/Geal/nom) | 7.1.3 | MIT | [Texts](licenses/rust/nom-7.1.3/LICENSE) |
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT | [Texts](licenses/rust/nom-8.0.0/LICENSE) |
 | [noop_proc_macro](https://github.com/lu-zero/noop_proc_macro) | 0.3.0 | MIT | [Texts](licenses/rust/noop_proc_macro-0.3.0/LICENSE) |
+| [normpath](https://github.com/dylni/normpath) | 1.5.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/normpath-1.5.2/COPYRIGHT) |
 | [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/notify-rust-4.19.0/LICENSE-Apache) |
 | [ntapi](https://github.com/MSxDOS/ntapi) | 0.4.3 | Apache-2.0 OR MIT | [Texts](licenses/rust/ntapi-0.4.3/LICENSE-APACHE) |
 | [num](https://github.com/rust-num/num) | 0.4.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/num-0.4.3/LICENSE-APACHE) |
@@ -684,6 +686,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [svg_fmt](https://github.com/nical/rust_debug) | 0.4.5 | MIT/Apache-2.0 | [Texts](licenses/upstream/svg_fmt-0.4.5/LICENSE) |
 | [svgtypes](https://github.com/linebender/svgtypes) | 0.16.2 | Apache-2.0 OR MIT | [Texts](licenses/rust/svgtypes-0.16.2/AUTHORS) |
 | [swash](https://github.com/dfrg/swash) | 0.2.10 | Apache-2.0 OR MIT | [Texts](licenses/rust/swash-0.2.10/LICENSE-APACHE) |
+| [syn](https://github.com/dtolnay/syn) | 1.0.109 | MIT OR Apache-2.0 | [Texts](licenses/rust/syn-1.0.109/LICENSE-APACHE) |
 | [syn](https://github.com/dtolnay/syn) | 2.0.119 | MIT OR Apache-2.0 | [Texts](licenses/rust/syn-2.0.119/LICENSE-APACHE) |
 | [syn](https://github.com/dtolnay/syn) | 3.0.10 | MIT OR Apache-2.0 | [Texts](licenses/rust/syn-3.0.10/LICENSE-APACHE) |
 | [sync_wrapper](https://github.com/Actyx/sync_wrapper) | 1.0.3 | Apache-2.0 | [Texts](licenses/rust/sync_wrapper-1.0.3/LICENSE) |
@@ -735,6 +738,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [try-lock](https://github.com/seanmonstar/try-lock) | 0.2.5 | MIT | [Texts](licenses/rust/try-lock-0.2.5/LICENSE) |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/ttf-parser-0.25.1/LICENSE-APACHE) |
 | [tungstenite](https://github.com/snapview/tungstenite-rs) | 0.30.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/tungstenite-0.30.0/LICENSE-APACHE) |
+| [typed-path](https://github.com/chipsenkbeil/typed-path) | 0.12.4 | MIT OR Apache-2.0 | [Texts](licenses/rust/typed-path-0.12.4/LICENSE-APACHE) |
 | [typenum](https://github.com/paholg/typenum) | 1.20.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/typenum-1.20.1/LICENSE) |
 | [uds_windows](https://github.com/haraldh/rust_uds_windows) | 1.2.1 | MIT | [Texts](licenses/rust/uds_windows-1.2.1/LICENSE) |
 | [unicode-bidi](https://github.com/servo/unicode-bidi) | 0.3.18 | MIT OR Apache-2.0 | [Texts](licenses/rust/unicode-bidi-0.3.18/AUTHORS) |
@@ -755,17 +759,23 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [uniffi_pipeline](https://github.com/mozilla/uniffi-rs) | 0.33.0 | MPL-2.0 | [Texts](licenses/upstream/uniffi_pipeline-0.33.0/LICENSE) |
 | [uniffi_udl](https://github.com/mozilla/uniffi-rs) | 0.33.0 | MPL-2.0 | [Texts](licenses/upstream/uniffi_udl-0.33.0/LICENSE) |
 | [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC | [Texts](licenses/rust/untrusted-0.9.0/LICENSE.txt) |
+| [ureq](https://github.com/algesten/ureq) | 3.6.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/ureq-3.6.0/LICENSE-APACHE) |
+| [ureq-proto](https://github.com/algesten/ureq-proto) | 0.7.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/ureq-proto-0.7.2/LICENSE-APACHE.txt) |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 | [Texts](licenses/rust/url-2.5.9/LICENSE-APACHE) |
 | [usvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/usvg-0.49.0/LICENSE-APACHE) |
+| [utf8-zero](https://github.com/algesten/utf8-zero) | 0.8.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/utf8-zero-0.8.1/LICENSE-APACHE) |
 | [utf8_iter](https://github.com/hsivonen/utf8_iter) | 1.1.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/utf8_iter-1.1.0/COPYRIGHT) |
 | [utf_types](https://github.com/hsivonen/utf_types) | 1.0.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/utf_types-1.0.0/COPYRIGHT) |
 | [uuid](https://github.com/uuid-rs/uuid) | 1.29.3 | Apache-2.0 OR MIT | [Texts](licenses/rust/uuid-1.29.3/LICENSE-APACHE) |
 | [v_frame](https://github.com/rust-av/v_frame) | 0.3.9 | BSD-2-Clause | [Texts](licenses/rust/v_frame-0.3.9/LICENSE) |
 | [vcpkg](https://github.com/mcgoo/vcpkg-rs) | 0.2.15 | MIT/Apache-2.0 | [Texts](licenses/rust/vcpkg-0.2.15/LICENSE-APACHE) |
+| [velopack](https://github.com/velopack/velopack) | 1.2.161 | MIT | [Texts](licenses/upstream/velopack-1.2.161/LICENSE) |
 | [velorra](https://github.com/Dwayne1337/velorra) | 0.3.0 | GPL-3.0-only | [Texts](licenses/rust/velorra-0.3.0/COPYRIGHT) |
 | [version_check](https://github.com/SergioBenitez/version_check) | 0.9.5 | MIT/Apache-2.0 | [Texts](licenses/rust/version_check-0.9.5/LICENSE-APACHE) |
 | [vswhom](https://github.com/nabijaczleweli/vswhom.rs) | 0.1.0 | MIT | [Texts](licenses/rust/vswhom-0.1.0/LICENSE) |
 | [vswhom-sys](https://github.com/nabijaczleweli/vswhom-sys.rs) | 0.1.3 | MIT | [Texts](licenses/rust/vswhom-sys-0.1.3/LICENSE) |
+| [wait-timeout](https://github.com/alexcrichton/wait-timeout) | 0.2.1 | MIT/Apache-2.0 | [Texts](licenses/rust/wait-timeout-0.2.1/LICENSE-APACHE) |
+| [waitpid-any](https://github.com/oxalica/waitpid-any) | 0.3.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/waitpid-any-0.3.1/LICENSE-APACHE) |
 | [waker-fn](https://github.com/smol-rs/waker-fn) | 1.2.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/waker-fn-1.2.0/LICENSE-APACHE) |
 | [walkdir](https://github.com/BurntSushi/walkdir) | 2.5.1 | Unlicense/MIT | [Texts](licenses/rust/walkdir-2.5.1/COPYING) |
 | [want](https://github.com/seanmonstar/want) | 0.3.2 | MIT | [Texts](licenses/rust/want-0.3.2/LICENSE) |
@@ -873,6 +883,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [xim-parser](https://github.com/Riey/xim-rs) | 0.2.2 | MIT | [Texts](licenses/upstream/xim-parser-0.2.2/LICENSE) |
 | [xkbcommon](https://github.com/rust-x-bindings/xkbcommon-rs) | 0.8.0 | MIT | [Texts](licenses/rust/xkbcommon-0.8.0/LICENSE) |
 | [xkeysym](https://github.com/notgull/xkeysym) | 0.2.1 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/xkeysym-0.2.1/LICENSE-APACHE) |
+| [xml](https://github.com/kornelski/xml-rs) | 1.4.0 | MIT | [Texts](licenses/rust/xml-1.4.0/LICENSE) |
 | [xml-rs](https://github.com/kornelski/xml-rs) | 0.8.29 | MIT | [Texts](licenses/rust/xml-rs-0.8.29/LICENSE) |
 | [xmlwriter](https://github.com/RazrFalcon/xmlwriter) | 0.1.0 | MIT | [Texts](licenses/rust/xmlwriter-0.1.0/LICENSE) |
 | [y4m](https://github.com/image-rs/y4m.git) | 0.8.0 | MIT | [Texts](licenses/rust/y4m-0.8.0/LICENSE) |
@@ -903,8 +914,10 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [zerotrie](https://github.com/unicode-org/icu4x) | 0.2.5 | Unicode-3.0 | [Texts](licenses/rust/zerotrie-0.2.5/LICENSE) |
 | [zerovec](https://github.com/unicode-org/icu4x) | 0.11.9 | Unicode-3.0 | [Texts](licenses/rust/zerovec-0.11.9/LICENSE) |
 | [zerovec-derive](https://github.com/unicode-org/icu4x) | 0.11.7 | Unicode-3.0 | [Texts](licenses/rust/zerovec-derive-0.11.7/LICENSE) |
+| [zip](https://github.com/zip-rs/zip2) | 8.6.0 | MIT | [Texts](licenses/rust/zip-8.6.0/LICENSE) |
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.9 | Zlib | [Texts](licenses/rust/zlib-rs-0.6.9/LICENSE) |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT | [Texts](licenses/rust/zmij-1.0.23/LICENSE-MIT) |
+| [zopfli](https://github.com/zopfli-rs/zopfli) | 0.8.4 | Apache-2.0 | [Texts](licenses/rust/zopfli-0.8.4/COPYING) |
 | [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.4 | MIT | [Texts](licenses/rust/zruntime-0.2.4/LICENSE) |
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.4 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/rust/zune-core-0.5.4/LICENSE-APACHE) |
 | [zune-inflate](https://github.com/etemesi254/zune-image/tree/main/zune-inflate) | 0.2.54 | MIT OR Apache-2.0 OR Zlib | [Texts](licenses/upstream/zune-inflate-0.2.54/LICENSE-ZLIB) |

@@ -1032,5 +1032,16 @@
         "sha256": "e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de"
       }
     ]
+  },
+  {
+    "package": "velopack-1.2.161",
+    "revision": "92d6a1c91716729d449034df5c50307dcce39493",
+    "files": [
+      {
+        "path": "licenses/upstream/velopack-1.2.161/LICENSE",
+        "source": "https://raw.githubusercontent.com/velopack/velopack/92d6a1c91716729d449034df5c50307dcce39493/LICENSE",
+        "sha256": "91845db83551c877ebbb1118e0fb92e4e527290d23b995c55dcd438b3293943f"
+      }
+    ]
   }
 ]
