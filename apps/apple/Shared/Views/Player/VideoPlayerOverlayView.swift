@@ -319,7 +319,12 @@ struct VideoPlayerOverlayView: View {
             case nil: break
             }
         }
-        .onChange(of: appState.settings) { _, settings in player.updateSettings(settings) }
+        .onChange(of: appState.settings) { old, settings in
+            player.updateSettings(settings, replacing: old)
+            if old.playbackDefaults.speed != settings.playbackDefaults.speed {
+                setSpeed(settings.playbackDefaults.speed)
+            }
+        }
         .onReceive(appState.playerMessages) { message in
             if appState.videoID == videoID { player.showToast(message) }
         }
@@ -938,6 +943,8 @@ struct VideoPlayerOverlayView: View {
             }
 
             #endif
+            BufferAheadPicker(target: $appState.settings.cacheAhead)
+                .onChange(of: appState.settings.cacheAhead) { _, _ in appState.saveSettings() }
             #if os(macOS) || os(iOS)
             Divider()
             Picker("libmpv Shader Preset", selection: $appState.settings.shaderPreset) {

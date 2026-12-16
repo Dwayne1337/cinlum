@@ -798,6 +798,49 @@ enum PlaybackOutput {
         return options
     }
 
+    static func liveMpvOptions(from old: AppSettings, to new: AppSettings, audioOnly: Bool) -> [String: String] {
+        var options = [String: String]()
+        if old.cacheAhead != new.cacheAhead {
+            let seconds = cacheAheadSeconds(target: new.cacheAhead)
+            #if os(iOS)
+            options["cache"] = seconds == nil ? "auto" : "yes"
+            #endif
+            options["cache-secs"] = String(seconds ?? 3_600_000)
+        }
+        if old.audioChannelLimit != new.audioChannelLimit {
+            options["audio-channels"] = new.audioChannelLimit == .stereo ? "stereo" :
+                (new.audioChannelLimit == .surround51 ? "5.1" : "auto")
+        }
+        var boost = new.centerChannelBoost
+        #if os(macOS)
+        if old.audioPassthrough != new.audioPassthrough {
+            options["audio-spdif"] = new.audioPassthrough ? "ac3,eac3,dts,dts-hd,truehd" : ""
+        }
+        boost = boost && !new.audioPassthrough
+        #endif
+        if old.audioChannelLimit != new.audioChannelLimit || old.centerChannelBoost != new.centerChannelBoost ||
+            old.loudnessNormalization != new.loudnessNormalization || old.audioPassthrough != new.audioPassthrough {
+            options["af"] = audioFilter(stereo: new.audioChannelLimit == .stereo, boost: boost,
+                                        normalize: new.loudnessNormalization) ?? ""
+        }
+        guard !audioOnly else { return options }
+        if old.hardwareDecoding != new.hardwareDecoding {
+            options["hwdec"] = new.hardwareDecoding ? "videotoolbox" : "no"
+        }
+        if old.hdrEnabled != new.hdrEnabled {
+            options.merge(videoOptions(hdr: new.hdrEnabled)) { _, value in value }
+            if new.hdrEnabled {
+                for key in ["target-prim", "target-trc", "target-peak"] { options[key] = "auto" }
+            }
+        }
+        if old.subtitleFontSize != new.subtitleFontSize { options["sub-font-size"] = String(new.subtitleFontSize) }
+        if old.subtitleColorHex != new.subtitleColorHex { options["sub-color"] = new.subtitleColorHex }
+        if old.playbackDefaults.subtitlePosition != new.playbackDefaults.subtitlePosition {
+            options["sub-pos"] = String(new.playbackDefaults.subtitlePosition)
+        }
+        return options
+    }
+
     static func audioFilter(stereo: Bool, boost: Bool, normalize: Bool) -> String? {
         var filters = [String]()
         // Raise the center mix coefficient from -3 dB to unity before normalization.

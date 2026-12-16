@@ -111,6 +111,20 @@ final class MusicPlayerEngine: ObservableObject {
 
     #endif
 
+    func updateSettings(_ settings: AppSettings, replacing old: AppSettings) {
+        #if os(iOS)
+        if audio.audioOnly { audio.updateSettings(settings, replacing: old) }
+        #else
+        guard let item = installed?.item, (item.asset as? AVURLAsset)?.url.isFileURL == false else { return }
+        if old.cacheAhead != settings.cacheAhead {
+            item.preferredForwardBufferDuration = Double(cacheAheadSeconds(target: settings.cacheAhead) ?? 0)
+        }
+        if old.audioQuality != settings.audioQuality {
+            item.preferredPeakBitRate = settings.audioQuality.preferredBitRate
+        }
+        #endif
+    }
+
     func configure(engine: CinlumEngine) {
         self.engine = engine
         #if os(iOS) || os(tvOS)
