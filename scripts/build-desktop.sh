@@ -7,7 +7,11 @@ source "$ROOT_DIR/scripts/lib/build-support.sh"
 
 # Match the bundle's advertised minimum on every local and hosted macOS build.
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+    if [[ "$(uname -m)" != arm64 ]]; then
+        echo "Cinlum for macOS requires a native Apple silicon build." >&2
+        exit 1
+    fi
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 fi
 
 # Source release archives carry their identity stamp. Explicit CI variables keep
@@ -70,7 +74,7 @@ if [[ "$OS" == "Darwin" ]]; then
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

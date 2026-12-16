@@ -437,7 +437,7 @@ class DesktopTargetTests(unittest.TestCase):
                 app = build / "Cinlum.app"
                 (app / "Contents/MacOS").mkdir(parents=True)
                 info = {"CFBundleIdentifier": "com.cinlum.desktop", "CFBundleShortVersionString": "3.0.0",
-                        "CFBundleVersion": "1"}
+                        "CFBundleVersion": "1", "LSMinimumSystemVersion": "15.0"}
                 (app / "Contents/Info.plist").write_bytes(release.plistlib.dumps(info))
                 for platform, relative in (("windows-x64", "cinlum.exe"), ("macos-arm64", "Cinlum.app/Contents/MacOS/Cinlum")):
                     binary = build / relative
@@ -451,7 +451,7 @@ class DesktopTargetTests(unittest.TestCase):
                     with self.subTest(target=target, platform=platform), mock.patch.dict(os.environ, env, clear=True), \
                             mock.patch.object(release, "metadata", return_value=data), \
                             mock.patch.object(release, "verify_binary") as verify, \
-                            mock.patch.object(release.subprocess, "check_output", return_value="minos 14.0"), \
+                            mock.patch.object(release.subprocess, "check_output", return_value="minos 15.0"), \
                             mock.patch.object(release, "run", side_effect=check_stage) as run:
                         output = release.package(platform, root)
                         verify.assert_called_once_with(binary, data, platform, root)
@@ -514,13 +514,19 @@ class ReleaseCompletenessTests(unittest.TestCase):
 
     def test_complete_set_is_hashed_with_manifest(self):
         manifest = release.finalize(self.root, self.data, self.identity, notes="Changes by @alice")
-        self.assertEqual(len(manifest["artifacts"]), 7)
+        self.assertEqual(len(manifest["artifacts"]), 6)
+        self.assertEqual(manifest["macos_architectures"], ["arm64"])
         self.assertEqual(manifest["android_signing_certificate_sha256"], "a" * 64)
         checksums = (self.root / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(checksums), 8)
+        self.assertEqual(len(checksums), 7)
         for line in checksums:
             checksum, filename = line.split("  ", 1)
             self.assertEqual(checksum, release.digest(self.root / filename))
+
+    def test_intel_archive_cannot_be_added_to_new_release(self):
+        (self.root / "Cinlum-3.0.0-macos-x64.zip").write_bytes(b"old package")
+        with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+            release.finalize(self.root, self.data, self.identity, notes="Changes")
 
     def test_blank_notes_prevent_manifest_creation(self):
         with self.assertRaisesRegex(ValueError, "Release notes"):

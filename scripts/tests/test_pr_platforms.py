@@ -106,7 +106,7 @@ class PullRequestScopeTests(unittest.TestCase):
         for event in (True, False):
             plan = platforms.plan(list(pr.ALL_OS), pull_request=event)
             self.assertFalse(plan["fast"])
-            self.assertEqual(len(plan["desktop_matrix"]["include"]), 5)
+            self.assertEqual(len(plan["desktop_matrix"]["include"]), 4)
             self.assertEqual(plan["android_apis"], [26, 36])
             self.assertEqual(platforms.required_ci_jobs(list(pr.ALL_OS), pull_request=event), platforms.CI_JOBS)
         self.assertFalse(platforms.plan(["android"])["fast"])

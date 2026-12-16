@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
       macos:
-        description: Nightly — macOS (Apple silicon and Intel)
+        description: Nightly — macOS (Apple silicon)
         type: boolean
         default: true
       windows:

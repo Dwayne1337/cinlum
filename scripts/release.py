@@ -122,8 +122,7 @@ def zip_directory(source: Path, destination: Path) -> None:
 
 def start_here(platform: str) -> str:
     requirements = {
-        "macos-arm64": "Apple silicon, macOS 14+. Install mpv with: brew install mpv",
-        "macos-x64": "Intel macOS 14+. Install mpv with: brew install mpv",
+        "macos-arm64": "Apple silicon, macOS 15+. Install mpv with: brew install mpv",
         "linux-x64": "x86_64 Linux. Install libmpv and X11/Wayland/fontconfig runtime libraries.",
         "linux-arm64": "ARM64 Linux. Install libmpv and X11/Wayland/fontconfig runtime libraries.",
         "windows-x64": "x64 Windows. Place a compatible libmpv-2.dll beside cinlum.exe.",
@@ -172,8 +171,8 @@ def package(platform: str, root: Path = ROOT) -> Path:
             if (info.get("CFBundleIdentifier"), info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")) != ("com.cinlum.desktop", data["base_version"], str(data["build"])):
                 raise ValueError("macOS bundle identity/version differs from the release stamp")
             min_versions = re.findall(r"\bminos\s+(\d+)\.(\d+)", subprocess.check_output(["vtool", "-show-build", str(binary)], text=True, encoding="utf-8"))
-            if not min_versions or any(tuple(map(int, item)) > (14, 0) for item in min_versions):
-                raise ValueError("macOS binary does not meet the advertised macOS 14 minimum")
+            if info.get("LSMinimumSystemVersion") != "15.0" or min_versions != [("15", "0")]:
+                raise ValueError("macOS app and binary must both target macOS 15.0")
             run(["codesign", "--verify", "--deep", "--strict", str(app)], root)
             run([sys.executable, "scripts/lib/verify-no-debug-bridge.py",
                  str(app / "Contents/MacOS/Cinlum")], root)
@@ -307,6 +306,8 @@ def finalize(directory: Path, data: dict, android_identity: dict | None = None, 
     if kinds != required:
         raise ValueError("Missing release assets: " + ", ".join(sorted(required - kinds)))
     manifest = dict(data)
+    if "macos-arm64" in required:
+        manifest["macos_architectures"] = ["arm64"]
     if "android" in required:
         apk = next(directory / entry["file"] for entry in artifacts if entry["kind"] == "android")
         manifest[CERTIFICATE_FIELD] = validate_android_signing_identity(android_identity, apk)

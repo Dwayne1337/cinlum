@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -20,12 +21,28 @@ class SelectionTests(unittest.TestCase):
     def test_artifact_suffixes_and_packager_classification(self):
         expected = {"android": ".apk", "source": ".tar.gz", "linux-x64": ".tar.gz",
                     "linux-arm64": ".tar.gz", "windows-x64": ".zip",
-                    "macos-arm64": ".zip", "macos-x64": ".zip"}
+                    "macos-arm64": ".zip"}
         self.assertEqual({kind: platforms.artifact_suffix(kind) for kind in platforms.ALL_KINDS}, expected)
         for kind, suffix in expected.items():
             self.assertEqual(release.classify(f"Cinlum-1.0.0-{kind}{suffix}", "1.0.0"), kind)
         with self.assertRaises(ValueError):
             platforms.artifact_suffix("unknown")
+
+    def test_only_historical_mac_releases_require_an_intel_archive(self):
+        old = {"platforms": ["macos"]}
+        new = {**old, "macos_architectures": ["arm64"]}
+        self.assertEqual(platforms.historical_kinds(old), {"macos-arm64", "macos-x64", "source"})
+        self.assertEqual(platforms.historical_kinds(new), {"macos-arm64", "source"})
+        with self.assertRaises(ValueError):
+            platforms.historical_kinds({**old, "macos_architectures": ["x64"]})
+        self.assertIsNone(release.classify("Cinlum-1.0.0-macos-x64.zip", "1.0.0"))
+
+    def test_restoring_an_intel_runner_does_not_change_frozen_arm_inventory(self):
+        restored = (*platforms.DESKTOP, {"platform": "macos-x64"})
+        manifest = {"platforms": ["macos"], "macos_architectures": ["arm64"]}
+        with mock.patch.object(platforms, "DESKTOP", restored):
+            self.assertIn("macos-x64", platforms.expected_kinds(manifest))
+            self.assertEqual(platforms.historical_kinds(manifest), {"macos-arm64", "source"})
 
     def selections(self):
         for count in range(1, len(platforms.ALL_OS) + 1):
@@ -34,13 +51,13 @@ class SelectionTests(unittest.TestCase):
     def test_every_nonempty_os_subset_has_exact_matrices_and_gate(self):
         runners = {
             "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
-            "windows-x64": "windows-2025", "macos-arm64": "macos-26", "macos-x64": "macos-15-intel",
+            "windows-x64": "windows-2025", "macos-arm64": "macos-26",
         }
         for selection in self.selections():
             with self.subTest(selection=selection):
                 expected = {"source"}
                 if "macos" in selection:
-                    expected.update(("macos-arm64", "macos-x64"))
+                    expected.add("macos-arm64")
                 if "linux" in selection:
                     expected.update(("linux-arm64", "linux-x64"))
                 if "windows" in selection:
