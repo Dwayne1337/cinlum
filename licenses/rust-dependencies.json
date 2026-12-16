@@ -2296,6 +2296,32 @@
     },
     {
       "authors": [
+        "Cesar Eduardo Barros <cesarb@cesarb.eti.br>"
+      ],
+      "homepage": null,
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "name": "constant_time_eq",
+      "notices": [
+        {
+          "path": "licenses/rust/constant_time_eq-0.6.2/LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "path": "licenses/rust/constant_time_eq-0.6.2/LICENSE-CC0",
+          "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        },
+        {
+          "path": "licenses/rust/constant_time_eq-0.6.2/LICENSE-MIT0",
+          "sha256": "9a3aeb3f63659c4c6302d315e1d98784d1e8559858a47ff9562e091bb922d28d"
+        }
+      ],
+      "repository": "https://codeberg.org/cesarb/constant_time_eq",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7",
+      "version": "0.6.2"
+    },
+    {
+      "authors": [
         "rutrum <dave@rutrum.net>"
       ],
       "homepage": null,
@@ -2883,28 +2909,6 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e",
       "version": "0.5.9"
-    },
-    {
-      "authors": [
-        "mcarton <cartonmartin+git@gmail.com>"
-      ],
-      "homepage": null,
-      "license": "MIT/Apache-2.0",
-      "name": "derivative",
-      "notices": [
-        {
-          "path": "licenses/rust/derivative-2.2.0/LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "licenses/rust/derivative-2.2.0/LICENSE-MIT",
-          "sha256": "e94997ba9934ce993406caf5d5002a99ac7b0692363cb801e777b961d1934b98"
-        }
-      ],
-      "repository": "https://github.com/mcarton/rust-derivative",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "fcc3dd5e9e9c0b295d6e1e4d811fb6f157d5ffd784b8d202fc62eac8035a770b",
-      "version": "2.2.0"
     },
     {
       "authors": [
@@ -7290,6 +7294,22 @@
     {
       "authors": [],
       "homepage": null,
+      "license": "MIT",
+      "name": "nix",
+      "notices": [
+        {
+          "path": "licenses/rust/nix-0.32.0/LICENSE",
+          "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+        }
+      ],
+      "repository": "https://github.com/nix-rust/nix",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc",
+      "version": "0.32.0"
+    },
+    {
+      "authors": [],
+      "homepage": null,
       "license": "Apache-2.0 OR MIT",
       "name": "no_std_io2",
       "notices": [
@@ -11656,28 +11676,6 @@
       "name": "syn",
       "notices": [
         {
-          "path": "licenses/rust/syn-1.0.109/LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "licenses/rust/syn-1.0.109/LICENSE-MIT",
-          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
-        }
-      ],
-      "repository": "https://github.com/dtolnay/syn",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237",
-      "version": "1.0.109"
-    },
-    {
-      "authors": [
-        "David Tolnay <dtolnay@gmail.com>"
-      ],
-      "homepage": null,
-      "license": "MIT OR Apache-2.0",
-      "name": "syn",
-      "notices": [
-        {
           "path": "licenses/rust/syn-2.0.119/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
@@ -12716,18 +12714,18 @@
       "name": "typed-path",
       "notices": [
         {
-          "path": "licenses/rust/typed-path-0.12.4/LICENSE-APACHE",
+          "path": "licenses/rust/typed-path-0.13.0/LICENSE-APACHE",
           "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
         },
         {
-          "path": "licenses/rust/typed-path-0.12.4/LICENSE-MIT",
+          "path": "licenses/rust/typed-path-0.13.0/LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
       "repository": "https://github.com/chipsenkbeil/typed-path",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c",
-      "version": "0.12.4"
+      "source_checksum": "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
+      "version": "0.13.0"
     },
     {
       "authors": [],
@@ -13377,15 +13375,15 @@
       "name": "velopack",
       "notices": [
         {
-          "path": "licenses/upstream/velopack-1.2.161/LICENSE",
+          "path": "licenses/upstream/velopack-1.3.39-g8d2844f/LICENSE",
           "sha256": "91845db83551c877ebbb1118e0fb92e4e527290d23b995c55dcd438b3293943f",
-          "source": "https://raw.githubusercontent.com/velopack/velopack/92d6a1c91716729d449034df5c50307dcce39493/LICENSE"
+          "source": "https://raw.githubusercontent.com/velopack/velopack/8d2844f324a69bd848719ef465b1ae12c5060524/LICENSE"
         }
       ],
       "repository": "https://github.com/velopack/velopack",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "4295172ffaad78f9adbab35f7ffefa97e4ceefee9d2c38bda37fdce4d6c66e5a",
-      "version": "1.2.161"
+      "source_checksum": "cbfbd9ee9818d1155813c4a1024a459763c3782405d5c1ad8f116bd8adaf0b88",
+      "version": "1.3.39-g8d2844f"
     },
     {
       "authors": [],
@@ -16385,14 +16383,14 @@
       "name": "zip",
       "notices": [
         {
-          "path": "licenses/rust/zip-8.6.0/LICENSE",
+          "path": "licenses/rust/zip-9.9.0/LICENSE",
           "sha256": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
         }
       ],
       "repository": "https://github.com/zip-rs/zip2",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b",
-      "version": "8.6.0"
+      "source_checksum": "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9",
+      "version": "9.9.0"
     },
     {
       "authors": [],
