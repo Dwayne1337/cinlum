@@ -90,6 +90,9 @@ class Repository:
         return older == newer or (older in self.history and newer in self.history
                                   and self.history.index(older) <= self.history.index(newer))
 
+    def desktop_build_script(self, sha):
+        return (Path(__file__).resolve().parents[2] / "scripts/build-desktop.sh").read_text(encoding="utf-8")
+
     def source_version(self, sha):
         return self.versions[sha]
 
@@ -131,6 +134,21 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual([a["name"] for a in assets[:-2]],
                              [entry["file"] for entry in item["_manifest"]["artifacts"]])
             CHANNEL.verify_checksums(assets[-1]["_raw"], {a["name"]: a["digest"][7:] for a in assets[:-1]})
+
+    def test_stable_rejects_old_mac_targets_at_selection_even_for_partial_nightlies(self):
+        for platforms in (["macos"], ["android"]):
+            item = nightly(sha=B, platforms=platforms)
+            repo = Repository([item])
+            current = repo.desktop_build_script(B)
+            for tag in ("highest", item["tag_name"]):
+                for old in (current.replace("15.0", "14.0"), current.replace(":-15.0", ":-14.0"),
+                            current.replace("<string>15.0", "<string>14.0")):
+                    with self.subTest(platforms=platforms, tag=tag, script=old[:80]), \
+                            mock.patch.object(repo, "desktop_build_script", return_value=old) as read, \
+                            self.assertRaisesRegex(ValueError, "targets macOS 15.0"):
+                        self.select(repo, nightly_tag=tag,
+                                    nightly_manifest_sha256="" if tag == "highest" else manifest_sha256(item))
+                    read.assert_called_once_with(B)
 
     def test_promotes_the_tested_commit_without_later_main_changes(self):
         candidate = nightly(sha=B)

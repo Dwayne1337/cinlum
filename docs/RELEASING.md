@@ -68,6 +68,8 @@ Scheduled nightlies publish automatically with all platforms. Manual dispatch de
 
 ## Promote a tested nightly to stable
 
+Stable selection checks the desktop build script at the nightly’s exact source commit, even for a partial nightly that omitted macOS. Both the default deployment target and the app’s `LSMinimumSystemVersion` must be 15.0. If either still specifies macOS 14, preparation stops before building. Publish and test a newer nightly, then select that tag and digest. The `highest` shortcut stops on an incompatible selection without falling back. This check applies to new builds only. Already inspected drafts retain their original inventory.
+
 1. Download and test a **published** nightly. Verify the packages against its checksums and retain the SHA-256 of the exact `release-manifest.json` you tested. Run `shasum -a 256 release-manifest.json` to print the digest. Check its source commit, selected platform builds, and relevant platform limitations.
 2. Open **Actions → Release → Run workflow**, using branch **main**.
 3. Choose channel **stable**.

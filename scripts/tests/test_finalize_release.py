@@ -115,6 +115,9 @@ class Repository:
         history = [A, B, C, D]
         return older in history and newer in history and history.index(older) <= history.index(newer)
 
+    def desktop_build_script(self, sha):
+        return (Path(__file__).resolve().parents[2] / "scripts/build-desktop.sh").read_text(encoding="utf-8")
+
     def source_version(self, sha):
         return "3.0.0"
 

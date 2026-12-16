@@ -176,6 +176,13 @@ class GitHubRepository:
         numeric_version(value)
         return value
 
+    def desktop_build_script(self, sha: str) -> str:
+        result = subprocess.run(["git", "show", f"{sha}:scripts/build-desktop.sh"], cwd=self.root,
+                                text=True, encoding="utf-8", capture_output=True)
+        if result.returncode:
+            raise ValueError("Selected source commit does not contain scripts/build-desktop.sh")
+        return result.stdout
+
     def manifest(self, release: dict) -> dict:
         assets = [asset for asset in release.get("assets", []) if asset.get("name") == "release-manifest.json"]
         if (len(assets) != 1 or type(assets[0].get("size")) is not int
@@ -428,6 +435,14 @@ def resolve(repository, *, channel: str, event: str, ref: str, sha: str, build: 
         source, base = selected["commit"], selected["base_version"]
         if stable and numeric_version(base) <= parsed_tag(stable[0]["tag_name"], "stable"):
             raise ValueError("Stable version must be newer than every published stable release; choose a newer nightly")
+        # Stable always rebuilds macOS, even for an Android-only source nightly.
+        # Inspect the frozen script without executing it or substituting main.
+        desktop = repository.desktop_build_script(source)
+        minimum = re.findall(r"<key>LSMinimumSystemVersion</key>\s*<string>([^<]+)</string>", desktop)
+        target = re.findall(r'(?m)^\s*export MACOSX_DEPLOYMENT_TARGET="\$\{MACOSX_DEPLOYMENT_TARGET:-([^}]+)\}"', desktop)
+        if minimum != ["15.0"] or target != ["15.0"]:
+            raise ValueError(f"{nightly_tag} cannot be promoted: select a tested nightly whose source "
+                             "targets macOS 15.0 in both the build script and app bundle")
         candidate.update(commit=source, source_nightly=chosen["tag_name"],
                          source_nightly_platforms=release_platforms(selected),
                          source_nightly_identity=nightly_identity(chosen))

@@ -63,6 +63,9 @@ class PublishedRepository:
     def is_ancestor(self, older, newer):
         return older == newer or (older == SOURCE_SHA and newer == NEWER_MAIN_SHA)
 
+    def desktop_build_script(self, sha):
+        return (Path(__file__).resolve().parents[2] / "scripts/build-desktop.sh").read_text(encoding="utf-8")
+
     def source_version(self, sha):
         if sha not in {SOURCE_SHA, NEWER_MAIN_SHA}:
             raise AssertionError(f"Unexpected source lookup: {sha}")
