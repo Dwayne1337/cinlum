@@ -194,6 +194,9 @@ class WorkflowQueues(unittest.TestCase):
         self.assertIn("    needs: [prepare, checks]", job)
         self.assertIn("    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_android == 'true'", job)
         self.assertIn("    environment: android-release", job)
+        self.assertIn("      CINLUM_CI_CENTRAL_MIRROR: 'true'", job)
+        self.assertLess(job.index(":app:help"), job.index("secrets.ANDROID_"))
+        self.assertIn("./gradlew --no-daemon :app:assembleRelease", job)
         self.assertEqual(job.count("secrets.ANDROID_"), 4)
         self.assertEqual(release.count("secrets.ANDROID_"), 4)
 
