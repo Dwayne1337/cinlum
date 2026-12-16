@@ -154,7 +154,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [iOSUITests]
+    sources: [iOSUITests, iOS/MobileVideoSurface.swift]
     dependencies:
       - target: Cinlum-iOS
     settings:

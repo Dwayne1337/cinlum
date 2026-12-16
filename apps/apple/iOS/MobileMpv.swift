@@ -242,28 +242,3 @@ final class MobileMpv {
 
     deinit { stop() }
 }
-
-struct MobileVideoSurface: UIViewRepresentable {
-    let layer: CAMetalLayer
-    func makeUIView(context: Context) -> Surface { Surface() }
-    func updateUIView(_ view: Surface, context: Context) {
-        guard view.video !== layer else { return }
-        view.video?.removeFromSuperlayer()
-        view.video = layer
-        view.layer.addSublayer(layer)
-        view.setNeedsLayout()
-    }
-
-    final class Surface: UIView {
-        var video: CAMetalLayer?
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard bounds.width > 1, bounds.height > 1, let video else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            video.contentsScale = traitCollection.displayScale
-            video.frame = bounds
-            CATransaction.commit()
-        }
-    }
-}
