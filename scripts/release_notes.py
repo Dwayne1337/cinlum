@@ -206,6 +206,27 @@ def plain(text: str) -> str:
     return re.sub(r"([\\`*_~\[\]])", r"\\\1", value)
 
 
+def is_dependabot(login: str | None) -> bool:
+    return isinstance(login, str) and login.casefold() in {"dependabot", "dependabot[bot]"}
+
+
+def filter_generated_notes(body: str, repository: str) -> str:
+    # A promoted source can still contain an older .github/release.yml.
+    # Match the attribution at the end of a GitHub entry, never a title keyword.
+    bot = r"@dependabot(?:\[bot\])?"
+    entry = re.compile(
+        rf"[*-] (?:.+ by {bot}|{bot} made their first contribution) in "
+        rf"https://github\.com/{re.escape(repository)}/(?:pull/\d+|commit/[a-f0-9]{{40}})\s*",
+        re.IGNORECASE,
+    )
+    lines = body.splitlines()
+    kept = [line for line in lines if not entry.fullmatch(line)]
+    if len(kept) == len(lines):
+        return body
+    # Drop headings left empty by the removed entries.
+    return re.sub(r"(?m)^(?:### [^\n]+|## New Contributors)\n+(?=#|\*\*Full Changelog|\Z)", "", "\n".join(kept) + "\n").strip()
+
+
 def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) -> str:
     if run_git("rev-parse", "--is-shallow-repository") != "false":
         raise ValueError("First-release notes require a complete checkout (fetch-depth: 0)")
@@ -219,7 +240,9 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
     if not isinstance(pulls, list):
         raise ValueError("GitHub returned invalid pull request history")
     merged = [pull for pull in pulls if pull.get("merged_at") and pull.get("merge_commit_sha") in ancestry]
-    selected = {pull["number"]: pull for pull in merged if "skip-changelog" not in {label["name"] for label in pull.get("labels", [])}}
+    selected = {pull["number"]: pull for pull in merged
+                if "skip-changelog" not in {label["name"] for label in pull.get("labels", [])}
+                and not is_dependabot((pull.get("user") or {}).get("login"))}
     groups = {name: [] for name, _ in CATEGORIES}
     authors = {}
     for number, pull in sorted(selected.items()):
@@ -245,7 +268,7 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
         lines += ["## New Contributors", ""]
         lines += [f"* @{login} made their first contribution in {entry[2]}" for login, entry in sorted(authors.items(), key=lambda item: item[0].lower())]
     elif merged and not selected:
-        lines += ["No pull requests are included in this changelog; changes marked `skip-changelog` are excluded."]
+        lines += ["All merged pull requests were excluded from this changelog."]
     elif not merged:
         # A repository can ship before its first merged PR. Keep a useful source
         # history instead of claiming there were no changes or omitting authors.
@@ -260,10 +283,13 @@ def first_release_body(repository: str, sha: str, *, api=gh_api, run_git=git) ->
             title = plain(lines_of_message[0] if lines_of_message else "") or "Untitled commit"
             user = commit.get("author")
             login = user.get("login") if isinstance(user, dict) else None
+            git_name = (commit["commit"].get("author") or {}).get("name")
+            if is_dependabot(login) or (not login and is_dependabot(git_name)):
+                continue
             if isinstance(login, str) and re.fullmatch(LOGIN, login):
                 author = f"@{login}"
             else:
-                author = plain((commit["commit"].get("author") or {}).get("name") or "") or "unknown author"
+                author = plain(git_name or "") or "unknown author"
             lines.append(f"* {title} by {author} in https://github.com/{repository}/commit/{commit_sha}")
     lines += ["", f"**Full source history:** https://github.com/{repository}/commits/{sha}"]
     return "\n".join(lines).strip()
@@ -300,6 +326,7 @@ def changelog(metadata: dict, repository: str, previous_tag: str, *, api=gh_api,
 
 
 def render(metadata: dict, repository: str, body: str, source_nightly: str = "", *, compact: bool = False) -> str:
+    body = filter_generated_notes(body, repository)
     changes = []
     contributors = set()
     git_authors = set()

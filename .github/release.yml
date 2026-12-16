@@ -1,6 +1,7 @@
 changelog:
   exclude:
     labels: [skip-changelog]
+    authors: ["dependabot[bot]", dependabot]
   categories:
     - title: Features
       labels: [enhancement, feature]

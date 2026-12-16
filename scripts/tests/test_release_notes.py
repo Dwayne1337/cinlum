@@ -166,13 +166,66 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_render_preserves_attribution_and_new_contributors(self):
         body = "## What's Changed\n\n* Playback by @alice in https://github.com/example/cinlum/pull/1\n* Build by @dependabot[bot] in https://github.com/example/cinlum/pull/2\n\n## New Contributors\n\n* @alice made their first contribution in https://github.com/example/cinlum/pull/1"
         rendered = notes.render(STABLE, REPO, body, NIGHTLY["tag"])
-        self.assertIn("2 changes from 2 contributors", rendered)
-        self.assertIn(body, rendered)
-        self.assertIn("Thank you to @alice, @dependabot[bot].", rendered)
+        self.assertIn("1 change from 1 contributor", rendered)
+        self.assertIn("Thank you to @alice.", rendered)
+        self.assertIn("@alice made their first contribution", rendered)
+        self.assertNotIn("dependabot", rendered)
+        self.assertNotIn("/pull/2", rendered)
         self.assertIn("Promoted from tested nightly", rendered)
         self.assertIn("/releases/tag/" + NIGHTLY["tag"], rendered)
         self.assertIn("/blob/" + SHA + "/CREDITS.md", rendered)
         self.assertIn("<summary>Downloads and build details</summary>", rendered)
+
+    def test_first_release_excludes_dependabot_before_grouping_and_counting(self):
+        pulls = [pull(n, login="dependabot[bot]", labels=["dependencies"]) for n in range(7, 14)]
+        pulls += [dict(pull(14, labels=["dependencies"]), title="Bump runtime manually"),
+                  pull(15, login="dependabot-helper"), pull(16, login="other[bot]")]
+        body = notes.first_release_body(REPO, SHA, api=mock.Mock(return_value=pulls), run_git=history)
+        result = notes.render(NIGHTLY, REPO, body)
+        self.assertIn("3 changes from 3 contributors", result)
+        self.assertIn("### Dependencies", result)
+        self.assertIn("Bump runtime manually by @alice", result)
+        self.assertIn("Thank you to @alice, @dependabot-helper, @other[bot].", result)
+        self.assertNotIn("dependabot[bot]", result)
+        for n in range(7, 14):
+            self.assertNotIn(f"/pull/{n}\n", result)
+
+    def test_only_excluded_prs_do_not_fall_back_to_commits(self):
+        api = mock.Mock(return_value=[pull(1, login="Dependabot"), pull(2, login="dependabot[bot]")])
+        body = notes.first_release_body(REPO, SHA, api=api, run_git=history)
+        self.assertIn("excluded", body)
+        self.assertNotIn("dependabot", body.lower())
+        self.assertNotIn("Thank you", notes.render(STABLE, REPO, body))
+        api.assert_called_once()
+
+    def test_direct_commits_exclude_linked_and_unlinked_dependabot(self):
+        commits = [{"sha": SHA, "author": {"login": "dependabot[bot]"}, "commit": {"message": "Bump A"}},
+                   {"sha": OLD, "author": None, "commit": {"message": "Bump B", "author": {"name": "dependabot[bot]"}}}]
+        body = notes.first_release_body(REPO, SHA, api=mock.Mock(side_effect=[[], commits]), run_git=history)
+        self.assertNotIn("Bump", body)
+        self.assertNotIn("dependabot", body)
+
+    def test_older_generated_notes_filter_bot_entries_before_highlights_and_full_notes(self):
+        base = f"https://github.com/{REPO}/pull/"
+        body = ("## What's Changed\n\n### Dependencies\n\n"
+                f"* Bump a by @dependabot[bot] in {base}7\n- Bump b by @Dependabot in {base}8\n\n"
+                "### Fixes\n\n" + "\n".join(f"* Fix {i} by @alice in {base}{i}" for i in range(20, 30))
+                + f"\n\n## New Contributors\n\n* @dependabot[bot] made their first contribution in {base}7")
+        generated = notes.changelog(NIGHTLY, REPO, "v2.9.0", api=lambda *args: {"body": body})
+        full = notes.render(NIGHTLY, REPO, generated)
+        self.assertIn("## What's Changed", full)
+        self.assertIn("### Fixes", full)
+        self.assertNotIn("### Dependencies", full)
+        self.assertNotIn("New Contributors", full)
+        self.assertIn("Fix 20", full.split("<details>")[0])
+        self.assertIn("/compare/v2.9.0...", full)
+        summary, companion = notes.publication_notes((full + "x" * notes.BODY_LIMIT).encode(), NIGHTLY, REPO)
+        self.assertIsNotNone(companion)
+        for result in (full, summary):
+            self.assertIn("10 changes from 1 contributor", result)
+            self.assertNotIn("dependabot", result.lower())
+            self.assertNotIn("Bump", result)
+            self.assertIn("Thank you to @alice.", result)
 
     def test_partial_nightly_notes_and_stable_promotion_scope_are_accurate(self):
         partial = dict(NIGHTLY, platforms=["windows"])
