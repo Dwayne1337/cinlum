@@ -147,6 +147,7 @@ final class AppState: ObservableObject {
     @Published private(set) var seerrNeedsSave = false
     @Published var settings: AppSettings {
         didSet {
+            musicPlayer.updateSettings(settings, replacing: oldValue)
             if oldValue.discordRpcEnabled && !settings.discordRpcEnabled {
                 engine.clearDiscordPresence()
             }

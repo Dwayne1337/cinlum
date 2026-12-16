@@ -585,7 +585,7 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 ),
                 setting_row(
                     "Streaming Quality",
-                    "Choose original quality or use less bandwidth",
+                    "Changing quality reopens supported streams at the current position.",
                     setting_select(
                         this,
                         "quality",
@@ -635,18 +635,15 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                 ),
                 setting_row(
                     "Buffer Ahead",
-                    "How far to read ahead on the next play. High bitrates may reach the memory limit sooner.",
+                    "Updates during playback. Uses up to 4 GiB of RAM depending on the target and available memory.",
                     setting_select(
                         this,
                         "cache-ahead",
                         cache_label(s.cache_ahead),
-                        [
-                            CacheAhead::Automatic,
-                            CacheAhead::ThirtySeconds,
-                            CacheAhead::OneMinute,
-                            CacheAhead::TwoMinutes,
-                            CacheAhead::FiveMinutes,
-                        ].into_iter().map(|v| (cache_label(v), SettingValue::CacheAhead(v))).collect(),
+                        BUFFER_TARGETS
+                            .into_iter()
+                            .map(|v| (cache_label(v), SettingValue::CacheAhead(v)))
+                            .collect(),
                         p,
                         cx,
                     ),
@@ -660,8 +657,9 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         s.hardware_decoding,
                         p,
                         |app, _, cx| {
+                            let old = app.settings.clone();
                             app.settings.hardware_decoding = !app.settings.hardware_decoding;
-                            app.persist_settings(cx);
+                            app.playback_settings_changed(&old, cx);
                         },
                         cx,
                     ),
@@ -675,8 +673,9 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         s.audio_passthrough,
                         p,
                         |app, _, cx| {
+                            let old = app.settings.clone();
                             app.settings.audio_passthrough = !app.settings.audio_passthrough;
-                            app.persist_settings(cx);
+                            app.playback_settings_changed(&old, cx);
                         },
                         cx,
                     ),
@@ -901,7 +900,7 @@ fn render_playback_defaults(
         setting_number(
             "default-speed",
             "Playback Speed",
-            "Starting speed for new videos",
+            "Playback speed for current and future videos",
             format!("{}×", d.speed),
             |s| s.playback_defaults.speed,
             0.25,
@@ -914,7 +913,7 @@ fn render_playback_defaults(
         setting_number(
             "default-volume",
             "Volume",
-            "Starting volume for new videos",
+            "Volume for current and future videos",
             percent(d.volume),
             |s| s.playback_defaults.volume,
             0.0,
@@ -1127,18 +1126,25 @@ fn render_playback_defaults(
                 s.loudness_normalization,
                 p,
                 |app, _, cx| {
+                    let old = app.settings.clone();
                     app.settings.loudness_normalization = !app.settings.loudness_normalization;
-                    app.persist_settings(cx);
+                    app.playback_settings_changed(&old, cx);
                 },
                 cx,
             ),
             p,
         ),
     ];
-    div().flex().flex_col().gap(px(18.0))
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
         .child(settings_heading("Playback Defaults", p))
-        .child(div().text_size(px(12.0)).text_color(p.text_muted)
-            .child("Zoom, framing, speed, volume, sync and picture defaults apply when starting a new video."))
+        .child(
+            div().text_size(px(12.0)).text_color(p.text_muted).child(
+                "Changes apply to the current video and become the defaults for new videos.",
+            ),
+        )
         .child(settings_card(p, playback_rows))
         .child(settings_heading("Audio & Subtitle Sync Defaults", p))
         .child(settings_card(p, sync_rows))
@@ -1146,18 +1152,25 @@ fn render_playback_defaults(
         .child(settings_card(p, subtitle_rows))
         .child(settings_heading("Picture & Sound Defaults", p))
         .child(settings_card(p, picture_rows))
-        .child(secondary_button("reset-playback-defaults", "Reset playback defaults", p, |app, _, cx| {
-            let defaults = AppSettings::default();
-            app.settings.playback_defaults = PlaybackDefaults::default();
-            app.settings.subtitle_font_size = defaults.subtitle_font_size;
-            app.settings.subtitle_bg_opacity = defaults.subtitle_bg_opacity;
-            app.settings.subtitle_color_hex = defaults.subtitle_color_hex;
-            app.settings.shader_preset = defaults.shader_preset;
-            app.settings.ambient_lighting = defaults.ambient_lighting;
-            app.settings.loudness_normalization = defaults.loudness_normalization;
-            app.settings.remember_tracks_per_title = defaults.remember_tracks_per_title;
-            app.persist_settings(cx);
-        }, cx))
+        .child(secondary_button(
+            "reset-playback-defaults",
+            "Reset playback defaults",
+            p,
+            |app, _, cx| {
+                let defaults = AppSettings::default();
+                let old = app.settings.clone();
+                app.settings.playback_defaults = PlaybackDefaults::default();
+                app.settings.subtitle_font_size = defaults.subtitle_font_size;
+                app.settings.subtitle_bg_opacity = defaults.subtitle_bg_opacity;
+                app.settings.subtitle_color_hex = defaults.subtitle_color_hex;
+                app.settings.shader_preset = defaults.shader_preset;
+                app.settings.ambient_lighting = defaults.ambient_lighting;
+                app.settings.loudness_normalization = defaults.loudness_normalization;
+                app.settings.remember_tracks_per_title = defaults.remember_tracks_per_title;
+                app.playback_settings_changed(&old, cx);
+            },
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1189,12 +1202,13 @@ fn setting_number(
                 "−",
                 p,
                 move |app, _, cx| {
+                    let old = app.settings.clone();
                     let value = read(&app.settings);
                     update(
                         &mut app.settings,
                         (((value - step) / step).round() * step).clamp(min, max),
                     );
-                    app.persist_settings(cx);
+                    app.playback_settings_changed(&old, cx);
                 },
                 cx,
             ))
@@ -1204,12 +1218,13 @@ fn setting_number(
                 "+",
                 p,
                 move |app, _, cx| {
+                    let old = app.settings.clone();
                     let value = read(&app.settings);
                     update(
                         &mut app.settings,
                         (((value + step) / step).round() * step).clamp(min, max),
                     );
-                    app.persist_settings(cx);
+                    app.playback_settings_changed(&old, cx);
                 },
                 cx,
             ))
@@ -2668,7 +2683,15 @@ impl SettingValue {
     }
 }
 
-fn cache_label(target: CacheAhead) -> &'static str {
+pub(super) const BUFFER_TARGETS: [CacheAhead; 5] = [
+    CacheAhead::Automatic,
+    CacheAhead::ThirtySeconds,
+    CacheAhead::OneMinute,
+    CacheAhead::TwoMinutes,
+    CacheAhead::FiveMinutes,
+];
+
+pub(super) fn cache_label(target: CacheAhead) -> &'static str {
     match target {
         CacheAhead::Automatic => "Automatic",
         CacheAhead::ThirtySeconds => "30 seconds",
@@ -2735,10 +2758,14 @@ fn setting_select(
             app.settings_menu = None;
             cx.notify();
         },
-        |app, value, _, cx| {
+        |app, value, window, cx| {
+            let old = app.settings.clone();
             value.apply(&mut app.settings);
             app.settings_menu = None;
-            app.persist_settings(cx);
+            app.playback_settings_changed(&old, cx);
+            if old.transcode_quality != app.settings.transcode_quality {
+                app.video_change_quality(app.settings.transcode_quality, None, window, cx);
+            }
         },
         cx,
     )

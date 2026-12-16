@@ -196,6 +196,19 @@ enum PlaybackFixtures {
         scenes.present(in: nil)
         precondition(!scenes.owns(right) && scenes.accepts(nil))
         var settings = AppState.defaultSettings()
+        do {
+            var edited = settings
+            edited.cacheAhead = .fiveMinutes
+            let live = PlaybackOutput.liveMpvOptions(from: settings, to: edited, audioOnly: false)
+            precondition(live["cache-secs"] == "300" && live["speed"] == nil && live["audio-delay"] == nil)
+            precondition(PlaybackOutput.liveMpvOptions(from: edited, to: settings, audioOnly: true)["cache-secs"] == "3600000")
+            edited.subtitleFontSize = settings.subtitleFontSize + 2
+            edited.loudnessNormalization = true
+            let music = PlaybackOutput.liveMpvOptions(from: settings, to: edited, audioOnly: true)
+            precondition(music["sub-font-size"] == nil && music["af"] == "lavfi=[loudnorm]")
+            precondition(PlaybackOutput.liveMpvOptions(from: edited, to: settings, audioOnly: false)["af"] == "")
+            precondition(PlaybackOutput.liveMpvOptions(from: settings, to: settings, audioOnly: false).isEmpty)
+        }
         let presets = settings.playbackDefaults.speedOptions
         precondition(presets.count == 7 && Set(presets).count == 7)
         settings.playbackDefaults.speed = 3

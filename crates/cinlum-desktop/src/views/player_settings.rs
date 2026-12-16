@@ -322,6 +322,27 @@ pub fn render_panel(
             }
         }
         PlayerPanel::Quality => {
+            rows.push(section(p, "Buffer ahead"));
+            for target in super::settings::BUFFER_TARGETS {
+                let label = super::settings::cache_label(target);
+                rows.push(popover_row(
+                    format!("buffer-{label}"),
+                    label.into(),
+                    None,
+                    this.settings.cache_ahead == target,
+                    p,
+                    move |app, _, cx| {
+                        let old = app.settings.clone();
+                        app.settings.cache_ahead = target;
+                        app.playback_settings_changed(&old, cx);
+                    },
+                    cx,
+                ));
+            }
+            rows.push(note(
+                p,
+                "Uses up to 4 GiB of RAM depending on the target and available memory.",
+            ));
             if v.item.media_type == cinlum_core::MediaType::Channel {
                 rows.push(note(p, "Live channel · tuner quality"));
             } else if v.session.is_offline {

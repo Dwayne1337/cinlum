@@ -409,14 +409,8 @@ final class VideoPlayerEngine: ObservableObject {
                     guard self.avPlayer.currentItem === item else { return }
                     #endif
                     #if os(tvOS)
-                    if self.currentSettings?.audioChannelLimit == .stereo,
-                       self.currentSettings?.centerChannelBoost == true, self.currentSettings?.audioPassthrough == false,
-                       !self.usingHLS, !["m3u8", "hls"].contains(session.container?.lowercased() ?? ""),
-                       AVAudioSession.sharedInstance().outputNumberOfChannels == 2 {
-                        let mix = await DialogueMix.make(for: asset)
-                        guard self.avPlayer.currentItem === item else { return }
-                        item.audioMix = mix
-                    }
+                    await self.updateDialogueMix(item)
+                    guard self.avPlayer.currentItem === item else { return }
                     #endif
                     let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
                     let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
@@ -678,9 +672,69 @@ final class VideoPlayerEngine: ObservableObject {
             }.store(in: &avNotifications)
     }
 
-    func updateSettings(_ settings: AppSettings) {
+    #if os(tvOS)
+    private func updateDialogueMix(_ item: AVPlayerItem) async {
+        guard let settings = currentSettings, settings.audioChannelLimit == .stereo,
+              settings.centerChannelBoost, !settings.audioPassthrough, !usingHLS,
+              !["m3u8", "hls"].contains(avSession?.container?.lowercased() ?? ""),
+              AVAudioSession.sharedInstance().outputNumberOfChannels == 2 else {
+            item.audioMix = nil
+            return
+        }
+        let mix = await DialogueMix.make(for: item.asset)
+        guard avPlayer.currentItem === item, currentSettings?.audioChannelLimit == .stereo,
+              currentSettings?.centerChannelBoost == true, currentSettings?.audioPassthrough == false else { return }
+        item.audioMix = mix
+    }
+    #endif
+
+    func updateSettings(_ settings: AppSettings, replacing old: AppSettings) {
+        guard avSession != nil else { return }
+        let before = old.playbackDefaults
+        let after = settings.playbackDefaults
+        #if os(iOS)
+        let music = audioOnly
+        #else
+        let music = false
+        #endif
+        if !music {
+            if before.zoom != after.zoom { setZoom(after.zoom, notify: false) }
+            if before.fit != after.fit { videoFit = after.fit }
+            if before.audioDelayMs != after.audioDelayMs { setAudioDelay(ms: after.audioDelayMs) }
+            if before.subtitleDelayMs != after.subtitleDelayMs { setSubtitleDelay(ms: after.subtitleDelayMs) }
+            if before.volume != after.volume {
+                volume = min(1, max(0, after.volume))
+                avPlayer.volume = Float(volume)
+                #if os(macOS) || os(iOS)
+                if usesMpvBackend { mpvBackend.setDouble("volume", volume * 100) }
+                #endif
+            }
+        }
+        if let item = avPlayer.currentItem {
+            if old.cacheAhead != settings.cacheAhead {
+                item.preferredForwardBufferDuration = Double(cacheAheadSeconds(target: settings.cacheAhead) ?? 0)
+            }
+            if old.hdrEnabled != settings.hdrEnabled { item.appliesPerFrameHDRDisplayMetadata = settings.hdrEnabled }
+            if music && old.audioQuality != settings.audioQuality && avSession?.isOffline == false {
+                item.preferredPeakBitRate = settings.audioQuality.preferredBitRate
+            }
+        }
+        #if os(tvOS)
+        if old.audioChannelLimit != settings.audioChannelLimit || old.audioPassthrough != settings.audioPassthrough ||
+            old.centerChannelBoost != settings.centerChannelBoost {
+            TVAudioOutput.begin(avPlayer, settings: settings)
+            if let item = avPlayer.currentItem {
+                Task { await updateDialogueMix(item) }
+            }
+        }
+        #endif
         #if os(macOS) || os(iOS)
-        if usesMpvBackend, currentSettings?.shaderPreset != settings.shaderPreset {
+        if usesMpvBackend {
+            for (name, value) in PlaybackOutput.liveMpvOptions(from: old, to: settings, audioOnly: music) {
+                mpvBackend.setString(name, value)
+            }
+        }
+        if usesMpvBackend, !music, old.shaderPreset != settings.shaderPreset {
             #if os(iOS)
             if !mpvBackend.setShaderPreset(settings.shaderPreset) {
                 showToast("This shader is unavailable on this renderer.")
@@ -699,8 +753,7 @@ final class VideoPlayerEngine: ObservableObject {
             onActivity?(confirmedActivity, currentTimeMs, durationMs)
         }
         currentSettings = settings
-        observedMarker = nil
-        updateActiveMarker(settings: settings)
+        if !music { updateActiveMarker(settings: settings) }
     }
 
     private func updateActiveMarker(settings: AppSettings) {
@@ -716,6 +769,7 @@ final class VideoPlayerEngine: ObservableObject {
         }
         activeMarker = marker
         guard settings.skipMode(for: marker.kind) == .autoSkip else {
+            markerEnteredAt = nil
             autoSkipCountdown = nil
             return
         }
@@ -1116,6 +1170,11 @@ struct NativeVideoSurfaceView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        #if os(tvOS)
+        if uiViewController.appliesPreferredDisplayCriteriaAutomatically != refreshRateMatching {
+            uiViewController.appliesPreferredDisplayCriteriaAutomatically = refreshRateMatching
+        }
+        #endif
         uiViewController.player = player
         switch fit {
         case .fit: uiViewController.videoGravity = .resizeAspect

@@ -600,13 +600,7 @@ impl MpvPlayer {
         set_opt("embeddedfonts", "yes");
         set_opt("sub-font-size", &settings.subtitle_font_size.to_string());
         set_opt("sub-color", &settings.subtitle_color_hex);
-        set_opt(
-            "sub-back-color",
-            &format!(
-                "#{:02X}000000",
-                (settings.subtitle_bg_opacity.clamp(0.0, 1.0) * 255.0) as u8
-            ),
-        );
+        set_opt("sub-back-color", &subtitle_background(settings));
         set_opt("ytdl", "no");
         set_opt("terminal", "no");
         // GPUI owns the clipboard. mpv's unused native clipboard backend can
@@ -1221,6 +1215,66 @@ impl MpvPlayer {
         self.frame_dirty.store(true, Ordering::Release);
     }
 
+    pub fn update_playback_options(&self, old: &AppSettings, new: &AppSettings, video: bool) {
+        if old.cache_ahead != new.cache_ahead {
+            apply_cache_target(|key, value| self.set_string(key, value), new);
+        }
+        if old.audio_channel_limit != new.audio_channel_limit {
+            self.set_string("audio-channels", audio_channels(new));
+        }
+        if old.audio_passthrough != new.audio_passthrough {
+            if new.audio_passthrough {
+                unsafe {
+                    (self.api.mpv_request_log_messages)(self.handle, c"error".as_ptr());
+                }
+            }
+            self.audio_output_failed.store(false, Ordering::Release);
+            self.passthrough_enabled
+                .store(new.audio_passthrough, Ordering::Release);
+            self.set_string("audio-spdif", passthrough_codecs(new));
+        }
+        if old.loudness_normalization != new.loudness_normalization {
+            self.set_normalization(new.loudness_normalization);
+        }
+        if !video {
+            return;
+        }
+        if old.hardware_decoding != new.hardware_decoding {
+            self.set_string(
+                "hwdec",
+                if !new.hardware_decoding {
+                    "no"
+                } else if self.supports_shaders() {
+                    "auto-safe"
+                } else {
+                    "auto-copy"
+                },
+            );
+        }
+        if old.subtitle_font_size != new.subtitle_font_size {
+            self.set_double("sub-font-size", new.subtitle_font_size as f64);
+        }
+        if old.subtitle_color_hex != new.subtitle_color_hex {
+            self.set_string("sub-color", &new.subtitle_color_hex);
+        }
+        if old.subtitle_bg_opacity != new.subtitle_bg_opacity {
+            self.set_string("sub-back-color", &subtitle_background(new));
+        }
+        let a = old.playback_defaults.normalized();
+        let b = new.playback_defaults.normalized();
+        for (key, before, after) in [
+            ("brightness", a.brightness, b.brightness),
+            ("contrast", a.contrast, b.contrast),
+            ("saturation", a.saturation, b.saturation),
+            ("gamma", a.gamma, b.gamma),
+        ] {
+            if before != after {
+                self.set_double(key, after);
+            }
+        }
+        self.invalidate_frame();
+    }
+
     pub fn set_normalization(&self, enabled: bool) {
         if enabled == self.normalization_enabled.load(Ordering::Acquire) {
             return;
@@ -1521,27 +1575,88 @@ fn passthrough_codecs(settings: &AppSettings) -> &'static str {
     }
 }
 
+const MIB: u64 = 1024 * 1024;
+
+// These are ceilings, not reservations. At ~100 Mbps five minutes of encoded
+// packets take roughly 3.5 GiB. Keep a smaller ceiling for Automatic because
+// mpv's default time horizon is effectively unlimited.
+fn cache_budget_mib(target: cinlum_core::CacheAhead, total: u64, available: u64) -> u64 {
+    use cinlum_core::CacheAhead::*;
+    let ceiling = match target {
+        Automatic | ThirtySeconds => 512,
+        OneMinute => 1024,
+        TwoMinutes => 2048,
+        FiveMinutes => 4096,
+    };
+    (total / 8)
+        .min(available / 4)
+        .div_euclid(MIB)
+        .clamp(150, ceiling)
+}
+
+fn apply_cache_target(mut set: impl FnMut(&str, &str), settings: &AppSettings) {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+    let budget = cache_budget_mib(
+        settings.cache_ahead,
+        system.total_memory(),
+        system.available_memory(),
+    );
+    set("demuxer-max-bytes", &format!("{budget}MiB"));
+    set("cache-secs", &cache_seconds(settings).to_string());
+}
+
+#[test]
+fn desktop_read_ahead_scales_with_target_and_memory_headroom() {
+    use cinlum_core::CacheAhead::*;
+    for (target, limit) in [
+        (Automatic, 512),
+        (ThirtySeconds, 512),
+        (OneMinute, 1024),
+        (TwoMinutes, 2048),
+        (FiveMinutes, 4096),
+    ] {
+        assert_eq!(cache_budget_mib(target, 65536 * MIB, 32768 * MIB), limit);
+        assert_eq!(cache_budget_mib(target, 0, 0), 150);
+    }
+    assert_eq!(cache_budget_mib(FiveMinutes, 8192 * MIB, 7000 * MIB), 1024);
+    assert_eq!(cache_budget_mib(FiveMinutes, 32768 * MIB, 3072 * MIB), 768);
+    assert_eq!(cache_budget_mib(FiveMinutes, 32768 * MIB, 100 * MIB), 150);
+}
+
+// Restore mpv's default time horizon when a reused player returns to Automatic.
+fn cache_seconds(settings: &AppSettings) -> i32 {
+    cinlum_core::cache_ahead_seconds(settings.cache_ahead).unwrap_or(3_600_000)
+}
+
+fn audio_channels(settings: &AppSettings) -> &'static str {
+    match settings.audio_channel_limit {
+        cinlum_core::AudioChannelLimit::Auto => "auto",
+        cinlum_core::AudioChannelLimit::Surround51 => "5.1",
+        cinlum_core::AudioChannelLimit::Stereo => "stereo",
+    }
+}
+
+fn subtitle_background(settings: &AppSettings) -> String {
+    format!(
+        "#{:02X}000000",
+        (settings.subtitle_bg_opacity.clamp(0.0, 1.0) * 255.0) as u8
+    )
+}
+
 fn apply_playback_options(
     mut set_opt: impl FnMut(&str, &str),
     session: &PlaybackSessionInfo,
     settings: &AppSettings,
 ) {
-    // A renderer can survive multiple streams. Restore mpv's default time
-    // horizon on Automatic so the previous stream's target cannot carry over.
-    let seconds = cinlum_core::cache_ahead_seconds(settings.cache_ahead).unwrap_or(3_600_000);
     set_opt("cache", "yes");
-    set_opt("cache-secs", &seconds.to_string());
-    set_opt("demuxer-max-bytes", "150MiB");
+    apply_cache_target(&mut set_opt, settings);
     set_opt("demuxer-max-back-bytes", "50MiB");
 
     // Core authenticates each provider URL. mpv's global headers would
     // also apply to redirects, sidecar subtitles and nested resources.
     let resume_ms = session.resume_position_ms;
-    match settings.audio_channel_limit {
-        cinlum_core::AudioChannelLimit::Auto => set_opt("audio-channels", "auto"),
-        cinlum_core::AudioChannelLimit::Surround51 => set_opt("audio-channels", "5.1"),
-        cinlum_core::AudioChannelLimit::Stereo => set_opt("audio-channels", "stereo"),
-    }
+    set_opt("audio-channels", audio_channels(settings));
     if resume_ms > 0 {
         set_opt("start", &format!("{:.3}", resume_ms as f64 / 1000.0));
     }
@@ -1661,7 +1776,7 @@ mod transition_tests {
         player.stop_immediately();
     }
 
-    fn audio_fixture(seconds: &str) -> (tempfile::TempDir, PlaybackSessionInfo) {
+    fn audio_fixture(seconds: &str, rate: u32) -> (tempfile::TempDir, PlaybackSessionInfo) {
         use std::process::Command;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audio.wav");
@@ -1673,7 +1788,7 @@ mod transition_tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "anullsrc=r=48000:cl=stereo",
+                    &format!("anullsrc=r={rate}:cl=stereo"),
                     "-t",
                     seconds,
                     "-y"
@@ -1704,12 +1819,100 @@ mod transition_tests {
     }
 
     #[test]
+    #[ignore = "requires local ffmpeg and libmpv"]
+    fn opening_players_receive_live_buffer_changes_with_or_without_active_video() {
+        use cinlum_core::CacheAhead;
+        let (_dir, session) = audio_fixture("10", 48000);
+        let short = AppSettings {
+            cache_ahead: CacheAhead::ThirtySeconds,
+            ..Default::default()
+        };
+        let long = AppSettings {
+            cache_ahead: CacheAhead::FiveMinutes,
+            ..short.clone()
+        };
+        let open = || MpvPlayer::start_video(&session, &short, None, None, None, true).unwrap();
+        let first = open();
+        crate::player_actions::update_video_options(None, Some(&first), &short, &long);
+        assert_eq!(first.get_double("options/cache-secs"), Some(300.0));
+        let queued = open();
+        crate::player_actions::update_video_options(Some(&first), Some(&queued), &short, &long);
+        assert_eq!(queued.get_double("options/cache-secs"), Some(300.0));
+    }
+
+    #[test]
+    #[ignore = "requires local ffmpeg and libmpv"]
+    fn cache_target_changes_on_an_open_stream() {
+        use cinlum_core::CacheAhead;
+        use std::time::{Duration, Instant};
+        // Five minutes of 192 kHz stereo PCM needs ~220 MiB. Exercise a
+        // buffer larger than the old fixed cap when the host can afford it.
+        let mut system = sysinfo::System::new();
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+        let rate = if system.available_memory() >= 2048 * MIB && system.total_memory() >= 4096 * MIB
+        {
+            192000
+        } else {
+            48000
+        };
+        let (_dir, session) = audio_fixture("420", rate);
+        let mut settings = AppSettings {
+            cache_ahead: CacheAhead::ThirtySeconds,
+            ..Default::default()
+        };
+        let player = MpvPlayer::start_audio(&session, &settings).unwrap();
+        let wait = |seconds| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let stats = player.poll_stats();
+                if stats.cache_duration_ms >= seconds * 1000 - 1000 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{stats:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(30_i64);
+        player.set_flag("pause", true);
+        player
+            .try_set_string("demuxer-max-bytes", "4096MiB")
+            .unwrap();
+        assert_eq!(
+            player.get_double("options/demuxer-max-bytes"),
+            Some((4096 * MIB) as f64)
+        );
+        for (target, seconds) in [(CacheAhead::FiveMinutes, 300), (CacheAhead::Automatic, 400)] {
+            player
+                .try_set_string("demuxer-max-bytes", "128MiB")
+                .unwrap();
+            let next = AppSettings {
+                cache_ahead: target,
+                ..settings.clone()
+            };
+            player.update_playback_options(&settings, &next, false);
+            assert_eq!(
+                player.get_double("options/cache-secs"),
+                Some(cache_seconds(&next) as f64)
+            );
+            let budget = player.get_double("options/demuxer-max-bytes").unwrap() as u64 / MIB;
+            assert!((150..=cache_budget_mib(target, u64::MAX, u64::MAX)).contains(&budget));
+            if target == CacheAhead::FiveMinutes {
+                assert_eq!(player.get_flag("pause"), Some(true));
+                player.set_flag("pause", false);
+            }
+            eprintln!("{target:?}: {rate} Hz stereo PCM, {budget} MiB read-ahead budget");
+            wait(seconds);
+            settings = next;
+        }
+    }
+
+    #[test]
     #[ignore = "requires local ffmpeg and libmpv; exercises real demuxer buffers"]
     fn cache_ahead_bounds_read_ahead_and_releases_players_after_seeking() {
         use cinlum_core::{CacheAhead, cache_ahead_seconds};
         use std::time::{Duration, Instant};
 
-        let (_dir, session) = audio_fixture("420");
+        let (_dir, session) = audio_fixture("420", 48000);
         for target in [
             CacheAhead::FiveMinutes,
             CacheAhead::ThirtySeconds,
@@ -1746,10 +1949,8 @@ mod transition_tests {
             wait_for_buffer(0);
             player.command(&["seek", "90", "absolute+exact"]);
             wait_for_buffer(89_000);
-            assert_eq!(
-                player.get_double("options/demuxer-max-bytes"),
-                Some(150.0 * 1024.0 * 1024.0)
-            );
+            let budget = player.get_double("options/demuxer-max-bytes").unwrap() as u64 / MIB;
+            assert!((150..=cache_budget_mib(target, u64::MAX, u64::MAX)).contains(&budget));
             assert_eq!(
                 player.get_double("options/demuxer-max-back-bytes"),
                 Some(50.0 * 1024.0 * 1024.0)
@@ -1784,7 +1985,7 @@ mod transition_tests {
     #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
     fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
         use std::time::{Duration, Instant};
-        let (_dir, session) = audio_fixture("8");
+        let (_dir, session) = audio_fixture("8", 48000);
         let player = MpvPlayer::start_audio(&session, &AppSettings::default()).unwrap();
         assert!(
             player

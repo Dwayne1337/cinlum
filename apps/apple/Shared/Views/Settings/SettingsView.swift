@@ -268,10 +268,10 @@ struct SettingsView: View {
                     Text("360p · 720 kbps").tag(TranscodeQuality.p360Kbps720)
                     Text("240p · 320 kbps").tag(TranscodeQuality.p240Kbps320)
                 }
-                bufferPicker
+                BufferAheadPicker(target: $appState.settings.cacheAhead)
                 Toggle("Hardware decoding", isOn: $appState.settings.hardwareDecoding)
             } footer: {
-                Text("Original uses the file on your server. Lower quality requires server conversion. Buffer ahead applies on the next play and may be limited by available memory.")
+                Text("Original uses the file on your server. Lower quality requires server conversion. Quality changes apply to the next stream. Buffer ahead updates during playback within memory limits.")
             }
             Section {
                 Picker("Music quality", selection: $appState.settings.audioQuality) {
@@ -281,7 +281,7 @@ struct SettingsView: View {
                     Text("128 kbps").tag(AudioQualityPreset.kbps128)
                 }
             } footer: {
-                Text("Jellyfin and Emby can convert streamed music. Plex and offline files play at original quality.")
+                Text("Jellyfin and Emby can convert music starting with the next track. Plex and offline files play at original quality.")
             }
             Section {
                 Picker("Video fit", selection: $appState.settings.playbackDefaults.fit) {
@@ -643,16 +643,6 @@ struct SettingsView: View {
         }
     }
 
-    private var bufferPicker: some View {
-        Picker("Buffer ahead", selection: $appState.settings.cacheAhead) {
-            Text("Automatic").tag(CacheAhead.automatic)
-            Text("30 seconds").tag(CacheAhead.thirtySeconds)
-            Text("1 minute").tag(CacheAhead.oneMinute)
-            Text("2 minutes").tag(CacheAhead.twoMinutes)
-            Text("5 minutes").tag(CacheAhead.fiveMinutes)
-        }
-    }
-
     private var playbackSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             settingsCard(title: "Playback") {
@@ -662,7 +652,7 @@ struct SettingsView: View {
             }
             settingsCard(title: "Streaming Quality") {
                 VStack(spacing: 0) {
-                    settingsRow(title: "Video Quality", subtitle: "Direct Play or transcode preset") {
+                    settingsRow(title: "Video Quality", subtitle: "Direct Play or transcode preset for the next stream") {
                         Picker("", selection: $appState.settings.transcodeQuality) {
                             Text("Original (Direct Play)").tag(TranscodeQuality.original)
                             Text("1080p • 20 Mbps").tag(TranscodeQuality.p1080Mbps20)
@@ -678,12 +668,12 @@ struct SettingsView: View {
                         .frame(width: CinlumLayout.tv(200, 480))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Buffer Ahead", subtitle: "Target for the next stream. The player may buffer less to limit memory use.") {
-                        bufferPicker.labelsHidden()
+                    settingsRow(title: "Buffer Ahead", subtitle: "Updates during playback. Memory limits may shorten the buffer.") {
+                        BufferAheadPicker(target: $appState.settings.cacheAhead).labelsHidden()
                             .frame(width: CinlumLayout.tv(200, 480))
                     }
                     Divider().opacity(0.35).padding(.leading, 14)
-                    settingsRow(title: "Music Quality", subtitle: "Request a streaming bitrate from Jellyfin or Emby. Plex and offline files play at original quality.") {
+                    settingsRow(title: "Music Quality", subtitle: "Request a bitrate for the next track from Jellyfin or Emby. Plex and offline files play at original quality.") {
                         Picker("", selection: $appState.settings.audioQuality) {
                             Text("Original").tag(AudioQualityPreset.original)
                             Text("320 kbps").tag(AudioQualityPreset.kbps320)
@@ -1125,5 +1115,19 @@ struct SettingsView: View {
             get: { appState.settings[keyPath: keyPath] ?? "" },
             set: { appState.settings[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
         )
+    }
+}
+
+struct BufferAheadPicker: View {
+    @Binding var target: CacheAhead
+
+    var body: some View {
+        Picker("Buffer ahead", selection: $target) {
+            Text("Automatic").tag(CacheAhead.automatic)
+            Text("30 seconds").tag(CacheAhead.thirtySeconds)
+            Text("1 minute").tag(CacheAhead.oneMinute)
+            Text("2 minutes").tag(CacheAhead.twoMinutes)
+            Text("5 minutes").tag(CacheAhead.fiveMinutes)
+        }
     }
 }

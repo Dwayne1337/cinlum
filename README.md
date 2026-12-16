@@ -24,12 +24,27 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 
 - **Your servers, together.** Connect Plex, Jellyfin, and Emby, with profiles and a combined library experience.
 - **Native on every screen.** A desktop interface, a touch interface, and an Apple TV interface built for their platforms.
-- **Playback with control.** In Settings → Playback, choose Automatic or a Buffer Ahead target from 30 seconds to 5 minutes. Changes apply to the next stream. High-bitrate media may reach the player’s memory limit sooner. Desktop playback uses mpv, with audio tracks and subtitles. macOS adds its native rendering path and optional shader processing; Windows and Linux currently use software rendering. iPhone and iPad use MPVKit for original media and AVFoundation for compatibility streams.
+- **Playback with control.** Supported playback settings update as you change them. Desktop can reopen eligible videos at the current position when quality changes. On mobile and Apple TV, server quality changes apply to the next stream. Desktop playback uses mpv, with audio tracks and subtitles. macOS adds its native rendering path and optional shader processing; Windows and Linux currently use software rendering. iPhone and iPad use MPVKit for original media and AVFoundation for compatibility streams.
 - **More than a play button.** Desktop includes downloads, Watch Together, and library administration where your server permissions allow them.
 - **An app that fits your setup.** System, light, dark, and OLED appearances, with preferences remembered per profile.
 - **Open source.** The app is GPL-3.0-only. The source, build scripts, dependency credits, and release process live here.
 
 Features vary by platform. Android currently covers profiles, server selection, Home, libraries, search, details, administration, and Media3 playback. Downloads and Watch Together are not yet part of the Android app.
+
+### Buffer Ahead
+
+Choose Automatic or a target from 30 seconds to 5 minutes in Settings → Playback or in the player (Version & quality on desktop). The target updates during playback. A paused player may wait until you resume to read more.
+
+Desktop read-ahead uses RAM only. High-bitrate video may reach the memory limit before the selected duration.
+
+| Target | Maximum forward buffer |
+| --- | ---: |
+| Automatic or 30 seconds | 512 MiB |
+| 1 minute | 1 GiB |
+| 2 minutes | 2 GiB |
+| 5 minutes | 4 GiB |
+
+When a stream opens or the target changes, Cinlum limits the budget to the smaller of one eighth of installed RAM and one quarter of available RAM, with a 150 MiB minimum. The buffer grows as data arrives.
 
 ### Companion Remote
 
