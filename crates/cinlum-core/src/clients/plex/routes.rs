@@ -167,6 +167,21 @@ pub(super) fn metadata_routes(server: &ServerConnection, linked: bool) -> Vec<St
     routes
 }
 
+impl ServerConnection {
+    /// Consent follows this profile, Plex member, machine and exact saved HTTPS base.
+    pub fn plex_timeline_trust_key(&self) -> Option<String> {
+        let url = server_url(&self.base_url)?;
+        if !self.plex_linked
+            || self.server_type != crate::models::ServerType::Plex
+            || url.scheme() != "https"
+            || plex_direct_address(&url).is_some()
+        {
+            return None;
+        }
+        serde_json::to_string(&(crate::models::ProgressOwner::from(self), url.as_str())).ok()
+    }
+}
+
 // A custom proxy can answer /identity yet synthesize a success or a
 // refusal for the write. Manual servers keep their configured transport.
 pub(super) fn linked_write_routes(server: &ServerConnection) -> Vec<String> {

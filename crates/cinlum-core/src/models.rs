@@ -933,6 +933,8 @@ pub struct AppSettings {
     pub discord_rpc_enabled: bool,
     pub companion_remote_enabled: bool,
     pub companion_remote_port: u16,
+    #[serde(default)]
+    pub trusted_plex_timeline_routes: Vec<String>,
     pub watch_together_relay_url: String,
     pub download_directory: String,
     pub dvr_target_library_id: Option<String>,
@@ -997,6 +999,7 @@ impl Default for AppSettings {
             remember_tracks_per_title: true,
             discord_rpc_enabled: false,
             companion_remote_enabled: false,
+            trusted_plex_timeline_routes: Vec::new(),
             companion_remote_port: 48632,
             watch_together_relay_url: String::new(),
             download_directory: String::new(),

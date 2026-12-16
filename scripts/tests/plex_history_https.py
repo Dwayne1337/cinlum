@@ -33,7 +33,7 @@ class Proxy(BaseHTTPRequestHandler):
             body = b'{"MediaContainer":{"Metadata":[{"ratingKey":"42","Genre":[]}]}}'
             self.send_response(200)
         elif self.headers["Host"] != f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
-            self.server.proxy_writes.append(url.path)
+            self.server.proxy_writes.append((url.path, parse_qs(url.query)))
             self.send_response(204 if url.path == "/:/timeline" else 403)
             self.send_header("X-Plex-Machine-Identifier", "test")
         elif url.path == "/download/7":
@@ -89,11 +89,15 @@ def main():
                 thread.join()
             assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 3, server.metadata_reads
             assert not server.download_probes
-            assert not server.proxy_writes
+            assert [(path, query.get("ratingKey"), query.get("state"), query.get("offline"))
+                    for path, query in server.proxy_writes] == [
+                ("/:/timeline", ["live"], ["playing"], None),
+                ("/:/timeline", ["resume"], ["stopped"], ["1"]),
+            ], server.proxy_writes
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",
             ], server.direct_updates
-            assert server.timelines == [["standalone"]], server.timelines
+            assert server.timelines == [["standalone"], ["prefer-direct"]], server.timelines
             assert server.writes == [("/:/scrobble", ["42"])] * 4 + [("/:/unscrobble", ["42"])]
 
 

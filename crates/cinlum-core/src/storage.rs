@@ -1848,7 +1848,10 @@ impl Storage {
     fn local_setting(name: &str) -> bool {
         matches!(
             name,
-            "download_directory" | "companion_remote_enabled" | "companion_remote_port"
+            "download_directory"
+                | "companion_remote_enabled"
+                | "companion_remote_port"
+                | "trusted_plex_timeline_routes"
         ) || name.ends_with("_token")
             || name.ends_with("_api_key")
             || name.ends_with("_url")
@@ -3194,6 +3197,24 @@ mod tests {
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(legacy, ("{}".into(), 0));
+    }
+
+    #[test]
+    fn plex_timeline_trust_stays_on_the_receiving_device() {
+        let storage = Storage::open(":memory:").unwrap();
+        let profile = storage.active_profile().unwrap().id;
+        let mut local = storage.get_settings(&profile).unwrap();
+        assert!(local.trusted_plex_timeline_routes.is_empty());
+        local.trusted_plex_timeline_routes.push("local".into());
+        storage.save_settings(&profile, &local).unwrap();
+        let exported = storage.export_settings_json(&profile).unwrap();
+        assert!(!exported.contains("trusted_plex_timeline_routes"));
+        let mut foreign: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        foreign["trusted_plex_timeline_routes"] = serde_json::json!(["foreign"]);
+        let imported = storage
+            .import_settings_json(&profile, &foreign.to_string())
+            .unwrap();
+        assert_eq!(imported.trusted_plex_timeline_routes, ["local"]);
     }
 
     #[test]

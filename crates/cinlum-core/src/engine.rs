@@ -5659,6 +5659,53 @@ mod home_tests {
             engine.storage.manual_watch_change(&owner, "42").unwrap(),
             None
         );
+
+        // Consent is for the exact saved base and timeline only. Even after
+        // a successful probe, revoking consent must disable the cached route.
+        let both = metadata_first.clone();
+        metadata_first.alternate_urls.clear();
+        let proxy = store_linked_server(&engine, &metadata_first);
+        assert!(
+            engine
+                .plex
+                .report_timeline(&proxy, "live", 25, 100, "playing", None)
+                .await
+                .is_err()
+        );
+        let mut settings = engine.get_settings().unwrap();
+        settings
+            .trusted_plex_timeline_routes
+            .push(proxy.plex_timeline_trust_key().unwrap());
+        engine.save_settings(settings.clone()).unwrap();
+        engine
+            .plex_heartbeat(&owner, "live", 25, 100, true)
+            .await
+            .unwrap();
+        engine
+            .storage
+            .stage_watch_timeline(&owner, "resume", 51, false, Some(100))
+            .unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert!(engine.plex.set_watched(&proxy, "live", true).await.is_err());
+        let both = store_linked_server(&engine, &both);
+        engine
+            .plex_heartbeat(&owner, "prefer-direct", 25, 100, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            both.plex_timeline_trust_key(),
+            proxy.plex_timeline_trust_key()
+        );
+        store_linked_server(&engine, &proxy);
+        settings.trusted_plex_timeline_routes.clear();
+        engine.save_settings(settings).unwrap();
+        assert!(
+            engine
+                .plex
+                .report_timeline(&proxy, "live", 26, 100, "paused", None)
+                .await
+                .is_err()
+        );
     }
 
     // Reproduce the merge-base reader independently of the new owner code.
