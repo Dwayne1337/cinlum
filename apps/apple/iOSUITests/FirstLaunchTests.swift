@@ -57,6 +57,19 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            selectDestination("Settings")
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+            for title in ["Playback", "Audio & Subtitles", "Appearance"] {
+                app.buttons[title].tap()
+                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+                app.navigationBars[title].buttons.firstMatch.tap()
+                XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+            }
+            selectDestination("Home")
+            selectDestination("Settings")
+            XCTAssertTrue(app.buttons["Playback"].waitForExistence(timeout: 5))
+        }
         XCTAssertEqual(app.state, .runningForeground)
     }
 }

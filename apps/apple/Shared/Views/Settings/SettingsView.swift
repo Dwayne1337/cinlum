@@ -210,7 +210,7 @@ struct SettingsView: View {
                         Image(systemName: "chevron.up.chevron.down").foregroundStyle(.secondary)
                     }.padding(.vertical, 4)
                 }.buttonStyle(.plain)
-                NavigationLink { MobileServersView() } label: {
+                NavigationLink(value: SettingsSection.servers) {
                     HStack {
                         mobileLabel(.servers)
                         Spacer()
@@ -219,19 +219,32 @@ struct SettingsView: View {
                 }
             }
             Section("Player") {
-                NavigationLink { mobilePlayback } label: { mobileLabel(.playback) }
-                NavigationLink { mobileAudio } label: { mobileLabel(.audioSubtitles) }
+                mobilePage(.playback)
+                mobilePage(.audioSubtitles)
             }
             Section("Personalize") {
                 mobilePage(.appearance)
             }
             Section("Layout") {
-                NavigationLink { MobileLayoutSettings(home: true) } label: { mobileLabel(.home) }
-                NavigationLink { MobileLayoutSettings(home: false) } label: { mobileLabel(.sidebar) }
+                mobilePage(.home)
+                mobilePage(.sidebar)
             }
             Section {
                 mobilePage(.services)
                 mobilePage(.data)
+            }
+        }
+        // Keep the forms out of the tab's initial view hierarchy.
+        .navigationDestination(for: SettingsSection.self) { section in
+            switch section {
+            case .servers: MobileServersView()
+            case .playback: mobilePlayback
+            case .audioSubtitles: mobileAudio
+            case .home, .sidebar: MobileLayoutSettings(home: section == .home)
+            case .appearance, .services, .data, .shortcuts:
+                ScrollView { sectionBody(for: section).padding(16) }
+                    .background(CinlumTheme.background(for: appState.settings.themeMode))
+                    .navigationTitle(section.rawValue).navigationBarTitleDisplayMode(.inline)
             }
         }
         .navigationTitle("Settings")
@@ -250,11 +263,7 @@ struct SettingsView: View {
     }
 
     private func mobilePage(_ section: SettingsSection) -> some View {
-        NavigationLink {
-            ScrollView { sectionBody(for: section).padding(16) }
-                .background(CinlumTheme.background(for: appState.settings.themeMode))
-                .navigationTitle(section.rawValue).navigationBarTitleDisplayMode(.inline)
-        } label: { mobileLabel(section) }
+        NavigationLink(value: section) { mobileLabel(section) }
     }
 
     private var mobilePlayback: some View {
