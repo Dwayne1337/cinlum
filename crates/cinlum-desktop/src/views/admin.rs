@@ -489,7 +489,15 @@ fn render_now_playing(
                             })
                             .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
                                 if is_local {
-                                    "Cinlum on this device • Awaiting Plex confirmation".to_owned()
+                                    let proxy_off = this.servers.iter()
+                                        .find(|server| server.id == snap.server_id)
+                                        .and_then(|server| server.plex_timeline_trust_key())
+                                        .is_some_and(|key| !this.settings.trusted_plex_timeline_routes.contains(&key));
+                                    if proxy_off {
+                                        "Waiting for Plex • Progress uses Plex Direct only. Review proxy access in Settings → Servers.".to_owned()
+                                    } else {
+                                        "Cinlum on this device • Awaiting Plex confirmation".to_owned()
+                                    }
                                 } else {
                                     format!(
                                         "{} ({}) • Video: {} • Audio: {}",
