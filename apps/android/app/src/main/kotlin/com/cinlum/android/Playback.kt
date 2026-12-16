@@ -1,6 +1,13 @@
 package com.cinlum.android
 
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
+import android.os.Build
 import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
+import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.util.Consumer
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -212,12 +219,61 @@ private class LiveLoadControl : DefaultLoadControl() {
         target.atLimit(allocator.totalBytesAllocated) || super.shouldStartPlayback(parameters)
 }
 
+internal fun canEnterPictureInPicture(playing: Boolean, videoSelected: Boolean, finishing: Boolean) =
+    playing && videoSelected && !finishing
+
+@Composable
+private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Player, enabled: Boolean) {
+    DisposableEffect(activity, player, enabled) {
+        if (activity == null || !enabled ||
+            !activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return@DisposableEffect onDispose {}
+        }
+        fun eligible() = canEnterPictureInPicture(player.isPlaying,
+            player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO), activity.isFinishing)
+        // Android 12 handles the Home gesture directly. Older versions
+        // need an explicit request while the activity is still visible.
+        if (Build.VERSION.SDK_INT >= 31) {
+            fun autoEnter(enabled: Boolean) {
+                activity.setPictureInPictureParams(PictureInPictureParams.Builder()
+                    .setAutoEnterEnabled(enabled).build())
+            }
+            val listener = object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TRACKS_CHANGED))
+                        autoEnter(eligible())
+                }
+            }
+            player.addListener(listener)
+            autoEnter(eligible())
+            onDispose {
+                player.removeListener(listener)
+                autoEnter(false)
+            }
+        } else {
+            val leave = Runnable {
+                if (eligible() && !activity.isInPictureInPictureMode)
+                    activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            }
+            activity.addOnUserLeaveHintListener(leave)
+            onDispose { activity.removeOnUserLeaveHintListener(leave) }
+        }
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun PlayerScreen(
     model: LibraryModel, item: MediaItem,
     back: () -> Unit, retry: () -> Unit
 ) {
+    val activity = LocalActivity.current as? ComponentActivity
+    var inPiP by remember(activity) { mutableStateOf(activity?.isInPictureInPictureMode == true) }
+    DisposableEffect(activity) {
+        val listener = Consumer<PictureInPictureModeChangedInfo> { inPiP = it.isInPictureInPictureMode }
+        activity?.addOnPictureInPictureModeChangedListener(listener)
+        onDispose { activity?.removeOnPictureInPictureModeChangedListener(listener) }
+    }
     var showBack by remember { mutableStateOf(true) }
     val defaults = model.settings?.playbackDefaults
     val isMusic = item.mediaType == MediaType.TRACK
@@ -250,6 +306,7 @@ private fun PlayerScreen(
                 if (!isMusic) defaults?.let { player.setPlaybackSpeed(it.speed.toFloat().coerceIn(0.25f, 3f)) }
             }
             var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
+            AutomaticPictureInPicture(activity, player, enabled = model.automaticPiP && !isMusic)
             val progress = remember(player) {
                 PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
                     position = { player.currentPosition },
@@ -332,10 +389,11 @@ private fun PlayerScreen(
                         }
                     }
                 }, update = {
+                    it.video.useController = !inPiP
                     it.video.keepScreenOn = screenAwake
                     it.render(fit, zoom)
                 }, modifier = Modifier.fillMaxSize())
-                if (showBack || panel) {
+                if (!inPiP && (showBack || panel)) {
                     Row(Modifier.align(Alignment.TopEnd).fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
@@ -358,13 +416,13 @@ private fun PlayerScreen(
                         }
                     }
                 }
-                if (panel) {
+                if (panel && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
                         { zoom = it }, { panel = false }, model)
                 }
             }
         }
-        if (showBack) {
+        if (showBack && !inPiP) {
             FilledTonalIconButton(back, Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
