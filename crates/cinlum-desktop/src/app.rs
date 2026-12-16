@@ -5050,6 +5050,10 @@ impl CinlumApp {
         .detach();
     }
 
+    pub(crate) fn opening_player(&self) -> Option<&Arc<MpvPlayer>> {
+        self.opening_video.as_ref()?.video.player.as_ref()
+    }
+
     fn poll_opening_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The previous player is already paused while Plex prepares metadata.
         // Retire that generation on the next frame, even if the request stalls.

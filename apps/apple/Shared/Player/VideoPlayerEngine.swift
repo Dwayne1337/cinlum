@@ -769,6 +769,7 @@ final class VideoPlayerEngine: ObservableObject {
         }
         activeMarker = marker
         guard settings.skipMode(for: marker.kind) == .autoSkip else {
+            markerEnteredAt = nil
             autoSkipCountdown = nil
             return
         }

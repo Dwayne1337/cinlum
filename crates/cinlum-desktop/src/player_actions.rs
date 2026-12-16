@@ -9,6 +9,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A replacement may reuse the active renderer, while a queued item opens
+// on its own player. Apply native changes once per distinct player.
+pub(crate) fn update_video_options(
+    active: Option<&Arc<crate::mpv::MpvPlayer>>,
+    opening: Option<&Arc<crate::mpv::MpvPlayer>>,
+    old: &cinlum_core::AppSettings,
+    new: &cinlum_core::AppSettings,
+) {
+    if let Some(player) = active {
+        player.update_playback_options(old, new, true);
+    }
+    if let Some(player) = opening
+        && !active.is_some_and(|current| Arc::ptr_eq(current, player))
+    {
+        player.update_playback_options(old, new, true);
+    }
+}
+
 struct ThumbnailRequest {
     session: u64,
     bif: Arc<crate::playback::BifIndex>,
@@ -627,13 +645,18 @@ impl CinlumApp {
         if let Some(p) = self.active_audio.as_ref().and_then(|a| a.player.as_ref()) {
             p.update_playback_options(old, &self.settings, false);
         }
+        update_video_options(
+            self.active_video.as_ref().and_then(|v| v.player.as_ref()),
+            self.opening_player(),
+            old,
+            &self.settings,
+        );
         let Some(v) = &mut self.active_video else {
             return;
         };
         let a = old.playback_defaults.normalized();
         let b = self.settings.playback_defaults.normalized();
         if let Some(p) = &v.player {
-            p.update_playback_options(old, &self.settings, true);
             if a.volume != b.volume {
                 v.volume = b.volume;
                 p.set_double("volume", b.volume * 100.0);

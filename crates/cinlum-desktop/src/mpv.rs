@@ -1820,6 +1820,28 @@ mod transition_tests {
 
     #[test]
     #[ignore = "requires local ffmpeg and libmpv"]
+    fn opening_players_receive_live_buffer_changes_with_or_without_active_video() {
+        use cinlum_core::CacheAhead;
+        let (_dir, session) = audio_fixture("10", 48000);
+        let short = AppSettings {
+            cache_ahead: CacheAhead::ThirtySeconds,
+            ..Default::default()
+        };
+        let long = AppSettings {
+            cache_ahead: CacheAhead::FiveMinutes,
+            ..short.clone()
+        };
+        let open = || MpvPlayer::start_video(&session, &short, None, None, None, true).unwrap();
+        let first = open();
+        crate::player_actions::update_video_options(None, Some(&first), &short, &long);
+        assert_eq!(first.get_double("options/cache-secs"), Some(300.0));
+        let queued = open();
+        crate::player_actions::update_video_options(Some(&first), Some(&queued), &short, &long);
+        assert_eq!(queued.get_double("options/cache-secs"), Some(300.0));
+    }
+
+    #[test]
+    #[ignore = "requires local ffmpeg and libmpv"]
     fn cache_target_changes_on_an_open_stream() {
         use cinlum_core::CacheAhead;
         use std::time::{Duration, Instant};
