@@ -218,8 +218,10 @@ struct SettingsView: View {
             }
             Section("Personalize") {
                 mobilePage(.appearance)
-                Button { showHomeEditor = true } label: { mobileLabel(.home) }.buttonStyle(.plain)
-                Button { showSidebarEditor = true } label: { mobileLabel(.sidebar) }.buttonStyle(.plain)
+            }
+            Section("Layout") {
+                NavigationLink { MobileLayoutSettings(home: true) } label: { mobileLabel(.home) }
+                NavigationLink { MobileLayoutSettings(home: false) } label: { mobileLabel(.sidebar) }
             }
             Section {
                 mobilePage(.services)
@@ -227,13 +229,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
-        .sheet(isPresented: $showSidebarEditor) { SidebarCustomizationView() }
-        .sheet(isPresented: $showHomeEditor) { HomeCustomizationView() }
+        .scrollContentBackground(.hidden)
+        .background(CinlumTheme.background(for: appState.settings.themeMode))
     }
 
     private func mobileLabel(_ section: SettingsSection) -> some View {
         Label {
-            Text(section.rawValue)
+            Text(section == .sidebar ? "Sidebar" : section.rawValue)
         } icon: {
             Image(systemName: section.icon).font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white).frame(width: 29, height: 29)
@@ -244,7 +246,7 @@ struct SettingsView: View {
     private func mobilePage(_ section: SettingsSection) -> some View {
         NavigationLink {
             ScrollView { sectionBody(for: section).padding(16) }
-                .background(Color(uiColor: .systemGroupedBackground))
+                .background(CinlumTheme.background(for: appState.settings.themeMode))
                 .navigationTitle(section.rawValue).navigationBarTitleDisplayMode(.inline)
         } label: { mobileLabel(section) }
     }

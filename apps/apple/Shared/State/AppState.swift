@@ -503,8 +503,12 @@ final class AppState: ObservableObject {
     }
 
     var visibleLibraries: [LibrarySection] {
+        orderedLibraries.filter { sidebarVisible(libraryKey($0)) }
+    }
+
+    var orderedLibraries: [LibrarySection] {
         let order = settings.sidebarLibraryOrder
-        return libraries.filter { !settings.hiddenSidebarItems.contains(libraryKey($0)) }.sorted {
+        return libraries.sorted {
             let a = order.firstIndex(of: libraryKey($0)) ?? Int.max
             let b = order.firstIndex(of: libraryKey($1)) ?? Int.max
             return a == b ? $0.title.localizedStandardCompare($1.title) == .orderedAscending : a < b
