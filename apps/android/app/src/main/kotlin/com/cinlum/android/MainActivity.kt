@@ -105,6 +105,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             val destination = if (page is Page.Details && !page.explicit &&
                 playSelectedVideo(page.media.mediaType, model.settings?.playOnVideoSelect == true)
             ) Page.Play(page.media) else page
+            if (destination is Page.Play) model.playbackStarted(destination.media)
             nav.add(destination)
         }
     }
@@ -122,15 +123,19 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         Playback(model, current.media, back)
         return
     }
+    var actions by remember { mutableStateOf<MediaItem?>(null) }
+    actions?.let { MediaActions(it, model, state, open) { actions = null } }
+    val cardActions = remember(model) { CardActions(model) { if (!model.saving) actions = it } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp
+        val wide = maxWidth >= 760.dp && maxHeight >= 600.dp
+        val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
         Row {
             if (wide) {
                 PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
                     Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
                     Tab.entries.forEach { tab ->
-                        NavigationDrawerItem(
+                        NavigationDrawerItem(shape = cardShape,
                             label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
                             selected = model.tab == tab, onClick = { select(tab) },
                             modifier = Modifier.padding(horizontal = 10.dp)
@@ -168,19 +173,21 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 model.error?.let { Failure(it) { model.reload() } }
                 Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth()) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
-                        when (current) {
-                            is Page.Library -> Library(model.engine, current, open)
-                            is Page.Details -> Details(model.engine, current.media, open)
-                            is Page.Connect -> Connect(model, current, open)
-                            is Page.Controls -> Controls(model.engine, current.server)
-                            Page.Profiles -> Profiles(model, state)
-                            Page.Servers -> Servers(model, state, open)
-                            null -> when (model.tab) {
-                                Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, open)
-                                Tab.SEARCH -> Search(model.engine, open)
-                                Tab.SETTINGS -> Settings(model, state, open)
+                        CompositionLocalProvider(LocalMediaActions provides cardActions) {
+                            when (current) {
+                                is Page.Library -> Library(model.engine, current, open)
+                                is Page.Details -> Details(model.engine, current.media, open)
+                                is Page.Connect -> Connect(model, current, open)
+                                is Page.Controls -> Controls(model.engine, current.server)
+                                Page.Profiles -> Profiles(model, state)
+                                Page.Servers -> Servers(model, state, open)
+                                null -> when (model.tab) {
+                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, open)
+                                    Tab.SEARCH -> Search(model.engine, open)
+                                    Tab.SETTINGS -> Settings(model, state, open)
+                                }
+                                is Page.Play -> Unit
                             }
-                            is Page.Play -> Unit
                         }
                     }
                 }
@@ -191,12 +198,18 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         Tab.entries.forEach { tab ->
                             val active = model.tab == tab
                             val tint = if (active) colors.primary else colors.onSurfaceVariant
-                            Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
-                                .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(tab.icon, null, tint = tint)
+                            val cell = Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
+                            val label: @Composable () -> Unit = {
+                                Icon(tab.icon, null, Modifier.size(20.dp), tint = tint)
                                 Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
                                     textAlign = TextAlign.Center)
+                            }
+                            if (compact) {
+                                Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
+                            } else {
+                                Column(cell.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) { label() }
                             }
                         }
                     }

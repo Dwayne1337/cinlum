@@ -69,11 +69,13 @@ fun palette(mode: ThemeMode, systemDark: Boolean): ColorScheme = when (mode) {
     ThemeMode.OLED -> oled
 }
 
-val cardShape = RoundedCornerShape(12.dp)
+val cardShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun CinlumTheme(colors: ColorScheme, content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = colors, typography = type, content = content)
+    MaterialTheme(colorScheme = colors, typography = type,
+        shapes = Shapes(small = cardShape, medium = cardShape, large = cardShape, extraLarge = RoundedCornerShape(14.dp)),
+        content = content)
 
 @Composable
 fun PrimaryAction(title: String, enabled: Boolean = true, icon: ImageVector? = null, action: () -> Unit) {

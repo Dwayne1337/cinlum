@@ -65,7 +65,7 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                             mapOf(false to "Show details", true to "Play or resume")) { play ->
                             model.updateSettings { copy(playOnVideoSelect = play) }
                         }
-                        if (settings.playOnVideoSelect) Caption("Press and hold a poster to see details.")
+                        if (settings.playOnVideoSelect) Caption("Press and hold a poster for more options.")
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Automatic Picture in Picture", model.automaticPiP,
                             mapOf(true to "On", false to "Off"), model::chooseAutomaticPiP)
