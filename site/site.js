@@ -1,7 +1,6 @@
 "use strict";
 
 const repo = document.querySelector("#repository").href;
-const testSite = repo.endsWith("/cinlum-release-test");
 const buildGuide = repo + "/blob/main/docs/BUILDING.md";
 const primary = document.querySelector("#primary");
 const statusLine = document.querySelector("#status");
@@ -10,10 +9,10 @@ const packages = document.querySelector("#packages");
 const channels = document.querySelector("#channels");
 const source = document.querySelector("#source");
 const platforms = [
-  ["macos", "macOS", "macOS 15+ · Requires mpv", { arm64: "Apple silicon" }],
-  ["windows", "Windows", "Portable ZIP · Requires libmpv-2.dll", { x64: "x64" }],
-  ["linux", "Linux", "tar.gz archive · Requires libmpv", { x64: "x64", arm64: "ARM64" }],
-  ["android", "Android", "Android 8+ · ARM64 and x86_64" + (testSite ? " · Test signing key" : ""), { universal: "APK" }],
+  ["macos", "macOS", "PKG installer", { arm64: "Apple silicon" }],
+  ["windows", "Windows", "EXE installer", { x64: "x64" }],
+  ["linux", "Linux", "AppImage", { x64: "x64", arm64: "ARM64" }],
+  ["android", "Android", "Android 8+ · ARM64 and x86_64", { universal: "APK" }],
 ];
 
 for (const link of document.querySelectorAll("[data-path]")) link.href = repo + link.dataset.path;
@@ -53,7 +52,7 @@ function showPlatforms(release, device) {
       if (key === recommendation) {
         link.className = "recommended";
         setAction("Download for " + name, url, "download");
-        statusLine.textContent += " · " + (key === "android" && testSite ? "Test-signed APK" : label);
+        statusLine.textContent += " · " + label;
       }
       row.append(link);
     }

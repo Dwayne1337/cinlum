@@ -18,7 +18,7 @@ import sys
 import threading
 
 from release_notes import FULL_NOTES, history_manifest, resolve_tag_commit, verified_companion
-from release_platforms import (ALL_KINDS, ALL_OS, artifact_suffix, expected_kinds, historical_kinds, output_value, plan,
+from release_platforms import (ALL_KINDS, ALL_OS, artifact_name, expected_kinds, historical_kinds, output_value, plan,
                                release_platforms, source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,7 +87,8 @@ def published(releases: list[dict], channel: str) -> list[dict]:
 
 def asset_map(release: dict) -> dict[str, dict]:
     assets = release.get("assets")
-    if not isinstance(assets, list) or not 4 <= len(assets) <= 10:
+    # Four desktop installer/feed/package sets, Android, source, two integrity files and optional notes.
+    if not isinstance(assets, list) or not 4 <= len(assets) <= 17:
         raise ValueError("Release must contain exactly the selected packages and integrity files")
     result, identifiers = {}, set()
     for asset in assets:
@@ -283,7 +284,7 @@ def verify_nightly(release: dict, repository, main_sha: str) -> dict:
         kind = entry.get("kind")
         if kind not in required or kind in kinds:
             raise ValueError("Missing or duplicate nightly platform/source artifact")
-        filename = f"Cinlum-{data['version']}-{kind}{artifact_suffix(kind)}"
+        filename = artifact_name(data, kind)
         size = entry.get("bytes")
         if (entry.get("file") != filename or type(size) is not int or not 0 < size < 2 * 1024**3
                 or not isinstance(entry.get("sha256"), str) or not SHA256.fullmatch(entry["sha256"])
@@ -320,7 +321,7 @@ def covers_platforms(release: dict, repository, platforms: list[str]) -> bool:
     for kind in historical_kinds(manifest):
         if kind != "source" and kind.split("-", 1)[0] not in platforms:
             continue
-        filename = f"Cinlum-{release['tag_name'][1:]}-{kind}{artifact_suffix(kind)}"
+        filename = artifact_name({**manifest, "version": release["tag_name"][1:]}, kind)
         if filename not in uploaded or not any(entry.get("kind") == kind and entry.get("file") == filename
                                                for entry in entries):
             return False
@@ -361,7 +362,7 @@ def schedule_skip_reason(repository, nightlies: list[dict], sha: str, now: dt.da
             continue
         # A missing upload cannot prove coverage. Only skip a definite subset
         # here. Unexpected records, failed reads and bad checksums remain fatal.
-        required = {f"Cinlum-{tag[1:]}-{kind}{artifact_suffix(kind)}" for kind in historical_kinds(manifest)}
+        required = {artifact_name({**manifest, "version": tag[1:]}, kind) for kind in historical_kinds(manifest)}
         if "full_release_notes" in manifest:
             required.add(FULL_NOTES)
         names = {asset["name"] for asset in assets}

@@ -103,11 +103,14 @@ and relink materials have been verified.
 
 ## Desktop media runtime
 
-Desktop packages dynamically load the user's installed libmpv. They do not bundle
-a libmpv/FFmpeg DLL, dylib, or shared object. The external runtime's license and
-source obligations belong to its actual build and distributor. A downstream
-packager that adds such a runtime must also add that build's notices and matching
-corresponding sources; Cinlum's notice bundle does not cover an arbitrary build.
+Desktop installers include dynamically loaded mpv and its dependencies.
+The Windows package records the [mpv-winbuild](https://github.com/zhongfly/mpv-winbuild)
+archive, build run and mpv revision in `licenses/mpv-build.txt`. Linux records
+Ubuntu source package URLs in `licenses/media-sources.json` alongside package
+copyright files. macOS includes Homebrew formulae and available notices under
+`Contents/Resources/media`. See [the packaging script](scripts/desktop_installers.py)
+for library selection and modifications. The installer and updater use
+[Velopack](https://github.com/velopack/velopack).
 
 ## Maintaining this inventory
 

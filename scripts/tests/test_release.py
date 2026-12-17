@@ -6,14 +6,13 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import shutil
 import tarfile
 import tempfile
 import sys
 import unittest
 from unittest import mock
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -427,7 +426,7 @@ class VersionGateTests(unittest.TestCase):
 
 class DesktopTargetTests(unittest.TestCase):
     def test_package_verifies_and_copies_from_same_target_outside_checkout(self):
-        data = {"channel": "stable", "version": "3.0.0", "base_version": "3.0.0",
+        data = {"channel": "stable", "version": "3.0.0", "base_version": "3.0.0", "desktop_format": "velopack",
                 "build": 1, "commit": "a" * 40, "tag": "v3.0.0"}
         with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
             root = Path.cwd() / "checkout"
@@ -436,6 +435,7 @@ class DesktopTargetTests(unittest.TestCase):
                 build = root / (target or "target") / "release"
                 app = build / "Cinlum.app"
                 (app / "Contents/MacOS").mkdir(parents=True)
+                (app / "Contents/Resources").mkdir()
                 info = {"CFBundleIdentifier": "com.cinlum.desktop", "CFBundleShortVersionString": "3.0.0",
                         "CFBundleVersion": "1", "LSMinimumSystemVersion": "15.0"}
                 (app / "Contents/Info.plist").write_bytes(release.plistlib.dumps(info))
@@ -444,58 +444,25 @@ class DesktopTargetTests(unittest.TestCase):
                     binary.write_bytes(str(binary).encode())
                     env = {} if target is None else {"CARGO_TARGET_DIR": target}
 
-                    def check_stage(args, cwd):
-                        if args[0] == "ditto":
-                            self.assertEqual((Path(args[-2]) / relative).read_bytes(), binary.read_bytes())
+                    (build / "licenses").mkdir(exist_ok=True)
+                    def check_stage(source, stage, target_platform, stamp, dist):
+                        self.assertEqual((stage / relative).read_bytes(), binary.read_bytes())
+                        self.assertEqual(target_platform, platform)
+                        self.assertEqual(source, root)
+                        self.assertEqual(dist, root / "dist")
+                        self.assertEqual(stamp, data)
 
                     with self.subTest(target=target, platform=platform), mock.patch.dict(os.environ, env, clear=True), \
                             mock.patch.object(release, "metadata", return_value=data), \
                             mock.patch.object(release, "verify_binary") as verify, \
                             mock.patch.object(release.subprocess, "check_output", return_value="minos 15.0"), \
-                            mock.patch.object(release, "run", side_effect=check_stage) as run:
+                            mock.patch.object(release, "make_installer", side_effect=check_stage) as package, \
+                            mock.patch.object(release, "run") as run:
                         output = release.package(platform, root)
                         verify.assert_called_once_with(binary, data, platform, root)
                         self.assertIn(str(binary), [arg for call in run.call_args_list for arg in call.args[0]])
-                        if platform.startswith("macos"):
-                            self.assertEqual(run.call_args.args[0][0], "ditto")
-                        else:
-                            with zipfile.ZipFile(output) as archive:
-                                self.assertEqual(archive.read("Cinlum/cinlum.exe"), binary.read_bytes())
-
-
-class WindowsArchiveTests(unittest.TestCase):
-    def test_complete_notice_bundle_fits_downloads_with_outer_zip_directory(self):
-        # Use the real notice bundler and the largest supported build number so
-        # a new upstream license path cannot silently break normal extraction.
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            stage = root / "Cinlum-65535.65535.65535-nightly.20261212.2100000000-windows-x64"
-            stage.mkdir()
-            module("credits").bundle(stage / "licenses")
-            output = root / (stage.name + ".zip")
-            release.zip_directory(stage, output)
-            expected = {"Cinlum/" + path.relative_to(stage).as_posix()
-                        for path in stage.rglob("*") if path.is_file()}
-            with zipfile.ZipFile(output) as archive:
-                self.assertEqual(set(archive.namelist()), expected)
-                for member in archive.namelist():
-                    extracted = PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / output.stem / member
-                    self.assertLessEqual(len(str(extracted).encode("utf-16-le")) // 2 + 1, 260, member)
-
-    def test_oversized_notice_path_fails_before_creating_zip(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            stage = root / "s"
-            notice = stage / ("nested" * 17) / "LICENSE.txt"
-            notice.parent.mkdir(parents=True)
-            notice.write_bytes(b"Upstream copyright and license must remain intact.\n")
-            output = root / ("Cinlum-" + "x" * 105 + ".zip")
-            extracted = (PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / output.stem
-                         / "Cinlum" / notice.relative_to(stage).as_posix())
-            self.assertGreater(len(str(extracted).encode("utf-16-le")) // 2 + 1, 260)
-            with self.assertRaisesRegex(ValueError, "Windows archive path exceeds"):
-                release.zip_directory(stage, output)
-            self.assertFalse(output.exists())
+                        package.assert_called_once()
+                        self.assertEqual(output.suffix, ".pkg" if platform.startswith("macos") else ".exe")
 
 
 class ReleaseCompletenessTests(unittest.TestCase):
@@ -561,7 +528,9 @@ class ReleaseCompletenessTests(unittest.TestCase):
             release.finalize(self.root, self.data, notes="Changes by @alice")
 
     def test_unsigned_android_name_cannot_be_a_release_asset(self):
-        self.assertIsNone(release.classify("Cinlum-3.0.0-android-unsigned.apk", "3.0.0"))
+        (self.root / "Cinlum-3.0.0-android-unsigned.apk").write_bytes(b"unsigned")
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            release.finalize(self.root, self.data, self.identity, notes="Changes")
 
 
 class BuiltIdentityTests(unittest.TestCase):

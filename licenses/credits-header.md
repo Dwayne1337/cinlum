@@ -35,7 +35,7 @@ the upstream source history.
 
 | Project | Used for | Source and license |
 | --- | --- | --- |
-| [mpv / libmpv](https://mpv.io/) | Desktop native video and audio playback | A separately installed runtime on desktop; its actual build options determine its GPL/LGPL license |
+| [mpv / libmpv](https://mpv.io/) | Desktop native video and audio playback | Bundled with desktop installers. See each build’s media notices and corresponding source links |
 | [MPVKit](https://github.com/mpvkit/MPVKit/tree/98c3453e252922e3136422da3fbb2e341ed9edc8) | iPhone/iPad native playback frameworks | Pinned LGPL package; `1.1.0-n9.0.2`, commit `98c3453e252922e3136422da3fbb2e341ed9edc8` |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609192aeff5e1924f8) | Demuxing, decoding, and media processing | `n9.0.2`; the additional iOS codec build uses LGPLv3 with no GPL components enabled |
 | [dav1d](https://code.videolan.org/videolan/dav1d) and MPVKit's native dependencies | AV1 decoding and the rendering/subtitle stack | Framework checksums and pinned build recipes are recorded under `licenses/apple`; Apple binary publication awaits complete source verification |

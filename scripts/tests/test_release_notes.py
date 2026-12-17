@@ -293,7 +293,7 @@ class ReleaseNotesTests(unittest.TestCase):
         notes.validate(metadata, REPO, "", "")
         result = notes.render(metadata, REPO, "## What's Changed")
         self.assertLess(result.index("**Downloads in this release:**"), result.index("## What's Changed"))
-        for expected in ("macOS Apple silicon", "matching source archive", "SHA256SUMS", "libmpv", "not notarized"):
+        for expected in ("macOS Apple silicon", "matching source archive", "SHA256SUMS", "desktop installer", "not notarized"):
             self.assertIn(expected, result)
         for absent in ("Windows", "Linux", "Android APK", "Authenticode"):
             self.assertNotIn(absent, result)

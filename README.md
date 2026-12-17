@@ -62,18 +62,18 @@ Turning the remote off or switching profiles ends the session. Apple apps also e
 
 Nightly builds preview changes on main. A manual nightly can target selected platforms such as macOS only; each release lists its available downloads. After testing a nightly, a maintainer promotes that exact source commit to **stable**, with a fresh full-platform build and test gate; newer changes stay in nightly until they are ready.
 
-| Platform | Distribution | Playback requirements |
-| --- | --- | --- |
-| macOS 15+ | Apple silicon (ARM64) app archive | Install mpv with Homebrew; see the installation guide |
-| Windows | x64 portable archive | Place a compatible libmpv-2.dll beside the app |
-| Linux | x64 and ARM64 archives | Install libmpv and your distribution's GUI runtime libraries |
-| Android 8+ | Signed APK for ARM64 and x86_64 | Media3 is included |
-| iPhone / iPad | Build from source with Xcode | iOS / iPadOS 17+; your own signing identity for a device |
-| Apple TV | Build from source with Xcode | tvOS 17+; your own signing identity for a device |
+| Platform | Download |
+| --- | --- |
+| macOS 15+ | Apple silicon PKG installer |
+| Windows | x64 EXE installer |
+| Linux | x64 and ARM64 AppImages |
+| Android 8+ | Signed APK for ARM64 and x86_64 |
+| iPhone / iPad | Build from source with Xcode for iOS / iPadOS 17+ |
+| Apple TV | Build from source with Xcode for tvOS 17+ |
 
-Public downloads appear when a release workflow successfully publishes a build. Platform archives are not App Store or Microsoft Store listings. Current macOS downloads are ad-hoc signed, not notarized.
+Desktop downloads include playback libraries. Use **Settings → General → Check for updates** to get new versions. Current macOS downloads are ad-hoc signed and lack notarization.
 
-[Installation and first run](docs/INSTALLING.md) covers runtime dependencies, signatures, checksums, and initial setup.
+[Installation and first run](docs/INSTALLING.md) covers installation, signatures, checksums, and initial setup.
 
 ## Connect your library
 

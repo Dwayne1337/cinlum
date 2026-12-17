@@ -60,7 +60,7 @@ To start one manually:
 4. Check only the operating systems you want: **macos** (Apple silicon), **windows** (x64), **linux** (x64 and ARM64), and/or **android** (signed APK). All four are checked by default. At least one must remain selected.
 5. Leave **Publish** off to inspect a draft, or enable it to publish after the selected checks succeed.
 
-For a **macOS-only nightly**, leave **macos** checked and uncheck **windows**, **linux**, and **android**. The resulting downloads include the Apple silicon app archive, plus the required source and integrity files.
+For a **macOS-only nightly**, leave **macos** checked and uncheck **windows**, **linux**, and **android**. The resulting downloads include the Apple silicon PKG installer, plus the required source and integrity files.
 
 A partial nightly runs only the selected OS-specific CI and packaging jobs, plus shared source, version, dependency and security checks. macOS/Linux playback jobs run only for the corresponding selected OS. The Apple mobile simulator/device checks run with the full selection only; iOS, iPadOS and tvOS are source-build targets, not downloadable release options. The matching complete source archive, manifest, checksums and attestations are always included. Release notes and the signed manifest explicitly record which platforms were built.
 
@@ -140,11 +140,11 @@ Stable notes link the tested nightly and disclose its original platform scope wh
 
 The release workflow calls the same reusable CI workflow as a pull request. Ordinary PR/push CI, scheduled nightlies and stable releases retain the complete gate, including all desktop platforms, native Apple simulator tests, unsigned Apple device builds, Android unit/lint/emulator tests, dependency review where applicable, and Rust vulnerability checks. Partial manual nightlies require every selected platform job and all shared checks to succeed, and require unselected jobs to be skipped.
 
-Only after the gate succeeds does it build release artifacts from the frozen source. A full release requires all seven outputs; a partial nightly requires exactly the selected OS packages and the source archive:
+Only after the gate succeeds does it build release artifacts from the frozen source. A full release requires all supported platforms; a partial nightly requires exactly the selected OS packages and the source archive:
 
-- macOS Apple silicon app archive.
-- Windows x64 portable archive.
-- Linux x64 and ARM64 archives.
+- macOS Apple silicon PKG installer.
+- Windows x64 EXE installer.
+- Linux x64 and ARM64 AppImages.
 - Signed Android APK containing both supported ABIs.
 - Matching source archive with exact vendored Rust dependencies, Android runtime source archives and native build provenance, license notices, and rebuild instructions.
 
@@ -152,8 +152,8 @@ Missing selected artifacts and extra unselected artifacts both fail publication.
 
 | Selection | Binary artifacts | Required source and integrity files | Total uploaded files |
 | --- | --- | --- | --- |
-| Full nightly or stable | Four desktop archives and one Android APK | Source archive, release manifest, SHA256SUMS | 8 |
-| macOS-only nightly | Apple silicon app archive | Source archive, release manifest, SHA256SUMS | 4 |
+| Full nightly or stable | Four desktop installers, four feeds, four update packages and one Android APK | Source archive, release manifest, SHA256SUMS | 16 |
+| macOS-only nightly | Apple silicon PKG installer, feed and update package | Source archive, release manifest, SHA256SUMS | 6 |
 | Android-only nightly | One signed APK | Source archive, release manifest, SHA256SUMS | 4 |
 
 Add one file to the totals above when the manifest includes `full_release_notes`.
@@ -189,9 +189,9 @@ Use one persistent release key for both channels. Losing it prevents ordinary up
 
 Pull-request CI has no signing credentials and can build an unsigned Android release for compilation checks. Android signatures are verified before release packaging. The build records the single signer's public SHA-256 certificate fingerprint, bound to the exact APK digest; publication verifies that binding and includes the fingerprint in the attested release manifest. The first published Android release establishes this update identity. Every later Android build and final publication must match all retained published Android manifests, including when the latest release is for another OS. Missing historical identity or a different key fails closed. Retain the published Android manifests: repository administrators can delete or change release history, so this check does not replace secure key recovery or repository access control. Key rotation or multiple APK signers require a separately reviewed Android upgrade strategy; replacing signing secrets is not an update migration.
 
-macOS archives currently use an ad-hoc signature, without Developer ID notarization. Windows builds currently have no Authenticode certificate. The release notes and installation guide state this explicitly. Do not describe those builds as notarized or store-signed.
+macOS apps currently use an ad-hoc signature, without Developer ID notarization. Windows builds currently have no Authenticode certificate. The release notes and installation guide state this explicitly. Do not describe those builds as notarized or store-signed.
 
-Desktop archives use a separately installed libmpv runtime; they do not bundle arbitrary FFmpeg/mpv binaries. A future bundled-runtime release must include that exact runtime's notices and corresponding source.
+Each desktop build bundles playback libraries and emits a Velopack feed and full update package alongside the installer. Preserve the feed and package filenames. The updater verifies package hashes against the feed obtained over GitHub HTTPS. The feed has no independent signing key. Manifests with `desktop_format: velopack` require these files. Older manifests retain their original archive checks.
 
 **iOS/iPadOS/tvOS are source-build platforms in this release system.** CI compiles and tests them. Public Apple mobile binaries are deliberately excluded until all MPVKit static-framework source and relink inputs have been verified and packaged, and an intended distribution signing route has been configured.
 

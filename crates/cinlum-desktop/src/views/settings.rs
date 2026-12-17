@@ -158,6 +158,7 @@ fn render_general(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
         .flex()
         .flex_col()
         .gap(px(18.0))
+        .child(this.updates.row(p, cx))
         .child(settings_heading("Appearance & Interface", p))
         .child(settings_card(
             p,

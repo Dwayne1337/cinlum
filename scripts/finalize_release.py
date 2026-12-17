@@ -20,7 +20,7 @@ from android_signing import validate_manifest_signer
 from release_channel import (CHECKSUMS, MANIFEST, GitHubRepository, ROOT, SHA, SHA256,
                              asset_map, numeric_version, parsed_tag, validate_publication, verify_checksums)
 from release_notes import verified_companion, verify_notes
-from release_platforms import artifact_suffix, historical_kinds
+from release_platforms import artifact_name, historical_kinds
 
 PREDICATE = "https://cinlum.com/attestations/release/v1"
 PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -178,7 +178,7 @@ def verify_artifact_inventory(manifest: dict, assets: dict[str, dict]) -> dict[s
         kind, size, digest = entry.get("kind"), entry.get("bytes"), entry.get("sha256")
         if not isinstance(kind, str) or kind not in required or kind in kinds:
             raise ValueError("Missing or duplicate manifest platform/source artifact")
-        name = f"Cinlum-{manifest['version']}-{kind}{artifact_suffix(kind)}"
+        name = artifact_name(manifest, kind)
         if (entry.get("file") != name or type(size) is not int or not 0 < size < 2 * 1024**3
                 or not isinstance(digest, str) or not SHA256.fullmatch(digest)
                 or name not in assets or assets[name]["size"] != size

@@ -44,7 +44,7 @@ cargo test --workspace --locked
 python3 scripts/check_python.py && python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 ~~~
 
-The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS additionally produces target/release/Cinlum.app. Include the packaged notices when distributing any binary. If you distribute a Linux or Windows binary built directly with Cargo, include the [Inter copyright and SIL Open Font License](../assets/typography/licenses/Inter-OFL.txt) alongside it. Native playback uses a separately installed libmpv; [installation instructions](INSTALLING.md) cover each platform.
+The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS additionally produces target/release/Cinlum.app. Include the packaged notices when distributing any binary. If you distribute a Linux or Windows binary built directly with Cargo, include the [Inter copyright and SIL Open Font License](../assets/typography/licenses/Inter-OFL.txt) alongside it. Local builds need a compatible libmpv for native playback. Set `CINLUM_LIBMPV_PATH` to the library file to override automatic discovery. The release packaging step bundles it.
 
 The debug bridge is opt-in:
 

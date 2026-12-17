@@ -56,6 +56,23 @@ def source_nightly_platforms(data: dict) -> list[str]:
     return []
 
 
+INSTALLERS = {"macos-arm64": ".pkg", "windows-x64": ".exe",
+              "linux-x64": ".AppImage", "linux-arm64": ".AppImage"}
+
+
+def artifact_name(data: dict, kind: str) -> str:
+    """Map new installers and archived release manifests to exact GitHub filenames."""
+    version = data["version"]
+    if data.get("desktop_format") == "velopack":
+        if kind.endswith("-feed"):
+            return f"releases.{kind.removesuffix('-feed')}.json"
+        if kind.endswith("-update"):
+            return f"Cinlum-{version}-{kind.removesuffix('-update')}-full.nupkg"
+        if kind in INSTALLERS:
+            return f"Cinlum-{version}-{kind}{INSTALLERS[kind]}"
+    return f"Cinlum-{version}-{kind}{artifact_suffix(kind)}"
+
+
 def artifact_suffix(kind: str) -> str:
     if kind not in ALL_KINDS and kind != "macos-x64":
         raise ValueError(f"Unknown release artifact kind: {kind}")
@@ -68,9 +85,15 @@ def artifact_suffix(kind: str) -> str:
 
 def expected_kinds(data: dict) -> set[str]:
     selected = release_platforms(data)
-    return {item["platform"] for item in DESKTOP if item["platform"].split("-")[0] in selected} | (
+    kinds = {item["platform"] for item in DESKTOP if item["platform"].split("-")[0] in selected} | (
         {"android"} if "android" in selected else set()
     ) | {"source"}
+    if "desktop_format" in data:
+        if data["desktop_format"] != "velopack":
+            raise ValueError("Unknown desktop release format")
+        kinds.update({f"{platform}-{role}" for platform in kinds & INSTALLERS.keys()
+                      for role in ("feed", "update")})
+    return kinds
 
 
 def historical_kinds(manifest: dict) -> set[str]:

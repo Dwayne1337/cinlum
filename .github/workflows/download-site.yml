@@ -34,7 +34,7 @@ jobs:
       - name: Check preview and production destinations
         run: |
           VERCEL_ENV=preview node site/build.cjs
-          grep -Fq 'id="repository" href="https://github.com/Dwayne1337/cinlum-release-test"' site/dist/index.html
+          grep -Fq 'id="repository" href="https://github.com/Dwayne1337/cinlum"' site/dist/index.html
           test ! -e site/dist/robots.txt
           test ! -e site/dist/sitemap.xml
           VERCEL_ENV=production node site/build.cjs

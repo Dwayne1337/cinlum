@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 
-from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_suffix, historical_kinds,
+from release_platforms import (ALL_OS, DOWNLOAD_NAMES, OS_NAMES, artifact_name, historical_kinds,
                                release_platforms, source_nightly_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,7 +177,7 @@ def listed_manifest(release: dict) -> dict | None:
         verified_companion(metadata, uploaded)
         artifacts = []
         for kind in historical_kinds(metadata):
-            filename = f"Cinlum-{metadata['version']}-{kind}{artifact_suffix(kind)}"
+            filename = artifact_name(metadata, kind)
             asset = uploaded[filename]
             artifacts.append({"file": filename, "kind": kind, "bytes": asset["size"],
                               "sha256": asset["digest"].removeprefix("sha256:")})
@@ -402,7 +402,7 @@ def render(metadata: dict, repository: str, body: str, source_nightly: str = "",
         "- Verify the included `SHA256SUMS` and GitHub build attestation before installing.",
     ]
     if any(platform != "android" for platform in platforms):
-        lines.append("- Desktop playback requires a separately installed libmpv.")
+        lines.append("- Use the desktop installer or AppImage for your platform. Cinlum downloads updates from Settings → General.")
     if "macos" in platforms:
         lines.append("- macOS downloads are ad-hoc signed, not notarized.")
     if "windows" in platforms:

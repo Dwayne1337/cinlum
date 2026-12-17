@@ -6,7 +6,7 @@ Use [GitHub Releases](https://github.com/Dwayne1337/cinlum/releases) for stable 
 
 Stable versions use names such as 1.0.0. Nightlies use names such as 1.0.0-nightly.20261212.101. Each nightly is a separate immutable prerelease tied to one commit. A nightly can have regressions and is never marked as the latest stable release.
 
-The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your archive. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
+The release manifest lists the version, commit, file sizes, and SHA-256 hashes. Download SHA256SUMS alongside your download. On macOS use shasum -a 256; on Linux use sha256sum; on Windows use Get-FileHash -Algorithm SHA256. Compare the output with the matching filename before opening a download. GitHub build attestations additionally identify the workflow that produced the assets.
 
 ## Switching desktop versions after a Plex match change
 
@@ -30,36 +30,25 @@ For a desktop downgrade, quit Cinlum and launch the older executable with `CINLU
 
 ## macOS
 
-Download the Apple silicon (arm64) archive, unzip it, and move Cinlum.app into Applications. Install the playback runtime:
+Open the Apple silicon `.pkg` on macOS 15 or later. Follow the installer prompts, then launch Cinlum from Applications.
 
-~~~bash
-brew install mpv
-~~~
-
-The current archive uses an ad-hoc signature and is not notarized with an Apple Developer ID. macOS may require approval through System Settings → Privacy & Security after you attempt to open it. Check the release provenance first; do not disable Gatekeeper globally.
-
-Cinlum requires an Apple silicon Mac running macOS 15 Sequoia or newer. The archive does not bundle Homebrew libraries, so update mpv through Homebrew independently.
+The app is ad-hoc signed and lacks Apple notarization. If macOS blocks the installer, verify the release first, then use **System Settings → Privacy & Security → Open Anyway** if available.
 
 ## Windows
 
-Extract the complete x64 archive into a folder, retaining its licenses and shader resources. Add the Windows libmpv runtime beside cinlum.exe as libmpv-2.dll. Follow [mpv's official installation links](https://mpv.io/installation/) for a compatible Windows build, or build libmpv yourself. Its architecture must match the app.
+Run the x64 `.exe` installer. It installs Cinlum for your Windows account. Windows may show a SmartScreen warning because the installer lacks an Authenticode certificate. Verify the download before proceeding.
 
-Run cinlum.exe. These portable builds do not currently have an Authenticode certificate, so Windows may display a reputation warning. The release manifest and attestation help verify the download.
+To uninstall, open **Settings → Apps → Installed apps**, find **Cinlum**, and choose **Uninstall**.
 
 ## Linux
 
-Extract the matching x64 or ARM64 tar archive and retain the accompanying licenses and resources. Install libmpv and GUI libraries using your distribution's package manager. On Ubuntu:
+Save the x64 or ARM64 `.AppImage` in a folder you can write to so Cinlum can replace it during updates. Enable execution in the file properties or run `chmod +x` followed by the filename. Open the AppImage to launch Cinlum. Builds target Ubuntu 24.04 or compatible systems with AppImage support.
 
-~~~bash
-sudo apt install libmpv2 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-shape0 libxcb-xfixes0 libwayland-client0 libfontconfig1
-./cinlum
-~~~
+## Desktop updates
 
-Use your distribution's appropriate Vulkan/graphics drivers. Builds produced on Ubuntu 24.04 may require a glibc version at least as new as that build environment. A portable archive is not an AppImage and does not bundle the system C library.
+Open **Settings → General → Check for updates**. When an update is available, choose **Update and restart**. Cinlum downloads the full update for your platform and restarts. Playback libraries are included. The JSON feeds and `.nupkg` files on GitHub are for the updater.
 
-The archive also includes a desktop entry and scalable icon under share/. To integrate it with your desktop, keep the cinlum executable on your PATH and install those files into your user's applications and icon directories.
-
-Desktop builds can use CINLUM_LIBMPV_PATH to select a compatible libmpv runtime explicitly.
+If you used the experimental installer, quit that copy and install the official release once. The experimental builds use a separate update feed.
 
 ## Android
 

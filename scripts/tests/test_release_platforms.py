@@ -24,9 +24,30 @@ class SelectionTests(unittest.TestCase):
                     "macos-arm64": ".zip"}
         self.assertEqual({kind: platforms.artifact_suffix(kind) for kind in platforms.ALL_KINDS}, expected)
         for kind, suffix in expected.items():
-            self.assertEqual(release.classify(f"Cinlum-1.0.0-{kind}{suffix}", "1.0.0"), kind)
+            self.assertEqual(platforms.artifact_name({"version": "1.0.0"}, kind), f"Cinlum-1.0.0-{kind}{suffix}")
         with self.assertRaises(ValueError):
             platforms.artifact_suffix("unknown")
+
+    def test_installer_feed_binds_platform_version_size_and_hash(self):
+        data = {"desktop_format": "velopack", "version": "1.0.0", "platforms": ["linux"]}
+        self.assertEqual(len(platforms.expected_kinds(data)), 7)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            package = directory / "Cinlum-1.0.0-linux-arm64-full.nupkg"
+            package.write_bytes(b"update")
+            feed = directory / "releases.linux-arm64.json"
+            asset = dict(PackageId="Cinlum", Type="Full", Version="1.0.0", FileName=package.name,
+                         Size=6, SHA256=release.digest(package).upper())
+            feed.write_text(json.dumps({"Assets": [asset]}))
+            release.verify_feed(directory, data, "linux-arm64")
+            for key, bad in (("PackageId", "Other"), ("Type", "Delta"), ("Version", "1.0.1"),
+                             ("FileName", "Cinlum-1.0.0-linux-x64-full.nupkg"), ("Size", 7), ("SHA256", "0"*64)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Invalid update feed"):
+                    feed.write_text(json.dumps({"Assets": [{**asset, key: bad}]}))
+                    release.verify_feed(directory, data, "linux-arm64")
+            (directory / "Cinlum-1.0.0-linux-arm64.tar.gz").write_bytes(b"legacy")
+            with self.assertRaisesRegex(ValueError, "Unexpected release asset"):
+                release.finalize(directory, data, notes="Changes")
 
     def test_only_historical_mac_releases_require_an_intel_archive(self):
         old = {"platforms": ["macos"]}
@@ -35,7 +56,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(platforms.historical_kinds(new), {"macos-arm64", "source"})
         with self.assertRaises(ValueError):
             platforms.historical_kinds({**old, "macos_architectures": ["x64"]})
-        self.assertIsNone(release.classify("Cinlum-1.0.0-macos-x64.zip", "1.0.0"))
+        self.assertNotIn("macos-x64", platforms.INSTALLERS)
 
     def test_restoring_an_intel_runner_does_not_change_frozen_arm_inventory(self):
         restored = (*platforms.DESKTOP, {"platform": "macos-x64"})

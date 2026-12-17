@@ -262,7 +262,7 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
     if nightly_platforms is not None:
         scope["source_nightly_platforms"] = nightly_platforms
     return {
-        "name": "Cinlum", "version": version, "base_version": base,
+        "name": "Cinlum", "version": version, "base_version": base, "desktop_format": "velopack",
         "platforms": release_platforms(scope),
         "source_nightly_platforms": source_nightly_platforms(scope),
         "source_nightly_identity": nightly_identity or {},
