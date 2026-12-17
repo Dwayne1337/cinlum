@@ -57,6 +57,20 @@ final class FirstLaunchTests: XCTestCase {
             selectDestination("Playlists")
             XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
         }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            defer { XCUIDevice.shared.orientation = .portrait }
+            selectDestination("Libraries")
+            for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+                XCUIDevice.shared.orientation = orientation
+                XCTAssertTrue(destinations["Libraries"].wait(for: \.isSelected, toEqual: true, timeout: transition))
+                XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: transition))
+                let tabs = app.tabBars.firstMatch.frame
+                XCTAssertGreaterThan(app.frame.width, app.frame.height)
+                XCTAssertEqual(tabs.midX, app.frame.midX, accuracy: 3)
+                XCTAssertTrue(destinations["Settings"].isHittable)
+            }
+            selectDestination("Home")
+        }
         selectDestination("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
         tap(app.buttons["Home Screen"])

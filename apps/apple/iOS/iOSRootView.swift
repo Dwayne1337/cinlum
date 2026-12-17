@@ -34,10 +34,13 @@ struct iOSRootView: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            // Landscape phones can report regular width. Keep the same navigation
+            // hierarchy and selection through rotation.
+            if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
                 iPadSplitView
             } else {
                 iPhoneTabView
+                    .environment(\.horizontalSizeClass, .compact)
             }
         }
         .id(appState.homeRevision)
@@ -85,61 +88,60 @@ struct iOSRootView: View {
     }
 
     private var iPhoneTabView: some View {
-        ZStack(alignment: .bottom) {
-            TabView(selection: selectedTab) {
-                NavigationStack {
-                    HomeView()
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button { appState.showProfileSwitcher = true } label: {
-                                    Image(systemName: "person.crop.circle")
-                                        .accessibilityLabel("Cinlum profiles")
-                                }
+        TabView(selection: selectedTab) {
+            NavigationStack {
+                HomeView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { appState.showProfileSwitcher = true } label: {
+                                Image(systemName: "person.crop.circle")
+                                    .accessibilityLabel("Cinlum profiles")
                             }
                         }
-                }
-                .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(SidebarDestination.home)
-
-                NavigationStack(path: libraryPath) {
-                    iOSLibrariesIndexView()
-                        .navigationDestination(for: SidebarDestination.self) { destination in
-                            switch destination {
-                            case .liveTV: LiveTVView()
-                            case .downloads: DownloadsView()
-                            case .watchTogether: WatchTogetherView()
-                            case .explore: ExploreView()
-                            case .library(let key):
-                                if let library = appState.libraries.first(where: { $0.scopedID == key }) {
-                                    LibraryView(section: library)
-                                }
-                            default: EmptyView()
-                            }
-                        }
-                }
-                .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-                .tag(SidebarDestination.playlists)
-
-                NavigationStack {
-                    DiscoverView()
-                }
-                .tabItem { Label("Discover", systemImage: "sparkles.tv") }
-                .tag(SidebarDestination.discover)
-
-                NavigationStack {
-                    SearchView()
-                        .navigationTitle("Search")
-                }
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                .tag(SidebarDestination.search)
-
-                NavigationStack {
-                    SettingsView()
-                }
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                .tag(SidebarDestination.settings)
+                    }
             }
+            .tabItem { Label("Home", systemImage: "house.fill") }
+            .tag(SidebarDestination.home)
 
+            NavigationStack(path: libraryPath) {
+                iOSLibrariesIndexView()
+                    .navigationDestination(for: SidebarDestination.self) { destination in
+                        switch destination {
+                        case .liveTV: LiveTVView()
+                        case .downloads: DownloadsView()
+                        case .watchTogether: WatchTogetherView()
+                        case .explore: ExploreView()
+                        case .library(let key):
+                            if let library = appState.libraries.first(where: { $0.scopedID == key }) {
+                                LibraryView(section: library)
+                            }
+                        default: EmptyView()
+                        }
+                    }
+            }
+            .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
+            .tag(SidebarDestination.playlists)
+
+            NavigationStack {
+                DiscoverView()
+            }
+            .tabItem { Label("Discover", systemImage: "sparkles.tv") }
+            .tag(SidebarDestination.discover)
+
+            NavigationStack {
+                SearchView()
+                    .navigationTitle("Search")
+            }
+            .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            .tag(SidebarDestination.search)
+
+            NavigationStack {
+                SettingsView()
+            }
+            .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+            .tag(SidebarDestination.settings)
+        }
+        .overlay(alignment: .bottom) {
             MusicMiniPlayerView(music: appState.musicPlayer)
                 .padding(.bottom, 72)
         }
@@ -238,15 +240,10 @@ private struct ServerSetupPresentation: ViewModifier {
 
 private struct iOSLibrariesIndexView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @ViewBuilder
     private func destination<Label: View>(_ value: SidebarDestination, @ViewBuilder label: () -> Label) -> some View {
-        if sizeClass == .regular {
-            Button { appState.selection = value } label: { label() }
-        } else {
-            NavigationLink(value: value, label: label)
-        }
+        NavigationLink(value: value, label: label)
     }
 
     var body: some View {

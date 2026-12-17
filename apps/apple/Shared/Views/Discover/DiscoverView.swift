@@ -120,9 +120,10 @@ private struct MediaFeedView: View {
                                 Text(appState.homeTitle(hub))
                                     .cinlumText(.section)
                                 #endif
-                                Spacer()
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, CinlumLayout.inset)
+                            .contentShape(Rectangle())
                             .contextMenu {
                                 if isHome {
                                     Button("Hide from Home Screen", systemImage: "eye.slash") { appState.setHomeSectionVisible(hub.id, visible: false) }
@@ -154,6 +155,7 @@ private struct MediaFeedView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 40)
             .blendedScrollbars()
         }
