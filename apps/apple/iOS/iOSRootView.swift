@@ -139,9 +139,8 @@ struct iOSRootView: View {
             .tag(SidebarDestination.settings)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(spacing: 6) {
                 MusicMiniPlayerView(music: appState.musicPlayer)
-                Divider()
                 HStack(spacing: 0) {
                     tab(.home, "Home", "house")
                     tab(.playlists, "Libraries", "rectangle.stack")
@@ -149,9 +148,13 @@ struct iOSRootView: View {
                     tab(.search, "Search", "magnifyingglass")
                     tab(.settings, "Settings", "gearshape")
                 }
-                .padding(.horizontal, 4)
+                .padding(4)
+                .frame(maxWidth: heightClass == .compact ? 580 : 440)
+                .modifier(PhoneTabGlass())
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
             }
-            .background(CinlumTheme.sidebar.ignoresSafeArea(edges: .bottom))
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -160,6 +163,7 @@ struct iOSRootView: View {
     private func tab(_ destination: SidebarDestination, _ name: String, _ symbol: String) -> some View {
         let active = selectedTab.wrappedValue == destination
         let landscape = heightClass == .compact
+        let accent = CinlumTheme.accent(from: appState.settings.accentHex)
         return Button {
             selectedTab.wrappedValue = destination
         } label: {
@@ -168,11 +172,12 @@ struct iOSRootView: View {
                 Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
                 Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
             }
-            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 56)
+            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 52)
+            .background(active ? accent.opacity(0.14) : Color.clear, in: Capsule())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(active ? CinlumTheme.accent(from: appState.settings.accentHex) : Color.secondary)
+        .foregroundStyle(active ? accent : Color.primary.opacity(0.72))
         .accessibilityLabel(name)
         .accessibilityIdentifier("tab." + name)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -249,6 +254,23 @@ struct iOSRootView: View {
                 }
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
+        }
+    }
+}
+
+private struct PhoneTabGlass: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(CinlumTheme.sidebar, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.15)))
+        } else if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
         }
     }
 }

@@ -73,6 +73,8 @@ final class FirstLaunchTests: XCTestCase {
                 XCTAssertGreaterThan(app.frame.width, app.frame.height)
                 XCTAssertLessThan(heading("Libraries").frame.minX, app.frame.width * 0.2)
                 XCTAssertEqual(tabs.midX, app.frame.midX, accuracy: 3)
+                XCTAssertLessThanOrEqual(tabs.width, 580)
+                XCTAssertGreaterThanOrEqual(destination("Settings").frame.height, 44)
                 XCTAssertTrue(destination("Settings").isHittable)
             }
             selectDestination("Home")

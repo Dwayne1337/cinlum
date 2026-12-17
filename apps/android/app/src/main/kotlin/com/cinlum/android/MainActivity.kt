@@ -5,6 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
@@ -182,7 +188,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Profiles -> Profiles(model, state)
                                 Page.Servers -> Servers(model, state, open)
                                 null -> when (model.tab) {
-                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, open)
+                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, compact, open)
                                     Tab.SEARCH -> Search(model.engine, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
@@ -192,27 +198,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                     }
                 }
                 if (!wide && current == null) {
-                    val colors = MaterialTheme.colorScheme
-                    HorizontalDivider(color = colors.outlineVariant)
-                    Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup()) {
-                        Tab.entries.forEach { tab ->
-                            val active = model.tab == tab
-                            val tint = if (active) colors.primary else colors.onSurfaceVariant
-                            val cell = Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
-                            val label: @Composable () -> Unit = {
-                                Icon(tab.icon, null, Modifier.size(20.dp), tint = tint)
-                                Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
-                                    textAlign = TextAlign.Center)
-                            }
-                            if (compact) {
-                                Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
-                            } else {
-                                Column(cell.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)) { label() }
-                            }
-                        }
-                    }
+                    PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -220,15 +206,49 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
 }
 
 @Composable
-private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, open: (Page) -> Unit) {
+private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val glass = Brush.verticalGradient(listOf(
+        colors.surfaceContainerHigh.copy(alpha = 0.96f),
+        colors.surface.copy(alpha = 0.86f)
+    ))
+    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        .widthIn(max = if (compact) 480.dp else 400.dp).fillMaxWidth()
+        .shadow(8.dp, CircleShape).background(glass, CircleShape)
+        .border(1.dp, colors.onSurface.copy(alpha = 0.11f), CircleShape)
+        .padding(4.dp).selectableGroup()) {
+        Tab.entries.forEach { tab ->
+            val active = selected == tab
+            val tint = if (active) colors.primary else colors.onSurfaceVariant
+            val cell = Modifier.weight(1f).clip(CircleShape)
+                .background(if (active) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                .selectable(active, role = Role.Tab) { select(tab) }
+            val label: @Composable () -> Unit = {
+                Icon(tab.icon, null, Modifier.size(20.dp), tint = tint)
+                Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
+                    textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (compact) {
+                Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
+            } else {
+                Column(cell.heightIn(min = 52.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) { label() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact: Boolean, open: (Page) -> Unit) {
     if (state.servers.isEmpty()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
-                Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(120.dp))
+                Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(if (compact) 56.dp else 120.dp))
                 Text("Welcome to Cinlum", style = MaterialTheme.typography.headlineMedium)
                 Text("Connect Plex, Jellyfin or Emby to bring your libraries together.",
-                    Modifier.widthIn(max = 340.dp).padding(vertical = 16.dp), textAlign = TextAlign.Center,
+                    Modifier.widthIn(max = if (compact) 480.dp else 340.dp).padding(vertical = if (compact) 8.dp else 16.dp), textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 PrimaryAction("Add server", icon = Icons.Default.Add) { open(Page.Connect()) }
             }
