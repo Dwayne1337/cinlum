@@ -91,7 +91,8 @@ final class MobileMpv {
         for key in ["vo-configured", "pause", "paused-for-cache", "core-idle", "eof-reached"] {
             mpv_observe_property(mpv, 0, key, MPV_FORMAT_FLAG)
         }
-        for key in ["time-pos", "duration", "audio-params/samplerate", "video-params/w", "video-params/h"] {
+        for key in ["time-pos", "duration", "audio-params/samplerate", "video-params/w", "video-params/h",
+                    "video-params/aspect", "video-params/rotate"] {
             mpv_observe_property(mpv, 0, key, MPV_FORMAT_DOUBLE)
         }
         for key in ["current-ao", "video-params/gamma"] {
