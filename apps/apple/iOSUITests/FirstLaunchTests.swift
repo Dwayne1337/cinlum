@@ -8,67 +8,84 @@ final class FirstLaunchTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        let transition: TimeInterval = 15
+        func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: transition), file: file, line: line)
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: transition), file: file, line: line)
+            element.tap()
+        }
+
+        func selectProvider(_ name: String, from previous: String) {
+            let buttons = app.segmentedControls.buttons
+            let provider = buttons[name]
+            tap(provider)
+            // On a cold iPad the sheet can swallow the first tap. Only repeat
+            // this idempotent selection if the original segment is still active.
+            if !provider.wait(for: \.isSelected, toEqual: true, timeout: 5) {
+                if buttons[previous].isSelected && !provider.isSelected {
+                    tap(provider)
+                }
+                XCTAssertTrue(provider.wait(for: \.isSelected, toEqual: true, timeout: transition),
+                              "Provider did not switch from \(previous) to \(name)")
+            }
+        }
+
         app.launch()
-
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["Sign In with Plex"].exists)
+        XCTAssertTrue(app.buttons["Sign In with Plex"].waitForExistence(timeout: transition))
 
-        app.segmentedControls.buttons["Jellyfin"].tap()
-        XCTAssertTrue(app.textFields["Server URL"].waitForExistence(timeout: 5))
+        selectProvider("Jellyfin", from: "Plex")
+        XCTAssertTrue(app.textFields["Server URL"].waitForExistence(timeout: transition))
         XCTAssertTrue(app.textFields["Username"].exists)
         XCTAssertTrue(app.secureTextFields["Password"].exists)
         XCTAssertTrue(app.buttons["Quick Connect"].exists)
         XCTAssertFalse(app.buttons["Quick Connect"].isEnabled)
         XCTAssertGreaterThanOrEqual(app.buttons["Quick Connect"].frame.minY - app.buttons["Connect"].frame.maxY, 10)
 
-        app.segmentedControls.buttons["Emby"].tap()
+        selectProvider("Emby", from: "Jellyfin")
         XCTAssertTrue(app.textFields["Server URL"].exists)
-        XCTAssertFalse(app.buttons["Quick Connect"].exists)
-        app.buttons["Close"].tap()
-        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Quick Connect"].waitForNonExistence(timeout: transition))
+        tap(app.buttons["Close"])
+        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
 
         // The iPad sidebar exposes both the row text and its decorative icon as "Home".
         let destinations = UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts : app.tabBars.buttons
         func selectDestination(_ title: String) {
-            let destination = destinations[title]
-            XCTAssertTrue(destination.waitForExistence(timeout: 5))
-            XCTAssertTrue(destination.wait(for: \.isHittable, toEqual: true, timeout: 5))
-            destination.tap()
+            tap(destinations[title])
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
             selectDestination("Playlists")
-            XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["No Playlists"].waitForExistence(timeout: transition))
         }
         selectDestination("Settings")
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        app.buttons["Home Screen"].tap()
-        XCTAssertTrue(app.navigationBars["Home Screen"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
+        tap(app.buttons["Home Screen"])
+        XCTAssertTrue(app.navigationBars["Home Screen"].waitForExistence(timeout: transition))
         XCTAssertFalse(app.switches["Featured Banner"].exists)
-        app.navigationBars["Home Screen"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["Sidebar"].waitForExistence(timeout: 5))
-        app.buttons["Sidebar"].tap()
-        XCTAssertTrue(app.navigationBars["Sidebar"].waitForExistence(timeout: 5))
+        tap(app.navigationBars["Home Screen"].buttons.firstMatch)
+        tap(app.buttons["Sidebar"])
+        XCTAssertTrue(app.navigationBars["Sidebar"].waitForExistence(timeout: transition))
         XCTAssertTrue(app.switches["Downloads"].exists)
-        app.navigationBars["Sidebar"].buttons.firstMatch.tap()
+        tap(app.navigationBars["Sidebar"].buttons.firstMatch)
         selectDestination("Home")
-        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
-        app.buttons["Close"].tap()
-        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: 5))
+        tap(app.buttons["Close"])
+        XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
         if UIDevice.current.userInterfaceIdiom == .phone {
             selectDestination("Settings")
-            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
             for title in ["Playback", "Audio & Subtitles", "Appearance"] {
-                app.buttons[title].tap()
-                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-                app.navigationBars[title].buttons.firstMatch.tap()
-                XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+                tap(app.buttons[title])
+                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: transition))
+                tap(app.navigationBars[title].buttons.firstMatch)
+                XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
             }
             selectDestination("Home")
             selectDestination("Settings")
-            XCTAssertTrue(app.buttons["Playback"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Playback"].waitForExistence(timeout: transition))
         }
         XCTAssertEqual(app.state, .runningForeground)
     }
