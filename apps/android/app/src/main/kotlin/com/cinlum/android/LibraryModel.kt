@@ -32,6 +32,15 @@ fun Exception.userMessage() = when (this) {
 }
 
 class LibraryModel(app: Application) : AndroidViewModel(app) {
+    private val playbackPreferences = app.getSharedPreferences("playback", Application.MODE_PRIVATE)
+    var automaticPiP by mutableStateOf(playbackPreferences.getBoolean("automaticPiP", true))
+        private set
+
+    fun chooseAutomaticPiP(enabled: Boolean) {
+        automaticPiP = enabled
+        playbackPreferences.edit().putBoolean("automaticPiP", enabled).apply()
+    }
+
     val navigation = mutableStateListOf<Page>()
     var tab by mutableStateOf(Tab.HOME)
     var settings by mutableStateOf<AppSettings?>(null)

@@ -266,12 +266,19 @@ struct SettingsView: View {
         NavigationLink(value: section) { mobileLabel(section) }
     }
 
+    @AppStorage("automaticPiP") private var automaticPiP = true
+
     private var mobilePlayback: some View {
         Form {
             Section {
                 videoSelectionPicker
             } footer: {
                 Text("Applies to movies, episodes and clips. Press and hold a poster for more options.")
+            }
+            Section {
+                Toggle("Automatic Picture in Picture", isOn: $automaticPiP)
+            } footer: {
+                Text("Keep watching when you leave Cinlum. Uses the system player and may require server conversion. Videos that require libmpv will pause.")
             }
             Section {
                 Picker("Quality", selection: $appState.settings.transcodeQuality) {

@@ -1522,6 +1522,13 @@ extension PlaybackFixtures {
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
         var route = AVPlaybackRoute(preferred: direct, hls: url)
+        let local = AVPlaybackRoute(preferred: direct)
+        precondition(local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: false))
+        precondition(!local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
+        precondition(route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
+        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none", needsConversion: false))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none", needsConversion: false))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime", needsConversion: false))
         var edition = session
         edition.versionId = "second"
         edition.isOffline = false

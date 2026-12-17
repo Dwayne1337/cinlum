@@ -19,6 +19,13 @@ import uniffi.cinlum_core.PlaybackSessionInfo
 import uniffi.cinlum_core.ProgressOwner
 
 class PlaybackLifecycleTest {
+    @Test fun pictureInPictureRequiresActiveVideoAndAnOpenPlayer() {
+        assertTrue(canEnterPictureInPicture(playing = true, videoSelected = true, finishing = false))
+        assertFalse(canEnterPictureInPicture(playing = false, videoSelected = true, finishing = false))
+        assertFalse(canEnterPictureInPicture(playing = true, videoSelected = false, finishing = false))
+        assertFalse(canEnterPictureInPicture(playing = true, videoSelected = true, finishing = true))
+    }
+
     @Test fun screenSleepsOnPauseAndEndAndWakesOnReplay() {
         var awake = false
         val screen = PlaybackScreenAwake { awake = it }

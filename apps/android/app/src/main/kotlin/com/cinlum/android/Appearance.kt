@@ -67,6 +67,9 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                         }
                         if (settings.playOnVideoSelect) Caption("Press and hold a poster to see details.")
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Choice("Automatic Picture in Picture", model.automaticPiP,
+                            mapOf(true to "On", false to "Off"), model::chooseAutomaticPiP)
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Quality", settings.transcodeQuality, qualities) { quality ->
                             model.updateSettings { copy(transcodeQuality = quality) }
                         }
