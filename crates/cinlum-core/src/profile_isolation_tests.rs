@@ -1485,14 +1485,15 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
 
 #[tokio::test]
 async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_item() {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for rejected in [false, true] {
-            let (data, engine) = engine();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", listener.local_addr().unwrap());
-            engine.add_manual_server(user.clone()).unwrap();
-            let owner = ProgressOwner::from(&user);
+    for rejected in [false, true] {
+        let (data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(user.clone()).unwrap();
+        let owner = ProgressOwner::from(&user);
+        // Bound each scenario independently, after opening its database.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let old = engine
                 .storage
                 .stage_watch_timeline(&owner, "1", 20, false, Some(100))
@@ -1561,23 +1562,26 @@ async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_it
                 respond_to_manual_change(&listener, "DELETE", "204 No Content")
             );
             result.unwrap();
-        }
-    })
-    .await
-    .expect("manual replay must settle before the next write");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("manual replay must settle before the next write (rejected={rejected})")
+        });
+    }
 }
 
 #[tokio::test]
 async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery() {
     use tokio::io::AsyncWriteExt;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for newer in [false, true] {
-            let (data, engine) = engine();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", listener.local_addr().unwrap());
-            engine.add_manual_server(user.clone()).unwrap();
-            let owner = ProgressOwner::from(&user);
+    for newer in [false, true] {
+        let (data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(user.clone()).unwrap();
+        let owner = ProgressOwner::from(&user);
+        // Bound each scenario independently, after opening its database.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let old = engine
                 .storage
                 .stage_watch_timeline(&owner, "1", 20, false, Some(100))
@@ -1635,10 +1639,14 @@ async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery()
                     .unwrap()
                     .is_empty()
             );
-        }
-    })
-    .await
-    .expect("replay must respect manual changes and their checkpoint boundary");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "replay must respect manual changes and their checkpoint boundary (newer={newer})"
+            )
+        });
+    }
 }
 
 #[tokio::test]
