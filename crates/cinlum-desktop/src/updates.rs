@@ -27,19 +27,31 @@ enum State {
     Failed,
 }
 
-fn manager() -> Result<UpdateManager, velopack::Error> {
+fn stable_source(url: &str, timeout_ms: u64) -> HttpSource {
+    HttpSource::new_with_options(
+        url,
+        velopack::HttpOptions {
+            TimeoutMilliseconds: timeout_ms,
+            ..Default::default()
+        },
+    )
+}
+
+fn manager(downloading: bool) -> Result<UpdateManager, velopack::Error> {
     if CHANNEL == "nightly" {
         // Nightlies are GitHub prereleases. Also offer a newer promoted stable build.
         UpdateManager::new(GithubSource::new(REPOSITORY, None, true), None, None)
     } else {
         // Stable may be much older than the most recent page of nightlies.
         let url = format!("{REPOSITORY}/releases/latest/download");
-        UpdateManager::new(HttpSource::new(url), None, None)
+        // Velopack times the entire transfer, including the full package.
+        let timeout_ms = if downloading { 30 * 60_000 } else { 30_000 };
+        UpdateManager::new(stable_source(&url, timeout_ms), None, None)
     }
 }
 
 fn run(action: State) -> anyhow::Result<State> {
-    let manager = manager()?;
+    let manager = manager(matches!(action, State::Available(_)))?;
     if let State::Available(info) = action {
         manager.download_updates(&info, None)?;
         manager.wait_exit_then_apply_updates(&*info, false, true, Vec::<String>::new())?;
@@ -55,7 +67,7 @@ fn run(action: State) -> anyhow::Result<State> {
 impl Updates {
     pub fn new() -> Self {
         Self {
-            version: manager()
+            version: manager(false)
                 .map(|m| m.get_current_version_as_string())
                 .unwrap_or_default(),
             state: State::Idle,
@@ -127,4 +139,54 @@ fn start(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+    use velopack::{VelopackAsset, sources::UpdateSource};
+
+    #[test]
+    fn stalled_download_times_out_and_can_be_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for stall in [true, false] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).unwrap() > 0);
+                if stall {
+                    thread::sleep(Duration::from_millis(750));
+                }
+                let _ = socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("update.nupkg");
+        let asset = VelopackAsset {
+            FileName: "update.nupkg".into(),
+            ..Default::default()
+        };
+        assert!(
+            stable_source(&url, 250)
+                .download_release_entry(&asset, &file, None)
+                .is_err()
+        );
+        stable_source(&url, 5000)
+            .download_release_entry(&asset, &file, None)
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"ok");
+    }
 }
