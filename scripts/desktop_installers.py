@@ -9,7 +9,7 @@ import subprocess
 import urllib.request
 import zipfile
 
-from release_platforms import artifact_name
+from release_platforms import WINDOWS_PACKAGE_ID, artifact_name, package_id
 
 
 def run(*args):
@@ -123,7 +123,7 @@ def verify_feed(directory, data, platform):
     with package.open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
     asset = assets[0]
-    if (asset["PackageId"] != "Cinlum" or asset["Type"] != "Full"
+    if (asset["PackageId"] != package_id(data, platform) or asset["Type"] != "Full"
             or asset["Version"] != data["version"] or asset["FileName"] != package.name
             or asset["Size"] != package.stat().st_size or asset["SHA256"].lower() != digest):
         raise ValueError(f"Invalid update feed for {platform}")
@@ -138,9 +138,12 @@ def make_installer(root, stage, platform, data, dist):
         args = ["-p", app, "-e", "Cinlum", "--noPortable", "--signAppIdentity=-", "-r", "osx-arm64"]
         extension = ".pkg"
     elif platform == "windows-x64":
+        if package_id(data, platform) != WINDOWS_PACKAGE_ID:
+            raise ValueError("Refusing to install into the Windows profile directory")
         runtime = windows_runtime(stage)
         # The Velopack CLI's .NET assembly check cannot inspect a native Rust executable.
-        args = ["-p", stage, "-e", "cinlum.exe", "-i", assets / "cinlum.ico",
+        args = ["--packTitle", "Cinlum", "--packAuthors", "Cinlum",
+                "-p", stage, "-e", "cinlum.exe", "-i", assets / "cinlum.ico",
                 "--noPortable", "--skipVeloAppCheck", "-r", "win-x64"]
         extension = ".exe"
     else:
@@ -150,7 +153,7 @@ def make_installer(root, stage, platform, data, dist):
     # Unload the runtime before deleting the temporary tree on Windows.
     run(sys.executable, "-c", "import ctypes, sys; "
         "sys.exit(not ctypes.CDLL(sys.argv[1]).mpv_client_api_version())", runtime)
-    run("vpk", "pack", "-u", "Cinlum", "-v", data["version"], "-c", platform,
+    run("vpk", "pack", "-u", package_id(data, platform), "-v", data["version"], "-c", platform,
         "--delta", "None", "-o", output_dir, *args)
     installer, = output_dir.glob("*" + extension)
     package, = output_dir.glob("*.nupkg")

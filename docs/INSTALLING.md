@@ -38,7 +38,11 @@ The app is ad-hoc signed and lacks Apple notarization. If macOS blocks the insta
 
 Run the x64 `.exe` installer. It installs Cinlum for your Windows account. Windows may show a SmartScreen warning because the installer lacks an Authenticode certificate. Verify the download before proceeding.
 
-To uninstall, open **Settings → Apps → Installed apps**, find **Cinlum**, and choose **Uninstall**.
+New installers use `%LOCALAPPDATA%\Cinlum.Desktop`. If an older installer reports “Failed to remove existing application directory”, close Cinlum and run the updated installer. Keep `%LOCALAPPDATA%\cinlum` intact. It can contain your profiles and library database.
+
+If Cinlum 1.0.0 is already installed and working, use **Check for updates**. In-app updates keep the existing install location. Running a second installer can leave two copies. The old uninstaller can remove the profile directory, so avoid using it to switch locations.
+
+For installations under `%LOCALAPPDATA%\Cinlum.Desktop`, open **Settings → Apps → Installed apps**, find **Cinlum**, and choose **Uninstall** to remove the app.
 
 ## Linux
 

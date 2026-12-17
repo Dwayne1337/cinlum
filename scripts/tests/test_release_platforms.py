@@ -28,6 +28,19 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             platforms.artifact_suffix("unknown")
 
+    def test_windows_installer_owns_a_separate_directory_from_profiles(self):
+        old = {"desktop_format": "velopack", "version": "1.0.0"}
+        current = {**old, "windows_package_id": "Cinlum.Desktop"}
+        self.assertEqual(platforms.artifact_name(old, "windows-x64-update"),
+                         "Cinlum-1.0.0-windows-x64-full.nupkg")
+        self.assertEqual(platforms.artifact_name(current, "windows-x64-update"),
+                         "Cinlum.Desktop-1.0.0-windows-x64-full.nupkg")
+        for kind in ("windows-x64", "windows-x64-feed", "linux-x64-update", "macos-arm64-update"):
+            self.assertEqual(platforms.artifact_name(current, kind), platforms.artifact_name(old, kind))
+        for unsafe in (old, {**old, "windows_package_id": "cinlum"}):
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                release.make_installer(ROOT, ROOT, "windows-x64", unsafe, ROOT)
+
     def test_installer_feed_binds_platform_version_size_and_hash(self):
         data = {"desktop_format": "velopack", "version": "1.0.0", "platforms": ["linux"]}
         self.assertEqual(len(platforms.expected_kinds(data)), 7)
