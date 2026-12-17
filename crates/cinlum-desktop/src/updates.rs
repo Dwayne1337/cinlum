@@ -1,9 +1,16 @@
-//! Only the experimental installers opt into this feed.
+//! Installed builds use the OS and architecture channel embedded by the packager.
 use crate::{app::CinlumApp, theme::Palette, views::secondary_button};
 use gpui::{AnyElement, Context, div, prelude::*};
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, sources::HttpSource};
+use velopack::{
+    UpdateCheck, UpdateInfo, UpdateManager,
+    sources::{GithubSource, HttpSource},
+};
 
-const FEED: &str = "https://github.com/Dwayne1337/cinlum-release-test/releases/latest/download";
+const REPOSITORY: &str = "https://github.com/Dwayne1337/cinlum";
+const CHANNEL: &str = match option_env!("CINLUM_BUILD_CHANNEL") {
+    Some(channel) => channel,
+    None => "development",
+};
 
 pub struct Updates {
     version: String,
@@ -21,7 +28,14 @@ enum State {
 }
 
 fn manager() -> Result<UpdateManager, velopack::Error> {
-    UpdateManager::new(HttpSource::new(FEED), None, None)
+    if CHANNEL == "nightly" {
+        // Nightlies are GitHub prereleases. Also offer a newer promoted stable build.
+        UpdateManager::new(GithubSource::new(REPOSITORY, None, true), None, None)
+    } else {
+        // Stable may be much older than the most recent page of nightlies.
+        let url = format!("{REPOSITORY}/releases/latest/download");
+        UpdateManager::new(HttpSource::new(url), None, None)
+    }
 }
 
 fn run(action: State) -> anyhow::Result<State> {
@@ -34,7 +48,7 @@ fn run(action: State) -> anyhow::Result<State> {
     match manager.check_for_updates()? {
         UpdateCheck::UpdateAvailable(info) => Ok(State::Available(info)),
         UpdateCheck::NoUpdateAvailable => Ok(State::Current),
-        UpdateCheck::RemoteIsEmpty => anyhow::bail!("Empty test feed"),
+        UpdateCheck::RemoteIsEmpty => anyhow::bail!("No matching Cinlum release feed"),
     }
 }
 
@@ -54,7 +68,12 @@ impl Updates {
         }
         let (message, button) = match &self.state {
             State::Idle => (
-                "Experimental release channel".into(),
+                if CHANNEL == "nightly" {
+                    "Nightly updates"
+                } else {
+                    "Stable updates"
+                }
+                .into(),
                 Some("Check for updates"),
             ),
             State::Current => ("You’re up to date.".into(), Some("Check again")),
@@ -77,7 +96,7 @@ impl Updates {
             secondary_button("desktop-update", label, p, |app, _, cx| start(app, cx), cx)
         });
         velorra::setting_row(
-            format!("Cinlum test {}", self.version),
+            format!("Cinlum {}", self.version),
             message,
             div().children(control).into_any_element(),
             p,

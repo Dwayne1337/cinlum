@@ -18,7 +18,6 @@ mod playback;
 mod player_actions;
 mod state;
 mod theme;
-#[cfg(feature = "release-test")]
 mod updates;
 mod views;
 
@@ -111,7 +110,6 @@ fn launcher_accepts_mixed_case_schemes_and_preserves_arguments() {
 }
 
 fn main() {
-    #[cfg(feature = "release-test")]
     velopack::VelopackApp::build()
         .set_auto_apply_on_startup(false)
         .run();

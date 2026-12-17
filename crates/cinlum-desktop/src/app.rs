@@ -1431,7 +1431,6 @@ pub struct CinlumApp {
     pub watchlist_filter: Option<MediaType>,
     pub nav_history: crate::state::NavigationHistory,
     pub admin_tab: AdminTab,
-    #[cfg(feature = "release-test")]
     pub updates: crate::updates::Updates,
     pub settings_tab: SettingsTab,
     pub settings_scroll: gpui::ScrollHandle,
@@ -1760,7 +1759,6 @@ impl CinlumApp {
             watchlist_filter: None,
             nav_history: Default::default(),
             admin_tab: AdminTab::NowPlaying,
-            #[cfg(feature = "release-test")]
             updates: crate::updates::Updates::new(),
             settings_tab: SettingsTab::General,
             settings_scroll: gpui::ScrollHandle::new(),

@@ -1,7 +1,6 @@
 """Build the desktop binary and return the executable reported by this Cargo run."""
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,7 +29,6 @@ def main():
     # diagnostics on stderr while emitting only build messages on stdout.
     build = subprocess.run(
         ["cargo", "build", "--workspace", "--bin", "cinlum", "--profile", args.profile,
-         *(["--features", "cinlum-desktop/release-test"] if os.getenv("CINLUM_RELEASE_TEST") == "1" else []),
          "--locked", "--message-format=json-render-diagnostics"], stdout=subprocess.PIPE,
     )
     if build.returncode:
