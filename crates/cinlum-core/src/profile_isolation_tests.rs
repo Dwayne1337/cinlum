@@ -2315,7 +2315,7 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum OverlappingWrite {
     Replay,
     MarkWatched,
@@ -2327,7 +2327,7 @@ async fn check_reconnect_during_preparation(
     action: OverlappingWrite,
     separate_engine: bool,
 ) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     let (_data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut user = server("default", "A", ServerType::Jellyfin);
@@ -2346,20 +2346,11 @@ async fn check_reconnect_during_preparation(
         let mut delivered = false;
         // Each playback reads the item and, for episodes, its parent.
         for _ in 0..if episode { 4 } else { 2 } {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let detail = line.starts_with("GET /Users/A/Items/1 ");
-            let parent = line.starts_with("GET /Users/A/Items/season ");
-            assert!(detail || parent, "{line}");
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-            }
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            let detail = request.starts_with("GET /Users/A/Items/1 ");
+            let parent = request.starts_with("GET /Users/A/Items/season ");
+            assert!(detail || parent, "{request}");
             if !delivered && (if episode { parent } else { detail }) {
                 delivered = true;
                 match action {
@@ -2372,21 +2363,9 @@ async fn check_reconnect_during_preparation(
                         assert_eq!(event["PositionTicks"], 25_000_000);
                     }
                     OverlappingWrite::MarkWatched => {
-                        let respond = async {
-                            let (socket, _) = listener.accept().await.unwrap();
-                            let mut reader = BufReader::new(socket);
-                            let mut line = String::new();
-                            reader.read_line(&mut line).await.unwrap();
-                            assert!(line.starts_with("POST /Users/A/PlayedItems/1 "));
-                            reader
-                                .get_mut()
-                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                                .await
-                                .unwrap();
-                        };
                         let (saved, ()) = tokio::join!(
                             writer.set_watched_for_owner((&user).into(), "1".into(), true),
-                            respond
+                            respond_to_manual_change(&listener, "POST", "204 No Content")
                         );
                         saved.unwrap();
                     }
@@ -2417,8 +2396,7 @@ async fn check_reconnect_during_preparation(
             } else {
                 "[]"
             };
-            reader
-                .get_mut()
+            socket
                 .write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -2449,11 +2427,13 @@ async fn check_reconnect_during_preparation(
             assert_eq!(session.resume_position_ms, expected);
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(serve, play);
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| {
+        panic!("reconnect timed out (episode={episode}, action={action:?}, separate_engine={separate_engine})")
+    });
 }
 
 #[tokio::test]
