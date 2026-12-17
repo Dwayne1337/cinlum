@@ -64,6 +64,7 @@ jobs:
       has_desktop: ${{ steps.scope.outputs.has_desktop }}
       has_android: ${{ steps.scope.outputs.has_android }}
       has_apple: ${{ steps.scope.outputs.has_apple }}
+      has_apple_device: ${{ steps.scope.outputs.has_apple_device }}
     steps:
       # Plan using reviewed workflow tooling, even when promoting an older source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -338,7 +339,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: ${{ needs.plan.outputs.rust_toolchain }}
       CODEC_SDK: iphoneos
-    if: needs.plan.outputs.has_apple == 'true' && needs.plan.outputs.fast == 'false'
+    if: needs.plan.outputs.has_apple_device == 'true'
     runs-on: macos-26
     timeout-minutes: 120
     steps:

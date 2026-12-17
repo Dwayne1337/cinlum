@@ -6,8 +6,11 @@ import re
 import subprocess
 import sys
 
-from release_platforms import ALL_OS, PR_SCOPES
+from release_platforms import ALL_OS, PR_SCOPES, PR_SELECTIONS
 
+APPLE_BUILD_FILES = {
+    "scripts/ci/github-apple.sh", "scripts/ci/github-xcodegen.sh", "scripts/apple-codecs.py",
+}
 ANDROID_FILES = {
     "scripts/android-dependencies.init.gradle", "scripts/ci/github-android-setup.sh",
     "licenses/android-dependencies.json", "licenses/android-overrides.json",
@@ -54,8 +57,13 @@ def select(base: str, head: str = "HEAD") -> list[str]:
         elif path in ANDROID_FILES or path.startswith(
                 ("apps/android/", "licenses/android/", "licenses/android-upstream/")):
             scopes.add("android")
+        elif path in APPLE_BUILD_FILES:
+            scopes.update(("apple", "apple-device"))
+        elif path == "scripts/ci/github-test-results.py":
+            # Shared by XCTest and both JUnit checks.
+            scopes.update(("apple", "android"))
         elif path.startswith("apps/apple/") or path in {
-                "scripts/check-home-loading.sh", "scripts/tests/home_loading.swift"}:
+                "scripts/check-home-loading.sh", "scripts/tests/home_loading.swift", "scripts/ci/github-simulator.py"}:
             scopes.add("apple")
         elif (path.startswith(("crates/cinlum-desktop/src/", "crates/cinlum-desktop/tests/"))
               or re.fullmatch(r"scripts/tests/desktop_[A-Za-z0-9_]+[.]py", path)):
@@ -72,7 +80,7 @@ def select(base: str, head: str = "HEAD") -> list[str]:
         scopes.discard("credits")
     if not scopes or "credits" in scopes:
         return list(ALL_OS)
-    return [scope for scope in PR_SCOPES if scope in scopes]
+    return [scope for scope in PR_SELECTIONS if scope in scopes]
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ class WorkflowQueues(unittest.TestCase):
         desktop = workflow_job(ci, "desktop")
         self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
         self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
-        self.assertIn("needs.plan.outputs.fast == 'false'", workflow_job(ci, "apple-device"))
+        self.assertIn("needs.plan.outputs.has_apple_device == 'true'", workflow_job(ci, "apple-device"))
         self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
         self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
         self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "

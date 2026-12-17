@@ -6,7 +6,7 @@ Pull requests always run source quality (including the Python automation tests a
 
 - Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
 - Desktop source, Rust tests and `scripts/tests/desktop_*.py` select Linux x64, Windows x64 and macOS Apple silicon. These jobs run workspace tests and Clippy on the CI profile. Linux and macOS also execute real playback tests. The Python desktop drivers select this scope but require a separate interactive debug-bridge run.
-- Apple app and home-loading changes select both simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests.
+- Apple app and home-loading changes select both simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests. Changes to the Apple build runner, XcodeGen installer or codec builder also require unsigned iOS and tvOS device compiles. The shared XCTest and JUnit results checker selects Apple simulator and Android jobs.
 - Android changes, including Java/Gradle action pin updates and accompanying credits, select host unit tests, debug lint, resolved dependency verification and the API 36 emulator.
 - Mixed app changes select the union of those checks. Shared core source and tests select all three app families at this PR coverage level.
 

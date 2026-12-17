@@ -16,6 +16,9 @@ DESKTOP = (
 )
 ALL_OS = ("macos", "windows", "linux", "android")
 PR_SCOPES = ("desktop", "apple", "android")
+# Build helpers also run on device architectures. Ordinary shared-core changes
+# keep the standard PR matrix without unsigned device compiles.
+PR_SELECTIONS = (*PR_SCOPES, "apple-device")
 ALL_KINDS = {item["platform"] for item in DESKTOP} | {"android", "source"}
 OS_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux", "android": "Android"}
 DOWNLOAD_NAMES = {
@@ -131,10 +134,11 @@ def ci_selection(platforms: list[str], pull_request: bool) -> list[str]:
     if platforms == ["metadata"]:
         return platforms
     if (not isinstance(platforms, list) or not platforms
-            or any(item not in PR_SCOPES for item in platforms)
+            or any(item not in PR_SELECTIONS for item in platforms)
+            or ("apple-device" in platforms and "apple" not in platforms)
             or len(set(platforms)) != len(platforms)):
         raise ValueError("Invalid PR scope")
-    return [item for item in PR_SCOPES if item in platforms]
+    return [item for item in PR_SELECTIONS if item in platforms]
 
 
 def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
@@ -157,6 +161,7 @@ def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
         "full": full,
         "fast": fast,
         "has_apple": full or "apple" in selected,
+        "has_apple_device": full or "apple-device" in selected,
     }
 
 
@@ -167,8 +172,8 @@ def required_ci_jobs(platforms: list[str], *, pull_request: bool = False) -> set
         required.add("desktop")
     if scope["has_apple"]:
         required.add("apple-simulator")
-        if not scope["fast"]:
-            required.add("apple-device")
+    if scope["has_apple_device"]:
+        required.add("apple-device")
     if scope["has_android"]:
         required.update(("android", "android-emulator"))
     return required

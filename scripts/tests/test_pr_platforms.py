@@ -58,6 +58,14 @@ class PullRequestScopeTests(unittest.TestCase):
         cases = [
             (["docs/BUILDING.md", "README.md"], ["metadata"], set()),
             ([".github/workflows/triage.yml", "scripts/tests/test_github_ci.py"], ["metadata"], set()),
+            (["scripts/ci/github-simulator.py"], ["apple"], {"apple-simulator"}),
+            (["scripts/ci/github-apple.sh"], ["apple", "apple-device"], {"apple-simulator", "apple-device"}),
+            (["scripts/ci/github-test-results.py"], ["apple", "android"],
+             {"apple-simulator", "android", "android-emulator"}),
+            # Reproduce the full simulator-timeout PR, including the shared results helper.
+            (["apps/apple/iOSUITests/FirstLaunchTests.swift", "docs/CI.md", "scripts/ci/github-apple.sh",
+              "scripts/ci/github-test-results.py", "scripts/tests/test_github_ci.py"],
+             ["apple", "android", "apple-device"], {"apple-simulator", "apple-device", "android", "android-emulator"}),
             (["apps/apple/Shared/Player.swift", "docs/CI.md"], ["apple"], {"apple-simulator"}),
             (["crates/cinlum-desktop/src/main.rs"], ["desktop"], {"desktop"}),
             (["scripts/tests/desktop_media_menu.py", "crates/cinlum-desktop/src/app.rs"], ["desktop"], {"desktop"}),
@@ -100,7 +108,7 @@ class PullRequestScopeTests(unittest.TestCase):
                 self.assertEqual(plan["has_android"], "android" in scopes)
                 self.assertEqual(plan["has_apple"], "apple" in scopes)
                 self.assertEqual(plan["android_apis"], [36])
-        for invalid in ([], ["apple", "apple"], ["metadata", "desktop"], ["android", "linux"]):
+        for invalid in ([], ["apple-device"], ["apple", "apple"], ["metadata", "desktop"], ["android", "linux"]):
             with self.assertRaises(ValueError):
                 platforms.plan(invalid, pull_request=True)
         for event in (True, False):
