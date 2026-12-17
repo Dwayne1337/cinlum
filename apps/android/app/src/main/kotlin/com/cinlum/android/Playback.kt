@@ -46,6 +46,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import uniffi.cinlum_core.*
 
 internal fun MediaStream.externalSubtitleMimeType(): String? {
@@ -286,6 +287,9 @@ private fun PlayerScreen(
         }) { session ->
             val context = LocalContext.current
             var failed by remember { mutableStateOf(false) }
+            var zoomText by remember { mutableStateOf<String?>(null) }
+            var hideZoom by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            val zoomScope = rememberCoroutineScope()
             var zoom by remember(defaults?.zoom) { mutableFloatStateOf(defaults?.zoom?.toFloat() ?: 1f) }
             var fit by remember(defaults?.fit) { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
@@ -376,7 +380,16 @@ private fun PlayerScreen(
             } else {
                 AndroidView(factory = {
                     VideoGestures(it).apply {
-                        onZoom = { value -> zoom = value }
+                        onZoom = { mode, value, label, released ->
+                            fit = mode
+                            zoom = value
+                            zoomText = label
+                            hideZoom?.cancel()
+                            if (released) hideZoom = zoomScope.launch {
+                                delay(800)
+                                zoomText = null
+                            }
+                        }
                         video.apply {
                             this.player = player
                             setShowSubtitleButton(false)
@@ -398,7 +411,7 @@ private fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(item.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
                         if (!isMusic) {
-                            FilledTonalButton(onClick = {
+                            FilledTonalButton(shape = cardShape, onClick = {
                                 fit = if (fit == VideoFit.FIT && zoom == 1f) VideoFit.FILL else VideoFit.FIT
                                 zoom = 1f
                             }, contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -409,12 +422,17 @@ private fun PlayerScreen(
                                 })
                             }
                         }
-                        FilledTonalButton(onClick = { panel = true },
+                        FilledTonalButton(shape = cardShape, onClick = { panel = true },
                             modifier = Modifier.semantics { contentDescription = "Playback, tracks and chapters" },
                             contentPadding = PaddingValues(horizontal = 12.dp)) {
                             Text(speedLabel(speed) + "  ⋯")
                         }
                     }
+                }
+                if (!inPiP && !isMusic) zoomText?.let { label ->
+                    Text(label, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)
+                        .background(Color(0xFF202020), cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
+                        color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
                 if (panel && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
@@ -423,7 +441,7 @@ private fun PlayerScreen(
             }
         }
         if (showBack && !inPiP) {
-            FilledTonalIconButton(back, Modifier.align(Alignment.TopStart).padding(10.dp)) {
+            FilledTonalIconButton(back, Modifier.align(Alignment.TopStart).padding(10.dp), shape = cardShape) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
         }
@@ -438,7 +456,8 @@ internal fun PlayerOptions(
     fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
     dismiss: () -> Unit, model: LibraryModel? = null
 ) {
-    ModalBottomSheet(onDismissRequest = dismiss) {
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface,
+        shape = cardShape, dragHandle = null) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item { Section("Playback") }
