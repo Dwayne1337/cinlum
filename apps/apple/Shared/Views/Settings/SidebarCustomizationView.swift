@@ -35,7 +35,7 @@ struct SidebarCustomizationView: View {
         #elseif os(iOS)
         if sizeClass == .compact {
             return all.filter { shortcut in
-                return ["explore", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
+                return ["discover", "explore", "liveTV", "downloads", "watchTogether"].contains(shortcut.id)
             }
         }
         return all

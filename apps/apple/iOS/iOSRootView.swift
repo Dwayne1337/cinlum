@@ -26,7 +26,7 @@ struct iOSRootView: View {
     private var selectedTab: Binding<SidebarDestination> {
         Binding(get: {
             switch appState.selection ?? .home {
-            case .home, .discover, .search, .settings: return appState.selection ?? .home
+            case .home, .search, .settings: return appState.selection ?? .home
             default: return .playlists
             }
         }, set: { appState.selection = $0 })
@@ -90,12 +90,7 @@ struct iOSRootView: View {
     private var iPhoneTabView: some View {
         TabView(selection: selectedTab) {
             NavigationStack {
-                HomeView().browseHeader("Home") {
-                    Button { appState.showProfileSwitcher = true } label: {
-                        Image(systemName: "person.crop.circle")
-                            .frame(width: 44, height: 44)
-                    }.accessibilityLabel("Cinlum profiles")
-                }
+                HomeView().browseHeader("Home") {}
             }
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.home)
@@ -104,6 +99,7 @@ struct iOSRootView: View {
                 iOSLibrariesIndexView()
                     .navigationDestination(for: SidebarDestination.self) { destination in
                         switch destination {
+                        case .discover: DiscoverView()
                         case .liveTV: LiveTVView()
                         case .downloads: DownloadsView()
                         case .watchTogether: WatchTogetherView()
@@ -118,12 +114,6 @@ struct iOSRootView: View {
             }
             .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.playlists)
-
-            NavigationStack {
-                DiscoverView().browseHeader("Discover") {}
-            }
-            .toolbar(.hidden, for: .tabBar)
-            .tag(SidebarDestination.discover)
 
             NavigationStack {
                 SearchView()
@@ -143,13 +133,12 @@ struct iOSRootView: View {
                 MusicMiniPlayerView(music: appState.musicPlayer)
                 HStack(spacing: 0) {
                     tab(.home, "Home", "house")
-                    tab(.playlists, "Libraries", "rectangle.stack")
-                    tab(.discover, "Discover", "sparkles.tv")
+                    tab(.playlists, "Library", "rectangle.stack")
                     tab(.search, "Search", "magnifyingglass")
                     tab(.settings, "Settings", "gearshape")
                 }
                 .padding(4)
-                .frame(maxWidth: heightClass == .compact ? 580 : 440)
+                .frame(maxWidth: heightClass == .compact ? 480 : 400)
                 .modifier(PhoneTabGlass())
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
@@ -323,7 +312,7 @@ private struct iOSLibrariesIndexView: View {
                 }
             }
         }
-        .browseHeader("Libraries") {
+        .browseHeader("Library") {
             Button { appState.showAddServerSheet = true } label: {
                 Image(systemName: "plus").frame(width: 44, height: 44)
             }.accessibilityLabel("Add Server")

@@ -31,6 +31,12 @@ final class FirstLaunchTests: XCTestCase {
         }
 
         app.launch()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.images["Cinlum"].waitForExistence(timeout: 20))
+            XCTAssertFalse(app.buttons["Cinlum profiles"].exists)
+            XCTAssertFalse(app.buttons["tab.Discover"].exists)
+            tap(app.buttons["Add server"])
+        }
         XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["Sign In with Plex"].waitForExistence(timeout: transition))
 
@@ -64,16 +70,19 @@ final class FirstLaunchTests: XCTestCase {
         }
         if UIDevice.current.userInterfaceIdiom == .phone {
             defer { XCUIDevice.shared.orientation = .portrait }
-            selectDestination("Libraries")
+            selectDestination("Library")
+            tap(app.buttons["Discover"])
+            XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: transition))
+            tap(app.navigationBars["Discover"].buttons.firstMatch)
             for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
                 XCUIDevice.shared.orientation = orientation
-                XCTAssertTrue(destination("Libraries").wait(for: \.isSelected, toEqual: true, timeout: transition))
-                XCTAssertTrue(heading("Libraries").waitForExistence(timeout: transition))
+                XCTAssertTrue(destination("Library").wait(for: \.isSelected, toEqual: true, timeout: transition))
+                XCTAssertTrue(heading("Library").waitForExistence(timeout: transition))
                 let tabs = destination("Home").frame.union(destination("Settings").frame)
                 XCTAssertGreaterThan(app.frame.width, app.frame.height)
-                XCTAssertLessThan(heading("Libraries").frame.minX, app.frame.width * 0.2)
+                XCTAssertLessThan(heading("Library").frame.minX, app.frame.width * 0.2)
                 XCTAssertEqual(tabs.midX, app.frame.midX, accuracy: 3)
-                XCTAssertLessThanOrEqual(tabs.width, 580)
+                XCTAssertLessThanOrEqual(tabs.width, 480)
                 XCTAssertGreaterThanOrEqual(destination("Settings").frame.height, 44)
                 XCTAssertTrue(destination("Settings").isHittable)
             }
@@ -93,8 +102,10 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
-        tap(app.buttons["Close"])
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(app.staticTexts["Connect Media Server"].waitForExistence(timeout: 20))
+            tap(app.buttons["Close"])
+        }
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
         if UIDevice.current.userInterfaceIdiom == .phone {
             selectDestination("Settings")

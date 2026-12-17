@@ -103,7 +103,7 @@ enum SidebarDestination: Hashable {
 
     var libraryPath: [SidebarDestination] {
         switch self {
-        case .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
+        case .discover, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
         default: return []
         }
     }
@@ -343,7 +343,11 @@ final class AppState: ObservableObject {
         if activeProfile == nil && !profiles.isEmpty {
             showProfileSwitcher = true
         } else if servers.isEmpty && profiles.count == 1 {
+            #if os(iOS)
+            showAddServerSheet = UIDevice.current.userInterfaceIdiom != .phone
+            #else
             showAddServerSheet = true
+            #endif
         } else {
             restoreCachedHome()
             await refreshAll()

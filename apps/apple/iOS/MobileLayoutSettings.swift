@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension SidebarShortcut {
-    static let compact = (main + more).filter { ["explore", "liveTV", "downloads", "watchTogether"].contains($0.id) }
+    static let compact = (main + more).filter { ["discover", "explore", "liveTV", "downloads", "watchTogether"].contains($0.id) }
 
     // Library keys always contain "::". Keep shortcuts in a separate namespace
     // within the same profile order so a change survives a restart and export.
