@@ -46,7 +46,9 @@ Save the x64 or ARM64 `.AppImage` in a folder you can write to so Cinlum can rep
 
 ## Desktop updates
 
-Open **Settings → General → Check for updates**. When an update is available, choose **Update and restart**. Cinlum downloads the full update for your platform and restarts. Playback libraries are included. The JSON feeds and `.nupkg` files on GitHub are for the updater.
+In **Settings → General → Update channel**, choose **Stable** for stable releases only or **Nightly** to include early builds. The choice applies to all profiles on this desktop and persists across restarts. Switching channels keeps your installed version until a newer release is available.
+
+Choose **Check for updates**. When an update is available, choose **Update and restart**. Cinlum downloads the full update for your platform and restarts. Playback libraries are included. The JSON feeds and `.nupkg` files on GitHub are for the updater.
 
 If you used the experimental installer, quit that copy and install the official release once. The experimental builds use a separate update feed.
 
