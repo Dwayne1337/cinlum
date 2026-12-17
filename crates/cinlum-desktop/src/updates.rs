@@ -1,18 +1,41 @@
 //! Installed builds use the OS and architecture channel embedded by the packager.
 use crate::{app::CinlumApp, theme::Palette, views::secondary_button};
 use gpui::{AnyElement, Context, div, prelude::*};
+use std::path::Path;
 use velopack::{
     UpdateCheck, UpdateInfo, UpdateManager,
     sources::{GithubSource, HttpSource},
 };
+use velorra::{TabItem, Tabs};
 
 const REPOSITORY: &str = "https://github.com/Dwayne1337/cinlum";
-const CHANNEL: &str = match option_env!("CINLUM_BUILD_CHANNEL") {
-    Some(channel) => channel,
-    None => "development",
-};
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Channel {
+    Stable,
+    Nightly,
+}
+
+impl Channel {
+    fn load(path: &Path, build: Option<&str>) -> Self {
+        let saved = std::fs::read_to_string(path).ok();
+        match saved.as_deref().map(str::trim) {
+            Some("stable") => Self::Stable,
+            Some("nightly") => Self::Nightly,
+            _ if build == Some("nightly") => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Nightly => "Nightly",
+        }
+    }
+}
 
 pub struct Updates {
+    channel: Channel,
     version: String,
     state: State,
 }
@@ -37,8 +60,8 @@ fn stable_source(url: &str, timeout_ms: u64) -> HttpSource {
     )
 }
 
-fn manager(downloading: bool) -> Result<UpdateManager, velopack::Error> {
-    if CHANNEL == "nightly" {
+fn manager(channel: Channel, downloading: bool) -> Result<UpdateManager, velopack::Error> {
+    if channel == Channel::Nightly {
         // Nightlies are GitHub prereleases. Also offer a newer promoted stable build.
         UpdateManager::new(GithubSource::new(REPOSITORY, None, true), None, None)
     } else {
@@ -50,8 +73,8 @@ fn manager(downloading: bool) -> Result<UpdateManager, velopack::Error> {
     }
 }
 
-fn run(action: State) -> anyhow::Result<State> {
-    let manager = manager(matches!(action, State::Available(_)))?;
+fn run(channel: Channel, action: State) -> anyhow::Result<State> {
+    let manager = manager(channel, matches!(action, State::Available(_)))?;
     if let State::Available(info) = action {
         manager.download_updates(&info, None)?;
         manager.wait_exit_then_apply_updates(&*info, false, true, Vec::<String>::new())?;
@@ -66,12 +89,41 @@ fn run(action: State) -> anyhow::Result<State> {
 
 impl Updates {
     pub fn new() -> Self {
+        let channel = Channel::load(
+            &Self::preference_path(),
+            option_env!("CINLUM_BUILD_CHANNEL"),
+        );
         Self {
-            version: manager(false)
+            channel,
+            version: manager(channel, false)
                 .map(|m| m.get_current_version_as_string())
                 .unwrap_or_default(),
             state: State::Idle,
         }
+    }
+
+    // Updates affect every profile on this desktop. Keep the choice out of synced settings.
+    fn preference_path() -> std::path::PathBuf {
+        crate::resolve_data_dir()
+            .expect("validated at startup")
+            .join("update-channel")
+    }
+
+    fn busy(&self) -> bool {
+        matches!(
+            self.state,
+            State::Checking | State::Downloading | State::Restart
+        )
+    }
+
+    fn select(&mut self, channel: Channel, path: &Path) -> std::io::Result<()> {
+        if channel != self.channel && !self.busy() {
+            std::fs::write(path, channel.label().to_ascii_lowercase())?;
+            self.channel = channel;
+            // An offer belongs to the feed that produced it.
+            self.state = State::Idle;
+        }
+        Ok(())
     }
 
     pub fn row(&self, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
@@ -80,12 +132,7 @@ impl Updates {
         }
         let (message, button) = match &self.state {
             State::Idle => (
-                if CHANNEL == "nightly" {
-                    "Nightly updates"
-                } else {
-                    "Stable updates"
-                }
-                .into(),
+                "Check for a newer version.".into(),
                 Some("Check for updates"),
             ),
             State::Current => ("You’re up to date.".into(), Some("Check again")),
@@ -104,15 +151,48 @@ impl Updates {
                 Some("Retry"),
             ),
         };
+        let owner = cx.entity().downgrade();
         let control = button.map(|label| {
             secondary_button("desktop-update", label, p, |app, _, cx| start(app, cx), cx)
         });
-        velorra::setting_row(
-            format!("Cinlum {}", self.version),
-            message,
-            div().children(control).into_any_element(),
+        let selector = Tabs::new("desktop-update-channel", self.channel)
+            .segmented()
+            .palette(p.with_accent(crate::theme::accent_ink(p)))
+            .items(
+                [Channel::Stable, Channel::Nightly]
+                    .map(|channel| TabItem::new(channel, channel.label()).disabled(self.busy())),
+            )
+            .on_change(move |&channel, _, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if let Err(error) = app.updates.select(channel, &Self::preference_path()) {
+                        tracing::warn!(%error, "Could not save update channel");
+                        app.toast = Some("Couldn’t save the update channel.".into());
+                    }
+                    cx.notify();
+                });
+            });
+        let description = match self.channel {
+            Channel::Stable => "Only newer stable releases.",
+            Channel::Nightly => "Includes early builds that may be unstable.",
+        };
+        velorra::section_card(
             p,
+            vec![
+                velorra::setting_row(
+                    "Update channel",
+                    description,
+                    selector.into_any_element(),
+                    p,
+                ),
+                velorra::setting_row(
+                    format!("Cinlum {}", self.version),
+                    message,
+                    div().children(control).into_any_element(),
+                    p,
+                ),
+            ],
         )
+        .into_any_element()
     }
 }
 
@@ -124,7 +204,10 @@ fn start(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
     };
     let action = std::mem::replace(&mut app.updates.state, busy);
     cx.notify();
-    let job = cx.background_executor().spawn(async move { run(action) });
+    let channel = app.updates.channel;
+    let job = cx
+        .background_executor()
+        .spawn(async move { run(channel, action) });
     cx.spawn(async move |weak, cx| {
         let result = job.await;
         let _ = weak.update(cx, |app, cx| {
@@ -151,6 +234,45 @@ mod tests {
         time::Duration,
     };
     use velopack::{VelopackAsset, sources::UpdateSource};
+
+    #[test]
+    fn channel_follows_build_until_saved_and_survives_build_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-channel");
+        assert_eq!(Channel::load(&path, Some("nightly")), Channel::Nightly);
+        assert_eq!(Channel::load(&path, Some("stable")), Channel::Stable);
+        let mut updates = Updates {
+            version: "1.0.0".into(),
+            channel: Channel::Stable,
+            state: State::Available(Box::default()),
+        };
+        updates.select(Channel::Nightly, &path).unwrap();
+        assert!(matches!(updates.state, State::Idle));
+        assert_eq!(Channel::load(&path, Some("stable")), Channel::Nightly);
+        updates.select(Channel::Stable, &path).unwrap();
+        assert_eq!(Channel::load(&path, Some("nightly")), Channel::Stable);
+    }
+
+    #[test]
+    fn busy_or_failed_changes_keep_the_current_channel_and_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-channel");
+        let mut updates = Updates {
+            version: "1.0.0".into(),
+            channel: Channel::Stable,
+            state: State::Idle,
+        };
+        for state in [State::Checking, State::Downloading, State::Restart] {
+            updates.state = state;
+            updates.select(Channel::Nightly, &path).unwrap();
+            assert_eq!(updates.channel, Channel::Stable);
+            assert!(!path.exists());
+        }
+        updates.state = State::Available(Box::default());
+        assert!(updates.select(Channel::Nightly, dir.path()).is_err());
+        assert_eq!(updates.channel, Channel::Stable);
+        assert!(matches!(updates.state, State::Available(_)));
+    }
 
     #[test]
     fn stalled_download_times_out_and_can_be_retried() {
