@@ -180,9 +180,10 @@ class ReleaseFlowTests(unittest.TestCase):
             (directory / filename).write_text(json.dumps(payload) + "\n", encoding="utf-8")
             if kind not in ("android", "source"):
                 required.update({kind + "-feed", kind + "-update"})
-                package = directory / f"Cinlum-{metadata['version']}-{kind}-full.nupkg"
+                package_id = "Cinlum.Desktop" if kind == "windows-x64" else "Cinlum"
+                package = directory / f"{package_id}-{metadata['version']}-{kind}-full.nupkg"
                 package.write_bytes(b"full package")
-                asset = {"PackageId": "Cinlum", "Version": metadata["version"], "Type": "Full",
+                asset = {"PackageId": package_id, "Version": metadata["version"], "Type": "Full",
                          "FileName": package.name, "SHA256": release.digest(package), "Size": package.stat().st_size}
                 (directory / f"releases.{kind}.json").write_text(json.dumps({"Assets": [asset]}))
         apk = directory / f"Cinlum-{metadata['version']}-android.apk"

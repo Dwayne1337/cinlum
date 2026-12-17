@@ -60,6 +60,20 @@ INSTALLERS = {"macos-arm64": ".pkg", "windows-x64": ".exe",
               "linux-x64": ".AppImage", "linux-arm64": ".AppImage"}
 
 
+# Velopack installs to %LOCALAPPDATA%/<id>. Cinlum's profile already lives
+# under %LOCALAPPDATA%/cinlum, which is the same directory on Windows.
+WINDOWS_PACKAGE_ID = "Cinlum.Desktop"
+
+
+def package_id(data: dict, platform: str) -> str:
+    if platform == "windows-x64" and "windows_package_id" in data:
+        if data["windows_package_id"] != WINDOWS_PACKAGE_ID:
+            raise ValueError("Unknown Windows package ID")
+        return WINDOWS_PACKAGE_ID
+    # Published 1.0.0 manifests used the same ID on all platforms.
+    return "Cinlum"
+
+
 def artifact_name(data: dict, kind: str) -> str:
     """Map new installers and archived release manifests to exact GitHub filenames."""
     version = data["version"]
@@ -67,7 +81,8 @@ def artifact_name(data: dict, kind: str) -> str:
         if kind.endswith("-feed"):
             return f"releases.{kind.removesuffix('-feed')}.json"
         if kind.endswith("-update"):
-            return f"Cinlum-{version}-{kind.removesuffix('-update')}-full.nupkg"
+            platform = kind.removesuffix("-update")
+            return f"{package_id(data, platform)}-{version}-{platform}-full.nupkg"
         if kind in INSTALLERS:
             return f"Cinlum-{version}-{kind}{INSTALLERS[kind]}"
     return f"Cinlum-{version}-{kind}{artifact_suffix(kind)}"

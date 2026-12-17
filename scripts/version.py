@@ -18,7 +18,7 @@ import sys
 import tempfile
 import tomllib
 
-from release_platforms import (ALL_OS, output_value, release_platforms,
+from release_platforms import (ALL_OS, WINDOWS_PACKAGE_ID, output_value, release_platforms,
                                source_nightly_platforms, validate_platforms)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -263,6 +263,7 @@ def describe(channel: str, build: int, sha: str, date: str | None = None, root: 
         scope["source_nightly_platforms"] = nightly_platforms
     return {
         "name": "Cinlum", "version": version, "base_version": base, "desktop_format": "velopack",
+        "windows_package_id": WINDOWS_PACKAGE_ID,
         "platforms": release_platforms(scope),
         "source_nightly_platforms": source_nightly_platforms(scope),
         "source_nightly_identity": nightly_identity or {},
