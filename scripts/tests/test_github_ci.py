@@ -418,6 +418,16 @@ class TestResults(unittest.TestCase):
             (path / "TEST.xml").write_text('<testsuites><testsuite><testcase/></testsuite></testsuites>')
             self.assertEqual(RESULTS.junit_counts(path), 1)
 
+    def test_passing_junit_report_cannot_hide_a_runner_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "passed.xml").write_text('<testsuite errors="0"><testcase/></testsuite>')
+            for failed in ('<testsuite errors="1"/>', '<testsuites failures="1"/>',
+                           '<testsuites><testsuite><error/></testsuite></testsuites>'):
+                with self.subTest(failed=failed), self.assertRaisesRegex(ValueError, "JUnit suite"):
+                    (path / "device.xml").write_text(failed)
+                    RESULTS.junit_counts(path)
+
     def test_xctest_requires_actual_success(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "summary.json"

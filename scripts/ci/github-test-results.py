@@ -24,6 +24,14 @@ def junit_counts(folder):
         root = ET.parse(path).getroot()
         if root.tag not in ("testsuite", "testsuites"):
             continue
+        # A device or runner failure can be reported at suite level with no
+        # failing testcase. A passing sibling report must not hide it.
+        for suite in root.iter():
+            if suite.tag not in ("testsuite", "testsuites"):
+                continue
+            if (any(int(suite.get(key, "0")) != 0 for key in ("errors", "failures"))
+                    or suite.find("error") is not None or suite.find("failure") is not None):
+                raise ValueError(f"JUnit suite reported a failure in {path}")
         # Count actual cases instead of summing nested suite totals twice.
         for case in root.iter("testcase"):
             total += 1

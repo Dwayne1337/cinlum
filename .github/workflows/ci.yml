@@ -456,9 +456,9 @@ jobs:
           sudo chmod a+rw /dev/kvm
           test -r /dev/kvm
           test -w /dev/kvm
-      - name: Resolve Android build configuration before emulator startup
+      - name: Build app and test APKs before emulator startup
         working-directory: apps/android
-        run: ./gradlew --no-daemon --info --stacktrace -PcinlumAbis=x86_64 :app:help
+        run: ./gradlew --no-daemon --info --stacktrace -PcinlumAbis=x86_64 :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Run installed app and native core tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
