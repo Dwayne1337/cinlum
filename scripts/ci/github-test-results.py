@@ -18,6 +18,19 @@ def xctest_counts(path):
     return passed
 
 
+def ios_launch_timeout(path):
+    """Only Xcode failing to launch the app qualifies for a fresh simulator."""
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    failures = summary.get("testFailures", [])
+    if summary.get("result") != "Failed" or summary.get("failedTests") != 1 or len(failures) != 1:
+        return False
+    failure = failures[0]
+    message = failure.get("failureText", "")
+    return (failure.get("targetName") == "Cinlum-iOSUITests"
+            and message.startswith("Failed to launch <XCUIApplicationImpl:")
+            and message.endswith("via Xcode: Timed out while launching application via Xcode."))
+
+
 def junit_counts(folder):
     total = passed = failures = 0
     for path in folder.rglob("*.xml"):
@@ -37,10 +50,14 @@ def junit_counts(folder):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[0] not in ("xctest", "junit"):
-        raise ValueError("Usage: github-test-results.py xctest summary.json | junit results-directory")
+    if len(argv) != 2 or argv[0] not in ("xctest", "junit", "ios-launch-timeout"):
+        raise ValueError("Usage: github-test-results.py xctest summary.json | ios-launch-timeout summary.json | junit results-directory")
     mode, raw_path = argv
     path = Path(raw_path)
+    if mode == "ios-launch-timeout":
+        if not ios_launch_timeout(path):
+            raise SystemExit(1)
+        return
     passed = xctest_counts(path) if mode == "xctest" else junit_counts(path)
     print(f"Verified {passed} passing {mode} tests.")
 

@@ -69,14 +69,19 @@ args=(
   "CINLUM_CODEC_CACHE=$build_root/codecs"
 )
 if [[ "$mode" == simulator ]]; then
-  simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
   cleanup() {
+    [[ -n "${simulator:-}" ]] || return 0
     xcrun simctl shutdown "$simulator" >/dev/null 2>&1 || true
     xcrun simctl delete "$simulator" >/dev/null 2>&1 || true
   }
+  start_simulator() {
+    simulator="$(python3 scripts/ci/github-simulator.py "$platform" "$family")"
+    xcrun simctl boot "$simulator"
+    destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+  }
+  simulator=""
   trap cleanup EXIT
-  xcrun simctl boot "$simulator"
-  destination=(-destination "platform=$platform Simulator,id=$simulator" -destination-timeout 120)
+  start_simulator
   test_args=("${args[@]}")
   action=test
   if [[ "$platform" == iOS ]]; then
@@ -94,12 +99,28 @@ if [[ "$mode" == simulator ]]; then
       echo "ios_sim_ready=true" >> "$GITHUB_OUTPUT"
     fi
   fi
-  xcrun simctl bootstatus "$simulator" -b
-  result_bundle="$out/TestResults-$(date -u +%Y%m%dT%H%M%SZ)-$$.xcresult"
-  xcodebuild "${test_args[@]}" "${destination[@]}" -parallel-testing-enabled NO \
-    -resultBundlePath "$result_bundle" "$action" 2>&1 | tee "$out/xcodebuild.log"
-  xcrun xcresulttool get test-results summary --path "$result_bundle" > "$out/test-summary.json"
-  python3 scripts/ci/github-test-results.py xctest "$out/test-summary.json"
+  for attempt in 1 2; do
+    xcrun simctl bootstatus "$simulator" -b
+    attempt_out="$out/attempt-$attempt"
+    mkdir -p "$attempt_out"
+    result_bundle="$attempt_out/TestResults-$(date -u +%Y%m%dT%H%M%SZ)-$$.xcresult"
+    summary="$attempt_out/test-summary.json"
+    status=0
+    xcodebuild "${test_args[@]}" "${destination[@]}" -parallel-testing-enabled NO \
+      -resultBundlePath "$result_bundle" "$action" 2>&1 | tee "$attempt_out/xcodebuild.log" || status=$?
+    xcrun xcresulttool get test-results summary --path "$result_bundle" > "$summary"
+    if [[ "$status" == 0 ]]; then
+      python3 scripts/ci/github-test-results.py xctest "$summary"
+      break
+    fi
+    if [[ "$platform" != iOS || "$attempt" != 1 || "$status" != 65 ]] ||
+        ! python3 scripts/ci/github-test-results.py ios-launch-timeout "$summary"; then
+      exit "$status"
+    fi
+    echo "::warning::Xcode timed out launching Cinlum on $family. Retrying once on a fresh simulator."
+    cleanup
+    start_simulator
+  done
 else
   xcodebuild "${args[@]}" -destination "generic/platform=$platform" build 2>&1 | tee "$out/xcodebuild.log"
 fi

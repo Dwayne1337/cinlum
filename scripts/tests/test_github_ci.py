@@ -449,6 +449,65 @@ class SimulatorSelection(unittest.TestCase):
 
 
 class AppleBuildReuse(unittest.TestCase):
+    def test_only_a_single_xcode_launch_timeout_retries_on_a_new_simulator(self):
+        failure = {"targetName": "Cinlum-iOSUITests", "failureText": (
+            "Failed to launch <XCUIApplicationImpl: com.cinlum.ios> via Xcode: "
+            "Timed out while launching application via Xcode.")}
+        timeout = {"result": "Failed", "failedTests": 1, "testFailures": [failure]}
+        passed = {"result": "Passed", "passedTests": 2, "failedTests": 0}
+        assertion = {**timeout, "testFailures": [{**failure, "failureText": "XCTAssertTrue failed"}]}
+        mixed = {**timeout, "failedTests": 2, "testFailures": [failure, *assertion["testFailures"]]}
+        cases = [
+            (timeout, passed, 0, 2),
+            (timeout, timeout, 65, 2),
+            (assertion, passed, 65, 1),
+            (mixed, passed, 65, 1),
+            (timeout, {**passed, "passedTests": 0}, 1, 2),
+        ]
+        for first, second, expected, attempts in cases:
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                ci = root / "scripts/ci"
+                ci.mkdir(parents=True)
+                for name in ("github-apple.sh", "github-test-results.py"):
+                    (ci / name).write_text((ROOT / "scripts/ci" / name).read_text())
+                (ci / "github-simulator.py").write_text(
+                    "import pathlib\nprint('second' if pathlib.Path('first-run').exists() else 'first')\n")
+                products = root / "Build/Products"
+                products.mkdir(parents=True)
+                (products / "Cinlum.xctestrun").touch()
+                (root / "python3").symlink_to(sys.executable)
+                for name, script in {
+                    "uname": "echo arm64",
+                    "rustup": 'echo "$PWD/rustc"',
+                    "rustc": "echo rustc",
+                    "git": "echo HEAD",
+                    "xcodebuild": """
+                        echo "$*"
+                        case "$*" in
+                          *id=first*) touch first-run; echo "$FIRST" > summary; exit 65 ;;
+                          *id=second*) echo "$SECOND" > summary; exit "$SECOND_STATUS" ;;
+                        esac
+                    """,
+                    "xcrun": """
+                        case "$1 $2" in
+                          "xcresulttool get") cat summary ;;
+                          "simctl delete") echo "$3" >> deleted ;;
+                        esac
+                    """,
+                }.items():
+                    (root / name).write_text("#!/bin/sh\n" + textwrap.dedent(script))
+                    (root / name).chmod(0o755)
+                env = {"PATH": f"{root}:/usr/bin:/bin", "CINLUM_REUSE_IOS_SIM": "true",
+                       "CINLUM_APPLE_DERIVED_DATA": str(root), "FIRST": json.dumps(first),
+                       "SECOND": json.dumps(second), "SECOND_STATUS": "65" if second == timeout else "0"}
+                result = subprocess.run(["bash", ci / "github-apple.sh", "iOS", "simulator", "iPad"],
+                                        text=True, capture_output=True, env=env)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual((root / "deleted").read_text().splitlines(), ["first", "second"][:attempts])
+                self.assertEqual(len(list(root.rglob("test-summary.json"))), attempts)
+                self.assertEqual(result.stdout.count("test-without-building"), attempts)
+
     def test_only_second_ios_family_reuses_native_build(self):
         # Exercise the full shell flow with fake tools and no Simulator.
         script = (ROOT / "scripts/ci/github-apple.sh").read_text()
