@@ -3,10 +3,10 @@
 // Classic scripts also work when index.html is opened directly from disk.
 const Cinlum = (() => {
   const packages = {
-    "macos-arm64": ".zip",
-    "windows-x64": ".zip",
-    "linux-x64": ".tar.gz",
-    "linux-arm64": ".tar.gz",
+    "macos-arm64": ".pkg",
+    "windows-x64": ".exe",
+    "linux-x64": ".AppImage",
+    "linux-arm64": ".AppImage",
     android: ".apk",
     source: ".tar.gz",
   };

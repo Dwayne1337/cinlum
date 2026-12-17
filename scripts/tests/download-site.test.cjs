@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadReleases, selectReleases, detectDevice, recommendedPackage } = require("../../site/releases.js");
 const repo = "https://github.com/example/cinlum-test";
-const platforms = ["macos-arm64.zip", "windows-x64.zip", "linux-x64.tar.gz",
-  "linux-arm64.tar.gz", "android.apk", "source.tar.gz"];
+const platforms = ["macos-arm64.pkg", "windows-x64.exe", "linux-x64.AppImage",
+  "linux-arm64.AppImage", "android.apk", "source.tar.gz"];
 
 function release(version, day, files = platforms) {
   const tag = `v${version}`;
@@ -20,7 +20,7 @@ function release(version, day, files = platforms) {
 }
 
 const stable = release("1.0.0", 12);
-const nightly = release("1.0.1-nightly.20261215.201", 15, ["macos-arm64.zip", "source.tar.gz"]);
+const nightly = release("1.0.1-nightly.20261215.201", 15, ["macos-arm64.pkg", "source.tar.gz"]);
 
 test("newest published stable wins even with a newer nightly and unordered input", () => {
   const releases = selectReleases(repo, [nightly, release("0.9.9", 11), stable, release("1.0.1-nightly.20261214.102", 14)]);
@@ -47,7 +47,7 @@ test("partial nightly fallback never mixes builds or invents links", () => {
 });
 
 test("older releases never offer Intel Mac downloads", () => {
-  const [picked] = selectReleases(repo, [release("1.0.0", 12, [...platforms, "macos-x64.zip"])]);
+  const [picked] = selectReleases(repo, [release("1.0.0", 12, [...platforms, "macos-x64.pkg"])]);
   assert.equal(picked.downloads["macos-x64"], undefined);
   assert.equal(recommendedPackage(picked, { os: "macos", arch: "x64" }), null);
   assert.equal(recommendedPackage(picked, { os: "macos", arch: null }), null);
@@ -119,4 +119,12 @@ test("distinguish an empty feed from failed, rate-limited and malformed response
     await assert.rejects(loadReleases(repo, async () => response));
   }
   await assert.rejects(loadReleases(repo, async () => { throw new Error("offline"); }));
+});
+
+test("desktop archives and updater assets never appear as installers", () => {
+  const item = release("1.0.0", 12, ["macos-arm64.zip", "linux-x64.tar.gz", "windows-x64.zip",
+    "windows-x64-full.nupkg", "source.tar.gz"]);
+  item.assets.push({ ...item.assets[0], name: "releases.windows-x64.json" });
+  const [picked] = selectReleases(repo, [item]);
+  assert.deepEqual(Object.keys(picked.downloads), ["source"]);
 });
