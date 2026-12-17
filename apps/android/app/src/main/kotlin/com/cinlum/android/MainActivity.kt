@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class Tab(val title: String, val icon: ImageVector) {
-    HOME("Home", Icons.Outlined.Home), LIBRARIES("Libraries", LibrariesIcon),
+    HOME("Home", Icons.Outlined.Home), LIBRARIES("Library", LibrariesIcon),
     SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
@@ -84,8 +84,7 @@ sealed class Page(val title: String) {
     class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
     class Play(val media: MediaItem) : Page(media.title)
     class Controls(val server: ServerConnection) : Page(server.name)
-    class Connect(val account: LinkedPlexAccount? = null, val provider: ServerType? = null) :
-        Page(account?.accountName ?: provider?.label ?: "Add server")
+    class Connect(val account: LinkedPlexAccount? = null) : Page(account?.accountName ?: "Connect Media Server")
     data object Profiles : Page("Profiles")
     data object Servers : Page("Servers")
 }
@@ -158,20 +157,26 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (current != null) {
-                        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    if (current is Page.Connect && current.account == null) {
+                        TextButton(onClick = back) { Text("Close") }
+                    } else {
+                        if (current != null) {
+                            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        }
+                        val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
+                        Text(title, Modifier.weight(1f),
+                            style = if (current is Page.Details) MaterialTheme.typography.titleMedium
+                                else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
-                    Text(title, Modifier.weight(1f),
-                        style = if (current is Page.Details) MaterialTheme.typography.titleMedium
-                            else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
                         if (state.servers.isNotEmpty()) {
                             IconButton({ model.reload() }, enabled = !model.refreshing) {
                                 Icon(Icons.Default.Refresh, "Refresh")
                             }
                         }
-                        if (!wide) IconButton({ open(Page.Profiles) }) { Icon(Icons.Outlined.AccountCircle, state.profile.name, Modifier.size(28.dp)) }
+                        if (model.tab == Tab.LIBRARIES) {
+                            IconButton({ open(Page.Connect()) }) { Icon(Icons.Default.Add, "Add server") }
+                        }
                     }
                 }
                 model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
@@ -183,7 +188,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                             when (current) {
                                 is Page.Library -> Library(model.engine, current, open)
                                 is Page.Details -> Details(model.engine, current.media, open)
-                                is Page.Connect -> Connect(model, current, open)
+                                is Page.Connect -> Connect(model, current)
                                 is Page.Controls -> Controls(model.engine, current.server)
                                 Page.Profiles -> Profiles(model, state)
                                 Page.Servers -> Servers(model, state, open)
@@ -242,13 +247,23 @@ private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, mo
 @Composable
 private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact: Boolean, open: (Page) -> Unit) {
     if (state.servers.isEmpty()) {
+        if (tab == Tab.LIBRARIES) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(ServersIcon, null, Modifier.size(44.dp))
+                Section("No Libraries")
+                Caption("Connect a Plex, Jellyfin, or Emby server to browse your libraries.")
+            }
+            return
+        }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
                 Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(if (compact) 56.dp else 120.dp))
                 Text("Welcome to Cinlum", style = MaterialTheme.typography.headlineMedium)
-                Text("Connect Plex, Jellyfin or Emby to bring your libraries together.",
-                    Modifier.widthIn(max = if (compact) 480.dp else 340.dp).padding(vertical = if (compact) 8.dp else 16.dp), textAlign = TextAlign.Center,
+                Text("Connect Plex, Jellyfin, or Emby to start watching your library.",
+                    Modifier.widthIn(max = if (compact) 480.dp else 340.dp).padding(vertical = if (compact) 8.dp else 16.dp),
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 PrimaryAction("Add server", icon = Icons.Default.Add) { open(Page.Connect()) }
             }

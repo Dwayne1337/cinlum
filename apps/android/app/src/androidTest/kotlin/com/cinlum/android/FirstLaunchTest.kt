@@ -18,23 +18,31 @@ class FirstLaunchTest {
             compose.onAllNodesWithText("Welcome to Cinlum").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Welcome to Cinlum").assertIsDisplayed()
+        for (tab in listOf("Home", "Library", "Search", "Settings")) {
+            compose.onNode(hasText(tab) and hasClickAction()).assertIsDisplayed()
+        }
+        compose.onNodeWithText("Profiles").assertDoesNotExist()
         compose.onNodeWithText("Add server", useUnmergedTree = false).performClick()
+        compose.onNodeWithText("Sign In with Plex").assertIsDisplayed()
         compose.onNodeWithText("Jellyfin").performClick()
         compose.onNodeWithText("Server URL").assertIsDisplayed()
         compose.onNodeWithText("Username").assertIsDisplayed()
-        compose.onNodeWithText("Connect to Jellyfin").assertIsNotEnabled()
+        compose.onNodeWithText("Connect").assertIsNotEnabled()
+        compose.onNodeWithText("Scan LAN").assertExists()
+        compose.onNodeWithText("Quick Connect").assertIsNotEnabled()
         compose.onNodeWithText("Server URL").performTextInput("https://media.example.invalid")
         compose.onNodeWithText("Username").performTextInput("fixture-viewer")
         val password = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         password.performTextInput("fixture-password")
         password.assert(hasSetTextAction())
-        compose.onNodeWithText("Connect to Jellyfin").assertIsEnabled()
+        compose.onNodeWithText("Connect").assertIsEnabled()
         // Never submit these values: this smoke suite must stay independent of servers.
-        compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithText("Emby").performClick()
-        compose.onNodeWithText("Connect to Emby").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Quick Connect").assertIsEnabled()
+        compose.onNodeWithText("Emby").performScrollTo().performClick()
+        compose.onNodeWithText("Quick Connect").assertDoesNotExist()
+        compose.onNodeWithText("fixture-viewer").assertDoesNotExist()
+        compose.onNodeWithText("Connect").assertIsNotEnabled()
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Welcome to Cinlum").assertIsDisplayed()
     }
 }

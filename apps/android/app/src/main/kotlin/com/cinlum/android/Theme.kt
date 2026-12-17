@@ -78,8 +78,8 @@ fun CinlumTheme(colors: ColorScheme, content: @Composable () -> Unit) =
         content = content)
 
 @Composable
-fun PrimaryAction(title: String, enabled: Boolean = true, icon: ImageVector? = null, action: () -> Unit) {
-    Button(onClick = action, enabled = enabled, shape = cardShape,
+fun PrimaryAction(title: String, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null, action: () -> Unit) {
+    Button(onClick = action, enabled = enabled, shape = cardShape, modifier = modifier,
         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color(0xFF111318)),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)) {
         if (icon != null) {
