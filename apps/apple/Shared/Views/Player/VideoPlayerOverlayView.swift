@@ -24,6 +24,7 @@ struct VideoPlayerOverlayView: View {
     #endif
 
     @State private var showControls = true
+    @State private var zoomLabel: String?
     @State private var scrubbingMs: Double?
     @State private var hideTask: Task<Void, Never>?
     @State private var showTracksPopover = false
@@ -122,7 +123,7 @@ struct VideoPlayerOverlayView: View {
                 seek: { seekFromControls(to: player.currentTimeMs + $0) },
                 touching: { active in
                     if active { hideTask?.cancel() } else { scheduleControlsHide() }
-                })
+                }, zoomLabel: $zoomLabel)
                 .ignoresSafeArea()
             #endif
 
@@ -159,9 +160,10 @@ struct VideoPlayerOverlayView: View {
             }
 
             // OSD Toast
-            if let toast = player.osdToast {
+            if let toast = zoomLabel ?? player.osdToast {
                 VStack {
                     Text(toast)
+                        .monospacedDigit()
                         .font(.system(size: CinlumLayout.tv(13, 26), weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
@@ -170,6 +172,8 @@ struct VideoPlayerOverlayView: View {
                         .padding(.top, 76)
                     Spacer()
                 }
+                .allowsHitTesting(false)
+                .zIndex(zoomLabel == nil ? 0 : 1)
                 .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }
 
