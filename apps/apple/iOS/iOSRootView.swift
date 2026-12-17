@@ -52,11 +52,7 @@ struct iOSRootView: View {
             }
         }
         .preferredColorScheme(CinlumTheme.colorScheme(for: appState.settings.themeMode))
-        .sheet(isPresented: $appState.showAddServerSheet) {
-            NavigationStack {
-                AddServerSheet()
-            }
-        }
+        .modifier(ServerSetupPresentation(isPresented: $appState.showAddServerSheet))
         .sheet(item: Binding(
             get: { appState.copyPickerScene == window.id ? appState.copyPickerItem : nil },
             set: { if appState.copyPickerScene == window.id { appState.copyPickerItem = $0 } }
@@ -149,12 +145,16 @@ struct iOSRootView: View {
         }
     }
 
+    private var sidebarTitle: some View {
+        Text("Cinlum").font(.title2.bold()).fixedSize().accessibilityAddTraits(.isHeader)
+    }
+
     private var iPadSplitView: some View {
         VStack(spacing: 0) {
             NavigationSplitView {
                 List(selection: $appState.selection) {
                     Section {
-                        ForEach(SidebarShortcut.main.filter { appState.sidebarVisible($0.id) }) { shortcut in
+                        ForEach(appState.orderedShortcuts(SidebarShortcut.main).filter { appState.sidebarVisible($0.id) }) { shortcut in
                             Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
                         }
                     }
@@ -167,13 +167,23 @@ struct iOSRootView: View {
                         }
                     }
                     Section("More") {
-                        ForEach(SidebarShortcut.more.filter { appState.sidebarVisible($0.id) }) { shortcut in
+                        ForEach(appState.orderedShortcuts(SidebarShortcut.more).filter { appState.sidebarVisible($0.id) }) { shortcut in
                             Label(shortcut.title, systemImage: shortcut.icon).tag(shortcut.destination)
                         }
                         Label("Settings", systemImage: "gearshape").tag(SidebarDestination.settings)
                     }
                 }
-                .navigationTitle("Cinlum")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if #available(iOS 26, *) {
+                        ToolbarItem(placement: .topBarLeading) { sidebarTitle }
+                            .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) { sidebarTitle }
+                    }
+                }
+                .contentMargins(.top, 0, for: .scrollContent)
+                .scrollContentBackground(.hidden)
                 .safeAreaInset(edge: .bottom) {
                     Button { appState.showProfileSwitcher = true } label: {
                         Label(appState.activeProfile?.name ?? "Default", systemImage: "person.crop.circle")
@@ -181,8 +191,9 @@ struct iOSRootView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
                     }
-                    .background(.bar)
+                    .foregroundStyle(.primary)
                 }
+                .background(CinlumTheme.sidebar.ignoresSafeArea())
             } detail: {
                 NavigationStack {
                     switch appState.selection ?? .home {
@@ -196,7 +207,7 @@ struct iOSRootView: View {
                         } else {
                             HomeView()
                         }
-                    case .playlists: iOSLibrariesIndexView()
+                    case .playlists: iPadPlaylistsView()
                     case .liveTV: LiveTVView()
                     case .downloads: DownloadsView()
                     case .watchTogether: WatchTogetherView()
@@ -205,6 +216,22 @@ struct iOSRootView: View {
                 }
             }
             MusicMiniPlayerView(music: appState.musicPlayer)
+        }
+    }
+}
+
+private struct ServerSetupPresentation: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            content.fullScreenCover(isPresented: $isPresented) {
+                NavigationStack { AddServerSheet() }
+            }
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                NavigationStack { AddServerSheet() }
+            }
         }
     }
 }
@@ -225,7 +252,7 @@ private struct iOSLibrariesIndexView: View {
     var body: some View {
         List {
             if !appState.libraries.isEmpty && appState.visibleLibraries.isEmpty {
-                ContentUnavailableView("Libraries Hidden", systemImage: "eye.slash", description: Text("Show libraries in Settings → Navigation."))
+                ContentUnavailableView("Libraries Hidden", systemImage: "eye.slash", description: Text("Show libraries in Settings → Layout → Sidebar."))
             } else if appState.libraries.isEmpty {
                 ContentUnavailableView("No Libraries", systemImage: "server.rack", description: Text("Connect a Plex, Jellyfin, or Emby server to browse your libraries."))
             } else {
@@ -235,26 +262,12 @@ private struct iOSLibrariesIndexView: View {
                     }
                 }
             }
-            if ["explore", "liveTV", "downloads", "watchTogether"].contains(where: appState.sidebarVisible) {
+            let shortcuts = appState.orderedShortcuts(SidebarShortcut.compact).filter { appState.sidebarVisible($0.id) }
+            if !shortcuts.isEmpty {
                 Section("Media & Social") {
-                    if appState.sidebarVisible("explore") {
-                        destination(.explore) {
-                            Label("Explore & Requests", systemImage: "safari")
-                        }
-                    }
-                    if appState.sidebarVisible("liveTV") {
-                        destination(.liveTV) {
-                            Label("Live TV & DVR", systemImage: "tv.and.mediabox")
-                        }
-                    }
-                    if appState.sidebarVisible("downloads") {
-                        destination(.downloads) {
-                            Label("Downloads & Offline", systemImage: "arrow.down.circle")
-                        }
-                    }
-                    if appState.sidebarVisible("watchTogether") {
-                        destination(.watchTogether) {
-                            Label("Watch Together", systemImage: "person.2.wave.2")
+                    ForEach(shortcuts) { shortcut in
+                        destination(shortcut.destination) {
+                            Label(shortcut.title, systemImage: shortcut.icon)
                         }
                     }
                 }
@@ -267,6 +280,62 @@ private struct iOSLibrariesIndexView: View {
                     Image(systemName: "plus")
                 }
             }
+        }
+    }
+}
+
+private struct iPadPlaylistsView: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var items: [MediaItem]?
+    @State private var failure: String?
+    @State private var request = UUID()
+
+    var body: some View {
+        List(items ?? [], id: \.scopedID) { item in
+            NavigationLink {
+                MediaDetailView(serverId: item.serverId, itemId: item.id, previewItem: item)
+            } label: {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(item.title)
+                        Text(item.serverName).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } icon: { Image(systemName: "music.note.list") }
+            }
+        }
+        .overlay {
+            if let failure {
+                ContentUnavailableView {
+                    Label("Couldn’t Load Playlists", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(failure)
+                } actions: {
+                    Button("Retry") { Task { await load() } }
+                }
+            } else if items == nil {
+                ProgressView()
+            } else if items?.isEmpty == true {
+                ContentUnavailableView("No Playlists", systemImage: "music.note.list",
+                    description: Text("Playlists from your connected Plex servers appear here."))
+            }
+        }
+        .navigationTitle("Playlists")
+        .task(id: appState.profileRevision) { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        let id = UUID()
+        request = id
+        failure = nil
+        do {
+            let playlists = try await appState.engine.getPlaylists()
+            guard !Task.isCancelled, id == request else { return }
+            items = playlists
+        } catch {
+            guard !Task.isCancelled, id == request else { return }
+            items = nil
+            failure = error.userFacingMessage
         }
     }
 }

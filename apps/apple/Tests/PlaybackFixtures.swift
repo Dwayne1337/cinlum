@@ -541,6 +541,10 @@ enum PlaybackFixtures {
         let saved = ["A", "B", "C", "D"]
         precondition(saved.swapping("D", with: "C", visible: visible) == ["A", "B", "D", "C", "E"])
         precondition(saved.swapping("E", with: "D", visible: visible) == ["A", "B", "C", "E", "D"])
+        precondition(saved.replacingOrder(of: visible, with: ["E", "A", "C", "D"]) == ["E", "B", "A", "C", "D"])
+        let mixedOrder = ["shortcut:home", "server::1", "shortcut:search"]
+        precondition(mixedOrder.replacingOrder(of: ["shortcut:home", "shortcut:search"],
+            with: ["shortcut:search", "shortcut:home"]) == ["shortcut:search", "server::1", "shortcut:home"])
         let blank = try MetadataEditPayload.editedYear(" ", previous: nil)
         let replacement = try MetadataEditPayload.editedYear(" 2026 ", previous: 2020)
         precondition(blank == nil && replacement == 2026)
@@ -1518,6 +1522,13 @@ extension PlaybackFixtures {
         let url = URL(string: "https://fixture.invalid/video/:/transcode/universal/start.m3u8?mediaIndex=2&session=old&directStream=1")!
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
         var route = AVPlaybackRoute(preferred: direct, hls: url)
+        let local = AVPlaybackRoute(preferred: direct)
+        precondition(local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: false))
+        precondition(!local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
+        precondition(route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
+        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none", needsConversion: false))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none", needsConversion: false))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime", needsConversion: false))
         var edition = session
         edition.versionId = "second"
         edition.isOffline = false

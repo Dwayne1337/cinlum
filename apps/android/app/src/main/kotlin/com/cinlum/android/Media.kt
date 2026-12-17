@@ -13,7 +13,6 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -76,30 +75,6 @@ private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = 
         } else media.year?.toString() ?: media.subtitle
         Text(info.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1,
             color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-fun Spotlight(item: MediaItem, open: (Page) -> Unit) {
-    Box(Modifier.fillMaxWidth().clip(cardShape).background(Color(0xFF17191E))
-        .mediaSelection(item, open)) {
-        AsyncImage(item.artUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-        Column(Modifier.fillMaxWidth().heightIn(min = 220.dp), verticalArrangement = Arrangement.Bottom) {
-            Spacer(Modifier.height(46.dp).fillMaxWidth().background(Brush.verticalGradient(
-                listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))))
-            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(
-                listOf(Color.Black.copy(alpha = 0.6f), Color.Black.copy(alpha = 0.88f))))
-                .padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
-                Text(item.title, style = MaterialTheme.typography.headlineMedium, maxLines = 2,
-                    color = Color.White, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(item.year?.toString(), item.contentRating, item.serverName).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                Spacer(Modifier.height(10.dp))
-                PrimaryAction(if (item.viewOffsetMs > 0) "Resume" else "Play", icon = Icons.Outlined.PlayArrow) {
-                    open(Page.Play(item))
-                }
-            }
-        }
     }
 }
 

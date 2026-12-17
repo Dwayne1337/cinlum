@@ -340,7 +340,7 @@ struct MediaDetailView: View {
 
             // Action Buttons
             HStack(spacing: CinlumLayout.tv(10, 48)) {
-                if item.mediaType != .collection {
+                if item.mediaType != .collection && item.mediaType != .playlist {
                     Button {
                         if item.mediaType == .album || item.mediaType == .artist {
                             let children = loadError == nil ? detail?.children : nil

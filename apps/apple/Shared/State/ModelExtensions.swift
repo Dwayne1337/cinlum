@@ -175,6 +175,20 @@ extension LibraryPage {
 }
 
 extension Array where Element == String {
+    /// Keep unavailable servers and other sidebar groups in their original slots.
+    func replacingOrder(of visible: [String], with reordered: [String]) -> [String] {
+        let included = Set(visible)
+        guard included.count == reordered.count, included == Set(reordered) else { return self }
+        var rest = reordered.makeIterator()
+        var seen = Set<String>()
+        var result = compactMap { key -> String? in
+            guard included.contains(key) else { return key }
+            return seen.insert(key).inserted ? rest.next() : nil
+        }
+        result.append(contentsOf: rest)
+        return result
+    }
+
     /// Keep unavailable IDs in their slots and add newly discovered rows in display order.
     func swapping(_ first: String, with second: String, visible: [String]) -> [String] {
         var known = Set(self)

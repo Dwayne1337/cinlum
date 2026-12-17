@@ -1,5 +1,8 @@
 import SwiftUI
 import AVFoundation
+#if os(iOS)
+import AVKit
+#endif
 
 struct VideoPlayerOverlayView: View {
     let item: MediaItem
@@ -11,6 +14,14 @@ struct VideoPlayerOverlayView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appState: AppState
     @StateObject private var player = VideoPlayerEngine()
+
+    #if os(iOS)
+    @AppStorage("automaticPiP") private var automaticPiP = true
+    @StateObject private var pip = PictureInPictureState()
+    private var allowsPiP: Bool {
+        automaticPiP && AVPictureInPictureController.isPictureInPictureSupported() && !player.audioOnly
+    }
+    #endif
 
     @State private var showControls = true
     @State private var scrubbingMs: Double?
@@ -66,7 +77,7 @@ struct VideoPlayerOverlayView: View {
                 } else if player.usesMpvBackend {
                     MobileVideoSurface(layer: player.mpvBackend.layer)
                 } else {
-                    NativeVideoSurfaceView(player: player.avPlayer, fit: player.videoFit,
+                    NativeVideoSurfaceView(pip: pip, automaticPiP: allowsPiP, player: player.avPlayer, fit: player.videoFit,
                         refreshRateMatching: appState.settings.refreshRateMatching)
                         .scaleEffect(player.videoZoom)
                         .clipped()
@@ -253,6 +264,7 @@ struct VideoPlayerOverlayView: View {
             var initial = session
             var settings = appState.settings
             #if os(iOS)
+            player.automaticPiP = allowsPiP
             UIApplication.shared.isIdleTimerDisabled = true
             #endif
             let preference = settings.rememberTracksPerTitle
@@ -330,7 +342,12 @@ struct VideoPlayerOverlayView: View {
         }
         .onReceive(appState.roomUpdates) { update in
             let room = update.room
-            guard scenePhase != .background, appState.videoID == videoID, player.roomPhase == .ready,
+            #if os(iOS)
+            guard scenePhase != .background || pip.presenting else { return }
+            #else
+            guard scenePhase != .background else { return }
+            #endif
+            guard appState.videoID == videoID, player.roomPhase == .ready,
                   appState.transport(in: room).followsUpdates(sleepExpired: player.sleepExpired) else { return }
             if let target = update.seekTarget(position: player.currentTimeMs, duration: player.durationMs) {
                 player.seek(toMs: target)
@@ -340,8 +357,14 @@ struct VideoPlayerOverlayView: View {
             if room.isPlaying != player.isPlaying { player.togglePlayPause() }
         }
         #if os(iOS)
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .background, appState.videoID == videoID, player.isPlaying else { return }
+        .task(id: scenePhase == .background && !pip.presenting && player.isPlaying) {
+            guard scenePhase == .background, !pip.presenting, player.isPlaying else { return }
+            // AVKit may announce the transition just after the scene backgrounds.
+            // A successful start or a return to the app cancels this pause.
+            if allowsPiP && !player.usesMpvBackend {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+            guard !Task.isCancelled, !pip.presenting, appState.videoID == videoID, player.isPlaying else { return }
             if appState.engine.wtState()?.isHost == true {
                 togglePlayback()
             } else {

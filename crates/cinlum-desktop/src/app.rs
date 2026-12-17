@@ -8401,6 +8401,18 @@ impl CinlumApp {
         }
     }
 
+    pub fn set_plex_timeline_trust(&mut self, key: &str, trusted: bool, cx: &mut Context<Self>) {
+        let routes = &mut self.settings.disabled_plex_timeline_proxies;
+        if trusted {
+            routes.retain(|route| route != key);
+        } else if !routes.iter().any(|route| route == key) {
+            routes.push(key.to_owned());
+        }
+        if self.persist_settings(cx) && trusted {
+            self.watch_replay.next = None;
+        }
+    }
+
     pub fn persist_settings(&mut self, cx: &mut Context<Self>) -> bool {
         let result = save_profile_settings(&self.engine, &self.settings, self.profile_loading);
         self.settings_unsaved = result.is_err();

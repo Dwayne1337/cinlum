@@ -17,7 +17,7 @@
         tools:replace="android:networkSecurityConfig">
         <!-- Let Compose adapt in place so changing the theme or rotating does
              not restart playback or clear an in-progress sign-in. -->
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:supportsPictureInPicture="true" android:exported="true"
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
