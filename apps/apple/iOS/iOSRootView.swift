@@ -90,17 +90,14 @@ struct iOSRootView: View {
     private var iPhoneTabView: some View {
         TabView(selection: selectedTab) {
             NavigationStack {
-                HomeView()
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button { appState.showProfileSwitcher = true } label: {
-                                Image(systemName: "person.crop.circle")
-                                    .accessibilityLabel("Cinlum profiles")
-                            }
-                        }
-                    }
+                HomeView().browseHeader("Home") {
+                    Button { appState.showProfileSwitcher = true } label: {
+                        Image(systemName: "person.crop.circle")
+                            .frame(width: 44, height: 44)
+                    }.accessibilityLabel("Cinlum profiles")
+                }
             }
-            .tabItem { Label("Home", systemImage: "house.fill") }
+            .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.home)
 
             NavigationStack(path: libraryPath) {
@@ -119,32 +116,66 @@ struct iOSRootView: View {
                         }
                     }
             }
-            .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
+            .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.playlists)
 
             NavigationStack {
-                DiscoverView()
+                DiscoverView().browseHeader("Discover") {}
             }
-            .tabItem { Label("Discover", systemImage: "sparkles.tv") }
+            .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.discover)
 
             NavigationStack {
                 SearchView()
-                    .navigationTitle("Search")
+                    .browseHeader("Search") {}
             }
-            .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.search)
 
             NavigationStack {
-                SettingsView()
+                SettingsView().browseHeader("Settings") {}
             }
-            .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+            .toolbar(.hidden, for: .tabBar)
             .tag(SidebarDestination.settings)
         }
-        .overlay(alignment: .bottom) {
-            MusicMiniPlayerView(music: appState.musicPlayer)
-                .padding(.bottom, 72)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                MusicMiniPlayerView(music: appState.musicPlayer)
+                Divider()
+                HStack(spacing: 0) {
+                    tab(.home, "Home", "house")
+                    tab(.playlists, "Libraries", "rectangle.stack")
+                    tab(.discover, "Discover", "sparkles.tv")
+                    tab(.search, "Search", "magnifyingglass")
+                    tab(.settings, "Settings", "gearshape")
+                }
+                .padding(.horizontal, 4)
+            }
+            .background(CinlumTheme.sidebar.ignoresSafeArea(edges: .bottom))
         }
+    }
+
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    private func tab(_ destination: SidebarDestination, _ name: String, _ symbol: String) -> some View {
+        let active = selectedTab.wrappedValue == destination
+        let landscape = heightClass == .compact
+        return Button {
+            selectedTab.wrappedValue = destination
+        } label: {
+            let layout = landscape ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 3))
+            layout {
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
+                Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? CinlumTheme.accent(from: appState.settings.accentHex) : Color.secondary)
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("tab." + name)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var sidebarTitle: some View {
@@ -270,14 +301,40 @@ private struct iOSLibrariesIndexView: View {
                 }
             }
         }
-        .navigationTitle("Libraries")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { appState.showAddServerSheet = true } label: {
-                    Image(systemName: "plus")
-                }
-            }
+        .browseHeader("Libraries") {
+            Button { appState.showAddServerSheet = true } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }.accessibilityLabel("Add Server")
         }
+    }
+}
+
+private extension View {
+    func browseHeader<Actions: View>(_ title: String, @ViewBuilder actions: () -> Actions) -> some View {
+        modifier(BrowseHeader(title: title, buttons: actions()))
+    }
+}
+
+private struct BrowseHeader<Actions: View>: ViewModifier {
+    @EnvironmentObject private var appState: AppState
+    let title: String
+    let buttons: Actions
+
+    func body(content: Content) -> some View {
+        content.toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(title).cinlumText(.page)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("heading." + title)
+                    Spacer()
+                    buttons.buttonStyle(.plain).foregroundStyle(.tint).font(.title2)
+                }
+                .frame(minHeight: 48)
+                .padding(.leading, CinlumLayout.inset)
+                .padding(.trailing, 10)
+                .background(CinlumTheme.background(for: appState.settings.themeMode))
+            }
     }
 }
 

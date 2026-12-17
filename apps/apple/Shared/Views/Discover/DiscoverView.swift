@@ -26,6 +26,7 @@ private struct MediaFeedView: View {
     private var availableHubs: [Hub] { isHome ? appState.orderedHomeHubs : appState.discoveryHubs }
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
     #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
     private var showsFeatured: Bool { !isHome }
     #else
     private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
@@ -214,7 +215,7 @@ private struct MediaFeedView: View {
 
     private var heroHeight: CGFloat {
         #if os(iOS)
-        380
+        heightClass == .compact ? 240 : 380
         #else
         CinlumLayout.tv(500, 610)
         #endif
@@ -324,7 +325,7 @@ private struct MediaFeedView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20)
                             .padding(.vertical, 11)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                             #endif
                     }
                 }
@@ -369,7 +370,11 @@ private struct MediaFeedView: View {
             .cinlumProminent()
             .cinlumControlTint(CinlumTheme.accent(from: appState.settings.accentHex))
         }
+        #if os(iOS)
+        .frame(maxWidth: .infinity, minHeight: heightClass == .compact ? 220 : 420)
+        #else
         .frame(maxWidth: .infinity, minHeight: 500)
+        #endif
         .padding()
     }
 }

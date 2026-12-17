@@ -168,7 +168,7 @@ struct VideoPlayerOverlayView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                         .padding(.top, 76)
                     Spacer()
                 }
@@ -647,7 +647,7 @@ struct VideoPlayerOverlayView: View {
                     .font(.system(size: CinlumLayout.tv(16, 30), weight: .bold))
                     .frame(width: CinlumLayout.tv(36, 68), height: CinlumLayout.tv(36, 68))
                     #if !os(tvOS)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                     #endif
             }
             .buttonStyle(.plain)
@@ -681,7 +681,7 @@ struct VideoPlayerOverlayView: View {
                     .font(.system(size: CinlumLayout.tv(16, 30)))
                     .frame(width: CinlumLayout.tv(34, 64), height: CinlumLayout.tv(34, 64))
                     #if !os(tvOS)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                     #endif
             }
             .buttonStyle(.plain)
@@ -696,7 +696,7 @@ struct VideoPlayerOverlayView: View {
                     .font(.system(size: CinlumLayout.tv(14, 28)))
                     .frame(width: CinlumLayout.tv(34, 64), height: CinlumLayout.tv(34, 64))
                     #if !os(tvOS)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                     #endif
             }
             .buttonStyle(.plain)

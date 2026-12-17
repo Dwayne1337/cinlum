@@ -49,9 +49,14 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
 
         // The iPad sidebar exposes both the row text and its decorative icon as "Home".
-        let destinations = UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts : app.tabBars.buttons
+        func destination(_ title: String) -> XCUIElement {
+            UIDevice.current.userInterfaceIdiom == .pad ? app.staticTexts[title] : app.buttons["tab." + title]
+        }
+        func heading(_ title: String) -> XCUIElement {
+            UIDevice.current.userInterfaceIdiom == .pad ? app.navigationBars[title] : app.staticTexts["heading." + title]
+        }
         func selectDestination(_ title: String) {
-            tap(destinations[title])
+            tap(destination(title))
         }
         if UIDevice.current.userInterfaceIdiom == .pad {
             selectDestination("Playlists")
@@ -62,17 +67,18 @@ final class FirstLaunchTests: XCTestCase {
             selectDestination("Libraries")
             for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
                 XCUIDevice.shared.orientation = orientation
-                XCTAssertTrue(destinations["Libraries"].wait(for: \.isSelected, toEqual: true, timeout: transition))
-                XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: transition))
-                let tabs = app.tabBars.firstMatch.frame
+                XCTAssertTrue(destination("Libraries").wait(for: \.isSelected, toEqual: true, timeout: transition))
+                XCTAssertTrue(heading("Libraries").waitForExistence(timeout: transition))
+                let tabs = destination("Home").frame.union(destination("Settings").frame)
                 XCTAssertGreaterThan(app.frame.width, app.frame.height)
+                XCTAssertLessThan(heading("Libraries").frame.minX, app.frame.width * 0.2)
                 XCTAssertEqual(tabs.midX, app.frame.midX, accuracy: 3)
-                XCTAssertTrue(destinations["Settings"].isHittable)
+                XCTAssertTrue(destination("Settings").isHittable)
             }
             selectDestination("Home")
         }
         selectDestination("Settings")
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
+        XCTAssertTrue(heading("Settings").waitForExistence(timeout: transition))
         tap(app.buttons["Home Screen"])
         XCTAssertTrue(app.navigationBars["Home Screen"].waitForExistence(timeout: transition))
         XCTAssertFalse(app.switches["Featured Banner"].exists)
@@ -90,12 +96,12 @@ final class FirstLaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Welcome to Cinlum"].waitForExistence(timeout: transition))
         if UIDevice.current.userInterfaceIdiom == .phone {
             selectDestination("Settings")
-            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
+            XCTAssertTrue(heading("Settings").waitForExistence(timeout: transition))
             for title in ["Playback", "Audio & Subtitles", "Appearance"] {
                 tap(app.buttons[title])
                 XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: transition))
                 tap(app.navigationBars[title].buttons.firstMatch)
-                XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: transition))
+                XCTAssertTrue(heading("Settings").waitForExistence(timeout: transition))
             }
             selectDestination("Home")
             selectDestination("Settings")

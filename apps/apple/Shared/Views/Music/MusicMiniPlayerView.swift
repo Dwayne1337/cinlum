@@ -99,7 +99,7 @@ struct MusicMiniPlayerView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial)
+            .background(CinlumTheme.surface(for: appState.settings.themeMode))
             .overlay(Divider(), alignment: .top)
             .sheet(isPresented: $music.showNowPlayingSheet) {
                 MusicNowPlayingSheet(music: music)
