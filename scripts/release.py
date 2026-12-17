@@ -7,7 +7,7 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import plistlib
 import re
 import shutil
@@ -20,7 +20,8 @@ import zipfile
 from android_signing import CERTIFICATE_FIELD, validate_identity as validate_android_signing_identity
 from check_python import require_python
 from release_notes import FULL_NOTES, manifest_bytes, notes_digest, publication_notes
-from release_platforms import ALL_KINDS, DESKTOP, artifact_suffix, expected_kinds, source_nightly_platforms
+from desktop_installers import make_installer, verify_feed
+from release_platforms import ALL_KINDS, DESKTOP, INSTALLERS, artifact_name, artifact_suffix, expected_kinds, source_nightly_platforms
 from version import base_version, stamp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,8 @@ def metadata(root: Path = ROOT) -> dict:
     data = json.loads((root / "release-version.json").read_text(encoding="utf-8"))
     if data["name"] != "Cinlum" or data["channel"] not in {"stable", "nightly"}:
         raise ValueError("Invalid release metadata")
+    if data.get("desktop_format") != "velopack":
+        raise ValueError("Release checkout must be stamped for desktop installers")
     expected_kinds(data)
     source_nightly_platforms(data)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, encoding="utf-8").strip()
@@ -103,39 +106,6 @@ def write_identity(directory: Path, data: dict) -> None:
     )
 
 
-def zip_directory(source: Path, destination: Path) -> None:
-    # Explorer normally adds an outer directory named after the ZIP. Leave room
-    # for a 20-character account name in Downloads, without requiring long-path
-    # support in the extractor. Windows counts UTF-16 units, including the NUL.
-    extraction_root = PureWindowsPath("C:/Users") / ("u" * 20) / "Downloads" / destination.stem
-    # Keep the release version in the outer name only.
-    files = [(path, Path("Cinlum") / path.relative_to(source))
-             for path in sorted(source.rglob("*")) if path.is_file()]
-    for _, relative in files:
-        extracted = str(extraction_root / PureWindowsPath(relative.as_posix()))
-        if len(extracted.encode("utf-16-le")) // 2 + 1 > 260:
-            raise ValueError(f"Windows archive path exceeds the Downloads extraction budget: {relative.as_posix()}")
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path, relative in files:
-            archive.write(path, relative)
-
-
-def start_here(platform: str) -> str:
-    requirements = {
-        "macos-arm64": "Apple silicon, macOS 15+. Install mpv with: brew install mpv",
-        "linux-x64": "x86_64 Linux. Install libmpv and X11/Wayland/fontconfig runtime libraries.",
-        "linux-arm64": "ARM64 Linux. Install libmpv and X11/Wayland/fontconfig runtime libraries.",
-        "windows-x64": "x64 Windows. Place a compatible libmpv-2.dll beside cinlum.exe.",
-    }
-    return (
-        "Cinlum\n\n" + requirements[platform] + "\n\n"
-        "The desktop archive does not bundle libmpv. The runtime keeps its own license.\n"
-        "Keep all licenses and shader resources with the application.\n"
-        "Installation and signature guidance: https://github.com/Dwayne1337/cinlum/blob/main/docs/INSTALLING.md\n"
-        "Project website: https://cinlum.com\n"
-    )
-
-
 def package(platform: str, root: Path = ROOT) -> Path:
     data = metadata(root)
     if platform not in expected_kinds(data) - {"source"}:
@@ -143,7 +113,7 @@ def package(platform: str, root: Path = ROOT) -> Path:
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     name = f"Cinlum-{data['version']}-{platform}"
-    output = dist / (name + artifact_suffix(platform))
+    output = dist / artifact_name(data, platform)
     # Cargo runs from root, even when the packaging caller has a different cwd.
     build = (root / os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "release"
     if platform == "android":
@@ -191,17 +161,11 @@ def package(platform: str, root: Path = ROOT) -> Path:
                 icons.mkdir(parents=True)
                 shutil.copy2(root / "assets/com.cinlum.desktop.desktop", applications / "com.cinlum.desktop.desktop")
                 shutil.copy2(root / "assets/cinlum.svg", icons / "cinlum.svg")
-        run([sys.executable, "scripts/credits.py", "--bundle", str(stage / "licenses")], root)
-        write_identity(stage, data)
-        (stage / "START_HERE.txt").write_text(start_here(platform), encoding="utf-8")
-        if platform.startswith("linux"):
-            with tarfile.open(output, "w:gz") as archive:
-                archive.add(stage, arcname=name)
-        else:
-            if platform.startswith("macos"):
-                run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(stage), str(output)], root)
-            else:
-                zip_directory(stage, output)
+        resources = stage / "Cinlum.app/Contents/Resources" if platform.startswith("macos") else stage
+        if resources == stage:
+            shutil.copytree(build / "licenses", stage / "licenses")
+        write_identity(resources, data)
+        make_installer(root, stage, platform, data, dist)
         return output
 
 
@@ -275,26 +239,16 @@ def source_archive(root: Path = ROOT) -> Path:
     return output
 
 
-def classify(filename: str, version: str) -> str | None:
-    prefix = f"Cinlum-{version}-"
-    if not filename.startswith(prefix):
-        return None
-    rest = filename[len(prefix):]
-    for kind in sorted(REQUIRED_KINDS):
-        if rest == kind + artifact_suffix(kind):
-            return kind
-    return None
-
-
 def finalize(directory: Path, data: dict, android_identity: dict | None = None, *, notes: str | Path) -> dict:
     """Bind the final notes. A workflow notes file also receives the verified history fields."""
     required = expected_kinds(data)
     source_nightly_platforms(data)
+    names = {artifact_name(data, kind): kind for kind in required}
     files = sorted(path for path in directory.iterdir() if path.is_file())
     artifacts = []
     kinds = set()
     for path in files:
-        kind = classify(path.name, data["version"])
+        kind = names.get(path.name)
         if kind is None or kind not in required:
             raise ValueError(f"Unexpected release asset: {path.name}")
         if kind in kinds:
@@ -305,6 +259,9 @@ def finalize(directory: Path, data: dict, android_identity: dict | None = None, 
         artifacts.append({"file": path.name, "kind": kind, "bytes": path.stat().st_size, "sha256": digest(path)})
     if kinds != required:
         raise ValueError("Missing release assets: " + ", ".join(sorted(required - kinds)))
+    if data.get("desktop_format") == "velopack":
+        for platform in required & INSTALLERS.keys():
+            verify_feed(directory, data, platform)
     manifest = dict(data)
     if "macos-arm64" in required:
         manifest["macos_architectures"] = ["arm64"]

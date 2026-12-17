@@ -38,8 +38,8 @@ OS_TARGETS = {
     "android": {"android"},
 }
 EXTENSIONS = {
-    "macos-arm64": ".zip", "windows-x64": ".zip",
-    "linux-x64": ".tar.gz", "linux-arm64": ".tar.gz", "android": ".apk",
+    "macos-arm64": ".pkg", "windows-x64": ".exe",
+    "linux-x64": ".AppImage", "linux-arm64": ".AppImage", "android": ".apk",
     "source": ".tar.gz",
 }
 
@@ -173,10 +173,18 @@ class ReleaseFlowTests(unittest.TestCase):
     def finalize(self, metadata, root, expected):
         directory = root / "dist"
         directory.mkdir()
+        required = expected | {"source"}
         for kind in expected | {"source"}:
             filename = f"Cinlum-{metadata['version']}-{kind}{EXTENSIONS[kind]}"
             payload = {"kind": kind, "source": metadata["commit"], "platforms": metadata["platforms"]}
             (directory / filename).write_text(json.dumps(payload) + "\n", encoding="utf-8")
+            if kind not in ("android", "source"):
+                required.update({kind + "-feed", kind + "-update"})
+                package = directory / f"Cinlum-{metadata['version']}-{kind}-full.nupkg"
+                package.write_bytes(b"full package")
+                asset = {"PackageId": "Cinlum", "Version": metadata["version"], "Type": "Full",
+                         "FileName": package.name, "SHA256": release.digest(package), "Size": package.stat().st_size}
+                (directory / f"releases.{kind}.json").write_text(json.dumps({"Assets": [asset]}))
         apk = directory / f"Cinlum-{metadata['version']}-android.apk"
         identity = ({"schema_version": 1, "certificate_sha256": "a" * 64,
                      "apk_sha256": release.digest(apk)} if "android" in expected else None)
@@ -200,7 +208,7 @@ class ReleaseFlowTests(unittest.TestCase):
         listing["body"] = indexed
         self.assertEqual(notes.listed_manifest(listing), manifest)
         self.assertEqual(set(manifest["platforms"]), {target.split("-")[0] for target in expected})
-        self.assertEqual({entry["kind"] for entry in manifest["artifacts"]}, expected | {"source"})
+        self.assertEqual({entry["kind"] for entry in manifest["artifacts"]}, required)
         assets = {entry["file"] for entry in manifest["artifacts"]}
         self.assertEqual({path.name for path in directory.iterdir()}, assets | {"release-manifest.json", "SHA256SUMS"})
         checksums = dict(line.split("  ", 1)[::-1]
