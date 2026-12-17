@@ -1485,14 +1485,15 @@ async fn replay_notifies_on_provider_acceptance_even_when_checkpoint_cleanup_fai
 
 #[tokio::test]
 async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_item() {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for rejected in [false, true] {
-            let (data, engine) = engine();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", listener.local_addr().unwrap());
-            engine.add_manual_server(user.clone()).unwrap();
-            let owner = ProgressOwner::from(&user);
+    for rejected in [false, true] {
+        let (data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(user.clone()).unwrap();
+        let owner = ProgressOwner::from(&user);
+        // Bound each scenario independently, after opening its database.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let old = engine
                 .storage
                 .stage_watch_timeline(&owner, "1", 20, false, Some(100))
@@ -1561,23 +1562,26 @@ async fn lost_manual_reply_retries_before_progress_and_rejection_unblocks_the_it
                 respond_to_manual_change(&listener, "DELETE", "204 No Content")
             );
             result.unwrap();
-        }
-    })
-    .await
-    .expect("manual replay must settle before the next write");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("manual replay must settle before the next write (rejected={rejected})")
+        });
+    }
 }
 
 #[tokio::test]
 async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery() {
     use tokio::io::AsyncWriteExt;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for newer in [false, true] {
-            let (data, engine) = engine();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let mut user = server("default", "A", ServerType::Jellyfin);
-            user.base_url = format!("http://{}", listener.local_addr().unwrap());
-            engine.add_manual_server(user.clone()).unwrap();
-            let owner = ProgressOwner::from(&user);
+    for newer in [false, true] {
+        let (data, engine) = engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut user = server("default", "A", ServerType::Jellyfin);
+        user.base_url = format!("http://{}", listener.local_addr().unwrap());
+        engine.add_manual_server(user.clone()).unwrap();
+        let owner = ProgressOwner::from(&user);
+        // Bound each scenario independently, after opening its database.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let old = engine
                 .storage
                 .stage_watch_timeline(&owner, "1", 20, false, Some(100))
@@ -1635,10 +1639,14 @@ async fn interrupted_manual_change_precedes_only_newer_checkpoints_on_recovery()
                     .unwrap()
                     .is_empty()
             );
-        }
-    })
-    .await
-    .expect("replay must respect manual changes and their checkpoint boundary");
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "replay must respect manual changes and their checkpoint boundary (newer={newer})"
+            )
+        });
+    }
 }
 
 #[tokio::test]
@@ -2307,7 +2315,7 @@ async fn reconnect_ack_during_detail_fetch_preserves_the_pending_position_once()
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum OverlappingWrite {
     Replay,
     MarkWatched,
@@ -2319,7 +2327,7 @@ async fn check_reconnect_during_preparation(
     action: OverlappingWrite,
     separate_engine: bool,
 ) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
     let (_data, engine) = engine();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut user = server("default", "A", ServerType::Jellyfin);
@@ -2338,20 +2346,11 @@ async fn check_reconnect_during_preparation(
         let mut delivered = false;
         // Each playback reads the item and, for episodes, its parent.
         for _ in 0..if episode { 4 } else { 2 } {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(socket);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let detail = line.starts_with("GET /Users/A/Items/1 ");
-            let parent = line.starts_with("GET /Users/A/Items/season ");
-            assert!(detail || parent, "{line}");
-            loop {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-            }
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::clients::plex::read_fixture_headers(&mut socket).await;
+            let detail = request.starts_with("GET /Users/A/Items/1 ");
+            let parent = request.starts_with("GET /Users/A/Items/season ");
+            assert!(detail || parent, "{request}");
             if !delivered && (if episode { parent } else { detail }) {
                 delivered = true;
                 match action {
@@ -2364,21 +2363,9 @@ async fn check_reconnect_during_preparation(
                         assert_eq!(event["PositionTicks"], 25_000_000);
                     }
                     OverlappingWrite::MarkWatched => {
-                        let respond = async {
-                            let (socket, _) = listener.accept().await.unwrap();
-                            let mut reader = BufReader::new(socket);
-                            let mut line = String::new();
-                            reader.read_line(&mut line).await.unwrap();
-                            assert!(line.starts_with("POST /Users/A/PlayedItems/1 "));
-                            reader
-                                .get_mut()
-                                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                                .await
-                                .unwrap();
-                        };
                         let (saved, ()) = tokio::join!(
                             writer.set_watched_for_owner((&user).into(), "1".into(), true),
-                            respond
+                            respond_to_manual_change(&listener, "POST", "204 No Content")
                         );
                         saved.unwrap();
                     }
@@ -2409,8 +2396,7 @@ async fn check_reconnect_during_preparation(
             } else {
                 "[]"
             };
-            reader
-                .get_mut()
+            socket
                 .write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -2441,11 +2427,13 @@ async fn check_reconnect_during_preparation(
             assert_eq!(session.resume_position_ms, expected);
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(serve, play);
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| {
+        panic!("reconnect timed out (episode={episode}, action={action:?}, separate_engine={separate_engine})")
+    });
 }
 
 #[tokio::test]

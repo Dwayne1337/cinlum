@@ -103,7 +103,7 @@ class WorkflowQueues(unittest.TestCase):
         desktop = workflow_job(ci, "desktop")
         self.assertEqual(desktop.count("if: needs.plan.outputs.fast == 'false'"), 3)
         self.assertIn("if: matrix.media\n        run: bash scripts/ci/github-media.sh", desktop)
-        self.assertIn("needs.plan.outputs.fast == 'false'", workflow_job(ci, "apple-device"))
+        self.assertIn("needs.plan.outputs.has_apple_device == 'true'", workflow_job(ci, "apple-device"))
         self.assertIn("fromJSON(needs.plan.outputs.android_apis)", workflow_job(ci, "android-emulator"))
         self.assertIn("python3 scripts/android-credits.py --check", workflow_job(ci, "android"))
         self.assertIn("needs: [dependency-audit, plan, quality, desktop, apple-simulator, apple-device, "
@@ -417,6 +417,16 @@ class TestResults(unittest.TestCase):
                     RESULTS.junit_counts(path)
             (path / "TEST.xml").write_text('<testsuites><testsuite><testcase/></testsuite></testsuites>')
             self.assertEqual(RESULTS.junit_counts(path), 1)
+
+    def test_passing_junit_report_cannot_hide_a_runner_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "passed.xml").write_text('<testsuite errors="0"><testcase/></testsuite>')
+            for failed in ('<testsuite errors="1"/>', '<testsuites failures="1"/>',
+                           '<testsuites><testsuite><error/></testsuite></testsuites>'):
+                with self.subTest(failed=failed), self.assertRaisesRegex(ValueError, "JUnit suite"):
+                    (path / "device.xml").write_text(failed)
+                    RESULTS.junit_counts(path)
 
     def test_xctest_requires_actual_success(self):
         with tempfile.TemporaryDirectory() as folder:
