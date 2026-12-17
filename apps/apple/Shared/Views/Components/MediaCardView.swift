@@ -193,27 +193,37 @@ struct MediaCardView: View {
         }
         .contextMenu {
             if let playAction {
-                Button("Play", systemImage: "play.fill", action: playAction)
-                if playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
-                    Button("Show details", systemImage: "info.circle", action: onTap)
+                Button(item.viewOffsetMs > 0 ? "Resume" : "Play", systemImage: "play.fill", action: playAction)
+            }
+            Button(item.mediaType == .folder ? "Open Folder" : "Show details", systemImage: "info.circle", action: onTap)
+            if item.mediaType == .track && appState.musicPlayer.currentTrack != nil {
+                Button("Play Next", systemImage: "text.insert") { appState.musicPlayer.playNext(item) }
+                Button("Add to Queue", systemImage: "text.append") { appState.musicPlayer.addToQueue(item) }
+            }
+            Divider()
+            if [.movie, .show, .season, .episode, .clip].contains(item.mediaType) {
+                Button("Mark as Watched", systemImage: "checkmark.circle") { markWatched(true) }
+                Button("Mark as Unwatched", systemImage: "eye.slash") { markWatched(false) }
+            }
+            if item.serverType != .plex {
+                let favorite = appState.isFavorite(item)
+                Button(favorite ? "Remove from Favorites" : "Add to Favorites",
+                       systemImage: favorite ? "heart.slash" : "heart") { appState.toggleFavorite(item) }
+            }
+            if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
+                Button("Add to Watchlist", systemImage: "bookmark") { appState.addToWatchlist(key) }
+            }
+            if [.movie, .episode, .track, .album, .clip].contains(item.mediaType) {
+                Button("Download for Offline", systemImage: "arrow.down.circle") {
+                    guard let action = appState.mediaAction(for: item) else { return }
+                    Task { await appState.enqueue(item, action: action) }
                 }
             }
-            Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
-                guard let action = appState.mediaAction(for: item) else { return }
-                let change = appState.toggleWatched(item, action: action)
-                // Keep the initiating card and its browse context together across the write.
-                Task { [item, onWatchedChanged] in
-                    guard await change.value, action.revision == appState.profileRevision else { return }
-                    var updated = item
-                    updated.isWatched.toggle()
-                    onWatchedChanged?(updated)
-                    await appState.refreshAll(afterWrite: true)
-                }
-            }
-            Button("Download for Offline", systemImage: "arrow.down.circle") {
-                guard let action = appState.mediaAction(for: item) else { return }
-                Task { await appState.enqueue(item, action: action) }
-            }
+            #if os(iOS)
+            ShareLink(item: appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id,
+                                                               profile: appState.activeProfile?.name))
+            Button("Show Link & QR", systemImage: "qrcode") { showLink = true }
+            #endif
             if PlatformPasteboard.isSupported {
                 Divider()
                 Button("Copy cinlum:// Link", systemImage: "link") {
@@ -227,6 +237,18 @@ struct MediaCardView: View {
         .sheet(isPresented: $showLink) {
             DeepLinkQRSheet(title: item.title, link: appState.engine.buildItemDeepLink(
                 serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name))
+        }
+    }
+
+    private func markWatched(_ watched: Bool) {
+        guard let action = appState.mediaAction(for: item) else { return }
+        let change = appState.setWatched(watched, for: item, action: action)
+        Task { [item, onWatchedChanged] in
+            guard await change.value, action.revision == appState.profileRevision else { return }
+            var updated = item
+            updated.isWatched = watched
+            onWatchedChanged?(updated)
+            await appState.refreshAll(afterWrite: true)
         }
     }
 
