@@ -45,7 +45,7 @@ The RustSec job caches only its pinned executable by runner, architecture, toolc
 
 ## Evidence and isolation
 
-iPhone and iPad run sequentially on one runner. The iPhone step builds the Release scheme for testing and requires exactly one test specification before signaling readiness. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. The iPad step builds independently if readiness was never signaled. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
+iPhone and iPad run sequentially on one runner. The iPhone step builds the Release scheme for testing and requires exactly one test specification before signaling readiness. Each family runs that specification with `test-without-building`, with its own simulator, XCTest summary and result bundle. If Xcode exits with status 65 and the XCTest summary reports only an iOS app launch timeout, CI runs the same test specification once more on a fresh simulator of the same family. Both attempts retain their logs, summaries and result bundles. Assertion failures, crashes and empty test results fail the job without a retry. The iPad step builds independently if readiness was never signaled. Older release sources continue to use their own checked-in build scripts. Simulator optimization and scheme coverage settings remain unchanged.
 
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 
