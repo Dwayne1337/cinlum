@@ -143,7 +143,7 @@ private fun MetadataEditor(engine: CinlumEngine, item: MediaItem, open: (Page) -
 }
 
 @Composable
-fun OnlineSubtitles(engine: CinlumEngine, item: MediaItem) {
+fun OnlineSubtitles(engine: CinlumEngine, item: MediaItem, refresh: (() -> Unit)? = null) {
     var language by remember { mutableStateOf("eng") }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SubtitleSearchResult>?>(null) }
@@ -157,7 +157,10 @@ fun OnlineSubtitles(engine: CinlumEngine, item: MediaItem) {
         results = nativeCall { engine.searchOnlineSubtitles(item.serverId, item.id, language.trim(),
             query.trim().ifEmpty { null }) }
     } }, enabled = language.isNotBlank()) { Text("Search subtitles") }
-    if (saved) Caption("Subtitle downloaded. Reopen playback to select it.")
+    if (saved) {
+        Caption("Subtitle downloaded.")
+        if (refresh != null) OutlinedButton(refresh) { Text("Reload tracks at current position") }
+    }
     if (results?.isEmpty() == true) Caption("No subtitles found.")
     results.orEmpty().forEach { row ->
         Entry(row.title, "${row.language} · ${row.codec} · Download") { run {

@@ -37,6 +37,7 @@ internal fun PlaybackSessionInfo.musicQuality(provider: ServerType, quality: Aud
 
 internal class PlaybackControls(private val page: Page.Play) {
     var position by mutableLongStateOf(0)
+    var reloadTracks by mutableIntStateOf(0)
     var sleepAt by mutableLongStateOf(0)
     var stopAtEnd by mutableStateOf(false)
     fun trackKey(session: PlaybackSessionInfo) =
@@ -93,7 +94,10 @@ internal class PlaybackControls(private val page: Page.Play) {
             Text(if (player.volume == 0f) "Unmute" else "Mute")
         }
         if (page.media.serverType == ServerType.PLEX && page.download == null &&
-            page.media.mediaType in listOf(MediaType.MOVIE, MediaType.EPISODE)) OnlineSubtitles(model.engine, page.media)
+            page.media.mediaType in listOf(MediaType.MOVIE, MediaType.EPISODE)) OnlineSubtitles(model.engine, page.media) {
+                reloadTracks++
+                dismiss()
+            }
     }
 }
 

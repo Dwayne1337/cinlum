@@ -65,11 +65,36 @@ internal fun TrackSettings(model: LibraryModel, settings: AppSettings) {
     FilterChip(settings.rememberTracksPerTitle,
         { model.updateSettings { copy(rememberTracksPerTitle = !rememberTracksPerTitle) } },
         { Text("Remember tracks per title") })
+    FilterChip(settings.refreshRateMatching,
+        { model.updateSettings { copy(refreshRateMatching = !refreshRateMatching) } },
+        { Text("Match display refresh rate") })
+    Text("Audio track channel limit")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        uniffi.cinlum_core.AudioChannelLimit.entries.forEach { limit ->
+            FilterChip(settings.audioChannelLimit == limit, { model.updateSettings { copy(audioChannelLimit = limit) } },
+                { Text(when (limit) {
+                    uniffi.cinlum_core.AudioChannelLimit.AUTO -> "Auto"
+                    uniffi.cinlum_core.AudioChannelLimit.STEREO -> "Stereo"
+                    else -> "5.1"
+                }) })
+        }
+    }
     StepSetting("Audio delay (ms)", defaults.audioDelayMs, -5000..5000, 50) {
         model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(audioDelayMs = it)) }
     }
     StepSetting("Subtitle delay (ms)", defaults.subtitleDelayMs, -10000..10000, 100) {
         model.updateSettings { copy(playbackDefaults = playbackDefaults.copy(subtitleDelayMs = it)) }
+    }
+    Text("Subtitle color")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        mapOf("#FFFFFF" to "White", "#FFFF00" to "Yellow", "#00FFFF" to "Cyan", "#80FF80" to "Green")
+            .forEach { (hex, name) ->
+                FilterChip(settings.subtitleColorHex.equals(hex, true),
+                    { model.updateSettings { copy(subtitleColorHex = hex) } }, { Text(name) })
+            }
+    }
+    StepSetting("Background (%)", (settings.subtitleBgOpacity * 100).toInt(), 0..100, 5) {
+        model.updateSettings { copy(subtitleBgOpacity = it / 100.0) }
     }
     StepSetting("Subtitle size", settings.subtitleFontSize, 18..84, 2) {
         model.updateSettings { copy(subtitleFontSize = it) }

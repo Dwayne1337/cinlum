@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.core.graphics.toColorInt
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -239,7 +241,10 @@ private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Play
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO), activity.isFinishing)
         fun autoEnter(enabled: Boolean) {
             activity.setPictureInPictureParams(PictureInPictureParams.Builder()
-                .setAutoEnterEnabled(enabled).build())
+                .setAutoEnterEnabled(enabled).apply {
+                        val rect = android.graphics.Rect()
+                        if (activity.window.decorView.getGlobalVisibleRect(rect)) setSourceRectHint(rect)
+                    }.build())
         }
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
@@ -303,13 +308,37 @@ private fun PlayerScreen(
             SideEffect { control.target.seconds = seconds }
             val player = remember(session, lifecycle) {
                 ExoPlayer.Builder(context, timedRenderers(context, defaults)).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                    .setVideoChangeFrameRateStrategy(if (model.settings?.refreshRateMatching == true)
+                        C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
                     .setLoadControl(control)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true).build().apply {
+                        val channels = when (model.settings?.audioChannelLimit) {
+                            AudioChannelLimit.STEREO -> 2
+                            AudioChannelLimit.SURROUND51 -> 6
+                            else -> Int.MAX_VALUE
+                        }
+                        trackSelectionParameters = trackSelectionParameters.buildUpon().setMaxAudioChannelCount(channels).build()
                         val preset = model.settings?.shaderPreset
                         if (!isMusic && preset != null && preset != "none" && preset in videoPresets)
                             setVideoEffects(listOf(VideoUpscaler(preset)))
                     }
+            }
+            LaunchedEffect(player, controls.reloadTracks) {
+                if (controls.reloadTracks == 0) return@LaunchedEffect
+                try {
+                    val refreshed = nativeCall {
+                        model.engine.startPlaybackSession(item.serverId, item.id, session.versionId.ifBlank { null }, quality)
+                    }
+                    val current = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: return@LaunchedEffect
+                    val client = session.playbackHttpClient(item.serverType == ServerType.PLEX && current != session.streamUrl)
+                    val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client)))
+                    val updated = session.copy(subtitleStreams = refreshed.subtitleStreams)
+                    player.setMediaSource(factory.createMediaSource(updated.playerItem(current)), player.currentPosition)
+                    player.prepare()
+                } catch (_: CinlumException) {
+                    model.saveError = "Couldn’t reload subtitle tracks."
+                }
             }
             LaunchedEffect(player, tracks.isEmpty) {
                 if (!tracks.isEmpty && model.settings?.rememberTracksPerTitle == true) {
@@ -407,6 +436,11 @@ private fun PlayerScreen(
                         video.apply {
                             this.player = player
                             subtitleView?.apply {
+                                val hex = model.settings?.subtitleColorHex.orEmpty()
+                                val foreground = if (hex.matches(Regex("#[0-9A-Fa-f]{6}"))) hex.toColorInt() else android.graphics.Color.WHITE
+                                val alpha = ((model.settings?.subtitleBgOpacity ?: 0.45).coerceIn(0.0, 1.0) * 255).toInt()
+                                setStyle(CaptionStyleCompat(foreground, alpha shl 24, 0,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, android.graphics.Color.BLACK, null))
                                 setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,
                                     (model.settings?.subtitleFontSize ?: 24).coerceIn(18, 84) * 0.6f)
                                 setBottomPaddingFraction(0.08f + (100 - (defaults?.subtitlePosition ?: 100).coerceIn(0, 100)) * 0.008f)

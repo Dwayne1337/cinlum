@@ -44,6 +44,9 @@ fun Services(model: LibraryModel) {
     var allowHttp by remember(seerr) { mutableStateOf(prefs.seerrHttpAllowedUrl == seerr) }
     val api = remember { TextFieldState(prefs.seerrApiKey.orEmpty()) }
     val trakt = remember { TextFieldState(prefs.traktClientId.orEmpty()) }
+    val traktTokenField = remember { TextFieldState(prefs.traktToken.orEmpty()) }
+    val simkl = remember { TextFieldState(prefs.simklToken.orEmpty()) }
+    val mal = remember { TextFieldState(prefs.malToken.orEmpty()) }
     val ani = remember { TextFieldState(prefs.anilistToken.orEmpty()) }
     val scores = remember { TextFieldState(prefs.mdblistApiKey.orEmpty()) }
     var relay by remember { mutableStateOf(prefs.watchTogetherRelayUrl) }
@@ -88,7 +91,11 @@ fun Services(model: LibraryModel) {
         }
         item { SecretField("Seerr API key", api) }
         item { SecretField("Trakt client ID", trakt) }
+        item { SecretField("Trakt access token", traktTokenField) }
         item { SecretField("AniList token", ani) }
+        item { Caption("Simkl and MyAnimeList tokens are stored preferences only. Sync is unavailable.") }
+        item { SecretField("Simkl token", simkl) }
+        item { SecretField("MyAnimeList token", mal) }
         item { SecretField("MDBList API key", scores) }
         item { Field("Watch Together relay (optional)", relay) { relay = it } }
         item {
@@ -98,10 +105,14 @@ fun Services(model: LibraryModel) {
                 val key = api.text.toString().trim().ifEmpty { null }
                 val client = trakt.text.toString().trim().ifEmpty { null }
                 val token = ani.text.toString().trim().ifEmpty { null }
+                val traktAccess = traktTokenField.text.toString().trim().ifEmpty { null }
+                val simklAccess = simkl.text.toString().trim().ifEmpty { null }
+                val malAccess = mal.text.toString().trim().ifEmpty { null }
                 val scoreKey = scores.text.toString().trim().ifEmpty { null }
                 val address = relay.trim()
                 model.updateSettings { copy(seerrUrl = url, seerrApiKey = key,
                     seerrHttpAllowedUrl = url.takeIf { insecure && allowHttp }, traktClientId = client,
+                    traktToken = traktAccess, simklToken = simklAccess, malToken = malAccess,
                     anilistToken = token, mdblistApiKey = scoreKey, watchTogetherRelayUrl = address) }
             }
         }
