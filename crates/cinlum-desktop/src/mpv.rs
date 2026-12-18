@@ -610,7 +610,9 @@ fn failed_frame_target_rearms_paused_redraw_until_success() {
 }
 
 struct RenderCore {
+    #[cfg(target_os = "macos")]
     api: &'static LibMpvApi,
+    #[cfg(target_os = "macos")]
     handle: *mut c_void,
     render_ctx: *mut c_void,
     signal: Box<RenderSignal>,
@@ -1027,7 +1029,9 @@ impl MpvPlayer {
         }
 
         let render = Arc::new(RenderCore {
+            #[cfg(target_os = "macos")]
             api,
+            #[cfg(target_os = "macos")]
             handle,
             render_ctx,
             signal,
@@ -1355,7 +1359,9 @@ impl MpvPlayer {
         }
 
         let render = Arc::new(RenderCore {
+            #[cfg(target_os = "macos")]
             api,
+            #[cfg(target_os = "macos")]
             handle,
             render_ctx: std::ptr::null_mut(),
             signal: Box::new(RenderSignal::new(false)),

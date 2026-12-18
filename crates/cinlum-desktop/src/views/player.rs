@@ -228,17 +228,15 @@ pub fn render_video_player(
                     .unwrap_or(16.0 / 9.0) as f32;
                 let vertical = ((height - viewport_width / aspect.max(0.1)) / 2.0).max(0.0);
                 let horizontal = ((viewport_width - height * aspect) / 2.0).max(0.0);
-                let color = {
-                    #[cfg(target_os = "macos")]
-                    let native_color = v
-                        .player
-                        .as_ref()
-                        .and_then(|player| player.ambient_color_rgba())
-                        .map(rgba);
-                    #[cfg(not(target_os = "macos"))]
-                    let native_color: Option<gpui::Rgba> = None;
-                    native_color.unwrap_or_else(|| ambient_color(v.current_frame.as_ref()))
-                };
+                #[cfg(target_os = "macos")]
+                let color = v
+                    .player
+                    .as_ref()
+                    .and_then(|player| player.ambient_color_rgba())
+                    .map(rgba)
+                    .unwrap_or_else(|| ambient_color(v.current_frame.as_ref()));
+                #[cfg(not(target_os = "macos"))]
+                let color = ambient_color(v.current_frame.as_ref());
                 el.child(
                     div()
                         .absolute()
