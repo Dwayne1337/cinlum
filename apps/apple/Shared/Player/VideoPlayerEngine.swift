@@ -90,6 +90,9 @@ final class VideoPlayerEngine: ObservableObject {
     private var avAudioIDs: [String?] = []
     private var avSubtitleIDs: [String?] = []
     private var avStatusObserver: NSKeyValueObservation?
+    #if os(iOS)
+    private var mpvStall = MpvStallMonitor()
+    #endif
     private var mpvPollTimer: Timer?
     private var sleepTimer: Timer?
     private var markers: [MediaMarker] = []
@@ -290,6 +293,7 @@ final class VideoPlayerEngine: ObservableObject {
                             startMs: currentTimeMs, audioOnly: self.audioOnly) {
             usesMpvBackend = true
             usingHLS = false
+            mpvStall = MpvStallMonitor()
             backendName = "libmpv"
             if !self.audioOnly {
                 mpvBackend.fit(videoFit)
@@ -579,6 +583,13 @@ final class VideoPlayerEngine: ObservableObject {
     // MARK: - libmpv Polling
 
     #if os(macOS) || os(iOS)
+    private func fallBackFromMpv() {
+        mpvPollTimer?.invalidate()
+        mpvBackend.stop()
+        usesMpvBackend = false
+        beginPlayback(restarting: false)
+    }
+
     private func startMpvPolling() {
         if let initial = subtitleStreams.first(where: { $0.isSelected && $0.isExternal }) {
             selectSubtitleStream(initial, ordinal: nil, restoring: true)
@@ -594,10 +605,7 @@ final class VideoPlayerEngine: ObservableObject {
                 let failed = self.mpvBackend.failed()
                 #endif
                 if failed {
-                    self.mpvPollTimer?.invalidate()
-                    self.mpvBackend.stop()
-                    self.usesMpvBackend = false
-                    self.beginPlayback(restarting: false)
+                    self.fallBackFromMpv()
                     return
                 }
                 guard self.mpvBackend.ready else { return }
@@ -623,6 +631,16 @@ final class VideoPlayerEngine: ObservableObject {
                 let pausedForCache = self.mpvBackend.getFlag("paused-for-cache") ?? false
                 let coreIdle = self.mpvBackend.getFlag("core-idle") ?? false
                 self.isBuffering = pausedForCache || (coreIdle && self.durationMs == 0)
+
+                #if os(iOS)
+                if self.mpvStall.timedOut(position: self.currentTimeMs,
+                                          buffering: pausedForCache || coreIdle,
+                                          playing: self.isPlaying,
+                                          ended: eof == true || self.endState != .active) {
+                    self.fallBackFromMpv()
+                    return
+                }
+                #endif
 
                 if paused == false, !pausedForCache, self.mpvBackend.getFlag("core-idle") == false, eof != true {
                     self.playbackStarted()
