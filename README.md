@@ -67,7 +67,7 @@ Nightly builds preview changes on main. A manual nightly can target selected pla
 | macOS 15+ | Apple silicon PKG installer |
 | Windows | x64 EXE installer |
 | Linux | x64 and ARM64 AppImages |
-| Android 8+ | Signed APK for ARM64 and x86_64 |
+| Android 13+ | Signed APK for ARM64 and x86_64 |
 | iPhone / iPad | Build from source with Xcode for iOS / iPadOS 17+ |
 | Apple TV | Build from source with Xcode for tvOS 17+ |
 

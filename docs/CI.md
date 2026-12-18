@@ -12,7 +12,7 @@ Pull requests always run source quality (including the Python automation tests a
 
 **Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
 
-The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 26 emulator. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
+The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 33 emulator. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ The complete gate adds desktop Linux ARM64, production packaging and archive che
 | tvOS simulator | Apple TV on ARM macOS | Native navigation tests with XCTest |
 | Apple devices | iOS and tvOS ARM64 | Unsigned device-architecture compilation |
 | Android host/build | Linux, JDK 17, SDK 37.1, NDK 28 | JNI/JVM tests, debug/release lint, both release ABIs, resolved dependency-credit consistency |
-| Android emulator | API 26 and API 36, x86_64 | Installed-app UI and native SQLite persistence tests |
+| Android emulator | API 33 and API 36, x86_64 | Installed-app UI and native SQLite persistence tests |
 | Dependency security | RustSec, OSV, GitHub dependency review | Cargo and resolved Android Maven vulnerabilities, plus pull-request dependency changes |
 | Secret scan | Gitleaks | Accidental credentials in the public Git history |
 

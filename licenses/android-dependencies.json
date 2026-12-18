@@ -4,13 +4,13 @@
     {
       "artifacts": [
         {
-          "filename": "activity-1.11.0.aar",
-          "sha256": "26726186b34f90b0fe55bbf0ebbf640ade99915bc35f4cb0153ddcf751499bd3"
+          "filename": "activity-1.13.0.aar",
+          "sha256": "bd4f19a5f00effed0eecad0a310b1f2169b9fc66236a3ba743a222eb77747ee1"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.11.0",
-      "id": "androidx.activity:activity:1.11.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+      "id": "androidx.activity:activity:1.13.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -21,7 +21,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity/LICENSE.txt",
-          "artifact_filename": "activity-1.11.0.aar",
+          "artifact_filename": "activity-1.13.0.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -38,23 +38,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a92d1319bd69ac0b088605928de544542d342f0fb4402267e27b1364ae754960.txt",
-          "sha256": "a92d1319bd69ac0b088605928de544542d342f0fb4402267e27b1364ae754960",
-          "source_filename": "activity-1.11.0.pom"
+          "path": "licenses/android/poms/a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e.txt",
+          "sha256": "a5c53e074754835d30621618616e783b5b71875c2e7988ab06082348152e314e",
+          "source_filename": "activity-1.13.0.pom"
         }
       ],
-      "version": "1.11.0"
+      "version": "1.13.0"
     },
     {
       "artifacts": [
         {
-          "filename": "activity-compose-1.11.0.aar",
-          "sha256": "03d5232a9371338475a3d9e40cabeb072faab16dd01d94b481c1ebf13535c59a"
+          "filename": "activity-compose-1.13.0.aar",
+          "sha256": "2b5da3033d4924e833868e140c3edfc0c03208710b6b9fb2c9d9a47560ba55fa"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.11.0",
-      "id": "androidx.activity:activity-compose:1.11.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+      "id": "androidx.activity:activity-compose:1.13.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -65,7 +65,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity-compose/LICENSE.txt",
-          "artifact_filename": "activity-compose-1.11.0.aar",
+          "artifact_filename": "activity-compose-1.13.0.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -82,23 +82,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/d4156a6498962c42bd7eb389ccd3f7e0036da5f7add2c84adcfbcb594ad2670b.txt",
-          "sha256": "d4156a6498962c42bd7eb389ccd3f7e0036da5f7add2c84adcfbcb594ad2670b",
-          "source_filename": "activity-compose-1.11.0.pom"
+          "path": "licenses/android/poms/cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9.txt",
+          "sha256": "cb6a8ff89ffb7f107f214050e9fb32b0d0b0f665d8de7c9e4e2a4d5fea9951e9",
+          "source_filename": "activity-compose-1.13.0.pom"
         }
       ],
-      "version": "1.11.0"
+      "version": "1.13.0"
     },
     {
       "artifacts": [
         {
-          "filename": "activity-ktx-1.11.0.aar",
-          "sha256": "3663f6811a3c6c0c28f8ba82ba5e9f363f4bc12ee53155794f456d3c5b2acae3"
+          "filename": "activity-ktx-1.13.0.aar",
+          "sha256": "b5541dc5f74e35389f1e9fdca8b5770c49d2c1360de16f398ce5c1e07a003244"
         }
       ],
       "group": "androidx.activity",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.11.0",
-      "id": "androidx.activity:activity-ktx:1.11.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+      "id": "androidx.activity:activity-ktx:1.13.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -109,7 +109,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/activity/activity-ktx/LICENSE.txt",
-          "artifact_filename": "activity-ktx-1.11.0.aar",
+          "artifact_filename": "activity-ktx-1.13.0.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -126,12 +126,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/e5f13e22e29adcd810b6de2fca72f6f7cc70c0bfc61db565f235249b01b0e466.txt",
-          "sha256": "e5f13e22e29adcd810b6de2fca72f6f7cc70c0bfc61db565f235249b01b0e466",
-          "source_filename": "activity-ktx-1.11.0.pom"
+          "path": "licenses/android/poms/79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775.txt",
+          "sha256": "79d63d7b13c43f92faf63ade9fc6a4ab45e8e42493dbaa138c7a736184a4c775",
+          "source_filename": "activity-ktx-1.13.0.pom"
         }
       ],
-      "version": "1.11.0"
+      "version": "1.13.0"
     },
     {
       "artifacts": [],
@@ -2126,13 +2126,13 @@
     {
       "artifacts": [
         {
-          "filename": "concurrent-futures-1.1.0.jar",
-          "sha256": "0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e"
+          "filename": "concurrent-futures-1.2.0.jar",
+          "sha256": "4810315a798690b5d3bb40c92bcd41c045fd2c36bbfc50b27cbac3d6a0eda190"
         }
       ],
       "group": "androidx.concurrent",
-      "homepage": "https://developer.android.com/topic/libraries/architecture/index.html",
-      "id": "androidx.concurrent:concurrent-futures:1.1.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/concurrent#1.2.0",
+      "id": "androidx.concurrent:concurrent-futures:1.2.0",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2154,12 +2154,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/748a34eb5d13d19d187adecaea82667fded5f1b0b98a655e13ed2e4a8b3d8ae6.txt",
-          "sha256": "748a34eb5d13d19d187adecaea82667fded5f1b0b98a655e13ed2e4a8b3d8ae6",
-          "source_filename": "concurrent-futures-1.1.0.pom"
+          "path": "licenses/android/poms/6be9a98d6cd75a787eeae2a1a0a3440ebe1ab4639740df9ec028094ab59b622f.txt",
+          "sha256": "6be9a98d6cd75a787eeae2a1a0a3440ebe1ab4639740df9ec028094ab59b622f",
+          "source_filename": "concurrent-futures-1.2.0.pom"
         }
       ],
-      "version": "1.1.0"
+      "version": "1.2.0"
     },
     {
       "artifacts": [
@@ -2657,8 +2657,8 @@
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-common:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-common:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2680,23 +2680,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/1004f4df05118b13c2a909846badc66646ed277944706a604e4dd8284d53548b.txt",
-          "sha256": "1004f4df05118b13c2a909846badc66646ed277944706a604e4dd8284d53548b",
-          "source_filename": "lifecycle-common-2.10.0.pom"
+          "path": "licenses/android/poms/06a66971c051161dcb3506aafde897fcc1d41cefde48967e8d26d64c395ec80f.txt",
+          "sha256": "06a66971c051161dcb3506aafde897fcc1d41cefde48967e8d26d64c395ec80f",
+          "source_filename": "lifecycle-common-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "lifecycle-common-java8-2.10.0.jar",
-          "sha256": "497dd84de9f2fd46324f25f9a3af032d3a23d087e87af515c4b19435f6d6a651"
+          "filename": "lifecycle-common-java8-2.11.1.jar",
+          "sha256": "895e71679cd319db8140664d650af6695b0530f5896be9b8ecccd24cc4f6674f"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-common-java8:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-common-java8:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2707,7 +2707,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/lifecycle/lifecycle-common-java8/LICENSE.txt",
-          "artifact_filename": "lifecycle-common-java8-2.10.0.jar",
+          "artifact_filename": "lifecycle-common-java8-2.11.1.jar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -2723,23 +2723,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/afaa5d85193a6b108a25f6fa8a8ae3e7b2b0b2b2b7cf53597f72bcb4f5942718.txt",
-          "sha256": "afaa5d85193a6b108a25f6fa8a8ae3e7b2b0b2b2b7cf53597f72bcb4f5942718",
-          "source_filename": "lifecycle-common-java8-2.10.0.pom"
+          "path": "licenses/android/poms/003e83f02a1191accf9f304bd8f625aed1419690684b35a2f6ccb36cafdc5a15.txt",
+          "sha256": "003e83f02a1191accf9f304bd8f625aed1419690684b35a2f6ccb36cafdc5a15",
+          "source_filename": "lifecycle-common-java8-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "lifecycle-common-jvm-2.10.0.jar",
-          "sha256": "15943082d87bcd78830398fa377f2c8b12643de290d0906ed8e49a2d335ddb54"
+          "filename": "lifecycle-common-jvm-2.11.1.jar",
+          "sha256": "e6a66e67b9f63a0fb6344f165c1d872376e5fe6d235bffb138af45122cf452a9"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-common-jvm:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-common-jvm:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2750,7 +2750,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/lifecycle/lifecycle-common/LICENSE.txt",
-          "artifact_filename": "lifecycle-common-jvm-2.10.0.jar",
+          "artifact_filename": "lifecycle-common-jvm-2.11.1.jar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -2767,23 +2767,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/ca062b9abb0298b0d40ae10c2d1ca06d4129f5f60efdc5e8c44c6c2b3375d15b.txt",
-          "sha256": "ca062b9abb0298b0d40ae10c2d1ca06d4129f5f60efdc5e8c44c6c2b3375d15b",
-          "source_filename": "lifecycle-common-jvm-2.10.0.pom"
+          "path": "licenses/android/poms/6cbf5f7e94cb415eb0a82b8beeb0259b1d0ac128e38fdb22ed9dd2d06d0ec0c8.txt",
+          "sha256": "6cbf5f7e94cb415eb0a82b8beeb0259b1d0ac128e38fdb22ed9dd2d06d0ec0c8",
+          "source_filename": "lifecycle-common-jvm-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "lifecycle-livedata-core-2.10.0.aar",
-          "sha256": "12dd61a9843ccebb4547d3ebe2f6d030ca8f6988d22f8fad19c0af93b4a97e95"
+          "filename": "lifecycle-livedata-core-2.11.1.aar",
+          "sha256": "ca91fb3d46a7ba74eceeba816abfd28e885aa2121daa74851f021e1600c06d0e"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-livedata-core:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-livedata-core:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2794,7 +2794,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/lifecycle/lifecycle-livedata-core/LICENSE.txt",
-          "artifact_filename": "lifecycle-livedata-core-2.10.0.aar",
+          "artifact_filename": "lifecycle-livedata-core-2.11.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -2811,23 +2811,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/4bed5e91cd2a7c01558320b6a176dbb867fca3c4c697db948e203be45f910d64.txt",
-          "sha256": "4bed5e91cd2a7c01558320b6a176dbb867fca3c4c697db948e203be45f910d64",
-          "source_filename": "lifecycle-livedata-core-2.10.0.pom"
+          "path": "licenses/android/poms/229493555df53cf4b5309f549b4b88302c877a93b88d8a20c73180296645c24c.txt",
+          "sha256": "229493555df53cf4b5309f549b4b88302c877a93b88d8a20c73180296645c24c",
+          "source_filename": "lifecycle-livedata-core-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "lifecycle-process-2.10.0.aar",
-          "sha256": "10bb5bb12773dca11d8343c014cfd17dfb40967d6ece37e8f15d04d8ceb0775c"
+          "filename": "lifecycle-process-2.11.1.aar",
+          "sha256": "b5a3dcc64a185badb88784c16a1c9b229529410cc8776cec3c4b624a4189135a"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-process:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-process:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2838,7 +2838,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/lifecycle/lifecycle-process/LICENSE.txt",
-          "artifact_filename": "lifecycle-process-2.10.0.aar",
+          "artifact_filename": "lifecycle-process-2.11.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -2855,18 +2855,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a2c3062320873f9ac29ded1d9ca4a2415529c2e4568d53b5f2b813ec52adc664.txt",
-          "sha256": "a2c3062320873f9ac29ded1d9ca4a2415529c2e4568d53b5f2b813ec52adc664",
-          "source_filename": "lifecycle-process-2.10.0.pom"
+          "path": "licenses/android/poms/b026576bf0252e17f12eae0ee2af25570ed8dbc905b907fe95e33fd262d9600a.txt",
+          "sha256": "b026576bf0252e17f12eae0ee2af25570ed8dbc905b907fe95e33fd262d9600a",
+          "source_filename": "lifecycle-process-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2888,23 +2888,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/4a8b5eec54d5ecdf099ea53b2e4e9f24db2967ea5d393097b6a6c549ed69308d.txt",
-          "sha256": "4a8b5eec54d5ecdf099ea53b2e4e9f24db2967ea5d393097b6a6c549ed69308d",
-          "source_filename": "lifecycle-runtime-2.10.0.pom"
+          "path": "licenses/android/poms/5854db0b1dafa0df6b4c2107e696c3570b0fb8af917528f7ce9e0439aa266b0a.txt",
+          "sha256": "5854db0b1dafa0df6b4c2107e696c3570b0fb8af917528f7ce9e0439aa266b0a",
+          "source_filename": "lifecycle-runtime-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
           "filename": "lifecycle-runtime.aar",
-          "sha256": "2193a1573d623f37b20c7d27d1a8f903a72f651cc6f32e5794f85dda744fee75"
+          "sha256": "f2d47c2a332fe66a0119958c5d7e4ad8e8f9c1da0672adf00bbd728791c91481"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime-android:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime-android:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2932,18 +2932,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/e97ee01daf6f4dccb900bdb7672baab5ad3c7c25c45491fdccf5eba33b6eafff.txt",
-          "sha256": "e97ee01daf6f4dccb900bdb7672baab5ad3c7c25c45491fdccf5eba33b6eafff",
-          "source_filename": "lifecycle-runtime-android-2.10.0.pom"
+          "path": "licenses/android/poms/59e583b7f9c521b00bba4b15e1f4d35059e5aedc512a5cf7fa2a0731b1646254.txt",
+          "sha256": "59e583b7f9c521b00bba4b15e1f4d35059e5aedc512a5cf7fa2a0731b1646254",
+          "source_filename": "lifecycle-runtime-android-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime-compose:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime-compose:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -2965,23 +2965,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/0f790ce151911010d537cd20452675017ff25fdff1fb5cdf499bf3a05ad42caa.txt",
-          "sha256": "0f790ce151911010d537cd20452675017ff25fdff1fb5cdf499bf3a05ad42caa",
-          "source_filename": "lifecycle-runtime-compose-2.10.0.pom"
+          "path": "licenses/android/poms/00201073f9ebc99f72b90255017d45e63bc837372557f8091acc06fa8648c41d.txt",
+          "sha256": "00201073f9ebc99f72b90255017d45e63bc837372557f8091acc06fa8648c41d",
+          "source_filename": "lifecycle-runtime-compose-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
           "filename": "lifecycle-runtime-compose.aar",
-          "sha256": "46e996d526829596f6db4626169a967f056fde7103507ff596bcd177b73c3675"
+          "sha256": "74ba4d662557b0d88d32301f63b1e995c9d1b7d9e48dd72d1476c1d252b2d944"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime-compose-android:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime-compose-android:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3009,18 +3009,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/807830efa27130649286b0061c972ad9dc0b1a61d1bfc2d71a2e8ddf71f62bc5.txt",
-          "sha256": "807830efa27130649286b0061c972ad9dc0b1a61d1bfc2d71a2e8ddf71f62bc5",
-          "source_filename": "lifecycle-runtime-compose-android-2.10.0.pom"
+          "path": "licenses/android/poms/8fee5fc20edc4b3e3a7e24ce22c81f34666b37311639750860362ab9f227bca7.txt",
+          "sha256": "8fee5fc20edc4b3e3a7e24ce22c81f34666b37311639750860362ab9f227bca7",
+          "source_filename": "lifecycle-runtime-compose-android-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime-ktx:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime-ktx:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3042,23 +3042,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/060ad1753381e7af9d7a5b89829f394ef6fd47f77e31ba4c812462bc37bda618.txt",
-          "sha256": "060ad1753381e7af9d7a5b89829f394ef6fd47f77e31ba4c812462bc37bda618",
-          "source_filename": "lifecycle-runtime-ktx-2.10.0.pom"
+          "path": "licenses/android/poms/ac21ea10bcddce8e521f47e36679cd3648979d5b0001acd7fd58f2dc55f14d9c.txt",
+          "sha256": "ac21ea10bcddce8e521f47e36679cd3648979d5b0001acd7fd58f2dc55f14d9c",
+          "source_filename": "lifecycle-runtime-ktx-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
           "filename": "lifecycle-runtime-ktx.aar",
-          "sha256": "871883703339f87284d232cb436e317c6f4af5612d92b43f27c6b13b92109fa7"
+          "sha256": "e455fb2d40292c6050d33fbfc5d7575487f957e17ddbbe38aa12f58088ce315a"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-runtime-ktx-android:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-runtime-ktx-android:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3086,18 +3086,61 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/5c1a269dd0f0ace87f22832883b898bd7b4252d6a87f04c17347d83e3128660e.txt",
-          "sha256": "5c1a269dd0f0ace87f22832883b898bd7b4252d6a87f04c17347d83e3128660e",
-          "source_filename": "lifecycle-runtime-ktx-android-2.10.0.pom"
+          "path": "licenses/android/poms/acbd085226fa42d2c55288f19309bb52fb92efb286448a3da05149c6ab2b6eb9.txt",
+          "sha256": "acbd085226fa42d2c55288f19309bb52fb92efb286448a3da05149c6ab2b6eb9",
+          "source_filename": "lifecycle-runtime-ktx-android-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "lifecycle-service-2.11.1.aar",
+          "sha256": "741bb5eb9df9076cf737f391f66701a7c05546fd8929f338f968ef192f234df3"
+        }
+      ],
+      "group": "androidx.lifecycle",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-service:2.11.1",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "lifecycle-service",
+      "notices": [
+        {
+          "archive_entry": "META-INF/androidx/lifecycle/lifecycle-service/LICENSE.txt",
+          "artifact_filename": "lifecycle-service-2.11.1.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/fefe4983adb7b6dac86d548eadf06a43fd9f5f5ca1b7ad6b7bc06fca94b52951.txt",
+          "sha256": "fefe4983adb7b6dac86d548eadf06a43fd9f5f5ca1b7ad6b7bc06fca94b52951",
+          "source_filename": "lifecycle-service-2.11.1.pom"
+        }
+      ],
+      "version": "2.11.1"
     },
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-viewmodel:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-viewmodel:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3119,23 +3162,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/1d860aff0ca598d48e8e83da3f4e6769078498574a18d3b889ec2b8c4090b198.txt",
-          "sha256": "1d860aff0ca598d48e8e83da3f4e6769078498574a18d3b889ec2b8c4090b198",
-          "source_filename": "lifecycle-viewmodel-2.10.0.pom"
+          "path": "licenses/android/poms/49889a7b5c09358ecb8278974518bec11e4fcbe7849645ffa4bde0df53641bb7.txt",
+          "sha256": "49889a7b5c09358ecb8278974518bec11e4fcbe7849645ffa4bde0df53641bb7",
+          "source_filename": "lifecycle-viewmodel-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
           "filename": "lifecycle-viewmodel.aar",
-          "sha256": "9303287030027ca0b8cf98a748ddeb121ec1bfa1312c0069428e4765bbabce78"
+          "sha256": "5305020bb0eb1944014407ec16b1c056eba196baa5a4693c05b2267d32e96331"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-viewmodel-android:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-android:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3163,23 +3206,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/0aa171a50f50a85c90687ad82dcd37f31afdd1bfd2463c215d1322960e51e228.txt",
-          "sha256": "0aa171a50f50a85c90687ad82dcd37f31afdd1bfd2463c215d1322960e51e228",
-          "source_filename": "lifecycle-viewmodel-android-2.10.0.pom"
+          "path": "licenses/android/poms/531c1abdf880dc6c6a8db6ff451897973fa72c272d4a834340f95a039529ddb4.txt",
+          "sha256": "531c1abdf880dc6c6a8db6ff451897973fa72c272d4a834340f95a039529ddb4",
+          "source_filename": "lifecycle-viewmodel-android-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "lifecycle-viewmodel-ktx-2.10.0.aar",
-          "sha256": "54295ac86b67886dc0613e38f621c531995d0662005fc763e340e19a90994f84"
+          "filename": "lifecycle-viewmodel-ktx-2.11.1.aar",
+          "sha256": "9319f246bb273721a50cd03b50536cbb29f01694ce4df3c132787946dbb32070"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3190,7 +3233,7 @@
       "notices": [
         {
           "archive_entry": "META-INF/androidx/lifecycle/lifecycle-viewmodel-ktx/LICENSE.txt",
-          "artifact_filename": "lifecycle-viewmodel-ktx-2.10.0.aar",
+          "artifact_filename": "lifecycle-viewmodel-ktx-2.11.1.aar",
           "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
           "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
         },
@@ -3207,18 +3250,18 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/e139dbb1a00ce08aaed86557aa968eec7151d6d4b304c324e2e572275aacd908.txt",
-          "sha256": "e139dbb1a00ce08aaed86557aa968eec7151d6d4b304c324e2e572275aacd908",
-          "source_filename": "lifecycle-viewmodel-ktx-2.10.0.pom"
+          "path": "licenses/android/poms/a70c03d3d78a4a78dee21d05e78e7dbb0ad4dd6b34bcf5a3fdef7e296b9d7dd3.txt",
+          "sha256": "a70c03d3d78a4a78dee21d05e78e7dbb0ad4dd6b34bcf5a3fdef7e296b9d7dd3",
+          "source_filename": "lifecycle-viewmodel-ktx-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3240,23 +3283,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/59656ffcae1e0e147043b0d6d89966a5f96752f05291ebfa028406ed94444dd1.txt",
-          "sha256": "59656ffcae1e0e147043b0d6d89966a5f96752f05291ebfa028406ed94444dd1",
-          "source_filename": "lifecycle-viewmodel-savedstate-2.10.0.pom"
+          "path": "licenses/android/poms/659fdd4c7197e0cfc79075a273d7e74ce9f993d2cc4a980cc2b774593d77c34b.txt",
+          "sha256": "659fdd4c7197e0cfc79075a273d7e74ce9f993d2cc4a980cc2b774593d77c34b",
+          "source_filename": "lifecycle-viewmodel-savedstate-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
           "filename": "lifecycle-viewmodel-savedstate.aar",
-          "sha256": "19404239fa584322c2f81e9659e162bc011b746d29dc950a11d260624d83225e"
+          "sha256": "0956b541392dbb4f05387b045829079433276c6fc221fc494e9cf4378cc95448"
         }
       ],
       "group": "androidx.lifecycle",
-      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.10.0",
-      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.10.0",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.1",
+      "id": "androidx.lifecycle:lifecycle-viewmodel-savedstate-android:2.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3284,23 +3327,60 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/5fcd429ba57e1dde1b438534e53c23d6274d234e33c748963f6faa9f81933c87.txt",
-          "sha256": "5fcd429ba57e1dde1b438534e53c23d6274d234e33c748963f6faa9f81933c87",
-          "source_filename": "lifecycle-viewmodel-savedstate-android-2.10.0.pom"
+          "path": "licenses/android/poms/9864405bfa5043a6feb82e768bf8438c2d0e6a66919091a49c5ccdd8294cb4d9.txt",
+          "sha256": "9864405bfa5043a6feb82e768bf8438c2d0e6a66919091a49c5ccdd8294cb4d9",
+          "source_filename": "lifecycle-viewmodel-savedstate-android-2.11.1.pom"
         }
       ],
-      "version": "2.10.0"
+      "version": "2.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-common-1.8.0.aar",
-          "sha256": "001efb6ce0d21965a32c17b9c5be317c07c8722fb680601b19906f64064536b2"
+          "filename": "media-1.7.0.aar",
+          "sha256": "81a199ee87c6d3d59fb35f7dbec71b3f1d507128611099b6ac3a4b1c5a0bf1f9"
+        }
+      ],
+      "group": "androidx.media",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/media#1.7.0",
+      "id": "androidx.media:media:1.7.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "media",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/696656b7e3ebdeef216edb2d8bbaa0f395248864c2fc34b199fbc24f3266b8e1.txt",
+          "sha256": "696656b7e3ebdeef216edb2d8bbaa0f395248864c2fc34b199fbc24f3266b8e1",
+          "source_filename": "media-1.7.0.pom"
+        }
+      ],
+      "version": "1.7.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-common-1.11.1.aar",
+          "sha256": "50813cf219c7c93ed8a32a750891ca6d1280729ecf7a90c49567adacd67ef31b"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-common:1.8.0",
+      "id": "androidx.media3:media3-common:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3321,23 +3401,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/ce750d72f014571accb524eb85f964be076b0fb1baf7e9c8d7655ef8cb5620a8.txt",
-          "sha256": "ce750d72f014571accb524eb85f964be076b0fb1baf7e9c8d7655ef8cb5620a8",
-          "source_filename": "media3-common-1.8.0.pom"
+          "path": "licenses/android/poms/146d4b5763b1393f6ce63075fe6e4a6b20a25bd88642081337d5e1d0856d18ce.txt",
+          "sha256": "146d4b5763b1393f6ce63075fe6e4a6b20a25bd88642081337d5e1d0856d18ce",
+          "source_filename": "media3-common-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-container-1.8.0.aar",
-          "sha256": "3860a15aa5b2a2baf2dcde38c3b638a384a84daf4855ac47867714c9dac0368d"
+          "filename": "media3-container-1.11.1.aar",
+          "sha256": "930fca2f018f06f1d08c12599f8c97f31eddbd728edee5de06eb53a882f8fc54"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-container:1.8.0",
+      "id": "androidx.media3:media3-container:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3358,23 +3438,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a1cef1739f14f3f27876b4d32807f217c55823f5150eb349e7e9aaba9600c5ee.txt",
-          "sha256": "a1cef1739f14f3f27876b4d32807f217c55823f5150eb349e7e9aaba9600c5ee",
-          "source_filename": "media3-container-1.8.0.pom"
+          "path": "licenses/android/poms/1ef9ab1218b7c78ed5cf79455c8dc082e5c1277495ee36a3bcd5fb5e00164447.txt",
+          "sha256": "1ef9ab1218b7c78ed5cf79455c8dc082e5c1277495ee36a3bcd5fb5e00164447",
+          "source_filename": "media3-container-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-database-1.8.0.aar",
-          "sha256": "13bf4ccce6bc9e8ef8e04a62e90fa6c1589b89bee8633f0db9f61ae2c23f6ef6"
+          "filename": "media3-database-1.11.1.aar",
+          "sha256": "520e6f814e42a7d428db187ac073b453c0fcba0f4f5f4edd1cf33fafd2cfb740"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-database:1.8.0",
+      "id": "androidx.media3:media3-database:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3395,23 +3475,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/6b5ae324b235756b9a6dc490982f7c70da10b9fb32ddc2fdf10ba3a0b3620bc6.txt",
-          "sha256": "6b5ae324b235756b9a6dc490982f7c70da10b9fb32ddc2fdf10ba3a0b3620bc6",
-          "source_filename": "media3-database-1.8.0.pom"
+          "path": "licenses/android/poms/1b7e2419d3f839764d3646a1d8552092c1e7e58b8e75371502cee9055841a3c9.txt",
+          "sha256": "1b7e2419d3f839764d3646a1d8552092c1e7e58b8e75371502cee9055841a3c9",
+          "source_filename": "media3-database-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-datasource-1.8.0.aar",
-          "sha256": "9bb676ab1f259b822b30f00755879c6111d7e88466622f9041d588fc7aeb6915"
+          "filename": "media3-datasource-1.11.1.aar",
+          "sha256": "490fd23c7562a6a1183d63bf854b291ae3a77dce5a151450aa1937148c80c60b"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-datasource:1.8.0",
+      "id": "androidx.media3:media3-datasource:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3432,23 +3512,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/bc5acf3073f49e780875d3e3e62a1b3b839dfca5a03e6804975768c48d12c1e6.txt",
-          "sha256": "bc5acf3073f49e780875d3e3e62a1b3b839dfca5a03e6804975768c48d12c1e6",
-          "source_filename": "media3-datasource-1.8.0.pom"
+          "path": "licenses/android/poms/947de388b37b2c3209bee98f3af6b5ba900485c1f8ca5cb25869dd11b6fedca9.txt",
+          "sha256": "947de388b37b2c3209bee98f3af6b5ba900485c1f8ca5cb25869dd11b6fedca9",
+          "source_filename": "media3-datasource-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-datasource-okhttp-1.8.0.aar",
-          "sha256": "f93f9f3fc32af9526c30466591435dfffc24171652221e716537d36a743def9e"
+          "filename": "media3-datasource-okhttp-1.11.1.aar",
+          "sha256": "e34237025865cc24168fcc9653d52ce66ad92d2cfdd2068e751a919846b76908"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-datasource-okhttp:1.8.0",
+      "id": "androidx.media3:media3-datasource-okhttp:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3469,23 +3549,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/6c8eb70a74c0a7fdbcda28ed6dc82a873b37f6ab63bd6f18a454851ca86c10ce.txt",
-          "sha256": "6c8eb70a74c0a7fdbcda28ed6dc82a873b37f6ab63bd6f18a454851ca86c10ce",
-          "source_filename": "media3-datasource-okhttp-1.8.0.pom"
+          "path": "licenses/android/poms/f2fc4a067b4245885f366b3bd8d8f6e688121169986dba5b78a76d8f1ae5cafe.txt",
+          "sha256": "f2fc4a067b4245885f366b3bd8d8f6e688121169986dba5b78a76d8f1ae5cafe",
+          "source_filename": "media3-datasource-okhttp-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-decoder-1.8.0.aar",
-          "sha256": "ffa96597c2418de39d6b24975c788d3aa4bdab00fb89e6b5b22aef2a49a919e8"
+          "filename": "media3-decoder-1.11.1.aar",
+          "sha256": "c3bcd704959026e0d644b0260f9e682a2e26e7357c2cf82d990bcb323f800d49"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-decoder:1.8.0",
+      "id": "androidx.media3:media3-decoder:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3506,23 +3586,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/dbf6a3d9596a97bf6c4cd88a039626af9bfc09fc17dbd648e31a0bca72b3e23f.txt",
-          "sha256": "dbf6a3d9596a97bf6c4cd88a039626af9bfc09fc17dbd648e31a0bca72b3e23f",
-          "source_filename": "media3-decoder-1.8.0.pom"
+          "path": "licenses/android/poms/a0e4e32378b098da0399303e787d6b05ab3e928a38364ed54cbf6873516eb81f.txt",
+          "sha256": "a0e4e32378b098da0399303e787d6b05ab3e928a38364ed54cbf6873516eb81f",
+          "source_filename": "media3-decoder-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-exoplayer-1.8.0.aar",
-          "sha256": "606275b20c57e5991834470457a23576ffd0e92db5bfa2a4562ac1782d2166fb"
+          "filename": "media3-exoplayer-1.11.1.aar",
+          "sha256": "588592baec110837c33ce0c82bb76464203e6b0621177bbe5d88779001a6f1ed"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-exoplayer:1.8.0",
+      "id": "androidx.media3:media3-exoplayer:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3543,23 +3623,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/1fb6ccabf0e6e5ff906aae5f025a26bb174bdfb035e40235e461fa8603568d57.txt",
-          "sha256": "1fb6ccabf0e6e5ff906aae5f025a26bb174bdfb035e40235e461fa8603568d57",
-          "source_filename": "media3-exoplayer-1.8.0.pom"
+          "path": "licenses/android/poms/f540fd426f3ed2cf58792fad094052876817d764f88b2a072e530105dfe9d797.txt",
+          "sha256": "f540fd426f3ed2cf58792fad094052876817d764f88b2a072e530105dfe9d797",
+          "source_filename": "media3-exoplayer-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-exoplayer-hls-1.8.0.aar",
-          "sha256": "cc7fe465f7e35c5992946ea257b6014b722d29d4cd0d2d1ac39dc712817879f7"
+          "filename": "media3-exoplayer-hls-1.11.1.aar",
+          "sha256": "bd7aeac8dc60b3ee926eddbe05e29f27dc53c81514cae3271b2edab693f34262"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-exoplayer-hls:1.8.0",
+      "id": "androidx.media3:media3-exoplayer-hls:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3580,23 +3660,23 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/a83d37484c8aaa9b390dac5a0682a769511bf4e93f09b751bb511c5cae3b1fef.txt",
-          "sha256": "a83d37484c8aaa9b390dac5a0682a769511bf4e93f09b751bb511c5cae3b1fef",
-          "source_filename": "media3-exoplayer-hls-1.8.0.pom"
+          "path": "licenses/android/poms/b6f009ec8863fe6f6cbd70d80f331bb7737f13c1fa610fd4b385f9971c7d8b2b.txt",
+          "sha256": "b6f009ec8863fe6f6cbd70d80f331bb7737f13c1fa610fd4b385f9971c7d8b2b",
+          "source_filename": "media3-exoplayer-hls-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-extractor-1.8.0.aar",
-          "sha256": "778312cd8a9975debd50c86a20ae4ed7b0770ff43e9b72acfb6664b6ed36d3ae"
+          "filename": "media3-extractor-1.11.1.aar",
+          "sha256": "6b2d58d23a0c53425249d8b7c945600019d61a8b404c8fb8cd9ca860c5738508"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-extractor:1.8.0",
+      "id": "androidx.media3:media3-extractor:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3617,23 +3697,60 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/3c91f732804b0a12a6a8911435dd3c2fc7316fd203cc33d91caf64d14df9d423.txt",
-          "sha256": "3c91f732804b0a12a6a8911435dd3c2fc7316fd203cc33d91caf64d14df9d423",
-          "source_filename": "media3-extractor-1.8.0.pom"
+          "path": "licenses/android/poms/c8d99e648dbcb0197c6d85bd2dd10014fc8d2dd1ea2ea3e1fd51507bdfc0f500.txt",
+          "sha256": "c8d99e648dbcb0197c6d85bd2dd10014fc8d2dd1ea2ea3e1fd51507bdfc0f500",
+          "source_filename": "media3-extractor-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [
         {
-          "filename": "media3-ui-1.8.0.aar",
-          "sha256": "9f39a0ac855625a9e3cd105bcf77c3062ec420b2ac8a476fc34455f553ffe966"
+          "filename": "media3-session-1.11.1.aar",
+          "sha256": "bc7a495f10fb9964ffc76c50b3aea7e65af249d1b667af6713945a8dc181577e"
         }
       ],
       "group": "androidx.media3",
       "homepage": null,
-      "id": "androidx.media3:media3-ui:1.8.0",
+      "id": "androidx.media3:media3-session:1.11.1",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "media3-session",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/66dd3ce9f4b6efc0d240dc9fb771ebcb8dae6f74af926996698871166b39c2e4.txt",
+          "sha256": "66dd3ce9f4b6efc0d240dc9fb771ebcb8dae6f74af926996698871166b39c2e4",
+          "source_filename": "media3-session-1.11.1.pom"
+        }
+      ],
+      "version": "1.11.1"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "media3-ui-1.11.1.aar",
+          "sha256": "bbd94f6d0e504931235d87275c3c5bf4f0a48e0008d8d12efc79f96fc8a3011f"
+        }
+      ],
+      "group": "androidx.media3",
+      "homepage": null,
+      "id": "androidx.media3:media3-ui:1.11.1",
       "licenses": [
         {
           "name": "The Apache Software License, Version 2.0",
@@ -3654,12 +3771,12 @@
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/74fca0f95a81eafcfa3ba1d5f7c4223839be2c9a40136669fdb0d7da758aa64f.txt",
-          "sha256": "74fca0f95a81eafcfa3ba1d5f7c4223839be2c9a40136669fdb0d7da758aa64f",
-          "source_filename": "media3-ui-1.8.0.pom"
+          "path": "licenses/android/poms/d8b304aa239e0d09ab8bc841e1eb37e4d26a28bf87cfed99279376e8eb20da30.txt",
+          "sha256": "d8b304aa239e0d09ab8bc841e1eb37e4d26a28bf87cfed99279376e8eb20da30",
+          "source_filename": "media3-ui-1.11.1.pom"
         }
       ],
-      "version": "1.8.0"
+      "version": "1.11.1"
     },
     {
       "artifacts": [],
@@ -3734,6 +3851,83 @@
           "path": "licenses/android/poms/b0cf4fc58c165b9d1ee4836e6e21d512afebf8841746a9e2bd5fddf5d3a7714e.txt",
           "sha256": "b0cf4fc58c165b9d1ee4836e6e21d512afebf8841746a9e2bd5fddf5d3a7714e",
           "source_filename": "navigationevent-android-1.1.0.pom"
+        }
+      ],
+      "version": "1.1.0"
+    },
+    {
+      "artifacts": [],
+      "group": "androidx.navigationevent",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/navigationevent#1.1.0",
+      "id": "androidx.navigationevent:navigationevent-compose:1.1.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "navigationevent-compose",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugAndroidTestRuntimeClasspath",
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/0002ba7a66709ffa1ad3b55675f2fe5cabe00f65f3abe30ae30576698ad9ce14.txt",
+          "sha256": "0002ba7a66709ffa1ad3b55675f2fe5cabe00f65f3abe30ae30576698ad9ce14",
+          "source_filename": "navigationevent-compose-1.1.0.pom"
+        }
+      ],
+      "version": "1.1.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "navigationevent-compose.aar",
+          "sha256": "487fd434793393f4c6d2ceac0a9f5fc6d23b682f508ff6ff18793907b5882032"
+        }
+      ],
+      "group": "androidx.navigationevent",
+      "homepage": "https://developer.android.com/jetpack/androidx/releases/navigationevent#1.1.0",
+      "id": "androidx.navigationevent:navigationevent-compose-android:1.1.0",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "navigationevent-compose-android",
+      "notices": [
+        {
+          "archive_entry": "META-INF/androidx/navigationevent/navigationevent-compose/LICENSE.txt",
+          "artifact_filename": "navigationevent-compose.aar",
+          "path": "licenses/android/notices/809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0.txt",
+          "sha256": "809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0"
+        },
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugAndroidTestRuntimeClasspath",
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/3528fc88ebfcaa55b4573015483ae555a3e1378ed6ab3005bab9131afea8ea69.txt",
+          "sha256": "3528fc88ebfcaa55b4573015483ae555a3e1378ed6ab3005bab9131afea8ea69",
+          "source_filename": "navigationevent-compose-android-1.1.0.pom"
         }
       ],
       "version": "1.1.0"
@@ -5460,38 +5654,6 @@
         }
       ],
       "version": "23.0.0"
-    },
-    {
-      "artifacts": [],
-      "group": "org.jetbrains.kotlin",
-      "homepage": "https://kotlinlang.org/",
-      "id": "org.jetbrains.kotlin:kotlin-bom:1.8.0",
-      "licenses": [
-        {
-          "name": "The Apache Software License, Version 2.0",
-          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
-        }
-      ],
-      "name": "kotlin-bom",
-      "notices": [
-        {
-          "path": "licenses/standard/Apache-2.0.txt",
-          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
-        }
-      ],
-      "scopes": [
-        "debugUnitTestRuntimeClasspath",
-        "releaseRuntimeClasspath"
-      ],
-      "source_metadata": [
-        {
-          "parent_index": 0,
-          "path": "licenses/android/poms/681f9878548c0a149c678092fd8b1f4cc7c5c41ba1b24397101c1073a6c76dda.txt",
-          "sha256": "681f9878548c0a149c678092fd8b1f4cc7c5c41ba1b24397101c1073a6c76dda",
-          "source_filename": "kotlin-bom-1.8.0.pom"
-        }
-      ],
-      "version": "1.8.0"
     },
     {
       "artifacts": [

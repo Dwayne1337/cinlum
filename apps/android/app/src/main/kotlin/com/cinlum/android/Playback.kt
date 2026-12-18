@@ -2,7 +2,6 @@ package com.cinlum.android
 
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
-import android.os.Build
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -211,13 +210,13 @@ private class LiveLoadControl : DefaultLoadControl() {
     val target = BufferTarget(minOf(Runtime.getRuntime().maxMemory() / 5, 64L * 1024 * 1024).toInt())
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
-        target.continueLoading(parameters.bufferedDurationUs, allocator.totalBytesAllocated)
+        target.continueLoading(parameters.bufferedDurationUs, getAllocator(parameters.playerId).totalBytesAllocated)
             ?: super.shouldContinueLoading(parameters)
 
     // A high bitrate can fill the manual byte budget before ExoPlayer's usual
     // startup threshold. Do not wait for bytes we have stopped requesting.
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
-        target.atLimit(allocator.totalBytesAllocated) || super.shouldStartPlayback(parameters)
+        target.atLimit(getAllocator(parameters.playerId).totalBytesAllocated) || super.shouldStartPlayback(parameters)
 }
 
 internal fun canEnterPictureInPicture(playing: Boolean, videoSelected: Boolean, finishing: Boolean) =
@@ -232,32 +231,21 @@ private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Play
         }
         fun eligible() = canEnterPictureInPicture(player.isPlaying,
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO), activity.isFinishing)
-        // Android 12 handles the Home gesture directly. Older versions
-        // need an explicit request while the activity is still visible.
-        if (Build.VERSION.SDK_INT >= 31) {
-            fun autoEnter(enabled: Boolean) {
-                activity.setPictureInPictureParams(PictureInPictureParams.Builder()
-                    .setAutoEnterEnabled(enabled).build())
+        fun autoEnter(enabled: Boolean) {
+            activity.setPictureInPictureParams(PictureInPictureParams.Builder()
+                .setAutoEnterEnabled(enabled).build())
+        }
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TRACKS_CHANGED))
+                    autoEnter(eligible())
             }
-            val listener = object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TRACKS_CHANGED))
-                        autoEnter(eligible())
-                }
-            }
-            player.addListener(listener)
-            autoEnter(eligible())
-            onDispose {
-                player.removeListener(listener)
-                autoEnter(false)
-            }
-        } else {
-            val leave = Runnable {
-                if (eligible() && !activity.isInPictureInPictureMode)
-                    activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
-            }
-            activity.addOnUserLeaveHintListener(leave)
-            onDispose { activity.removeOnUserLeaveHintListener(leave) }
+        }
+        player.addListener(listener)
+        autoEnter(eligible())
+        onDispose {
+            player.removeListener(listener)
+            autoEnter(false)
         }
     }
 }
