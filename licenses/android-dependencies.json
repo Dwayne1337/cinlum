@@ -5048,6 +5048,49 @@
       "version": "9999.0-empty-to-avoid-conflict-with-guava"
     },
     {
+      "artifacts": [
+        {
+          "filename": "core-3.5.4.jar",
+          "sha256": "71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13"
+        }
+      ],
+      "group": "com.google.zxing",
+      "homepage": "https://github.com/zxing/zxing",
+      "id": "com.google.zxing:core:3.5.4",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "core",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/502c7368ae869f15428c020a2432eec9dde7436454f3edd1816e0d4b3d0609bf.txt",
+          "sha256": "502c7368ae869f15428c020a2432eec9dde7436454f3edd1816e0d4b3d0609bf",
+          "source_filename": "core-3.5.4.pom"
+        },
+        {
+          "parent_index": 1,
+          "path": "licenses/android/poms/9133f322d86101c5c478c08ea3d6734dc376423937ddab1aa2a06aae24fc85c9.txt",
+          "sha256": "9133f322d86101c5c478c08ea3d6734dc376423937ddab1aa2a06aae24fc85c9",
+          "source_filename": "zxing-parent-3.5.4.pom"
+        }
+      ],
+      "version": "3.5.4"
+    },
+    {
       "artifacts": [],
       "group": "com.squareup.okhttp3",
       "homepage": "https://lysine.dev/okhttp/",

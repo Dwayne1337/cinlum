@@ -115,15 +115,32 @@ internal fun AppSettings.skipMode(kind: MarkerKind): SkipMode = when (kind) {
     else -> SkipMode.SHOW_BUTTON
 }
 
+internal val Hub.homeShelf: Boolean get() = hubKey.lowercase().let { key ->
+    key == "continue_watching" || key == "next_up" || key.startsWith("nextup:") ||
+        key.startsWith("recent_") || key.startsWith("recentlyadded")
+}
+
+internal val LibrarySection.layoutId get() = "$serverId::$id"
+
+internal fun LibraryState.orderedLibraries(settings: AppSettings?): List<LibrarySection> {
+    val order = settings?.sidebarLibraryOrder.orEmpty().withIndex().associate { it.value to it.index }
+    return libraries.sortedBy { order[it.layoutId] ?: Int.MAX_VALUE }
+}
+
+internal fun LibraryState.visibleCatalog(settings: AppSettings?) = copy(
+    hubs = orderedHubs(this, settings).filterNot { it.id in settings?.hiddenHomeSections.orEmpty() },
+    libraries = orderedLibraries(settings).filterNot { it.layoutId in settings?.hiddenSidebarItems.orEmpty() }
+)
+
 internal fun orderedHubs(state: LibraryState, settings: AppSettings?): List<Hub> {
     val order = settings?.homeSectionOrder.orEmpty().withIndex().associate { it.value to it.index }
-    return state.hubs.sortedBy { order[it.hubKey] ?: Int.MAX_VALUE }
+    return state.hubs.filter { it.homeShelf }.sortedBy { order[it.id] ?: Int.MAX_VALUE }
 }
 
 @Composable
 fun CustomizeHome(model: LibraryModel, state: LibraryState) {
     val settings = model.settings ?: return
-    val shelves = orderedHubs(state, settings).distinctBy { it.hubKey }
+    val shelves = orderedHubs(state, settings).distinctBy { it.id }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Section("Accent color")
@@ -135,19 +152,51 @@ fun CustomizeHome(model: LibraryModel, state: LibraryState) {
                 }
             }
         }
+        item { Section("More shortcuts") }
+        items(shortcuts) { shortcut ->
+            val hidden = shortcut.id in settings.hiddenSidebarItems
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(!hidden, {
+                    model.updateSettings { copy(hiddenSidebarItems = if (hidden) hiddenSidebarItems - shortcut.id
+                        else hiddenSidebarItems + shortcut.id) }
+                })
+                Text(shortcut.page.title)
+            }
+        }
+        val libraries = state.orderedLibraries(settings)
+        if (libraries.isNotEmpty()) item { Section("Libraries") }
+        items(libraries.size) { i ->
+            val library = libraries[i]
+            val hidden = library.layoutId in settings.hiddenSidebarItems
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(!hidden, {
+                    model.updateSettings { copy(hiddenSidebarItems = if (hidden) hiddenSidebarItems - library.layoutId
+                        else hiddenSidebarItems + library.layoutId) }
+                })
+                Column(Modifier.weight(1f)) {
+                    Text(library.title)
+                    Caption(library.serverName)
+                }
+                for (delta in listOf(-1, 1)) TextButton({
+                    val keys = libraries.map { it.layoutId }.toMutableList()
+                    java.util.Collections.swap(keys, i, i + delta)
+                    model.updateSettings { copy(sidebarLibraryOrder = keys + sidebarLibraryOrder.filterNot { it in keys }) }
+                }, enabled = i + delta in libraries.indices && !model.saving) { Text(if (delta < 0) "Up" else "Down") }
+            }
+        }
         item { Section("Home shelves") }
         if (shelves.isEmpty()) item { Caption("Available shelves appear after connecting a server.") }
         items(shelves.size) { i ->
             val shelf = shelves[i]
-            val hidden = shelf.hubKey in settings.hiddenHomeSections
+            val hidden = shelf.id in settings.hiddenHomeSections
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(!hidden, {
-                    model.updateSettings { copy(hiddenHomeSections = if (hidden) hiddenHomeSections - shelf.hubKey
-                        else hiddenHomeSections + shelf.hubKey) }
+                    model.updateSettings { copy(hiddenHomeSections = if (hidden) hiddenHomeSections - shelf.id
+                        else hiddenHomeSections + shelf.id) }
                 })
                 Text(shelf.title, Modifier.weight(1f))
                 for (delta in listOf(-1, 1)) TextButton({
-                    val keys = shelves.map { it.hubKey }.toMutableList()
+                    val keys = shelves.map { it.id }.toMutableList()
                     java.util.Collections.swap(keys, i, i + delta)
                     model.updateSettings { copy(homeSectionOrder = keys + homeSectionOrder.filterNot { it in keys }) }
                 }, enabled = i + delta in shelves.indices && !model.saving) { Text(if (delta < 0) "Up" else "Down") }

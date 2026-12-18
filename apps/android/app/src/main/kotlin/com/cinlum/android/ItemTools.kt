@@ -19,6 +19,7 @@ fun ItemTools(model: LibraryModel, item: MediaItem, open: (Page) -> Unit) {
     Column {
         val run = rememberAction()
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { LinkCode(engine.buildItemDeepLink(item.serverId, item.id, profile)) }
             if (item.mediaType in listOf(MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK)) item {
                 PrimaryAction("Instant Mix") { run {
                     val queue = nativeCall { engine.getInstantMix(item.serverId, item.id) }

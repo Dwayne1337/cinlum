@@ -106,6 +106,7 @@ sealed class Page(val title: String) {
     class CatalogItemPage(val seed: CatalogItem) : Page(seed.title)
     class Person(val person: PersonCredit, val server: String?) : Page(person.name)
     class Tools(val item: MediaItem) : Page(item.title)
+    data object Discover : Page("Discover")
     data object Customize : Page("Customize Home")
     data object Music : Page("Now playing")
     data object Downloads : Page("Downloads")
@@ -228,6 +229,13 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
                         CompositionLocalProvider(LocalMediaActions provides cardActions) {
                             when (current) {
+                                Page.Discover -> {
+                                    val rows = state.hubs.filterNot { it.homeShelf }
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        if (rows.isEmpty()) item { Caption("No recommendations available.") }
+                                        items(rows) { Shelf(it.title, it.items, open) }
+                                    }
+                                }
                                 Page.Customize -> CustomizeHome(model, state)
                                 Page.Music -> {
                                     if (model.music.current == null) LaunchedEffect(Unit) { pop() }
@@ -254,8 +262,9 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Profiles -> Profiles(model, state)
                                 Page.Servers -> Servers(model, state, open)
                                 null -> when (model.tab) {
-                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state.copy(hubs = orderedHubs(state, model.settings).filterNot { it.hubKey in model.settings?.hiddenHomeSections.orEmpty() }), model.tab, model.refreshing, compact, open)
-                                    Tab.MORE -> More(open)
+                                    Tab.HOME, Tab.LIBRARIES -> Catalog(
+                                        state.visibleCatalog(model.settings), model.tab, model.refreshing, compact, open)
+                                    Tab.MORE -> More(model.settings, open)
                                     Tab.SEARCH -> Search(model.engine, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
@@ -338,17 +347,9 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact:
             Caption("Couldn't refresh " + state.unavailable.joinToString())
         }
         if (tab == Tab.LIBRARIES || state.hubs.isEmpty()) {
-            state.libraries.groupBy { it.serverId }.forEach { (_, libraries) ->
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Section(libraries.first().serverName)
-                        libraries.forEach { lib ->
-                            Entry(lib.title, lib.itemCount?.let { "$it items" }.orEmpty(), libraryIcon(lib.kind)) {
-                                open(Page.Library(lib))
-                            }
-                        }
-                    }
-                }
+            items(state.libraries, key = { it.layoutId }) { lib ->
+                Entry(lib.title, listOfNotNull(lib.serverName, lib.itemCount?.let { "$it items" }).joinToString(" · "),
+                    libraryIcon(lib.kind)) { open(Page.Library(lib)) }
             }
             if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
         } else {

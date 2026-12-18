@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -110,5 +111,24 @@ internal fun PendingLink(model: LibraryModel, state: LibraryState) {
                 val secret = pin.text.toString().ifBlank { null }
                 model.change { switchProfileAuthenticated(user.id, secret) }
             }, enabled = !user.isPinProtected || pin.text.isNotBlank()) { Text("Continue") } })
+    }
+}
+
+@Composable
+internal fun LinkCode(link: String) {
+    var visible by remember(link) { mutableStateOf(false) }
+    TextButton({ visible = !visible }) { Text(if (visible) "Hide link" else "Show link and QR code") }
+    if (visible) {
+        androidx.compose.foundation.text.selection.SelectionContainer { Text(link) }
+        Load({
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(link, com.google.zxing.BarcodeFormat.QR_CODE,
+                640, 640, mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"))
+            val pixels = IntArray(matrix.width * matrix.height) { index ->
+                if (matrix[index % matrix.width, index / matrix.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
+            android.graphics.Bitmap.createBitmap(pixels, matrix.width, matrix.height, android.graphics.Bitmap.Config.ARGB_8888)
+        }) { bitmap ->
+            androidx.compose.foundation.Image(bitmap.asImageBitmap(), "Cinlum link QR code", Modifier.size(240.dp))
+        }
     }
 }

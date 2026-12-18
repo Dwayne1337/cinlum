@@ -957,7 +957,7 @@ Their original repositories provide their source, license, and attribution.
 
 ## Complete Android dependency inventory
 
-The locked runtime and test graphs resolve **157 Android components**.
+The locked runtime and test graphs resolve **158 Android components**.
 A `runtime` row is part of the release classpath; `tests` marks a test-only component.
 POM license declarations and embedded JAR/AAR notices are preserved under `licenses/android/`.
 
@@ -1094,6 +1094,7 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `com.google.guava:failureaccess` | 1.0.3 | Apache License, Version 2.0 | runtime |
 | `com.google.guava:guava` | 33.8.0-android | Apache License, Version 2.0 | runtime |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | The Apache Software License, Version 2.0 | runtime |
+| `com.google.zxing:core` | 3.5.4 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp-android` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okio:okio` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |

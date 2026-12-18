@@ -17,14 +17,22 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal data class Shortcut(val id: String, val page: Page, val caption: String)
+internal val shortcuts = listOf(
+    Shortcut("discover", Page.Discover, "Recommendations from your servers"),
+    Shortcut("explore", Page.Explore, "Discover titles and request media"),
+    Shortcut("liveTV", Page.Live, "Channels and DVR schedule"),
+    Shortcut("downloads", Page.Downloads, "Offline media and sync rules"),
+    Shortcut("playlists", Page.Playlists, "Video and music"),
+    Shortcut("watchTogether", Page.Party, "Create or join a room")
+)
+
 @Composable
-fun More(open: (Page) -> Unit) {
+fun More(settings: AppSettings?, open: (Page) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Entry("Explore", "Discover titles and request media") { open(Page.Explore) } }
-        item { Entry("Live TV", "Channels and DVR schedule") { open(Page.Live) } }
-        item { Entry("Downloads", "Offline media and sync rules") { open(Page.Downloads) } }
-        item { Entry("Playlists", "Video and music") { open(Page.Playlists) } }
-        item { Entry("Watch Together", "Create or join a room") { open(Page.Party) } }
+        items(shortcuts.filterNot { it.id in settings?.hiddenSidebarItems.orEmpty() }) { shortcut ->
+            Entry(shortcut.page.title, shortcut.caption) { open(shortcut.page) }
+        }
         item { Entry("Services", "Catalogs, remote and playback preferences") { open(Page.Services) } }
     }
 }

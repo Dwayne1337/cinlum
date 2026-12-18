@@ -86,6 +86,7 @@ fun Profiles(model: LibraryModel, state: LibraryState) = Form {
     Members(state.profiles, state.profile.id) { user, code ->
         model.change { switchProfileAuthenticated(user.id, code) }
     }
+    LinkCode(model.engine.buildProfileDeepLink(state.profile.name))
     Section("New profile")
     Field("Name", name) { name = it }
     SecretField("PIN (optional)", pin)

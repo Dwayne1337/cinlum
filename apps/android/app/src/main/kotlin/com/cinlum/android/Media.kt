@@ -57,7 +57,11 @@ private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = 
         onLongClick = { actions.show(media) }
     )) {
         val image = if (landscape) media.artUrl ?: media.thumbUrl else media.thumbUrl ?: media.artUrl
-        Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9 else 2f / 3)
+        Box(Modifier.fillMaxWidth().aspectRatio(when {
+            landscape -> 16f / 9
+            media.mediaType in listOf(MediaType.ALBUM, MediaType.ARTIST, MediaType.TRACK) -> 1f
+            else -> 2f / 3
+        })
             .clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer)) {
             AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             if (actions.model.watched(media)) {
