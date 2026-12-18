@@ -99,6 +99,7 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                     }
                 }
             }
+            item { TrackSettings(model, settings) }
             item { TransferSettings(model) }
             item { Caption("Buffer ahead updates during playback, within memory limits. Quality applies to the next stream. Pinch to zoom. Double-tap either side to skip 10 seconds.") }
         }

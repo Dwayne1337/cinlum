@@ -54,6 +54,15 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         private set
     val theme get() = settings?.themeMode ?: ThemeMode.SYSTEM
 
+    internal fun saveTrack(key: String, type: Int, value: String) {
+        if (settings?.rememberTracksPerTitle != true) return
+        try {
+            val old = engine.getScopedTrackPref(key) ?: ScopedTrackPref(key, null, null, 0, 0)
+            engine.saveScopedTrackPref(if (type == androidx.media3.common.C.TRACK_TYPE_AUDIO)
+                old.copy(audioStreamId = value) else old.copy(subtitleStreamId = value))
+        } catch (_: CinlumException) { saveError = "Couldn’t save the track selection." }
+    }
+
     fun chooseTheme(mode: ThemeMode) {
         if (theme != mode) updateSettings { copy(themeMode = mode) }
     }

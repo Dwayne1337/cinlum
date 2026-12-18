@@ -296,10 +296,18 @@ private fun PlayerScreen(
             val control = remember(session, lifecycle) { LiveLoadControl().apply { target.seconds = seconds } }
             SideEffect { control.target.seconds = seconds }
             val player = remember(session, lifecycle) {
-                ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                ExoPlayer.Builder(context, timedRenderers(context, defaults)).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
                     .setLoadControl(control)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
                     .setHandleAudioBecomingNoisy(true).build()
+            }
+            LaunchedEffect(player, tracks.isEmpty) {
+                if (!tracks.isEmpty && model.settings?.rememberTracksPerTitle == true) {
+                    try {
+                        nativeCall { model.engine.getScopedTrackPref(controls.trackKey(session)) }
+                            ?.let { player.restoreTracks(it, tracks) }
+                    } catch (_: CinlumException) { /* use provider defaults */ }
+                }
             }
             LaunchedEffect(defaults?.speed) {
                 if (!isMusic) defaults?.let { player.setPlaybackSpeed(it.speed.toFloat().coerceIn(0.25f, 3f)) }
@@ -388,6 +396,11 @@ private fun PlayerScreen(
                         }
                         video.apply {
                             this.player = player
+                            subtitleView?.apply {
+                                setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,
+                                    (model.settings?.subtitleFontSize ?: 24).coerceIn(18, 84) * 0.6f)
+                                setBottomPaddingFraction(0.08f + (100 - (defaults?.subtitlePosition ?: 100).coerceIn(0, 100)) * 0.008f)
+                            }
                             setShowSubtitleButton(false)
                             findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.visibility = View.GONE
                             setShowNextButton(false)
@@ -492,6 +505,7 @@ internal fun PlayerOptions(
                     TrackChoice("Off", groups.none { it.isSelected }) {
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                             .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build()
+                        if (controls != null) model?.saveTrack(controls.trackKey(session), type, "off")
                     }
                 }
                 var number = 0
@@ -505,6 +519,7 @@ internal fun PlayerOptions(
                             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(type, false)
                                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                            if (controls != null) model?.saveTrack(controls.trackKey(session), type, trackId(format))
                         }
                     }
                 }

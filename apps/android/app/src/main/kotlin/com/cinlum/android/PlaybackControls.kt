@@ -39,7 +39,8 @@ internal class PlaybackControls(private val page: Page.Play) {
     var position by mutableLongStateOf(0)
     var sleepAt by mutableLongStateOf(0)
     var stopAtEnd by mutableStateOf(false)
-    var lyrics by mutableStateOf(emptyList<LyricsLine>())
+    fun trackKey(session: PlaybackSessionInfo) =
+        "android:${page.media.serverId.length}:${page.media.serverId}:${page.media.id}:${session.versionId}"
     var queue by mutableStateOf(page.queue)
     var connected by mutableStateOf(page.room != null)
 
@@ -88,10 +89,11 @@ internal class PlaybackControls(private val page: Page.Play) {
                 }
             }
         }
-        if (lyrics.isNotEmpty()) {
-            Section("Lyrics")
-            lyrics.forEach { line -> TextButton({ line.timestampMs?.let { player.seekTo(it) } }) { Text(line.text) } }
+        TextButton({ player.volume = if (player.volume == 0f) 1f else 0f; dismiss() }) {
+            Text(if (player.volume == 0f) "Unmute" else "Mute")
         }
+        if (page.media.serverType == ServerType.PLEX && page.download == null &&
+            page.media.mediaType in listOf(MediaType.MOVIE, MediaType.EPISODE)) OnlineSubtitles(model.engine, page.media)
     }
 }
 
@@ -100,14 +102,7 @@ internal fun PlaybackEffects(model: LibraryModel, page: Page.Play, session: Play
     player: Player, controls: PlaybackControls, pip: Boolean) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val engine = model.engine
-    val item = page.media
-    LaunchedEffect(player) {
-        controls.sleepAt = page.deadline
-        if (item.mediaType == MediaType.TRACK && !session.isOffline) {
-            try { controls.lyrics = nativeCall { engine.getTrackLyrics(item.serverId, item.id) } }
-            catch (_: CinlumException) { controls.lyrics = emptyList() }
-        }
-    }
+    LaunchedEffect(player) { controls.sleepAt = page.deadline }
     LaunchedEffect(player, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
@@ -151,14 +146,6 @@ internal fun BoxScope.PlaybackOverlay(model: LibraryModel, page: Page.Play, sess
     if (marker != null && page.room == null && model.settings?.skipMode(marker.kind) != SkipMode.DISABLED) {
         FilledTonalButton({ player.seekTo(marker.endMs) }, Modifier.align(Alignment.BottomEnd).padding(bottom = 94.dp)) {
             Text("Skip " + marker.kind.name.lowercase().replace('_', ' '))
-        }
-    }
-    if (page.media.mediaType == MediaType.TRACK) {
-        Column(Modifier.align(Alignment.TopCenter).padding(top = 84.dp, start = 20.dp, end = 20.dp)) {
-            Text(page.media.parentTitle.orEmpty())
-            controls.lyrics.lastOrNull { it.timestampMs?.let { ms -> ms <= controls.position } == true }?.let {
-                Text(it.text, style = MaterialTheme.typography.titleLarge)
-            }
         }
     }
     if (visible && controls.queue.isNotEmpty()) TextButton({ controls.next(model, controls.queue.first()) },
