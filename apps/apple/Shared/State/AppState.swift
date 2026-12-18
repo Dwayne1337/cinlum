@@ -103,7 +103,7 @@ enum SidebarDestination: Hashable {
 
     var libraryPath: [SidebarDestination] {
         switch self {
-        case .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
+        case .discover, .liveTV, .downloads, .watchTogether, .explore, .library: return [self]
         default: return []
         }
     }
@@ -176,6 +176,7 @@ final class AppState: ObservableObject {
     private var homeSnapshots: [String: ServerHomeSnapshot] = [:]
     // A Home response can contain cached rows on partial failure, or be
     // older than the manual change even when it arrives afterwards.
+    @Published private var favoriteChanges: [String: Bool] = [:]
     private var watchedChanges = [String: [String: (id: UUID, watched: Bool)]]()
     private var homeProfileId: String?
     private var homeRefreshToken = UUID()
@@ -342,7 +343,11 @@ final class AppState: ObservableObject {
         if activeProfile == nil && !profiles.isEmpty {
             showProfileSwitcher = true
         } else if servers.isEmpty && profiles.count == 1 {
+            #if os(iOS)
+            showAddServerSheet = UIDevice.current.userInterfaceIdiom != .phone
+            #else
             showAddServerSheet = true
+            #endif
         } else {
             restoreCachedHome()
             await refreshAll()
@@ -422,6 +427,7 @@ final class AppState: ObservableObject {
         if !nextServers.elementsEqual(servers, by: { $0.id == $1.id && $0.accessToken == $1.accessToken && $0.baseUrl == $1.baseUrl }) || activeProfile?.id != homeProfileId {
             homeRevision = UUID()
             homeRefreshToken = UUID()
+            favoriteChanges.removeAll()
             watchedChanges.removeAll()
             isLoadingDiscover = false
             followUpRefresh = false
@@ -842,10 +848,33 @@ final class AppState: ObservableObject {
         return MediaAction(revision: profileRevision, owner: engine.mediaActionOwner(server: server))
     }
 
+    func isFavorite(_ item: MediaItem) -> Bool {
+        favoriteChanges[item.scopedID] ?? item.isFavorite
+    }
+
+    func toggleFavorite(_ item: MediaItem) {
+        guard let action = mediaAction(for: item) else { return }
+        let favorite = !isFavorite(item)
+        Task {
+            do {
+                try await engine.setFavoriteForOwner(owner: action.owner, itemId: item.id, favorite: favorite)
+                guard action.revision == profileRevision else { return }
+                favoriteChanges[item.scopedID] = favorite
+                await refreshAll(afterWrite: true)
+            } catch {
+                if action.revision == profileRevision { errorBanner = error.userFacingMessage }
+            }
+        }
+    }
+
     func toggleWatched(_ item: MediaItem, action: MediaAction) -> Task<Bool, Never> {
+        setWatched(!item.isWatched, for: item, action: action)
+    }
+
+    func setWatched(_ watched: Bool, for item: MediaItem, action: MediaAction) -> Task<Bool, Never> {
         let home = homeRevision
         let staged = PlaybackReporter.stage { [engine] in
-            try engine.stageWatchedReport(owner: action.owner, itemId: item.id, watched: !item.isWatched)
+            try engine.stageWatchedReport(owner: action.owner, itemId: item.id, watched: watched)
         }
         return PlaybackReporter.enqueueWatchedChange { [self] in
             let report = await staged.value
@@ -861,9 +890,9 @@ final class AppState: ObservableObject {
             PlaybackReporter.watchedChanged(provider: action.owner, item: item.id)
             guard action.revision == profileRevision else { return false }
             if home == homeRevision {
-                watchedChanges[item.serverId, default: [:]][item.id] = (UUID(), !item.isWatched)
+                watchedChanges[item.serverId, default: [:]][item.id] = (UUID(), watched)
                 var updated = item
-                updated.isWatched.toggle()
+                updated.isWatched = watched
                 var hubs = discoverHubs
                 for hub in hubs.indices { hubs[hub].items.updateWatched(updated) }
                 discoverHubs = hubs

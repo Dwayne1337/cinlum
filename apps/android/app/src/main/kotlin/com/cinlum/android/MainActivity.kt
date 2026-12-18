@@ -5,6 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
@@ -66,7 +72,7 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class Tab(val title: String, val icon: ImageVector) {
-    HOME("Home", Icons.Outlined.Home), LIBRARIES("Libraries", LibrariesIcon),
+    HOME("Home", Icons.Outlined.Home), LIBRARIES("Library", LibrariesIcon),
     SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
@@ -78,8 +84,7 @@ sealed class Page(val title: String) {
     class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
     class Play(val media: MediaItem) : Page(media.title)
     class Controls(val server: ServerConnection) : Page(server.name)
-    class Connect(val account: LinkedPlexAccount? = null, val provider: ServerType? = null) :
-        Page(account?.accountName ?: provider?.label ?: "Add server")
+    class Connect(val account: LinkedPlexAccount? = null) : Page(account?.accountName ?: "Connect Media Server")
     data object Profiles : Page("Profiles")
     data object Servers : Page("Servers")
 }
@@ -105,6 +110,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             val destination = if (page is Page.Details && !page.explicit &&
                 playSelectedVideo(page.media.mediaType, model.settings?.playOnVideoSelect == true)
             ) Page.Play(page.media) else page
+            if (destination is Page.Play) model.playbackStarted(destination.media)
             nav.add(destination)
         }
     }
@@ -122,15 +128,19 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         Playback(model, current.media, back)
         return
     }
+    var actions by remember { mutableStateOf<MediaItem?>(null) }
+    actions?.let { MediaActions(it, model, state, open) { actions = null } }
+    val cardActions = remember(model) { CardActions(model) { if (!model.saving) actions = it } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp
+        val wide = maxWidth >= 760.dp && maxHeight >= 600.dp
+        val compact = maxHeight < 500.dp
         val inset = if (wide) 28.dp else 20.dp
         Row {
             if (wide) {
                 PermanentDrawerSheet(Modifier.width(214.dp), windowInsets = WindowInsets(0)) {
                     Text("Cinlum", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
                     Tab.entries.forEach { tab ->
-                        NavigationDrawerItem(
+                        NavigationDrawerItem(shape = cardShape,
                             label = { Text(tab.title) }, icon = { Icon(tab.icon, null) },
                             selected = model.tab == tab, onClick = { select(tab) },
                             modifier = Modifier.padding(horizontal = 10.dp)
@@ -147,20 +157,26 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 6.dp)
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (current != null) {
-                        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    if (current is Page.Connect && current.account == null) {
+                        TextButton(onClick = back) { Text("Close") }
+                    } else {
+                        if (current != null) {
+                            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        }
+                        val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
+                        Text(title, Modifier.weight(1f),
+                            style = if (current is Page.Details) MaterialTheme.typography.titleMedium
+                                else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    val title = if (current is Page.Details) current.media.serverName else current?.title ?: model.tab.title
-                    Text(title, Modifier.weight(1f),
-                        style = if (current is Page.Details) MaterialTheme.typography.titleMedium
-                            else MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
                         if (state.servers.isNotEmpty()) {
                             IconButton({ model.reload() }, enabled = !model.refreshing) {
                                 Icon(Icons.Default.Refresh, "Refresh")
                             }
                         }
-                        if (!wide) IconButton({ open(Page.Profiles) }) { Icon(Icons.Outlined.AccountCircle, state.profile.name, Modifier.size(28.dp)) }
+                        if (model.tab == Tab.LIBRARIES) {
+                            IconButton({ open(Page.Connect()) }) { Icon(Icons.Default.Add, "Add server") }
+                        }
                     }
                 }
                 model.saveError?.let { Text(it, Modifier.padding(horizontal = inset), color = MaterialTheme.colorScheme.error) }
@@ -168,38 +184,26 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                 model.error?.let { Failure(it) { model.reload() } }
                 Box(Modifier.weight(1f).padding(horizontal = inset).fillMaxWidth()) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
-                        when (current) {
-                            is Page.Library -> Library(model.engine, current, open)
-                            is Page.Details -> Details(model.engine, current.media, open)
-                            is Page.Connect -> Connect(model, current, open)
-                            is Page.Controls -> Controls(model.engine, current.server)
-                            Page.Profiles -> Profiles(model, state)
-                            Page.Servers -> Servers(model, state, open)
-                            null -> when (model.tab) {
-                                Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, open)
-                                Tab.SEARCH -> Search(model.engine, open)
-                                Tab.SETTINGS -> Settings(model, state, open)
+                        CompositionLocalProvider(LocalMediaActions provides cardActions) {
+                            when (current) {
+                                is Page.Library -> Library(model.engine, current, open)
+                                is Page.Details -> Details(model.engine, current.media, open)
+                                is Page.Connect -> Connect(model, current)
+                                is Page.Controls -> Controls(model.engine, current.server)
+                                Page.Profiles -> Profiles(model, state)
+                                Page.Servers -> Servers(model, state, open)
+                                null -> when (model.tab) {
+                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, compact, open)
+                                    Tab.SEARCH -> Search(model.engine, open)
+                                    Tab.SETTINGS -> Settings(model, state, open)
+                                }
+                                is Page.Play -> Unit
                             }
-                            is Page.Play -> Unit
                         }
                     }
                 }
                 if (!wide && current == null) {
-                    val colors = MaterialTheme.colorScheme
-                    HorizontalDivider(color = colors.outlineVariant)
-                    Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup()) {
-                        Tab.entries.forEach { tab ->
-                            val active = model.tab == tab
-                            val tint = if (active) colors.primary else colors.onSurfaceVariant
-                            Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
-                                .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(tab.icon, null, tint = tint)
-                                Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
-                                    textAlign = TextAlign.Center)
-                            }
-                        }
-                    }
+                    PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -207,15 +211,59 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
 }
 
 @Composable
-private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, open: (Page) -> Unit) {
+private fun PhoneTabs(selected: Tab, compact: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val glass = Brush.verticalGradient(listOf(
+        colors.surfaceContainerHigh.copy(alpha = 0.96f),
+        colors.surface.copy(alpha = 0.86f)
+    ))
+    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        .widthIn(max = if (compact) 480.dp else 400.dp).fillMaxWidth()
+        .shadow(8.dp, CircleShape).background(glass, CircleShape)
+        .border(1.dp, colors.onSurface.copy(alpha = 0.11f), CircleShape)
+        .padding(4.dp).selectableGroup()) {
+        Tab.entries.forEach { tab ->
+            val active = selected == tab
+            val tint = if (active) colors.primary else colors.onSurfaceVariant
+            val cell = Modifier.weight(1f).clip(CircleShape)
+                .background(if (active) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
+                .selectable(active, role = Role.Tab) { select(tab) }
+            val label: @Composable () -> Unit = {
+                Icon(tab.icon, null, Modifier.size(20.dp), tint = tint)
+                Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
+                    textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (compact) {
+                Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
+            } else {
+                Column(cell.heightIn(min = 52.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) { label() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact: Boolean, open: (Page) -> Unit) {
     if (state.servers.isEmpty()) {
+        if (tab == Tab.LIBRARIES) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(ServersIcon, null, Modifier.size(44.dp))
+                Section("No Libraries")
+                Caption("Connect a Plex, Jellyfin, or Emby server to browse your libraries.")
+            }
+            return
+        }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
-                Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(120.dp))
+                Image(painterResource(R.drawable.cinlum_mark), null, Modifier.size(if (compact) 56.dp else 120.dp))
                 Text("Welcome to Cinlum", style = MaterialTheme.typography.headlineMedium)
-                Text("Connect Plex, Jellyfin or Emby to bring your libraries together.",
-                    Modifier.widthIn(max = 340.dp).padding(vertical = 16.dp), textAlign = TextAlign.Center,
+                Text("Connect Plex, Jellyfin, or Emby to start watching your library.",
+                    Modifier.widthIn(max = if (compact) 480.dp else 340.dp).padding(vertical = if (compact) 8.dp else 16.dp),
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 PrimaryAction("Add server", icon = Icons.Default.Add) { open(Page.Connect()) }
             }

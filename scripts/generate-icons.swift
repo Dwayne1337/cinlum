@@ -110,7 +110,7 @@ func writeWindowsIcon() throws {
 try writeWindowsIcon()
 
 try render("apps/apple/iOS/Assets.xcassets/AppIcon.appiconset/Cinlum.png", width: 1024, height: 1024, mode: "app")
-try render("apps/apple/tvOS/Assets.xcassets/CinlumMark.imageset/Mark.png", width: 512, height: 512, mode: "mark")
+try render("apps/apple/Shared/Brand.xcassets/CinlumMark.imageset/Mark.png", width: 512, height: 512, mode: "mark")
 let tvRoot = "apps/apple/tvOS/Assets.xcassets/App Icon & Top Shelf Image.brandassets"
 // Output dimensions come from the brand asset catalog, even on a clean run.
 for (stack, width, height, scales) in [

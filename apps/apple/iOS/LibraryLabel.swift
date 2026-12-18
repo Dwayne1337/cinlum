@@ -49,6 +49,8 @@ struct LibraryLabel: View {
                     .lineLimit(customization ? nil : 1).truncationMode(.middle)
             }
         }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((recent ? "Recently added · " : "") + "\(library.title) · \(appState.librarySource(library))")
     }

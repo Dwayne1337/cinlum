@@ -90,7 +90,7 @@ struct AddServerSheet: View {
             ScrollView {
                 VStack(spacing: 24) {
                     Text("Connect Media Server")
-                        .font(.title.bold())
+                        .cinlumText(.page)
                         .multilineTextAlignment(.center)
                     providerPicker
                     form
@@ -103,12 +103,15 @@ struct AddServerSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Close") { dismiss() }
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Button("Close") { dismiss() }.frame(minHeight: 44)
+                Spacer()
             }
+            .padding(.horizontal, CinlumLayout.inset)
         }
+        .background(CinlumTheme.background(for: appState.settings.themeMode))
     }
     #elseif os(macOS)
     private var compactSetup: some View {

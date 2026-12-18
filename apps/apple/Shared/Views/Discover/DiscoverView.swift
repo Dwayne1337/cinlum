@@ -26,6 +26,7 @@ private struct MediaFeedView: View {
     private var availableHubs: [Hub] { isHome ? appState.orderedHomeHubs : appState.discoveryHubs }
     private var visibleHubs: [Hub] { isHome ? appState.visibleHomeHubs : appState.discoveryHubs }
     #if os(iOS)
+    @Environment(\.verticalSizeClass) private var heightClass
     private var showsFeatured: Bool { !isHome }
     #else
     private var showsFeatured: Bool { !isHome || appState.homeFeaturedVisible }
@@ -120,9 +121,10 @@ private struct MediaFeedView: View {
                                 Text(appState.homeTitle(hub))
                                     .cinlumText(.section)
                                 #endif
-                                Spacer()
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, CinlumLayout.inset)
+                            .contentShape(Rectangle())
                             .contextMenu {
                                 if isHome {
                                     Button("Hide from Home Screen", systemImage: "eye.slash") { appState.setHomeSectionVisible(hub.id, visible: false) }
@@ -154,12 +156,14 @@ private struct MediaFeedView: View {
                     }
                 }
             }
-            .padding(.bottom, 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, appState.servers.isEmpty ? 0 : 40)
             .blendedScrollbars()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(usesSceneBackdrop ? Color.clear : CinlumTheme.background(for: appState.settings.themeMode))
         #if os(iOS)
+        .modifier(WelcomeAlignment(empty: appState.servers.isEmpty))
         .navigationTitle(page.title)
         .refreshable { await appState.refreshAll() }
         #elseif os(macOS)
@@ -212,7 +216,7 @@ private struct MediaFeedView: View {
 
     private var heroHeight: CGFloat {
         #if os(iOS)
-        380
+        heightClass == .compact ? 240 : 380
         #else
         CinlumLayout.tv(500, 610)
         #endif
@@ -322,7 +326,7 @@ private struct MediaFeedView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20)
                             .padding(.vertical, 11)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 8))
                             #endif
                     }
                 }
@@ -346,31 +350,65 @@ private struct MediaFeedView: View {
     }
 
     private var emptyServersCard: some View {
-        VStack(spacing: 18) {
+        #if os(iOS)
+        let compact = heightClass == .compact
+        #else
+        let compact = false
+        #endif
+        return VStack(spacing: compact ? 8 : 16) {
+            #if os(iOS)
+            Image("CinlumMark").resizable().scaledToFit()
+                .frame(width: compact ? 38 : 80, height: compact ? 38 : 80)
+                .accessibilityLabel("Cinlum")
+            Text("Welcome to Cinlum").cinlumText(.page)
+            #else
             Image(systemName: "play.tv.fill")
                 .font(.system(size: 54))
                 .foregroundStyle(CinlumTheme.accent(from: appState.settings.accentHex))
             Text("Welcome to Cinlum")
                 .font(.system(size: CinlumLayout.tv(28, 54), weight: .bold, design: .rounded))
+            #endif
             Text("Connect Plex, Jellyfin, or Emby to start watching your library.")
-                .font(.body)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: CinlumLayout.tv(460, 920))
+                .frame(maxWidth: compact ? 480 : CinlumLayout.tv(340, 920))
             Button {
                 appState.showAddServerSheet = true
             } label: {
+                #if os(iOS)
+                Label("Add server", systemImage: "plus").font(.headline)
+                #else
                 Label("Connect a Media Server", systemImage: "plus.circle.fill")
                     .font(.headline)
                     .multilineTextAlignment(.center)
+                #endif
             }
             .cinlumProminent()
             .cinlumControlTint(CinlumTheme.accent(from: appState.settings.accentHex))
         }
+        #if os(iOS)
+        .frame(maxWidth: .infinity)
+        #else
         .frame(maxWidth: .infinity, minHeight: 500)
+        #endif
         .padding()
     }
 }
+
+#if os(iOS)
+private struct WelcomeAlignment: ViewModifier {
+    let empty: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.defaultScrollAnchor(empty ? .center : .top, for: .alignment)
+        } else {
+            content.defaultScrollAnchor(empty ? .center : .top)
+        }
+    }
+}
+#endif
 
 struct CopyPickerSheet: View {
     let item: MediaItem

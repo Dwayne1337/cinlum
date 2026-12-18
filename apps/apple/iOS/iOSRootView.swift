@@ -26,7 +26,7 @@ struct iOSRootView: View {
     private var selectedTab: Binding<SidebarDestination> {
         Binding(get: {
             switch appState.selection ?? .home {
-            case .home, .discover, .search, .settings: return appState.selection ?? .home
+            case .home, .search, .settings: return appState.selection ?? .home
             default: return .playlists
             }
         }, set: { appState.selection = $0 })
@@ -34,10 +34,13 @@ struct iOSRootView: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            // Landscape phones can report regular width. Keep the same navigation
+            // hierarchy and selection through rotation.
+            if UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular {
                 iPadSplitView
             } else {
                 iPhoneTabView
+                    .environment(\.horizontalSizeClass, .compact)
             }
         }
         .id(appState.homeRevision)
@@ -85,64 +88,88 @@ struct iOSRootView: View {
     }
 
     private var iPhoneTabView: some View {
-        ZStack(alignment: .bottom) {
-            TabView(selection: selectedTab) {
-                NavigationStack {
-                    HomeView()
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button { appState.showProfileSwitcher = true } label: {
-                                    Image(systemName: "person.crop.circle")
-                                        .accessibilityLabel("Cinlum profiles")
-                                }
-                            }
-                        }
-                }
-                .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag(SidebarDestination.home)
-
-                NavigationStack(path: libraryPath) {
-                    iOSLibrariesIndexView()
-                        .navigationDestination(for: SidebarDestination.self) { destination in
-                            switch destination {
-                            case .liveTV: LiveTVView()
-                            case .downloads: DownloadsView()
-                            case .watchTogether: WatchTogetherView()
-                            case .explore: ExploreView()
-                            case .library(let key):
-                                if let library = appState.libraries.first(where: { $0.scopedID == key }) {
-                                    LibraryView(section: library)
-                                }
-                            default: EmptyView()
-                            }
-                        }
-                }
-                .tabItem { Label("Libraries", systemImage: "rectangle.stack.fill") }
-                .tag(SidebarDestination.playlists)
-
-                NavigationStack {
-                    DiscoverView()
-                }
-                .tabItem { Label("Discover", systemImage: "sparkles.tv") }
-                .tag(SidebarDestination.discover)
-
-                NavigationStack {
-                    SearchView()
-                        .navigationTitle("Search")
-                }
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                .tag(SidebarDestination.search)
-
-                NavigationStack {
-                    SettingsView()
-                }
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                .tag(SidebarDestination.settings)
+        TabView(selection: selectedTab) {
+            NavigationStack {
+                HomeView().browseHeader("Home") {}
             }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarDestination.home)
 
-            MusicMiniPlayerView(music: appState.musicPlayer)
-                .padding(.bottom, 72)
+            NavigationStack(path: libraryPath) {
+                iOSLibrariesIndexView()
+                    .navigationDestination(for: SidebarDestination.self) { destination in
+                        switch destination {
+                        case .discover: DiscoverView()
+                        case .liveTV: LiveTVView()
+                        case .downloads: DownloadsView()
+                        case .watchTogether: WatchTogetherView()
+                        case .explore: ExploreView()
+                        case .library(let key):
+                            if let library = appState.libraries.first(where: { $0.scopedID == key }) {
+                                LibraryView(section: library)
+                            }
+                        default: EmptyView()
+                        }
+                    }
+            }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarDestination.playlists)
+
+            NavigationStack {
+                SearchView()
+                    .browseHeader("Search") {}
+            }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarDestination.search)
+
+            NavigationStack {
+                SettingsView().browseHeader("Settings") {}
+            }
+            .toolbar(.hidden, for: .tabBar)
+            .tag(SidebarDestination.settings)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                MusicMiniPlayerView(music: appState.musicPlayer)
+                HStack(spacing: 0) {
+                    tab(.home, "Home", "house")
+                    tab(.playlists, "Library", "rectangle.stack")
+                    tab(.search, "Search", "magnifyingglass")
+                    tab(.settings, "Settings", "gearshape")
+                }
+                .padding(4)
+                .frame(maxWidth: heightClass == .compact ? 480 : 400)
+                .modifier(PhoneTabGlass())
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    private func tab(_ destination: SidebarDestination, _ name: String, _ symbol: String) -> some View {
+        let active = selectedTab.wrappedValue == destination
+        let landscape = heightClass == .compact
+        let accent = CinlumTheme.accent(from: appState.settings.accentHex)
+        return Button {
+            selectedTab.wrappedValue = destination
+        } label: {
+            let layout = landscape ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: 3))
+            layout {
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).accessibilityHidden(true)
+                Text(name).cinlumText(.metadata).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 52)
+            .background(active ? accent.opacity(0.14) : Color.clear, in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? accent : Color.primary.opacity(0.72))
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("tab." + name)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var sidebarTitle: some View {
@@ -220,6 +247,23 @@ struct iOSRootView: View {
     }
 }
 
+private struct PhoneTabGlass: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(CinlumTheme.sidebar, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.15)))
+        } else if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.1)))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        }
+    }
+}
+
 private struct ServerSetupPresentation: ViewModifier {
     @Binding var isPresented: Bool
 
@@ -238,15 +282,10 @@ private struct ServerSetupPresentation: ViewModifier {
 
 private struct iOSLibrariesIndexView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @ViewBuilder
     private func destination<Label: View>(_ value: SidebarDestination, @ViewBuilder label: () -> Label) -> some View {
-        if sizeClass == .regular {
-            Button { appState.selection = value } label: { label() }
-        } else {
-            NavigationLink(value: value, label: label)
-        }
+        NavigationLink(value: value, label: label)
     }
 
     var body: some View {
@@ -273,14 +312,40 @@ private struct iOSLibrariesIndexView: View {
                 }
             }
         }
-        .navigationTitle("Libraries")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { appState.showAddServerSheet = true } label: {
-                    Image(systemName: "plus")
-                }
-            }
+        .browseHeader("Library") {
+            Button { appState.showAddServerSheet = true } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }.accessibilityLabel("Add Server")
         }
+    }
+}
+
+private extension View {
+    func browseHeader<Actions: View>(_ title: String, @ViewBuilder actions: () -> Actions) -> some View {
+        modifier(BrowseHeader(title: title, buttons: actions()))
+    }
+}
+
+private struct BrowseHeader<Actions: View>: ViewModifier {
+    @EnvironmentObject private var appState: AppState
+    let title: String
+    let buttons: Actions
+
+    func body(content: Content) -> some View {
+        content.toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(title).cinlumText(.page)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("heading." + title)
+                    Spacer()
+                    buttons.buttonStyle(.plain).foregroundStyle(.tint).font(.title2)
+                }
+                .frame(minHeight: 48)
+                .padding(.leading, CinlumLayout.inset)
+                .padding(.trailing, 10)
+                .background(CinlumTheme.background(for: appState.settings.themeMode))
+            }
     }
 }
 

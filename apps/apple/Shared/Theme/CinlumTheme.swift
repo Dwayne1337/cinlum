@@ -268,6 +268,7 @@ private struct PhonePrimaryAction: ViewModifier {
         let rgb = fill.resolve(in: EnvironmentValues())
         let luminance = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
         content.buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 8))
             .tint(fill)
             .foregroundStyle(luminance > 0.179 ? Color.black : Color.white)
             .controlSize(.large)

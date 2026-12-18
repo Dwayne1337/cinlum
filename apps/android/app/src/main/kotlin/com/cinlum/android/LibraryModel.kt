@@ -94,6 +94,59 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         private set
     var saveError by mutableStateOf<String?>(null)
 
+    private val watchedChanges = mutableStateMapOf<Pair<String, String>, Boolean>()
+    fun watched(item: MediaItem) = watchedChanges[item.serverId to item.id] ?: item.isWatched
+
+    private val favorites = mutableStateMapOf<Pair<String, String>, Boolean>()
+    fun favorite(item: MediaItem) = favorites[item.serverId to item.id] ?: item.isFavorite
+
+    fun playbackStarted(item: MediaItem) {
+        watchedChanges.remove(item.serverId to item.id)
+    }
+
+    fun markWatched(item: MediaItem, watched: Boolean) = editItem(item, watched = watched) { owner ->
+        engine.setWatchedForOwner(owner, item.id, watched)
+    }
+
+    fun setFavorite(item: MediaItem, favorite: Boolean) = editItem(item, favorite) { owner ->
+        engine.setFavoriteForOwner(owner, item.id, favorite)
+    }
+
+    fun addToWatchlist(item: MediaItem, key: String) = editItem(item) { owner ->
+        engine.toggleWatchlistForProfile(owner.profileId, key, true)
+    }
+
+    // Keep the current search, library page and scroll position across an edit.
+    private fun editItem(item: MediaItem, favorite: Boolean? = null, watched: Boolean? = null,
+                         write: suspend (ProgressOwner) -> Unit) {
+        if (saving) return
+        val state = library ?: return
+        val server = state.servers.firstOrNull { it.id == item.serverId && it.profileId == state.profile.id }
+        if (server == null) {
+            saveError = "This server is no longer available."
+            return
+        }
+        saving = true
+        saveError = null
+        viewModelScope.launch {
+            try {
+                try {
+                    nativeCall { write(engine.mediaActionOwner(server)) }
+                } catch (e: CinlumException.WatchedChangeAccepted) {
+                    saveError = e.reason
+                }
+                if (watched != null) watchedChanges[item.serverId to item.id] = watched
+                if (favorite != null) favorites[item.serverId to item.id] = favorite
+                reload()
+            } catch (e: Exception) {
+                ensureActive()
+                saveError = e.userMessage()
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     fun change(action: suspend CinlumEngine.() -> Unit) {
         if (saving) return
         saving = true
@@ -116,7 +169,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     // profile or Plex member must never repopulate its successor's Home.
     fun reload(reset: Boolean = false) {
         refresh?.cancel()
-        if (reset) library = null
+        if (reset) {
+            watchedChanges.clear()
+            favorites.clear()
+            library = null
+        }
         error = null
         refreshing = true
         refresh = viewModelScope.launch {

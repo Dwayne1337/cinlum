@@ -9,6 +9,10 @@ struct MediaCardView: View {
     var onWatchedChanged: ((MediaItem) -> Void)? = nil
 
     @EnvironmentObject private var appState: AppState
+    #if os(iOS)
+    @State private var showActions = false
+    @State private var afterDismiss: (() -> Void)?
+    #endif
     @State private var showLink = false
     @State private var isHovered = false
     #if os(tvOS)
@@ -184,49 +188,124 @@ struct MediaCardView: View {
         #else
         .onHover { hovering in isHovered = hovering }
         #endif
-        .onTapGesture {
-            if let playAction, playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
-                playAction()
-            } else {
-                onTap()
+        #if os(iOS)
+        .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { result in
+            switch result {
+            case .first: showActions = true
+            case .second: selectCard()
             }
-        }
-        .contextMenu {
-            if let playAction {
-                Button("Play", systemImage: "play.fill", action: playAction)
-                if playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
-                    Button("Show details", systemImage: "info.circle", action: onTap)
-                }
-            }
-            Button(item.isWatched ? "Mark Unwatched" : "Mark Watched", systemImage: "checkmark.circle") {
-                guard let action = appState.mediaAction(for: item) else { return }
-                let change = appState.toggleWatched(item, action: action)
-                // Keep the initiating card and its browse context together across the write.
-                Task { [item, onWatchedChanged] in
-                    guard await change.value, action.revision == appState.profileRevision else { return }
-                    var updated = item
-                    updated.isWatched.toggle()
-                    onWatchedChanged?(updated)
-                    await appState.refreshAll(afterWrite: true)
-                }
-            }
-            Button("Download for Offline", systemImage: "arrow.down.circle") {
-                guard let action = appState.mediaAction(for: item) else { return }
-                Task { await appState.enqueue(item, action: action) }
-            }
-            if PlatformPasteboard.isSupported {
+        })
+        .accessibilityAction { selectCard() }
+        .accessibilityAction(named: "More actions") { showActions = true }
+        .sheet(isPresented: $showActions, onDismiss: {
+            let action = afterDismiss
+            afterDismiss = nil
+            action?()
+        }) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title).cinlumText(.section).lineLimit(2)
+                        Text(item.serverName).cinlumText(.metadata).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { showActions = false } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Close")
+                }.padding(.vertical, 12)
                 Divider()
-                Button("Copy cinlum:// Link", systemImage: "link") {
-                    let link = appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name)
-                    PlatformPasteboard.copy(link)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) { cardActions }
+                        .buttonStyle(CardActionStyle())
                 }
-            } else {
-                Button("Show Link & QR", systemImage: "qrcode") { showLink = true }
             }
+            .padding(.horizontal, CinlumLayout.inset)
+            .presentationBackground(CinlumTheme.surface(for: appState.settings.themeMode))
+            .presentationCornerRadius(14)
+            .presentationDetents([.medium, .large])
         }
+        #else
+        .onTapGesture(perform: selectCard)
+        .contextMenu { cardActions }
+        #endif
         .sheet(isPresented: $showLink) {
             DeepLinkQRSheet(title: item.title, link: appState.engine.buildItemDeepLink(
                 serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name))
+        }
+    }
+
+    private func selectCard() {
+        if let playAction, playSelectedVideo(kind: item.mediaType, enabled: appState.settings.playOnVideoSelect) {
+            playAction()
+        } else {
+            onTap()
+        }
+    }
+
+    private func cardAction(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: systemImage) {
+            #if os(iOS)
+            afterDismiss = action
+            showActions = false
+            #else
+            action()
+            #endif
+        }
+    }
+
+    @ViewBuilder private var cardActions: some View {
+        if let playAction {
+            cardAction(item.viewOffsetMs > 0 ? "Resume" : "Play", systemImage: "play.fill", action: playAction)
+        }
+        cardAction(item.mediaType == .folder ? "Open Folder" : "Show details", systemImage: "info.circle", action: onTap)
+        if item.mediaType == .track && appState.musicPlayer.currentTrack != nil {
+            cardAction("Play Next", systemImage: "text.insert") { appState.musicPlayer.playNext(item) }
+            cardAction("Add to Queue", systemImage: "text.append") { appState.musicPlayer.addToQueue(item) }
+        }
+        Divider()
+        if [.movie, .show, .season, .episode, .clip].contains(item.mediaType) {
+            cardAction("Mark as Watched", systemImage: "checkmark.circle") { markWatched(true) }
+            cardAction("Mark as Unwatched", systemImage: "eye.slash") { markWatched(false) }
+        }
+        if item.serverType != .plex {
+            let favorite = appState.isFavorite(item)
+            cardAction(favorite ? "Remove from Favorites" : "Add to Favorites",
+                   systemImage: favorite ? "heart.slash" : "heart") { appState.toggleFavorite(item) }
+        }
+        if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
+            cardAction("Add to Watchlist", systemImage: "bookmark") { appState.addToWatchlist(key) }
+        }
+        if [.movie, .episode, .track, .album, .clip].contains(item.mediaType) {
+            cardAction("Download for Offline", systemImage: "arrow.down.circle") {
+                guard let action = appState.mediaAction(for: item) else { return }
+                Task { await appState.enqueue(item, action: action) }
+            }
+        }
+        #if os(iOS)
+        ShareLink(item: appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id,
+                                                           profile: appState.activeProfile?.name))
+        cardAction("Show Link & QR", systemImage: "qrcode") { showLink = true }
+        #endif
+        if PlatformPasteboard.isSupported {
+            Divider()
+            cardAction("Copy cinlum:// Link", systemImage: "link") {
+                let link = appState.engine.buildItemDeepLink(serverId: item.serverId, itemId: item.id, profile: appState.activeProfile?.name)
+                PlatformPasteboard.copy(link)
+            }
+        } else {
+            cardAction("Show Link & QR", systemImage: "qrcode") { showLink = true }
+        }
+    }
+
+    private func markWatched(_ watched: Bool) {
+        guard let action = appState.mediaAction(for: item) else { return }
+        let change = appState.setWatched(watched, for: item, action: action)
+        Task { [item, onWatchedChanged] in
+            guard await change.value, action.revision == appState.profileRevision else { return }
+            var updated = item
+            updated.isWatched = watched
+            onWatchedChanged?(updated)
+            await appState.refreshAll(afterWrite: true)
         }
     }
 
@@ -290,3 +369,16 @@ struct BadgePill: View {
             #endif
     }
 }
+
+#if os(iOS)
+private struct CardActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(configuration.isPressed ? Color.primary.opacity(0.08) : .clear)
+    }
+}
+#endif

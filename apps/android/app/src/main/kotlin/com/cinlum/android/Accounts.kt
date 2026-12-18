@@ -1,6 +1,12 @@
 package com.cinlum.android
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -130,36 +136,123 @@ val ServerType.label get() = when (this) {
 }
 
 @Composable
-fun Connect(model: LibraryModel, page: Page.Connect, open: (Page) -> Unit) = SetupForm {
-    when (val provider = if (page.account != null) ServerType.PLEX else page.provider) {
-        null -> {
-            Caption("Choose a service to add to your Cinlum profile.")
-            for (service in ServerType.entries) {
-                val plex = service == ServerType.PLEX
-                Entry(service.label, if (plex) "Sign in and choose a Plex member" else "Connect with a server address",
-                    if (plex) Icons.Outlined.AccountCircle else ServersIcon) {
-                    open(Page.Connect(provider = service))
-                }
-            }
-        }
-        ServerType.PLEX -> Plex(model, page.account)
-        else -> {
-            Caption("Enter the server address including http:// or https://.")
-            var url by remember { mutableStateOf("") }
-            var user by remember { mutableStateOf("") }
-            val password = remember { TextFieldState() }
-            Field("Server URL", url) { url = it }
-            Field("Username", user) { user = it }
-            SecretField("Password", password)
-            PrimaryAction("Connect to " + provider.label, enabled = !model.saving && user.isNotBlank() &&
-                (url.trim().startsWith("https://") || url.trim().startsWith("http://"))) {
-                val address = url.trim().trimEnd('/')
-                val username = user.trim()
-                val secret = password.text.toString()
-                model.change { connectJellyfinOrEmby(address, username, secret, provider) }
+fun Connect(model: LibraryModel, page: Page.Connect) = SetupForm {
+    if (page.account != null) {
+        Plex(model, page.account)
+        return@SetupForm
+    }
+    Text(page.title, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.headlineMedium)
+    var provider by remember { mutableStateOf(ServerType.PLEX) }
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().background(colors.surfaceContainer, cardShape).padding(3.dp).selectableGroup()) {
+        for (service in ServerType.entries) {
+            val active = service == provider
+            Box(Modifier.weight(1f).clip(cardShape)
+                .background(if (active) colors.surface else colors.surfaceContainer)
+                .selectable(active, enabled = !model.saving, role = Role.Tab) {
+                    model.saveError = null
+                    provider = service
+                }.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                Text(service.label, style = MaterialTheme.typography.labelLarge)
             }
         }
     }
+    // Discard credentials, discovery and pending authentication on a provider switch.
+    key(provider) {
+        if (provider == ServerType.PLEX) {
+            var signingIn by remember { mutableStateOf(false) }
+            if (signingIn) Plex(model, null) else {
+                Text("Sign in to find your Plex servers and shared libraries, then choose a Plex Home profile.",
+                    textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+                PrimaryAction("Sign In with Plex", icon = Icons.Outlined.AccountCircle,
+                    modifier = Modifier.fillMaxWidth()) { signingIn = true }
+            }
+        } else {
+            ServerCredentials(model, provider)
+        }
+    }
+}
+
+@Composable
+private fun ServerCredentials(model: LibraryModel, provider: ServerType) {
+    var url by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf("") }
+    val password = remember { TextFieldState() }
+    val address = url.trim().trimEnd('/')
+    val valid = address.startsWith("https://") || address.startsWith("http://")
+    var scanning by remember { mutableStateOf(false) }
+    var discovered by remember { mutableStateOf(emptyList<DiscoveredServer>()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var quick by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf<String?>(null) }
+
+    if (quick) {
+        LaunchedEffect(address) {
+            try {
+                val session = nativeCall { model.engine.jellyfinStartQuickConnect(address) }
+                code = session.code
+                repeat(60) {
+                    delay(2000)
+                    if (nativeCall { model.engine.jellyfinPollQuickConnect(address, session.secret) } != null) {
+                        ensureActive()
+                        model.navigation.clear()
+                        model.reload(reset = true)
+                        return@LaunchedEffect
+                    }
+                }
+                message = "Code expired. Try again."
+            } catch (e: Exception) {
+                ensureActive()
+                message = e.userMessage()
+            }
+            quick = false
+        }
+        code?.let { Section("Quick Connect Code: $it") } ?: CircularProgressIndicator()
+        TextButton(onClick = { quick = false }) { Text("Cancel Quick Connect") }
+        return
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { Field("Server URL", url) { url = it } }
+        TextButton(enabled = !scanning && !model.saving, onClick = {
+            message = null
+            discovered = emptyList()
+            scanning = true
+        }) { Text(if (scanning) "Scanning…" else "Scan LAN") }
+    }
+    if (scanning) LaunchedEffect(provider) {
+        try {
+            discovered = nativeCall { model.engine.discoverLocalJellyfinServers() }.filter { it.serverType == provider }
+            if (discovered.isEmpty()) message = "No ${provider.label} servers found. Enter the server URL instead."
+        } catch (e: Exception) {
+            ensureActive()
+            message = e.userMessage()
+        }
+        scanning = false
+    }
+    Caption("Enter the full URL, including http:// or https:// and the port. Scanning requires local network access.")
+    discovered.forEach { server ->
+        Entry(server.name, server.address, ServersIcon) { url = server.address }
+    }
+    Field("Username", user) { user = it }
+    SecretField("Password", password)
+    PrimaryAction("Connect", enabled = !model.saving && user.isNotBlank() && valid,
+        modifier = Modifier.fillMaxWidth()) {
+        val username = user.trim()
+        val secret = password.text.toString()
+        model.change { connectJellyfinOrEmby(address, username, secret, provider) }
+    }
+    if (provider == ServerType.JELLYFIN) {
+        OutlinedButton(onClick = {
+            code = null
+            message = null
+            quick = true
+        }, enabled = valid && !model.saving && !scanning, shape = cardShape, modifier = Modifier.fillMaxWidth()) {
+            Text("Quick Connect")
+        }
+    }
+    message?.let { Caption(it) }
 }
 
 @Composable

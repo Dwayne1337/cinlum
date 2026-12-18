@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.ui.Alignment
@@ -46,20 +48,22 @@ fun <T : Any> Load(fetch: suspend () -> T, content: @Composable (T) -> Unit) {
     }
 }
 
-private fun Modifier.mediaSelection(media: MediaItem, open: (Page) -> Unit) = combinedClickable(
-    onClick = { open(Page.Details(media)) },
-    onLongClickLabel = "Show details",
-    onLongClick = { open(Page.Details(media, explicit = true)) }
-)
-
 @Composable
 private fun Poster(media: MediaItem, open: (Page) -> Unit, modifier: Modifier = Modifier, landscape: Boolean = false) {
-    Column(modifier.mediaSelection(media, open)) {
+    val actions = LocalMediaActions.current
+    Column(modifier.combinedClickable(
+        onClick = { open(Page.Details(media)) },
+        onLongClickLabel = "More actions",
+        onLongClick = { actions.show(media) }
+    )) {
         val image = if (landscape) media.artUrl ?: media.thumbUrl else media.thumbUrl ?: media.artUrl
         Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9 else 2f / 3)
             .clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer)) {
             AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            if (media.durationMs > 0 && media.viewOffsetMs > 0) {
+            if (actions.model.watched(media)) {
+                Icon(Icons.Outlined.CheckCircle, "Watched", Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.8f), cardShape).padding(2.dp).size(18.dp), tint = Gold)
+            } else if (media.durationMs > 0 && media.viewOffsetMs > 0) {
                 LinearProgressIndicator(
                     progress = { (media.viewOffsetMs.toFloat() / media.durationMs).coerceIn(0f, 1f) },
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).height(4.dp),
@@ -172,6 +176,7 @@ fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
 
 @Composable
 fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
+    val actions = LocalMediaActions.current
     Load({ engine.getMediaDetail(media.serverId, media.id) }) { detail ->
         val item = detail.item
         LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -179,9 +184,14 @@ fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
                 AsyncImage(item.artUrl ?: item.thumbUrl, null, Modifier.fillMaxWidth().aspectRatio(16f / 9)
                     .clip(cardShape), contentScale = ContentScale.Crop)
             }
-            item { Text(item.title, style = MaterialTheme.typography.headlineMedium) }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                    IconButton({ actions.show(item) }) { Icon(Icons.Outlined.MoreVert, "More actions") }
+                }
+            }
             item { Caption(listOfNotNull(item.year?.toString(), item.contentRating, item.serverName).joinToString(" · ")) }
-            if (item.mediaType in listOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK, MediaType.CLIP)) {
+            if (item.mediaType.canPlay) {
                 item {
                     PrimaryAction(if (item.viewOffsetMs > 0) "Resume" else "Play", icon = Icons.Outlined.PlayArrow) {
                         open(Page.Play(item))
