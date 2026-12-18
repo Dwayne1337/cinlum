@@ -223,6 +223,8 @@ class CinlumApplication : Application() {
         @JvmStatic private external fun initTls(context: Context)
     }
 
+    internal val music by lazy { MusicQueue(this) }
+
     val engine by lazy {
         System.loadLibrary("cinlum_core")
         initTls(this)

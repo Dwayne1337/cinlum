@@ -7,12 +7,12 @@ Pull requests always run source quality (including the Python automation tests a
 - Markdown under docs, the README, contributing and security guides, and explicitly listed PR metadata and triage files need only the shared checks.
 - Desktop source, Rust tests and `scripts/tests/desktop_*.py` select Linux x64, Windows x64 and macOS Apple silicon. These jobs run workspace tests and Clippy on the CI profile. Linux and macOS also execute real playback tests. The Python desktop drivers select this scope but require a separate interactive debug-bridge run.
 - Apple app and home-loading changes select both simulator jobs, including iPhone, iPad, Apple TV, the optimized Swift host check and AppKit icon tests. Changes to the Apple build runner, XcodeGen installer or codec builder also require unsigned iOS and tvOS device compiles. The shared XCTest and JUnit results checker selects Apple simulator and Android jobs.
-- Android changes, including Java/Gradle action pin updates and accompanying credits, select host unit tests, debug lint, resolved dependency verification and the API 36 emulator.
+- Android changes, including Java/Gradle action pin updates and accompanying credits, select host unit tests, debug lint, resolved dependency verification and both Android 13 (API 33) and Android 16 (API 36) emulators.
 - Mixed app changes select the union of those checks. Shared core source and tests select all three app families at this PR coverage level.
 
 **Request full coverage** by applying the `full-ci` label before a push or reopening the PR. CI reads labels on open, synchronize and reopen. A label edit by itself does not start or supersede a required check. The managed label catalog syncs on main. Unrecognized paths, shared build tooling, Cargo manifests and lockfiles, standalone credits, empty diffs and failed comparisons also select the complete gate. Only PR events can use the reduced checks.
 
-The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs, and the API 26 emulator. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
+The complete gate adds desktop Linux ARM64, production packaging and archive checks on all four desktop runners, unsigned Apple device builds, Android release lint and both release ABIs. When a PR uses the smaller matrix, the next scheduled nightly may be the first run to exercise these checks. Use full coverage before merging changes sensitive to architecture, optimization or packaging.
 
 | Job | Platforms / tools | What it verifies |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ The complete gate adds desktop Linux ARM64, production packaging and archive che
 | tvOS simulator | Apple TV on ARM macOS | Native navigation tests with XCTest |
 | Apple devices | iOS and tvOS ARM64 | Unsigned device-architecture compilation |
 | Android host/build | Linux, JDK 17, SDK 37.1, NDK 28 | JNI/JVM tests, debug/release lint, both release ABIs, resolved dependency-credit consistency |
-| Android emulator | API 26 and API 36, x86_64 | Installed-app UI and native SQLite persistence tests |
+| Android emulator | API 33 and API 36, x86_64 | Installed-app UI and native SQLite persistence tests |
 | Dependency security | RustSec, OSV, GitHub dependency review | Cargo and resolved Android Maven vulnerabilities, plus pull-request dependency changes |
 | Secret scan | Gitleaks | Accidental credentials in the public Git history |
 
@@ -37,7 +37,7 @@ New PR updates supersede earlier runs for the same PR. Manual dispatches, reruns
 
 Full CI requests five macOS runners per run. Two run desktop checks, two run simulators, and one compiles both unsigned device applications sequentially. Overlapping workflows can still queue. Linux x64 and Apple silicon desktop jobs run playback checks in the tested workspace and retain separate media evidence.
 
-Platform jobs restore Rust dependencies on every run. Successful jobs save these caches during manual CI on main and scheduled nightly checks of the same main revision. Release packaging reads the corresponding CI entries and rebuilds stamped application artifacts. Gradle cache writes are restricted to main CI builds and the API 36 emulator. Both Android emulator jobs assemble the app and test APKs before starting the emulator to keep native compilation and dexing out of the device session. They build the same x86_64 Rust target, so API 36 writes the shared entry.
+Platform jobs restore Rust dependencies on every run. Successful jobs save these caches during manual CI on main and scheduled nightly checks of the same main revision. Release packaging reads the corresponding CI entries and rebuilds stamped application artifacts. Only main CI builds can write Gradle caches. Among emulator jobs, only API 36 writes the shared cache. Both Android emulator jobs assemble the app and test APKs before starting the emulator to keep native compilation and dexing out of the device session. They build the same x86_64 Rust target, so API 36 writes the shared entry.
 
 Apple jobs share a Swift package cache keyed by architecture, Xcode, SDKs and the pinned project and generator inputs. The XcodeGen release archive is checked against a fixed SHA-256 before extraction and the executable version is checked on every use. The simulator and device codec caches hold only four link inputs and their hashes. Reuse requires matching build settings, FFmpeg revision, script and selected MPVKit binary contents. The same manual and scheduled checks populate these caches and the pinned actionlint cache. Cache misses rebuild or fetch the verified inputs.
 

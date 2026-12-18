@@ -33,8 +33,8 @@ for abi in "${abis[@]}"; do
     esac
     key=${target//-/_}
     upper=$(echo "$key" | tr '[:lower:]' '[:upper:]')
-    export "CC_$key=$bin/${target}26-clang" "CXX_$key=$bin/${target}26-clang++"
-    export "AR_$key=$bin/llvm-ar" "CARGO_TARGET_${upper}_LINKER=$bin/${target}26-clang"
+    export "CC_$key=$bin/${target}33-clang" "CXX_$key=$bin/${target}33-clang++"
+    export "AR_$key=$bin/llvm-ar" "CARGO_TARGET_${upper}_LINKER=$bin/${target}33-clang"
     cargo build --locked --release --target "$target" -p cinlum-core
     library="$CARGO_TARGET_DIR/$target/release/libcinlum_core.so"
     mkdir -p "$out/jniLibs/$abi"

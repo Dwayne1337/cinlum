@@ -81,6 +81,16 @@ internal fun MediaActions(item: MediaItem, model: LibraryModel, state: LibrarySt
                     open(Page.Play(item))
                 }
             }
+            if (item.mediaType == MediaType.TRACK && model.music.current != null) {
+                ActionRow("Play next", Icons.Outlined.Add) {
+                    model.music.upcoming = listOf(item) + model.music.upcoming
+                    close()
+                }
+                ActionRow("Add to queue", Icons.Outlined.Add) {
+                    model.music.upcoming = model.music.upcoming + item
+                    close()
+                }
+            }
             ActionRow("Show details", Icons.Outlined.Info) {
                 close()
                 open(Page.Details(item, explicit = true))
