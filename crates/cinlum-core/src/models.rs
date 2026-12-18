@@ -898,6 +898,32 @@ pub fn cache_ahead_seconds(target: CacheAhead) -> Option<i32> {
     }
 }
 
+/// Independent desktop rewind cache for previously played packets.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum CacheBehind {
+    Off,
+    Mib25,
+    Mib128,
+    Mib256,
+    Mib512,
+    #[default]
+    #[serde(other)]
+    Mib50,
+}
+
+impl CacheBehind {
+    pub fn mib(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Mib25 => 25,
+            Self::Mib50 => 50,
+            Self::Mib128 => 128,
+            Self::Mib256 => 256,
+            Self::Mib512 => 512,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, uniffi::Record)]
 pub struct AppSettings {
     #[serde(default)]
@@ -915,6 +941,8 @@ pub struct AppSettings {
     pub hdr_enabled: bool,
     #[serde(default)]
     pub cache_ahead: CacheAhead,
+    #[serde(default)]
+    pub cache_behind: CacheBehind,
     pub hardware_decoding: bool,
     pub refresh_rate_matching: bool,
     pub audio_passthrough: bool,
@@ -982,6 +1010,7 @@ impl Default for AppSettings {
             audio_quality: AudioQualityPreset::Original,
             hdr_enabled: true,
             cache_ahead: CacheAhead::Automatic,
+            cache_behind: CacheBehind::default(),
             hardware_decoding: true,
             refresh_rate_matching: false,
             audio_passthrough: false,

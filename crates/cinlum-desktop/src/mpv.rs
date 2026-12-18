@@ -1219,6 +1219,9 @@ impl MpvPlayer {
         if old.cache_ahead != new.cache_ahead {
             apply_cache_target(|key, value| self.set_string(key, value), new);
         }
+        if old.cache_behind != new.cache_behind {
+            self.set_string("demuxer-max-back-bytes", &rewind_limit(new));
+        }
         if old.audio_channel_limit != new.audio_channel_limit {
             self.set_string("audio-channels", audio_channels(new));
         }
@@ -1644,6 +1647,10 @@ fn subtitle_background(settings: &AppSettings) -> String {
     )
 }
 
+fn rewind_limit(settings: &AppSettings) -> String {
+    format!("{}MiB", settings.cache_behind.mib())
+}
+
 fn apply_playback_options(
     mut set_opt: impl FnMut(&str, &str),
     session: &PlaybackSessionInfo,
@@ -1651,7 +1658,9 @@ fn apply_playback_options(
 ) {
     set_opt("cache", "yes");
     apply_cache_target(&mut set_opt, settings);
-    set_opt("demuxer-max-back-bytes", "50MiB");
+    // Otherwise mpv can keep played packets in unused read-ahead space.
+    set_opt("demuxer-donate-buffer", "no");
+    set_opt("demuxer-max-back-bytes", &rewind_limit(settings));
 
     // Core authenticates each provider URL. mpv's global headers would
     // also apply to redirects, sidecar subtitles and nested resources.
@@ -1838,6 +1847,39 @@ mod transition_tests {
         let queued = open();
         crate::player_actions::update_video_options(Some(&first), Some(&queued), &short, &long);
         assert_eq!(queued.get_double("options/cache-secs"), Some(300.0));
+        let forward = queued.get_double("options/demuxer-max-bytes").unwrap();
+        let mut current = long;
+        for limit in [
+            cinlum_core::CacheBehind::Off,
+            cinlum_core::CacheBehind::Mib128,
+        ] {
+            let next = AppSettings {
+                cache_behind: limit,
+                ..current.clone()
+            };
+            crate::player_actions::update_video_options(
+                Some(&first),
+                Some(&queued),
+                &current,
+                &next,
+            );
+            for player in [&first, &queued] {
+                assert_eq!(
+                    player.get_flag("options/demuxer-donate-buffer"),
+                    Some(false)
+                );
+                assert_eq!(
+                    player.get_double("options/demuxer-max-back-bytes"),
+                    Some(f64::from(limit.mib()) * MIB as f64)
+                );
+                assert_eq!(player.get_double("options/cache-secs"), Some(300.0));
+            }
+            assert_eq!(
+                queued.get_double("options/demuxer-max-bytes"),
+                Some(forward)
+            );
+            current = next;
+        }
     }
 
     #[test]
@@ -1928,6 +1970,10 @@ mod transition_tests {
                 ..Default::default()
             };
             let player = MpvPlayer::start_audio(&session, &settings).unwrap();
+            assert_eq!(
+                player.get_flag("options/demuxer-donate-buffer"),
+                Some(false)
+            );
             let expected = i64::from(cache_ahead_seconds(target).unwrap()) * 1000;
             let wait_for_buffer = |position| {
                 let deadline = Instant::now() + Duration::from_secs(5);
