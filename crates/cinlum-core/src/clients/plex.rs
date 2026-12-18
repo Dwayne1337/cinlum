@@ -43,7 +43,7 @@ enum RouteScope {
     Manual,
     LinkedMetadata,
     LinkedWrite,
-    LinkedTimeline,
+    LinkedProxyWrite,
 }
 
 // Keep the linked registration stable from the final eligibility check
@@ -552,7 +552,7 @@ impl PlexClient {
         match scope {
             RouteScope::Manual => {}
             RouteScope::LinkedMetadata => key.insert_str(0, "linked:"),
-            RouteScope::LinkedTimeline => key.insert_str(0, "trusted-timeline:"),
+            RouteScope::LinkedProxyWrite => key.insert_str(0, "trusted-write:"),
             RouteScope::LinkedWrite => key.insert_str(0, "direct-write:"),
         }
         let slot = self.connections.get(key);
@@ -566,7 +566,7 @@ impl PlexClient {
             RouteScope::Manual => routes::metadata_routes(server, false),
             RouteScope::LinkedMetadata => routes::metadata_routes(server, true),
             RouteScope::LinkedWrite => routes::linked_write_routes(server),
-            RouteScope::LinkedTimeline => {
+            RouteScope::LinkedProxyWrite => {
                 let mut urls = routes::linked_write_routes(server);
                 urls.push(server.base_url.clone());
                 urls
@@ -585,12 +585,8 @@ impl PlexClient {
             })
     }
 
-    async fn server_write_base(&self, server: &ServerConnection) -> Result<ServerWriteRoute> {
-        self.write_route(server, false).await
-    }
-
-    fn timeline_trusted(&self, server: &ServerConnection) -> Result<bool> {
-        let (Some(storage), Some(key)) = (&self.storage, server.plex_timeline_proxy_key()) else {
+    fn proxy_trusted(&self, server: &ServerConnection) -> Result<bool> {
+        let (Some(storage), Some(key)) = (&self.storage, server.plex_write_proxy_key()) else {
             return Ok(false);
         };
         Ok(!storage
@@ -599,25 +595,21 @@ impl PlexClient {
             .contains(&key))
     }
 
-    async fn write_route(
-        &self,
-        server: &ServerConnection,
-        timeline: bool,
-    ) -> Result<ServerWriteRoute> {
+    async fn server_write_base(&self, server: &ServerConnection) -> Result<ServerWriteRoute> {
         let member = self.route_member(server)?;
         let linked = member.is_some();
         let unavailable = || CinlumError::Network {
             message: if linked {
                 format!(
-                    "Plex changes require a verified Plex Direct HTTPS connection to {}.",
+                    "Could not verify Plex Direct HTTPS or a trusted HTTPS proxy for {}.",
                     server.name
                 )
             } else {
                 format!("Could not verify a route to {}.", server.name)
             },
         };
-        let scope = if linked && timeline && self.timeline_trusted(server)? {
-            RouteScope::LinkedTimeline
+        let scope = if linked && self.proxy_trusted(server)? {
+            RouteScope::LinkedProxyWrite
         } else if linked {
             RouteScope::LinkedWrite
         } else {
@@ -641,9 +633,9 @@ impl PlexClient {
                 .iter()
                 .any(|url| routes::same_route(url, &base));
             if !direct
-                && !(matches!(scope, RouteScope::LinkedTimeline)
+                && !(matches!(scope, RouteScope::LinkedProxyWrite)
                     && routes::same_route(&current.base_url, &base)
-                    && self.timeline_trusted(&current)?)
+                    && self.proxy_trusted(&current)?)
             {
                 return Err(unavailable());
             }
@@ -1697,7 +1689,7 @@ impl PlexClient {
         state: &str,
         updated: Option<i64>,
     ) -> Result<()> {
-        let route = self.write_route(server, true).await?;
+        let route = self.server_write_base(server).await?;
         let base = route.base.trim_end_matches('/');
         let item = urlencoding(item_id);
         let state = urlencoding(state);

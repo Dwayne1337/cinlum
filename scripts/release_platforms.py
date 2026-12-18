@@ -155,7 +155,7 @@ def plan(platforms: list[str], *, pull_request: bool = False) -> dict:
         desktop.append({**item, "media": item["platform"] in ("linux-x64", "macos-arm64")})
     return {
         "desktop_matrix": {"include": desktop},
-        "android_apis": [36] if fast else [26, 36],
+        "android_apis": [33, 36],
         "has_desktop": bool(desktop),
         "has_android": "android" in selected,
         "full": full,

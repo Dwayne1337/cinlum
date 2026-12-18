@@ -29,11 +29,13 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 - **An app that fits your setup.** System, light, dark, and OLED appearances, with preferences remembered per profile.
 - **Open source.** The app is GPL-3.0-only. The source, build scripts, dependency credits, and release process live here.
 
-Features vary by platform. Android currently covers profiles, server selection, Home, libraries, search, details, administration, and Media3 playback. Downloads and Watch Together are not yet part of the Android app.
+Features vary by platform. On Android, open **More** for downloads, playlists, live TV, discovery and Watch Together. Downloads support offline playback and watch history sync. Saved rules do not yet schedule downloads. DVR listings are read-only.
 
-### Buffer Ahead
+### Buffer Ahead and Buffer Behind
 
 Choose Automatic or a target from 30 seconds to 5 minutes in Settings → Playback or in the player (Version & quality on desktop). The target updates during playback. A paused player may wait until you resume to read more.
+
+On desktop, **Buffer Behind** sets a separate RAM limit for quick rewinds. Choose Off, 25 MiB, 50 MiB (default), 128 MiB, 256 MiB, or 512 MiB. Played media cannot use spare forward buffer space. Lowering the limit takes effect as the player reads new packets. The amount of time you can rewind depends on the bitrate.
 
 Desktop read-ahead uses RAM only. High-bitrate video may reach the memory limit before the selected duration.
 
@@ -48,7 +50,7 @@ When a stream opens or the target changes, Cinlum limits the budget to the small
 
 ### Companion Remote
 
-On desktop, iPhone, iPad and Apple TV, turn on **Companion Remote** in Settings to control the current video or music player. Use it only on a trusted network. The listener accepts unencrypted WebSocket connections on all IPv4 interfaces. Keep the port private and share the pairing code only with your controller.
+On Android, desktop, iPhone, iPad and Apple TV, turn on **Companion Remote** in Settings to control the current video or music player. On Android the listener stops when the app moves to the background. Use it only on a trusted network. The listener accepts unencrypted WebSocket connections on all IPv4 interfaces. Keep the port private and share the pairing code only with your controller.
 
 A compatible controller connects to `ws://<player-address>:<port>` using the port shown in Settings (default `48632`). After the player sends its welcome message, send `{"pair":"<code>"}` as a text message within 30 seconds. Keep any leading zeros. Send one command per message, for example `{"command":"pause"}`. The available commands are `play`, `pause`, `toggle`, `seek_forward` and `seek_backward`. Each seek moves ten seconds.
 
@@ -67,7 +69,7 @@ Nightly builds preview changes on main. A manual nightly can target selected pla
 | macOS 15+ | Apple silicon PKG installer |
 | Windows | x64 EXE installer |
 | Linux | x64 and ARM64 AppImages |
-| Android 8+ | Signed APK for ARM64 and x86_64 |
+| Android 13+ | Signed APK for ARM64 and x86_64 |
 | iPhone / iPad | Build from source with Xcode for iOS / iPadOS 17+ |
 | Apple TV | Build from source with Xcode for tvOS 17+ |
 

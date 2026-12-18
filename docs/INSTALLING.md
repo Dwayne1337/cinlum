@@ -62,7 +62,7 @@ Download the signed APK and allow installation from the application you used to 
 
 Android may refuse switching to an older build, including an older stable build after a newer nightly. Choose a newer build from the desired channel; uninstalling to force a downgrade removes local app data. The automated publication gate rejects a build number lower than an already published release.
 
-The application supports ARM64 and x86_64 phones/tablets from Android 8 onward. Keep the APK's bundled license assets with any redistributed package. The release workflow refuses to publish an unsigned Android APK.
+The application supports ARM64 and x86_64 phones/tablets from Android 13 onward. Keep the APK's bundled license assets with any redistributed package. The release workflow refuses to publish an unsigned Android APK.
 
 ## iPhone, iPad, and Apple TV
 
@@ -74,6 +74,6 @@ Follow [BUILDING.md](BUILDING.md), then choose your own Apple signing team in Xc
 
 Create a local profile, connect a server, and select the libraries you want to browse.
 Cinlum stores profiles and settings in its own `cinlum.sqlite3` database.
-The macOS app bundle and the iPhone, iPad and Apple TV source builds register
+Android, the macOS app bundle and the iPhone, iPad and Apple TV source builds register
 `cinlum://` links. On Windows and Linux, pass the link as a command-line
-argument to the desktop executable. Android does not register this scheme.
+argument to the desktop executable.

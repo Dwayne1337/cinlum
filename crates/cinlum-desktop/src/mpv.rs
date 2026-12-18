@@ -3,14 +3,97 @@
 mod native_render_tests;
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use cinlum_core::{AppSettings, PlaybackSessionInfo};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use libloading::{Library, Symbol};
 use smallvec::smallvec;
+
+// The frame pump keeps running during a resize, including while paused. Only
+// change the native target once the viewport settles, leaving GPUI to scale
+// each arriving frame in the meantime.
+struct RenderSize {
+    active: (u32, u32),
+    pending: Option<((u32, u32), Instant)>,
+}
+
+impl RenderSize {
+    const SETTLE: Duration = Duration::from_millis(120);
+
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            active: (width, height),
+            pending: None,
+        }
+    }
+
+    fn update(&mut self, size: (u32, u32), has_frame: bool, now: Instant) -> bool {
+        if size == self.active {
+            self.pending = None;
+            return false;
+        }
+        if has_frame {
+            match self.pending {
+                Some((last, since)) if last == size => {
+                    if now.duration_since(since) < Self::SETTLE {
+                        return false;
+                    }
+                }
+                _ => {
+                    self.pending = Some((size, now));
+                    return false;
+                }
+            }
+        }
+        self.active = size;
+        self.pending = None;
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn next_settle_deadline(&self, now: Instant) -> Option<Duration> {
+        self.pending
+            .map(|(_, since)| Self::SETTLE.saturating_sub(now.duration_since(since)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn commit_if_settled(&mut self, now: Instant) -> Option<(u32, u32)> {
+        let (size, since) = self.pending?;
+        if now.duration_since(since) < Self::SETTLE {
+            return None;
+        }
+        self.active = size;
+        self.pending = None;
+        Some(size)
+    }
+}
+
+#[test]
+fn continuous_resize_only_commits_the_final_size() {
+    let mut target = RenderSize::new(1280, 720);
+    let mut now = Instant::now();
+    assert!(target.update((640, 360), false, now));
+    for n in 1..=120 {
+        now += Duration::from_millis(16);
+        assert!(!target.update((640 + n * 2, 360 + n * 2), true, now));
+        assert_eq!(target.active, (640, 360));
+    }
+    let final_size = (880, 600);
+    assert!(!target.update(final_size, true, now + Duration::from_millis(119)));
+    now += RenderSize::SETTLE;
+    assert!(target.update(final_size, true, now));
+    assert!(!target.update(final_size, true, now));
+    assert!(!target.update((900, 600), true, now));
+    assert!(!target.update(final_size, true, now));
+    assert!(target.pending.is_none());
+    assert_eq!(target.active, final_size);
+}
 
 // ---- libmpv C ABI (client.h, render.h) ----
 
@@ -350,12 +433,54 @@ pub fn install_hint() -> &'static str {
     }
 }
 
+struct RenderSignal {
+    frame_dirty: AtomicBool,
+    wake_lock: Mutex<bool>,
+    wake_cv: Condvar,
+}
+
+impl RenderSignal {
+    fn new(initial_dirty: bool) -> Self {
+        Self {
+            frame_dirty: AtomicBool::new(initial_dirty),
+            wake_lock: Mutex::new(initial_dirty),
+            wake_cv: Condvar::new(),
+        }
+    }
+
+    fn notify(&self) {
+        let mut woken = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *woken = true;
+        self.wake_cv.notify_one();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait(&self, timeout: Option<Duration>) {
+        let mut woken = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *woken {
+            *woken = false;
+            return;
+        }
+        let mut guard = match timeout {
+            Some(dur) => {
+                self.wake_cv
+                    .wait_timeout(woken, dur)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => self.wake_cv.wait(woken).unwrap_or_else(|e| e.into_inner()),
+        };
+        *guard = false;
+    }
+}
+
 unsafe extern "C" fn mpv_sw_update_cb(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
     }
-    let flag = unsafe { &*(ctx as *const AtomicBool) };
-    flag.store(true, Ordering::Release);
+    let signal = unsafe { &*(ctx as *const RenderSignal) };
+    signal.frame_dirty.store(true, Ordering::Release);
+    signal.notify();
 }
 
 #[derive(Clone, Debug, Default)]
@@ -484,25 +609,203 @@ fn failed_frame_target_rearms_paused_redraw_until_success() {
     assert!(!dirty.load(Ordering::Acquire) && !redraw.load(Ordering::Acquire));
 }
 
-pub struct MpvPlayer {
+struct RenderCore {
+    #[cfg(target_os = "macos")]
     api: &'static LibMpvApi,
+    #[cfg(target_os = "macos")]
     handle: *mut c_void,
     render_ctx: *mut c_void,
-    frame_dirty: Box<AtomicBool>,
+    signal: Box<RenderSignal>,
     redraw_requested: AtomicBool,
     render_lock: Mutex<()>,
-    event_lock: Mutex<()>,
     video_enabled: bool,
     stretch: AtomicBool,
     has_video_frame: AtomicBool,
     media_loading: AtomicBool,
+    #[cfg(target_os = "macos")]
+    gpu: Option<Mutex<crate::mpv_gl::GlTarget>>,
+    #[cfg(target_os = "macos")]
+    presenter: Mutex<Option<crate::mpv_surface::MacVideoPresenter>>,
+    #[cfg(target_os = "macos")]
+    ambient_enabled: AtomicBool,
+    #[cfg(target_os = "macos")]
+    ambient_rgba: AtomicU32,
+    #[cfg(target_os = "macos")]
+    shutdown: AtomicBool,
+    render_size: Mutex<RenderSize>,
+}
+
+// SAFETY: `MpvPlayer::drop` joins the background render thread before freeing
+// `render_ctx` and `handle`, so raw pointers stay valid for `RenderCore`'s use.
+unsafe impl Send for RenderCore {}
+unsafe impl Sync for RenderCore {}
+
+#[cfg(target_os = "macos")]
+impl RenderCore {
+    fn get_double(&self, name: &str) -> Option<f64> {
+        let cname = CString::new(name).ok()?;
+        let mut val: c_double = 0.0;
+        let res = unsafe {
+            (self.api.mpv_get_property)(
+                self.handle,
+                cname.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut c_double) as *mut c_void,
+            )
+        };
+        if res >= 0 { Some(val) } else { None }
+    }
+
+    fn set_double(&self, name: &str, val: f64) {
+        if let Ok(cname) = CString::new(name) {
+            let mut v: c_double = val;
+            unsafe {
+                (self.api.mpv_set_property)(
+                    self.handle,
+                    cname.as_ptr(),
+                    MPV_FORMAT_DOUBLE,
+                    (&mut v as *mut c_double) as *mut c_void,
+                );
+            }
+        }
+    }
+
+    fn render_iosurface_frame(
+        &self,
+        last_ambient: &mut Instant,
+    ) -> Option<crate::mpv_gl::SharedIOSurface> {
+        if self.media_loading.load(Ordering::Acquire)
+            || !self.video_enabled
+            || self.render_ctx.is_null()
+        {
+            return None;
+        }
+        if let Some((w, h)) = self
+            .render_size
+            .lock()
+            .unwrap()
+            .commit_if_settled(Instant::now())
+        {
+            if self.stretch.load(Ordering::Acquire) {
+                self.set_double("video-aspect-override", w as f64 / h.max(1) as f64);
+            }
+            self.redraw_requested.store(true, Ordering::Release);
+            self.signal.frame_dirty.store(true, Ordering::Release);
+        }
+        if !self.signal.frame_dirty.swap(false, Ordering::AcqRel)
+            && !self.redraw_requested.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let _guard = self.render_lock.lock().ok()?;
+        let gpu = self.gpu.as_ref()?;
+        {
+            gpu.lock().ok()?.make_current();
+        }
+        let flags = unsafe { (self.api.mpv_render_context_update)(self.render_ctx) };
+        let has_frame = self.has_video_frame.load(Ordering::Acquire);
+        let force_redraw = self.redraw_requested.swap(false, Ordering::AcqRel);
+        if (flags & 1) == 0 && !force_redraw {
+            return None;
+        }
+        if !has_frame && self.get_double("video-params/w").unwrap_or(0.0) <= 0.0 {
+            return None;
+        }
+        let (w, h) = self.render_size.lock().unwrap().active;
+        if w == 0 || h == 0 {
+            return None;
+        }
+
+        #[repr(C)]
+        struct Fbo {
+            id: c_int,
+            width: c_int,
+            height: c_int,
+            format: c_int,
+        }
+        let mut target = gpu.lock().ok()?;
+        let (fbo_id, surface) = match target.surface_target(w, h) {
+            Some(pair) => pair,
+            None => {
+                let _ = frame_target(None, &self.signal.frame_dirty, &self.redraw_requested);
+                return None;
+            }
+        };
+        let mut fbo = Fbo {
+            id: fbo_id,
+            width: w as i32,
+            height: h as i32,
+            format: 0,
+        };
+        // OpenGL row 0 maps directly to IOSurface row 0 (top of CALayer.contents),
+        // so unflipped mpv FBO output displays right-side up with zero CPU copies.
+        let mut flip: c_int = 0;
+        let mut params = [
+            MpvRenderParam {
+                param_type: 3,
+                data: (&mut fbo as *mut Fbo).cast(),
+            },
+            MpvRenderParam {
+                param_type: 4,
+                data: (&mut flip as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                param_type: 0,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        if unsafe { (self.api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr()) } < 0
+        {
+            return None;
+        }
+        target.commit_surface(surface.clone());
+        if self.ambient_enabled.load(Ordering::Relaxed)
+            && last_ambient.elapsed() >= Duration::from_millis(250)
+        {
+            *last_ambient = Instant::now();
+            if let Some(color) = target
+                .previous_surface()
+                .and_then(|prev| prev.sample_ambient_rgba())
+            {
+                self.ambient_rgba.store(color, Ordering::Relaxed);
+            }
+        }
+        self.has_video_frame.store(true, Ordering::Release);
+        Some(surface)
+    }
+
+    fn run_render_loop(self: Arc<Self>) {
+        let mut last_ambient = Instant::now() - Duration::from_secs(1);
+        while !self.shutdown.load(Ordering::Acquire) {
+            if let Some(surface) = self.render_iosurface_frame(&mut last_ambient)
+                && let Ok(guard) = self.presenter.lock()
+                && let Some(presenter) = guard.as_ref()
+            {
+                presenter.present(surface);
+            }
+            if self.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            let timeout = self
+                .render_size
+                .lock()
+                .unwrap()
+                .next_settle_deadline(Instant::now());
+            self.signal.wait(timeout);
+        }
+    }
+}
+
+pub struct MpvPlayer {
+    api: &'static LibMpvApi,
+    handle: *mut c_void,
+    render: Arc<RenderCore>,
+    #[cfg(target_os = "macos")]
+    render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    event_lock: Mutex<()>,
     awaiting_start: AtomicBool,
     audio_output_failed: AtomicBool,
     subtitles: Mutex<SubtitleCommands>,
-    #[cfg(target_os = "macos")]
-    gpu: Option<Mutex<crate::mpv_gl::GlTarget>>,
-    target_width: Mutex<u32>,
-    target_height: Mutex<u32>,
     playback_error: Mutex<Option<String>>,
     normalization_enabled: AtomicBool,
     passthrough_enabled: AtomicBool,
@@ -715,35 +1018,52 @@ impl MpvPlayer {
             }
         }
 
-        let frame_dirty = Box::new(AtomicBool::new(true));
-        let dirty_ptr = (&*frame_dirty) as *const AtomicBool as *mut c_void;
+        let signal = Box::new(RenderSignal::new(true));
+        let signal_ptr = (&*signal) as *const RenderSignal as *mut c_void;
         unsafe {
             (api.mpv_render_context_set_update_callback)(
                 render_ctx,
                 Some(mpv_sw_update_cb),
-                dirty_ptr,
+                signal_ptr,
             );
         }
 
-        let player = Arc::new(Self {
+        let render = Arc::new(RenderCore {
+            #[cfg(target_os = "macos")]
             api,
+            #[cfg(target_os = "macos")]
             handle,
             render_ctx,
-            frame_dirty,
+            signal,
             redraw_requested: AtomicBool::new(false),
             render_lock: Mutex::new(()),
-            event_lock: Mutex::new(()),
             video_enabled: true,
             stretch: AtomicBool::new(false),
             has_video_frame: AtomicBool::new(false),
             media_loading: AtomicBool::new(true),
+            #[cfg(target_os = "macos")]
+            gpu: gpu.map(Mutex::new),
+            #[cfg(target_os = "macos")]
+            presenter: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            ambient_enabled: AtomicBool::new(settings.ambient_lighting),
+            #[cfg(target_os = "macos")]
+            ambient_rgba: AtomicU32::new(0),
+            #[cfg(target_os = "macos")]
+            shutdown: AtomicBool::new(false),
+            render_size: Mutex::new(RenderSize::new(1280, 720)),
+        });
+
+        let player = Arc::new(Self {
+            api,
+            handle,
+            render,
+            #[cfg(target_os = "macos")]
+            render_thread: Mutex::new(None),
+            event_lock: Mutex::new(()),
             awaiting_start: AtomicBool::new(true),
             audio_output_failed: AtomicBool::new(false),
             subtitles: Mutex::default(),
-            #[cfg(target_os = "macos")]
-            gpu: gpu.map(Mutex::new),
-            target_width: Mutex::new(1280),
-            target_height: Mutex::new(720),
             playback_error: Mutex::new(None),
             normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
@@ -833,7 +1153,76 @@ impl MpvPlayer {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.media_loading.load(Ordering::Acquire)
+        self.render.media_loading.load(Ordering::Acquire)
+    }
+
+    pub fn has_video_frame(&self) -> bool {
+        self.render.has_video_frame.load(Ordering::Acquire)
+    }
+
+    pub fn uses_native_surface(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.render.gpu.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_ambient_lighting(&self, enabled: bool) {
+        self.render
+            .ambient_enabled
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn ambient_color_rgba(&self) -> Option<u32> {
+        let val = self.render.ambient_rgba.load(Ordering::Relaxed);
+        (val != 0).then_some(val)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn latest_surface(&self) -> Option<crate::mpv_gl::SharedIOSurface> {
+        self.render
+            .presenter
+            .lock()
+            .ok()?
+            .as_ref()
+            .and_then(|p| p.latest_surface())
+    }
+
+    /// Attaches a macOS Core Animation presenter and starts the dedicated background
+    /// render thread so frames bypass main-thread `glReadPixels` and `MetalAtlas` uploads.
+    #[cfg(target_os = "macos")]
+    pub fn set_surface_presenter(&self, presenter: Option<crate::mpv_surface::MacVideoPresenter>) {
+        if self.render.gpu.is_none() || self.render.render_ctx.is_null() {
+            return;
+        }
+        let attach = presenter.is_some();
+        if let Ok(mut slot) = self.render.presenter.lock() {
+            *slot = presenter;
+        }
+        if attach {
+            let mut thread_slot = self.render_thread.lock().unwrap();
+            if thread_slot.is_none() {
+                let core = Arc::clone(&self.render);
+                *thread_slot = std::thread::Builder::new()
+                    .name("cinlum-mpv-render".into())
+                    .spawn(move || core.run_render_loop())
+                    .ok();
+            }
+            drop(thread_slot);
+            self.invalidate_frame();
+        }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn render_next_iosurface_for_test(&self) -> Option<crate::mpv_gl::SharedIOSurface> {
+        let mut last_ambient = Instant::now() - Duration::from_secs(1);
+        self.render.render_iosurface_frame(&mut last_ambient)
     }
 
     /// One in-flight open per handle. A superseding request uses another
@@ -875,19 +1264,28 @@ impl MpvPlayer {
         );
         apply_playback_options(|key, value| self.set_string(key, value), session, settings);
         self.awaiting_start.store(true, Ordering::Release);
-        self.media_loading.store(true, Ordering::Release);
+        self.render.media_loading.store(true, Ordering::Release);
         {
             let mut subtitles = self.subtitles.lock().unwrap();
             subtitles.replace(None);
             subtitles.replace(external_subtitle);
         }
-        self.has_video_frame.store(false, Ordering::Release);
+        self.render.has_video_frame.store(false, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        {
+            self.render.ambient_rgba.store(0, Ordering::Relaxed);
+            if let Ok(guard) = self.render.presenter.lock()
+                && let Some(presenter) = guard.as_ref()
+            {
+                presenter.clear();
+            }
+        }
         // The UI applies the latest controls at activation, after FILE_LOADED.
         if start_paused {
             self.set_flag("pause", true);
         }
         if let Err(error) = self.try_command(&["loadfile", &session.stream_url, "replace"]) {
-            self.media_loading.store(false, Ordering::Release);
+            self.render.media_loading.store(false, Ordering::Release);
             return Err(error);
         }
         if !start_paused {
@@ -960,25 +1358,41 @@ impl MpvPlayer {
             }
         }
 
-        let player = Arc::new(Self {
+        let render = Arc::new(RenderCore {
+            #[cfg(target_os = "macos")]
             api,
+            #[cfg(target_os = "macos")]
             handle,
             render_ctx: std::ptr::null_mut(),
-            frame_dirty: Box::new(AtomicBool::new(false)),
+            signal: Box::new(RenderSignal::new(false)),
             redraw_requested: AtomicBool::new(false),
             render_lock: Mutex::new(()),
-            event_lock: Mutex::new(()),
             video_enabled: false,
             stretch: AtomicBool::new(false),
             has_video_frame: AtomicBool::new(false),
             media_loading: AtomicBool::new(true),
+            #[cfg(target_os = "macos")]
+            gpu: None,
+            #[cfg(target_os = "macos")]
+            presenter: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            ambient_enabled: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            ambient_rgba: AtomicU32::new(0),
+            #[cfg(target_os = "macos")]
+            shutdown: AtomicBool::new(false),
+            render_size: Mutex::new(RenderSize::new(0, 0)),
+        });
+        let player = Arc::new(Self {
+            api,
+            handle,
+            render,
+            #[cfg(target_os = "macos")]
+            render_thread: Mutex::new(None),
+            event_lock: Mutex::new(()),
             awaiting_start: AtomicBool::new(true),
             audio_output_failed: AtomicBool::new(false),
             subtitles: Mutex::default(),
-            #[cfg(target_os = "macos")]
-            gpu: None,
-            target_width: Mutex::new(0),
-            target_height: Mutex::new(0),
             playback_error: Mutex::new(None),
             normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
@@ -990,25 +1404,37 @@ impl MpvPlayer {
     }
 
     pub fn set_render_size(&self, w: u32, h: u32) {
+        self.set_render_size_at(w, h, Instant::now());
+    }
+
+    fn set_render_size_at(&self, w: u32, h: u32, now: Instant) {
         let clamped_w = w.clamp(320, if self.supports_shaders() { 3840 } else { 1920 }) & !1;
         let clamped_h = h.clamp(180, if self.supports_shaders() { 2160 } else { 1080 }) & !1;
-        let mut width = self.target_width.lock().unwrap();
-        let mut height = self.target_height.lock().unwrap();
-        if *width != clamped_w || *height != clamped_h {
-            *width = clamped_w;
-            *height = clamped_h;
-            if self.stretch.load(Ordering::Acquire) {
+        let (changed, has_pending) = {
+            let mut size = self.render.render_size.lock().unwrap();
+            let changed = size.update(
+                (clamped_w, clamped_h),
+                self.render.has_video_frame.load(Ordering::Acquire),
+                now,
+            );
+            (changed, size.pending.is_some())
+        };
+        if changed {
+            if self.render.stretch.load(Ordering::Acquire) {
                 self.set_double("video-aspect-override", clamped_w as f64 / clamped_h as f64);
             }
             self.invalidate_frame();
+        } else if has_pending {
+            // Wake the render thread so its settle timer arms for paused resizes.
+            self.render.signal.notify();
         }
     }
 
     pub fn set_stretch(&self, enabled: bool) {
-        self.stretch.store(enabled, Ordering::Release);
+        self.render.stretch.store(enabled, Ordering::Release);
         let aspect = if enabled {
-            *self.target_width.lock().unwrap() as f64
-                / (*self.target_height.lock().unwrap()).max(1) as f64
+            let (w, h) = self.render.render_size.lock().unwrap().active;
+            w as f64 / h.max(1) as f64
         } else {
             -1.0
         };
@@ -1018,23 +1444,23 @@ impl MpvPlayer {
 
     /// If mpv has produced a new video frame, render it directly into a BGRA `RenderImage` for GPUI.
     pub fn render_next_frame(&self) -> Option<Arc<RenderImage>> {
-        if self.media_loading.load(Ordering::Acquire)
-            || !self.video_enabled
-            || self.render_ctx.is_null()
+        if self.render.media_loading.load(Ordering::Acquire)
+            || !self.render.video_enabled
+            || self.render.render_ctx.is_null()
         {
             return None;
         }
-        if !self.frame_dirty.swap(false, Ordering::AcqRel) {
+        if !self.render.signal.frame_dirty.swap(false, Ordering::AcqRel) {
             return None;
         }
-        let _guard = self.render_lock.lock().ok()?;
+        let _guard = self.render.render_lock.lock().ok()?;
         #[cfg(target_os = "macos")]
-        if let Some(gpu) = &self.gpu {
+        if let Some(gpu) = &self.render.gpu {
             gpu.lock().ok()?.make_current();
         }
-        let flags = unsafe { (self.api.mpv_render_context_update)(self.render_ctx) };
-        let has_frame = self.has_video_frame.load(Ordering::Acquire);
-        let force_redraw = self.redraw_requested.swap(false, Ordering::AcqRel);
+        let flags = unsafe { (self.api.mpv_render_context_update)(self.render.render_ctx) };
+        let has_frame = self.render.has_video_frame.load(Ordering::Acquire);
+        let force_redraw = self.render.redraw_requested.swap(false, Ordering::AcqRel);
         // Update callbacks also announce non-frame work. Avoid allocating and
         // reading a full GPU frame unless mpv has pixels or the viewport changed.
         if (flags & 1) == 0 && !force_redraw {
@@ -1044,8 +1470,7 @@ impl MpvPlayer {
             return None;
         }
 
-        let w = *self.target_width.lock().unwrap();
-        let h = *self.target_height.lock().unwrap();
+        let (w, h) = self.render.render_size.lock().unwrap().active;
         if w == 0 || h == 0 {
             return None;
         }
@@ -1056,7 +1481,7 @@ impl MpvPlayer {
             Some(buf)
         };
         #[cfg(target_os = "macos")]
-        let mut buf = if let Some(gpu) = &self.gpu {
+        let mut buf = if let Some(gpu) = &self.render.gpu {
             #[repr(C)]
             struct Fbo {
                 id: c_int,
@@ -1068,8 +1493,8 @@ impl MpvPlayer {
             let mut fbo = Fbo {
                 id: frame_target(
                     target.target(w, h),
-                    &self.frame_dirty,
-                    &self.redraw_requested,
+                    &self.render.signal.frame_dirty,
+                    &self.render.redraw_requested,
                 )?,
                 width: w as i32,
                 height: h as i32,
@@ -1092,8 +1517,9 @@ impl MpvPlayer {
                     data: std::ptr::null_mut(),
                 },
             ];
-            if unsafe { (self.api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr()) }
-                < 0
+            if unsafe {
+                (self.api.mpv_render_context_render)(self.render.render_ctx, params.as_mut_ptr())
+            } < 0
             {
                 return None;
             }
@@ -1111,7 +1537,7 @@ impl MpvPlayer {
             chunk[3] = 255;
         }
 
-        self.has_video_frame.store(true, Ordering::Release);
+        self.render.has_video_frame.store(true, Ordering::Release);
         let img = RgbaImage::from_raw(w, h, buf)?;
         Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
     }
@@ -1145,8 +1571,9 @@ impl MpvPlayer {
             },
         ];
 
-        let res =
-            unsafe { (self.api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr()) };
+        let res = unsafe {
+            (self.api.mpv_render_context_render)(self.render.render_ctx, params.as_mut_ptr())
+        };
         if res < 0 {
             return None;
         }
@@ -1157,7 +1584,7 @@ impl MpvPlayer {
     pub fn supports_shaders(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.gpu.is_some()
+            self.render.gpu.is_some()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1211,13 +1638,20 @@ impl MpvPlayer {
     }
 
     pub fn invalidate_frame(&self) {
-        self.redraw_requested.store(true, Ordering::Release);
-        self.frame_dirty.store(true, Ordering::Release);
+        self.render.redraw_requested.store(true, Ordering::Release);
+        self.render
+            .signal
+            .frame_dirty
+            .store(true, Ordering::Release);
+        self.render.signal.notify();
     }
 
     pub fn update_playback_options(&self, old: &AppSettings, new: &AppSettings, video: bool) {
         if old.cache_ahead != new.cache_ahead {
             apply_cache_target(|key, value| self.set_string(key, value), new);
+        }
+        if old.cache_behind != new.cache_behind {
+            self.set_string("demuxer-max-back-bytes", &rewind_limit(new));
         }
         if old.audio_channel_limit != new.audio_channel_limit {
             self.set_string("audio-channels", audio_channels(new));
@@ -1417,7 +1851,7 @@ impl MpvPlayer {
                 break;
             }
             if event.id == 5 && event.reply == 1 && event.error < 0 {
-                self.media_loading.store(false, Ordering::Release);
+                self.render.media_loading.store(false, Ordering::Release);
                 *self.playback_error.lock().unwrap() = Some("Could not start media".into());
             }
             // libmpv orders the outgoing END_FILE before the next START_FILE.
@@ -1429,7 +1863,12 @@ impl MpvPlayer {
                 continue;
             }
             if event.id == 8 {
-                self.media_loading.store(false, Ordering::Release);
+                self.render.media_loading.store(false, Ordering::Release);
+                self.render
+                    .signal
+                    .frame_dirty
+                    .store(true, Ordering::Release);
+                self.render.signal.notify();
                 // sub-add requires a loaded file; issuing it immediately after loadfile races the demuxer.
                 self.submit_queued_subtitle();
             }
@@ -1453,7 +1892,7 @@ impl MpvPlayer {
             if event.id == 7 && !event.data.is_null() {
                 let end = unsafe { &*event.data.cast::<MpvEndFile>() };
                 if end.reason == 4 {
-                    self.media_loading.store(false, Ordering::Release);
+                    self.render.media_loading.store(false, Ordering::Release);
                     let description = unsafe { (self.api.mpv_error_string)(end.error) };
                     if !description.is_null() {
                         *self.playback_error.lock().unwrap() = Some(
@@ -1465,7 +1904,7 @@ impl MpvPlayer {
                 }
             }
         }
-        if self.media_loading.load(Ordering::Acquire) {
+        if self.render.media_loading.load(Ordering::Acquire) {
             return MpvPlaybackStats {
                 is_buffering: true,
                 ..Default::default()
@@ -1492,7 +1931,7 @@ impl MpvPlayer {
         let paused = self.get_flag("pause").unwrap_or(false);
         let cache_pause = self.get_flag("paused-for-cache").unwrap_or(false);
         let core_idle = self.get_flag("core-idle").unwrap_or(false);
-        let eof = !self.media_loading.load(Ordering::Acquire)
+        let eof = !self.render.media_loading.load(Ordering::Acquire)
             && self.get_flag("eof-reached").unwrap_or(false);
         MpvPlaybackStats {
             current_time_ms: pos_ms.unwrap_or_default(),
@@ -1502,7 +1941,8 @@ impl MpvPlayer {
             is_playing: !paused && !eof,
             is_buffering: cache_pause
                 || (core_idle && dur_ms == 0)
-                || (self.video_enabled && !self.has_video_frame.load(Ordering::Acquire)),
+                || (self.render.video_enabled
+                    && !self.render.has_video_frame.load(Ordering::Acquire)),
             eof_reached: eof,
             cache_duration_ms: self
                 .get_double("demuxer-cache-duration")
@@ -1520,23 +1960,35 @@ fn is_audio_output_error(prefix: &str) -> bool {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.render.shutdown.store(true, Ordering::Release);
+            if let Ok(mut slot) = self.render.presenter.lock() {
+                *slot = None;
+            }
+            self.render.signal.notify();
+            if let Ok(mut slot) = self.render_thread.lock()
+                && let Some(handle) = slot.take()
+            {
+                let _ = handle.join();
+            }
+        }
         self.stop_immediately();
-        if !self.render_ctx.is_null() {
+        if !self.render.render_ctx.is_null() {
             #[cfg(target_os = "macos")]
-            if let Some(gpu) = &self.gpu
+            if let Some(gpu) = &self.render.gpu
                 && let Ok(gpu) = gpu.lock()
             {
                 gpu.make_current();
             }
             unsafe {
                 (self.api.mpv_render_context_set_update_callback)(
-                    self.render_ctx,
+                    self.render.render_ctx,
                     None,
                     std::ptr::null_mut(),
                 );
-                (self.api.mpv_render_context_free)(self.render_ctx);
+                (self.api.mpv_render_context_free)(self.render.render_ctx);
             }
-            self.render_ctx = std::ptr::null_mut();
         }
         if !self.handle.is_null() {
             let handle_addr = self.handle as usize;
@@ -1644,6 +2096,10 @@ fn subtitle_background(settings: &AppSettings) -> String {
     )
 }
 
+fn rewind_limit(settings: &AppSettings) -> String {
+    format!("{}MiB", settings.cache_behind.mib())
+}
+
 fn apply_playback_options(
     mut set_opt: impl FnMut(&str, &str),
     session: &PlaybackSessionInfo,
@@ -1651,7 +2107,9 @@ fn apply_playback_options(
 ) {
     set_opt("cache", "yes");
     apply_cache_target(&mut set_opt, settings);
-    set_opt("demuxer-max-back-bytes", "50MiB");
+    // Otherwise mpv can keep played packets in unused read-ahead space.
+    set_opt("demuxer-donate-buffer", "no");
+    set_opt("demuxer-max-back-bytes", &rewind_limit(settings));
 
     // Core authenticates each provider URL. mpv's global headers would
     // also apply to redirects, sidecar subtitles and nested resources.
@@ -1776,28 +2234,27 @@ mod transition_tests {
         player.stop_immediately();
     }
 
-    fn audio_fixture(seconds: &str, rate: u32) -> (tempfile::TempDir, PlaybackSessionInfo) {
-        use std::process::Command;
+    fn audio_fixture(seconds: u32, rate: u32) -> (tempfile::TempDir, PlaybackSessionInfo) {
+        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audio.wav");
-        assert!(
-            Command::new("ffmpeg")
-                .args([
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    &format!("anullsrc=r={rate}:cl=stereo"),
-                    "-t",
-                    seconds,
-                    "-y"
-                ])
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
+        // Silent stereo 16-bit PCM. Windows CI only needs the packaged libmpv DLL.
+        let bytes_per_second = rate * 4;
+        let size = seconds * bytes_per_second;
+        let mut wav = std::fs::File::create(&path).unwrap();
+        wav.write_all(b"RIFF").unwrap();
+        wav.write_all(&(36 + size).to_le_bytes()).unwrap();
+        wav.write_all(b"WAVEfmt ").unwrap();
+        wav.write_all(&16_u32.to_le_bytes()).unwrap();
+        wav.write_all(&1_u16.to_le_bytes()).unwrap(); // PCM
+        wav.write_all(&2_u16.to_le_bytes()).unwrap(); // channels
+        wav.write_all(&rate.to_le_bytes()).unwrap();
+        wav.write_all(&bytes_per_second.to_le_bytes()).unwrap();
+        wav.write_all(&4_u16.to_le_bytes()).unwrap(); // block alignment
+        wav.write_all(&16_u16.to_le_bytes()).unwrap(); // bits per sample
+        wav.write_all(b"data").unwrap();
+        wav.write_all(&size.to_le_bytes()).unwrap();
+        wav.set_len(44 + u64::from(size)).unwrap();
         let session = PlaybackSessionInfo {
             progress_owner: None,
             stream_url: path.to_string_lossy().into_owned(),
@@ -1819,10 +2276,10 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv"]
+    #[ignore = "requires local libmpv"]
     fn opening_players_receive_live_buffer_changes_with_or_without_active_video() {
         use cinlum_core::CacheAhead;
-        let (_dir, session) = audio_fixture("10", 48000);
+        let (_dir, session) = audio_fixture(10, 48000);
         let short = AppSettings {
             cache_ahead: CacheAhead::ThirtySeconds,
             ..Default::default()
@@ -1838,10 +2295,43 @@ mod transition_tests {
         let queued = open();
         crate::player_actions::update_video_options(Some(&first), Some(&queued), &short, &long);
         assert_eq!(queued.get_double("options/cache-secs"), Some(300.0));
+        let forward = queued.get_double("options/demuxer-max-bytes").unwrap();
+        let mut current = long;
+        for limit in [
+            cinlum_core::CacheBehind::Off,
+            cinlum_core::CacheBehind::Mib128,
+        ] {
+            let next = AppSettings {
+                cache_behind: limit,
+                ..current.clone()
+            };
+            crate::player_actions::update_video_options(
+                Some(&first),
+                Some(&queued),
+                &current,
+                &next,
+            );
+            for player in [&first, &queued] {
+                assert_eq!(
+                    player.get_flag("options/demuxer-donate-buffer"),
+                    Some(false)
+                );
+                assert_eq!(
+                    player.get_double("options/demuxer-max-back-bytes"),
+                    Some(f64::from(limit.mib()) * MIB as f64)
+                );
+                assert_eq!(player.get_double("options/cache-secs"), Some(300.0));
+            }
+            assert_eq!(
+                queued.get_double("options/demuxer-max-bytes"),
+                Some(forward)
+            );
+            current = next;
+        }
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv"]
+    #[ignore = "requires local libmpv"]
     fn cache_target_changes_on_an_open_stream() {
         use cinlum_core::CacheAhead;
         use std::time::{Duration, Instant};
@@ -1855,7 +2345,7 @@ mod transition_tests {
         } else {
             48000
         };
-        let (_dir, session) = audio_fixture("420", rate);
+        let (_dir, session) = audio_fixture(420, rate);
         let mut settings = AppSettings {
             cache_ahead: CacheAhead::ThirtySeconds,
             ..Default::default()
@@ -1907,12 +2397,12 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv; exercises real demuxer buffers"]
+    #[ignore = "requires local libmpv; exercises real demuxer buffers"]
     fn cache_ahead_bounds_read_ahead_and_releases_players_after_seeking() {
         use cinlum_core::{CacheAhead, cache_ahead_seconds};
         use std::time::{Duration, Instant};
 
-        let (_dir, session) = audio_fixture("420", 48000);
+        let (_dir, session) = audio_fixture(420, 48000);
         for target in [
             CacheAhead::FiveMinutes,
             CacheAhead::ThirtySeconds,
@@ -1928,6 +2418,10 @@ mod transition_tests {
                 ..Default::default()
             };
             let player = MpvPlayer::start_audio(&session, &settings).unwrap();
+            assert_eq!(
+                player.get_flag("options/demuxer-donate-buffer"),
+                Some(false)
+            );
             let expected = i64::from(cache_ahead_seconds(target).unwrap()) * 1000;
             let wait_for_buffer = |position| {
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -1982,10 +2476,10 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
+    #[ignore = "requires local libmpv; run explicitly for audio lifecycle changes"]
     fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
         use std::time::{Duration, Instant};
-        let (_dir, session) = audio_fixture("8", 48000);
+        let (_dir, session) = audio_fixture(8, 48000);
         let player = MpvPlayer::start_audio(&session, &AppSettings::default()).unwrap();
         assert!(
             player
@@ -2104,7 +2598,7 @@ mod transition_tests {
             panic!(
                 "replacement video did not render the expected color; stats={:?}, loading={}",
                 player.poll_stats(),
-                player.media_loading.load(Ordering::Acquire)
+                player.render.media_loading.load(Ordering::Acquire)
             );
         };
         wait_for_color(false);
@@ -2145,7 +2639,7 @@ mod transition_tests {
             free(&mut node);
         }
         player.set_shader_paths(&[]).unwrap();
-        let renderer = player.render_ctx;
+        let renderer = player.render.render_ctx;
         player.set_string("audio-channels", "stereo");
         player.set_string("af", "@user:lavfi=[anull]");
         player.set_normalization(true);
@@ -2170,7 +2664,7 @@ mod transition_tests {
             filters.contains("anull") && !filters.contains("loudnorm"),
             "{filters}"
         );
-        assert_eq!(player.render_ctx, renderer);
+        assert_eq!(player.render.render_ctx, renderer);
         assert!(
             stats.current_time_ms < 1000,
             "old resume position leaked: {stats:?}"

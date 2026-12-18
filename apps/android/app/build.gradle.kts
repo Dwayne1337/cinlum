@@ -54,8 +54,8 @@ android {
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.cinlum.android"
-        minSdk = 26
-        targetSdk = 36
+        minSdk = 33
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -75,7 +75,14 @@ android {
     }
 }
 
+// Finder-launched Android Studio does not inherit the login shell's rustup PATH.
+fun Exec.includeRustup() {
+    val home = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
+    environment("PATH", "${System.getenv("PATH")}${File.pathSeparator}$home/bin")
+}
+
 val buildCore = tasks.register<Exec>("buildCore") {
+    includeRustup()
     val script = repository.resolve("scripts/android-core.sh")
     inputs.files(script, repository.resolve("Cargo.lock"), repository.resolve("Cargo.toml"))
     inputs.file(repository.resolve("rust-toolchain.toml"))
@@ -94,6 +101,9 @@ val prepareNotices = tasks.register<Sync>("prepareNotices") {
     from(repository) {
         include("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md", "licenses/**")
     }
+    from(repository.resolve("assets")) {
+        include("shaders/anime4k/*.glsl", "shaders/artcnn/ArtCNN_C4F16.glsl", "shaders/nvscaler/NVScaler.glsl")
+    }
     into(noticeOutput)
 }
 tasks.named("preBuild") { dependsOn(prepareNotices) }
@@ -105,18 +115,21 @@ dependencies {
     implementation("org.rustls:rustls-platform-verifier:$verifierVersion")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("androidx.activity:activity-compose:1.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("androidx.media3:media3-exoplayer:1.8.0")
-    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
-    implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
-    implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
+    implementation("androidx.media3:media3-effect:1.11.1")
     constraints {
         implementation("com.google.guava:guava:33.8.0-android") {
             because("Fix GHSA-xxph-c9ww-hj94 in Media3's transitive Guava dependency")
@@ -132,6 +145,7 @@ dependencies {
 
 // Exercise the generated bindings and real SQLite/profile logic on the host JVM.
 val hostCore = tasks.register<Exec>("hostCore") {
+    includeRustup()
     workingDir(repository)
     commandLine("cargo", "build", "--locked", "--profile", "ci", "-p", "cinlum-core")
 }

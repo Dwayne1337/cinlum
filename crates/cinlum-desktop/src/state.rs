@@ -1025,6 +1025,7 @@ pub struct ActiveVideoState {
     pub session: PlaybackSessionInfo,
     pub player: Option<Arc<MpvPlayer>>,
     pub current_frame: Option<Arc<RenderImage>>,
+    pub video_aspect: Option<f32>,
     pub current_time_ms: i64,
     pub duration_ms: i64,
     pub is_playing: bool,
@@ -1083,6 +1084,16 @@ pub struct ActiveVideoState {
     pub ended_notified: bool,
     pub active_skip: Option<ActiveSkipPrompt>,
     pub auto_skip_started_epoch_ms: Option<i64>,
+}
+
+impl ActiveVideoState {
+    pub fn has_frame(&self) -> bool {
+        self.current_frame.is_some()
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.has_video_frame())
+    }
 }
 
 #[derive(Clone, Copy)]

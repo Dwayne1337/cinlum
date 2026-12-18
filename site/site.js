@@ -12,7 +12,7 @@ const platforms = [
   ["macos", "macOS", "PKG installer", { arm64: "Apple silicon" }],
   ["windows", "Windows", "EXE installer", { x64: "x64" }],
   ["linux", "Linux", "AppImage", { x64: "x64", arm64: "ARM64" }],
-  ["android", "Android", "Android 8+ · ARM64 and x86_64", { universal: "APK" }],
+  ["android", "Android", "Android 13+ · ARM64 and x86_64", { universal: "APK" }],
 ];
 
 for (const link of document.querySelectorAll("[data-path]")) link.href = repo + link.dataset.path;

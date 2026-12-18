@@ -107,7 +107,7 @@ class PullRequestScopeTests(unittest.TestCase):
                                  ["ubuntu-24.04", "windows-2025", "macos-26"] if "desktop" in scopes else [])
                 self.assertEqual(plan["has_android"], "android" in scopes)
                 self.assertEqual(plan["has_apple"], "apple" in scopes)
-                self.assertEqual(plan["android_apis"], [36])
+                self.assertEqual(plan["android_apis"], [33, 36])
         for invalid in ([], ["apple-device"], ["apple", "apple"], ["metadata", "desktop"], ["android", "linux"]):
             with self.assertRaises(ValueError):
                 platforms.plan(invalid, pull_request=True)
@@ -115,9 +115,20 @@ class PullRequestScopeTests(unittest.TestCase):
             plan = platforms.plan(list(pr.ALL_OS), pull_request=event)
             self.assertFalse(plan["fast"])
             self.assertEqual(len(plan["desktop_matrix"]["include"]), 4)
-            self.assertEqual(plan["android_apis"], [26, 36])
+            self.assertEqual(plan["android_apis"], [33, 36])
             self.assertEqual(platforms.required_ci_jobs(list(pr.ALL_OS), pull_request=event), platforms.CI_JOBS)
         self.assertFalse(platforms.plan(["android"])["fast"])
+
+    def test_android_ci_starts_at_the_app_minimum(self):
+        gradle = (ROOT / "apps/android/app/build.gradle.kts").read_text()
+        minimum = int(re.search(r"^\s*minSdk\s*=\s*(\d+)", gradle, re.MULTILINE)[1])
+        self.assertEqual(minimum, 33)
+        for selection in (["android"], list(platforms.ALL_OS)):
+            for pr_event in (True, False):
+                with self.subTest(selection=selection, pr_event=pr_event):
+                    apis = platforms.plan(selection, pull_request=pr_event)["android_apis"]
+                    self.assertEqual(min(apis), minimum)
+                    self.assertIn(36, apis)
 
     def test_pr_only_scopes_cannot_be_requested_by_release(self):
         for scope in ("metadata", "desktop", "apple"):

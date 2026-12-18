@@ -1,6 +1,6 @@
 use cinlum_core::{
-    AdminUserAccessUpdate, AppSettings, AudioChannelLimit, CacheAhead, PlaybackDefaults, SkipMode,
-    ThemeMode, TranscodeQuality, VideoFit,
+    AdminUserAccessUpdate, AppSettings, AudioChannelLimit, CacheAhead, CacheBehind,
+    PlaybackDefaults, SkipMode, ThemeMode, TranscodeQuality, VideoFit,
 };
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px, rgba};
 
@@ -496,19 +496,19 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                     move |app, _, cx| app.remove_server(sid.clone(), cx),
                     cx,
                 ));
-            let Some(key) = srv.plex_timeline_proxy_key() else {
+            let Some(key) = srv.plex_write_proxy_key() else {
                 return server_row.into_any_element();
             };
             let trusted = !this.settings.disabled_plex_timeline_proxies.contains(&key);
             let description = format!(
-                "If Plex Direct is unavailable, let {} confirm live playback and queued positions. Turn this off if you don’t trust this proxy.",
+                "If Plex Direct is unavailable, use {} for watch history, library changes and server administration. Turn this off if you don’t trust this proxy.",
                 srv.base_url
             );
             let toggle = toggle_switch(
-                format!("plex-progress-{}", srv.id),
+                format!("plex-actions-{}", srv.id),
                 trusted,
                 p,
-                move |app: &mut CinlumApp, _, cx| app.set_plex_timeline_trust(&key, !trusted, cx),
+                move |app: &mut CinlumApp, _, cx| app.set_plex_proxy_trust(&key, !trusted, cx),
                 cx,
             );
             div()
@@ -517,7 +517,7 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                 .gap(px(12.0))
                 .child(server_row)
                 .child(setting_row(
-                    "Trust HTTPS proxy for playback progress",
+                    "Trust HTTPS proxy for server actions",
                     description,
                     toggle,
                     p,
@@ -670,6 +670,22 @@ fn render_playback(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) ->
                         BUFFER_TARGETS
                             .into_iter()
                             .map(|v| (cache_label(v), SettingValue::CacheAhead(v)))
+                            .collect(),
+                        p,
+                        cx,
+                    ),
+                    p,
+                ),
+                setting_row(
+                    "Buffer Behind",
+                    "Keep played media in memory for quick rewinds. This limit is separate from Buffer Ahead.",
+                    setting_select(
+                        this,
+                        "cache-behind",
+                        rewind_label(s.cache_behind),
+                        REWIND_LIMITS
+                            .into_iter()
+                            .map(|v| (rewind_label(v), SettingValue::CacheBehind(v)))
                             .collect(),
                         p,
                         cx,
@@ -2676,6 +2692,7 @@ enum SettingValue {
     PlayOnVideoSelect(bool),
     Quality(TranscodeQuality),
     CacheAhead(CacheAhead),
+    CacheBehind(CacheBehind),
     Channels(AudioChannelLimit),
     Intro(SkipMode),
     Recap(SkipMode),
@@ -2690,6 +2707,7 @@ impl SettingValue {
     fn apply(self, settings: &mut AppSettings) {
         match self {
             Self::CacheAhead(v) => settings.cache_ahead = v,
+            Self::CacheBehind(v) => settings.cache_behind = v,
             Self::PlayOnVideoSelect(v) => settings.play_on_video_select = v,
             Self::Quality(v) => settings.transcode_quality = v,
             Self::Channels(v) => settings.audio_channel_limit = v,
@@ -2707,6 +2725,26 @@ impl SettingValue {
             Self::SubtitleColor(v) => settings.subtitle_color_hex = v.into(),
             Self::Shader(v) => settings.shader_preset = v.into(),
         }
+    }
+}
+
+pub(super) const REWIND_LIMITS: [CacheBehind; 6] = [
+    CacheBehind::Off,
+    CacheBehind::Mib25,
+    CacheBehind::Mib50,
+    CacheBehind::Mib128,
+    CacheBehind::Mib256,
+    CacheBehind::Mib512,
+];
+
+pub(super) fn rewind_label(limit: CacheBehind) -> &'static str {
+    match limit {
+        CacheBehind::Off => "Off",
+        CacheBehind::Mib25 => "25 MiB",
+        CacheBehind::Mib50 => "50 MiB",
+        CacheBehind::Mib128 => "128 MiB",
+        CacheBehind::Mib256 => "256 MiB",
+        CacheBehind::Mib512 => "512 MiB",
     }
 }
 

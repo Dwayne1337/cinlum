@@ -295,6 +295,7 @@ final class AppState: ObservableObject {
             audioQuality: .original,
             hdrEnabled: true,
             cacheAhead: .automatic,
+            cacheBehind: .mib50,
             hardwareDecoding: true,
             refreshRateMatching: false,
             audioPassthrough: false,

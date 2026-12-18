@@ -343,6 +343,27 @@ pub fn render_panel(
                 p,
                 "Uses up to 4 GiB of RAM depending on the target and available memory.",
             ));
+            rows.push(section(p, "Buffer behind"));
+            for limit in super::settings::REWIND_LIMITS {
+                let label = super::settings::rewind_label(limit);
+                rows.push(popover_row(
+                    format!("rewind-{label}"),
+                    label.into(),
+                    None,
+                    this.settings.cache_behind == limit,
+                    p,
+                    move |app, _, cx| {
+                        let old = app.settings.clone();
+                        app.settings.cache_behind = limit;
+                        app.playback_settings_changed(&old, cx);
+                    },
+                    cx,
+                ));
+            }
+            rows.push(note(
+                p,
+                "Keeps played media for quick rewinds, separate from Buffer Ahead.",
+            ));
             if v.item.media_type == cinlum_core::MediaType::Channel {
                 rows.push(note(p, "Live channel · tuner quality"));
             } else if v.session.is_offline {

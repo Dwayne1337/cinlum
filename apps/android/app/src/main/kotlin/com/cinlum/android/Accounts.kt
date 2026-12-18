@@ -39,12 +39,12 @@ private fun SetupForm(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Field(label: String, text: String, change: (String) -> Unit) {
+internal fun Field(label: String, text: String, change: (String) -> Unit) {
     OutlinedTextField(text, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, shape = cardShape)
 }
 
 @Composable
-private fun SecretField(label: String, state: TextFieldState) {
+internal fun SecretField(label: String, state: TextFieldState) {
     OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) }, shape = cardShape,
         textObfuscationMode = TextObfuscationMode.Hidden)
 }
@@ -86,6 +86,7 @@ fun Profiles(model: LibraryModel, state: LibraryState) = Form {
     Members(state.profiles, state.profile.id) { user, code ->
         model.change { switchProfileAuthenticated(user.id, code) }
     }
+    LinkCode(model.engine.buildProfileDeepLink(state.profile.name))
     Section("New profile")
     Field("Name", name) { name = it }
     SecretField("PIN (optional)", pin)
@@ -314,33 +315,6 @@ internal fun PlexCode(code: PlexPinAuth) {
             false
         } catch (_: IllegalArgumentException) {
             true
-        }
-    }
-}
-
-@Composable
-fun Controls(engine: CinlumEngine, server: ServerConnection) {
-    if (!server.hasControls) return
-    Load({ engine.adminGetDashboard(server.id) }) { dashboard ->
-        Form {
-            Section("Active sessions · " + dashboard.activeSessions.size)
-            dashboard.activeSessions.forEach {
-                Caption(listOfNotNull(it.userName, it.title, it.libraryTitle).joinToString(" · "))
-            }
-            Section("Libraries")
-            val scope = rememberCoroutineScope()
-            var status by remember { mutableStateOf<String?>(null) }
-            status?.let { Caption(it) }
-            dashboard.libraries.forEach { library ->
-                Entry(library.title, "Scan library") {
-                    scope.launch {
-                        try {
-                            nativeCall { engine.adminScanLibrary(server.id, library.id, false) }
-                            status = "Scan requested for " + library.title
-                        } catch (e: CinlumException) { status = e.userMessage() }
-                    }
-                }
-            }
         }
     }
 }

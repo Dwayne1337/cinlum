@@ -5,6 +5,9 @@
 
     <!-- rustls-platform-verifier supplies a restrictive config that overrides
          usesCleartextTraffic, even for the user's own HTTP media servers. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application
         android:name=".CinlumApplication"
         android:allowBackup="false"
@@ -15,13 +18,20 @@
         android:theme="@style/Cinlum"
         android:networkSecurityConfig="@xml/cinlum_network"
         tools:replace="android:networkSecurityConfig">
+        <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <!-- Let Compose adapt in place so changing the theme or rotating does
              not restart playback or clear an in-progress sign-in. -->
-        <activity android:name=".MainActivity" android:supportsPictureInPicture="true" android:exported="true"
+        <activity android:name=".MainActivity" android:launchMode="singleTop" android:supportsPictureInPicture="true" android:exported="true"
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="cinlum" />
             </intent-filter>
         </activity>
     </application>

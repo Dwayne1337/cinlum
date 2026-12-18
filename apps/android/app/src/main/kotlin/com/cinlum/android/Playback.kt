@@ -2,7 +2,6 @@ package com.cinlum.android
 
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
-import android.os.Build
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -19,6 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.core.graphics.toColorInt
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -191,7 +192,13 @@ internal class PlaybackProgress(
 fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     key(attempt) {
-        PlayerScreen(model, item, back, retry = { attempt++ })
+        if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.SEASON) {
+            Load({
+                val resolved = model.engine.preparePlayback(item.serverId, item.id, null,
+                    model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL)
+                requireNotNull(resolved.detail).item.also { check(it.mediaType == MediaType.EPISODE) }
+            }) { episode -> PlayerScreen(model, episode, back, retry = { attempt++ }) }
+        } else PlayerScreen(model, item, back, retry = { attempt++ })
     }
 }
 
@@ -211,13 +218,13 @@ private class LiveLoadControl : DefaultLoadControl() {
     val target = BufferTarget(minOf(Runtime.getRuntime().maxMemory() / 5, 64L * 1024 * 1024).toInt())
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
-        target.continueLoading(parameters.bufferedDurationUs, allocator.totalBytesAllocated)
+        target.continueLoading(parameters.bufferedDurationUs, getAllocator(parameters.playerId).totalBytesAllocated)
             ?: super.shouldContinueLoading(parameters)
 
     // A high bitrate can fill the manual byte budget before ExoPlayer's usual
     // startup threshold. Do not wait for bytes we have stopped requesting.
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
-        target.atLimit(allocator.totalBytesAllocated) || super.shouldStartPlayback(parameters)
+        target.atLimit(getAllocator(parameters.playerId).totalBytesAllocated) || super.shouldStartPlayback(parameters)
 }
 
 internal fun canEnterPictureInPicture(playing: Boolean, videoSelected: Boolean, finishing: Boolean) =
@@ -232,32 +239,24 @@ private fun AutomaticPictureInPicture(activity: ComponentActivity?, player: Play
         }
         fun eligible() = canEnterPictureInPicture(player.isPlaying,
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO), activity.isFinishing)
-        // Android 12 handles the Home gesture directly. Older versions
-        // need an explicit request while the activity is still visible.
-        if (Build.VERSION.SDK_INT >= 31) {
-            fun autoEnter(enabled: Boolean) {
-                activity.setPictureInPictureParams(PictureInPictureParams.Builder()
-                    .setAutoEnterEnabled(enabled).build())
+        fun autoEnter(enabled: Boolean) {
+            activity.setPictureInPictureParams(PictureInPictureParams.Builder()
+                .setAutoEnterEnabled(enabled).apply {
+                        val rect = android.graphics.Rect()
+                        if (activity.window.decorView.getGlobalVisibleRect(rect)) setSourceRectHint(rect)
+                    }.build())
+        }
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TRACKS_CHANGED))
+                    autoEnter(eligible())
             }
-            val listener = object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TRACKS_CHANGED))
-                        autoEnter(eligible())
-                }
-            }
-            player.addListener(listener)
-            autoEnter(eligible())
-            onDispose {
-                player.removeListener(listener)
-                autoEnter(false)
-            }
-        } else {
-            val leave = Runnable {
-                if (eligible() && !activity.isInPictureInPictureMode)
-                    activity.enterPictureInPictureMode(PictureInPictureParams.Builder().build())
-            }
-            activity.addOnUserLeaveHintListener(leave)
-            onDispose { activity.removeOnUserLeaveHintListener(leave) }
+        }
+        player.addListener(listener)
+        autoEnter(eligible())
+        onDispose {
+            player.removeListener(listener)
+            autoEnter(false)
         }
     }
 }
@@ -268,6 +267,7 @@ private fun PlayerScreen(
     model: LibraryModel, item: MediaItem,
     back: () -> Unit, retry: () -> Unit
 ) {
+    val page = model.navigation.lastOrNull() as? Page.Play ?: return
     val activity = LocalActivity.current as? ComponentActivity
     var inPiP by remember(activity) { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     DisposableEffect(activity) {
@@ -282,7 +282,12 @@ private fun PlayerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         Load({
             model.progress.startSession(item.id) {
-                model.engine.startPlaybackSession(item.serverId, item.id, null, quality)
+                val source = when {
+                    page.download != null -> model.engine.offlineSession(page.download)
+                    page.channel != null && item.serverType == ServerType.PLEX -> model.engine.tunePlexChannel(page.channel).session
+                    else -> model.engine.startPlaybackSession(item.serverId, item.id, page.version, quality)
+                }
+                if (isMusic) source.musicQuality(item.serverType, model.settings?.audioQuality) else source
             }
         }) { session ->
             val context = LocalContext.current
@@ -294,6 +299,7 @@ private fun PlayerScreen(
             var fit by remember(defaults?.fit) { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+            val controls = remember { PlaybackControls(page) }
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val buffer = model.settings?.cacheAhead
@@ -301,10 +307,46 @@ private fun PlayerScreen(
             val control = remember(session, lifecycle) { LiveLoadControl().apply { target.seconds = seconds } }
             SideEffect { control.target.seconds = seconds }
             val player = remember(session, lifecycle) {
-                ExoPlayer.Builder(context).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                ExoPlayer.Builder(context, timedRenderers(context, defaults)).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+                    .setVideoChangeFrameRateStrategy(if (model.settings?.refreshRateMatching == true)
+                        C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
                     .setLoadControl(control)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
-                    .setHandleAudioBecomingNoisy(true).build()
+                    .setHandleAudioBecomingNoisy(true).build().apply {
+                        val channels = when (model.settings?.audioChannelLimit) {
+                            AudioChannelLimit.STEREO -> 2
+                            AudioChannelLimit.SURROUND51 -> 6
+                            else -> Int.MAX_VALUE
+                        }
+                        trackSelectionParameters = trackSelectionParameters.buildUpon().setMaxAudioChannelCount(channels).build()
+                        val preset = model.settings?.shaderPreset
+                        if (!isMusic && preset != null && preset != "none" && preset in videoPresets)
+                            setVideoEffects(listOf(VideoUpscaler(preset)))
+                    }
+            }
+            LaunchedEffect(player, controls.reloadTracks) {
+                if (controls.reloadTracks == 0) return@LaunchedEffect
+                try {
+                    val refreshed = nativeCall {
+                        model.engine.startPlaybackSession(item.serverId, item.id, session.versionId.ifBlank { null }, quality)
+                    }
+                    val current = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: return@LaunchedEffect
+                    val client = session.playbackHttpClient(item.serverType == ServerType.PLEX && current != session.streamUrl)
+                    val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client)))
+                    val updated = session.copy(subtitleStreams = refreshed.subtitleStreams)
+                    player.setMediaSource(factory.createMediaSource(updated.playerItem(current)), player.currentPosition)
+                    player.prepare()
+                } catch (_: CinlumException) {
+                    model.saveError = "Couldn’t reload subtitle tracks."
+                }
+            }
+            LaunchedEffect(player, tracks.isEmpty) {
+                if (!tracks.isEmpty && model.settings?.rememberTracksPerTitle == true) {
+                    try {
+                        nativeCall { model.engine.getScopedTrackPref(controls.trackKey(session)) }
+                            ?.let { player.restoreTracks(it, tracks) }
+                    } catch (_: CinlumException) { /* use provider defaults */ }
+                }
             }
             LaunchedEffect(defaults?.speed) {
                 if (!isMusic) defaults?.let { player.setPlaybackSpeed(it.speed.toFloat().coerceIn(0.25f, 3f)) }
@@ -373,6 +415,7 @@ private fun PlayerScreen(
                     if (player.isPlaying) progress.tick()
                 }
             }
+            if (!failed) PlaybackEffects(model, page, session, player, controls, inPiP)
             if (failed) {
                 Box(Modifier.padding(24.dp)) {
                     Failure("Playback failed. Check the server and media format.", retry)
@@ -392,6 +435,16 @@ private fun PlayerScreen(
                         }
                         video.apply {
                             this.player = player
+                            subtitleView?.apply {
+                                val hex = model.settings?.subtitleColorHex.orEmpty()
+                                val foreground = if (hex.matches(Regex("#[0-9A-Fa-f]{6}"))) hex.toColorInt() else android.graphics.Color.WHITE
+                                val alpha = ((model.settings?.subtitleBgOpacity ?: 0.45).coerceIn(0.0, 1.0) * 255).toInt()
+                                setStyle(CaptionStyleCompat(foreground, alpha shl 24, 0,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, android.graphics.Color.BLACK, null))
+                                setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,
+                                    (model.settings?.subtitleFontSize ?: 24).coerceIn(18, 84) * 0.6f)
+                                setBottomPaddingFraction(0.08f + (100 - (defaults?.subtitlePosition ?: 100).coerceIn(0, 100)) * 0.008f)
+                            }
                             setShowSubtitleButton(false)
                             findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.visibility = View.GONE
                             setShowNextButton(false)
@@ -434,9 +487,10 @@ private fun PlayerScreen(
                         .background(Color(0xFF202020), cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
                         color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
+                if (!inPiP) PlaybackOverlay(model, page, session, player, controls, showBack)
                 if (panel && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
-                        { zoom = it }, { panel = false }, model)
+                        { zoom = it }, { panel = false }, model, controls)
                 }
             }
         }
@@ -454,7 +508,7 @@ private fun PlayerScreen(
 internal fun PlayerOptions(
     player: ExoPlayer, tracks: Tracks, session: PlaybackSessionInfo, music: Boolean,
     fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
-    dismiss: () -> Unit, model: LibraryModel? = null
+    dismiss: () -> Unit, model: LibraryModel? = null, controls: PlaybackControls? = null
 ) {
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface,
         shape = cardShape, dragHandle = null) {
@@ -462,6 +516,9 @@ internal fun PlayerOptions(
             contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item { Section("Playback") }
             if (model != null) item { BufferChoice(model) }
+            if (controls != null && model != null) item {
+                controls.Options(model, player, dismiss)
+            }
             if (!music) {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -492,6 +549,7 @@ internal fun PlayerOptions(
                     TrackChoice("Off", groups.none { it.isSelected }) {
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                             .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build()
+                        if (controls != null) model?.saveTrack(controls.trackKey(session), type, "off")
                     }
                 }
                 var number = 0
@@ -505,6 +563,7 @@ internal fun PlayerOptions(
                             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                                 .setTrackTypeDisabled(type, false)
                                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)).build()
+                            if (controls != null) model?.saveTrack(controls.trackKey(session), type, trackId(format))
                         }
                     }
                 }

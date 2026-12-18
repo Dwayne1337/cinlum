@@ -57,7 +57,16 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
             else "Select System to follow your device’s appearance.") }
         model.settings?.let { settings ->
             val defaults = settings.playbackDefaults
+            item { Entry("Services", "Catalogs, Watch Together and Companion Remote") { open(Page.Services) } }
+            item { Entry("Customize Home", "Choose and arrange your shelves") { open(Page.Customize) } }
             item { Section("Playback") }
+            item {
+                Choice("Music quality", settings.audioQuality,
+                    uniffi.cinlum_core.AudioQualityPreset.entries.associateWith {
+                        if (it.name == "ORIGINAL") "Original" else it.name.removePrefix("KBPS") + " kbps"
+                    }) { quality -> model.updateSettings { copy(audioQuality = quality) } }
+                Caption("Music quality applies to Jellyfin and Emby universal audio streams.")
+            }
             item {
                 Surface(shape = cardShape) {
                     Column {
@@ -74,6 +83,10 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                             model.updateSettings { copy(transcodeQuality = quality) }
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Choice("Video upscaling", settings.shaderPreset, videoPresets) { preset ->
+                            model.updateSettings { copy(shaderPreset = preset) }
+                        }
+                        Caption("For SDR video up to 720p on compatible GPUs. High quality can increase battery use.")
                         BufferChoice(model)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Video fit", defaults.fit, VideoFit.entries.associateWith { it.label }) { mode ->
@@ -90,6 +103,8 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                     }
                 }
             }
+            item { TrackSettings(model, settings) }
+            item { TransferSettings(model) }
             item { Caption("Buffer ahead updates during playback, within memory limits. Quality applies to the next stream. Pinch to zoom. Double-tap either side to skip 10 seconds.") }
         }
     }
