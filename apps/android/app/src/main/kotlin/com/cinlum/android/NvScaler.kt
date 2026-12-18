@@ -15,6 +15,9 @@ internal fun nvFragment(source: String): String {
         return "const float $variable[24] = float[24]($taps);"
     }
     val constants = source.substringAfter("//!HEIGHT OUTPUT.h").substringBefore("// CS Shared variables")
+        // SwiftShader ES 3.0 rejects dependent global initializers that
+        // use clamp or a conditional. Expand the constants at their use sites.
+        .replace(Regex("""(?m)^const float (\w+) = ([^;]+);"""), "#define $1 ($2)")
         .replace("2 * 1127.", "2.0 * 1127.").replace("clamp(x, 0, 1)", "clamp(x, 0.0, 1.0)")
     // GLSL ES 3.00 supports one-dimensional arrays only. The edge detector
     // and directional filters both call their input p, with different strides.
@@ -56,5 +59,5 @@ internal fun nvFragment(source: String): String {
             vec4 c = MAIN_tex(uv);
             return vec4(c.rgb + (result - luma(c)), c.a);
         }
-    """
+    """.replace(Regex("""(\d+\.\d*)f\b"""), "$1")
 }
