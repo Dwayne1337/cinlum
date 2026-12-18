@@ -106,8 +106,33 @@ enum PlaybackFixtures {
         }
     }
 
+    static func checkMpvStall() {
+        var monitor = MpvStallMonitor()
+        let start = ContinuousClock.now
+        func poll(_ seconds: Int, position: Int64 = 10_000, buffering: Bool = true,
+                  playing: Bool = true, ended: Bool = false) -> Bool {
+            monitor.timedOut(position: position, buffering: buffering, playing: playing,
+                             ended: ended, now: start.advanced(by: .seconds(seconds)))
+        }
+
+        precondition(!poll(0, buffering: false))
+        precondition(!poll(1))
+        precondition(!poll(25))
+        precondition(poll(26))
+        precondition(!poll(27, position: 11_000))
+        precondition(!poll(51, position: 11_000))
+        precondition(!poll(52, position: 11_000, playing: false))
+        precondition(!poll(100, position: 11_000))
+        precondition(!poll(125, position: 11_000, ended: true))
+        precondition(!poll(150, position: 11_000))
+        precondition(!poll(175, position: 11_000, buffering: false))
+        precondition(!poll(200, position: 11_000))
+        precondition(poll(225, position: 11_000))
+    }
+
     @MainActor
     static func run() async throws {
+        checkMpvStall()
         try checkFormatScan()
         for destination: SidebarDestination in [.library("A::1"), .explore, .liveTV, .downloads, .watchTogether] {
             precondition(destination.libraryPath == [destination])

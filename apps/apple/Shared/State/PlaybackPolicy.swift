@@ -31,6 +31,24 @@ struct FormatScan {
     }
 }
 
+/// Only count continuous buffering at the same playback position.
+struct MpvStallMonitor {
+    private var waiting: (position: Int64, since: ContinuousClock.Instant)?
+
+    mutating func timedOut(position: Int64, buffering: Bool, playing: Bool, ended: Bool,
+                           now: ContinuousClock.Instant = .now) -> Bool {
+        guard buffering, playing, !ended else {
+            waiting = nil
+            return false
+        }
+        guard let waiting, waiting.position == position else {
+            self.waiting = (position, now)
+            return false
+        }
+        return waiting.since.duration(to: now) >= .seconds(25)
+    }
+}
+
 struct PlaybackSleepTimer {
     // Zero denotes the end of this video. Expiry is independent of the
     // schedule so room updates stay suspended until explicit resume.
