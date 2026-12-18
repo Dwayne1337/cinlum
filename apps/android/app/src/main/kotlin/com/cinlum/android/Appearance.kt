@@ -83,6 +83,10 @@ fun Settings(model: LibraryModel, state: LibraryState, open: (Page) -> Unit) {
                             model.updateSettings { copy(transcodeQuality = quality) }
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Choice("Video upscaling", settings.shaderPreset, videoPresets) { preset ->
+                            model.updateSettings { copy(shaderPreset = preset) }
+                        }
+                        Caption("For SDR video up to 720p on compatible GPUs. High quality can increase battery use.")
                         BufferChoice(model)
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         Choice("Video fit", defaults.fit, VideoFit.entries.associateWith { it.label }) { mode ->

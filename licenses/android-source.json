@@ -976,6 +976,19 @@
     {
       "artifacts": [
         {
+          "filename": "media3-effect-1.11.1.aar",
+          "sha256": "aacaf7d4cc410ee0e4fe731a1d1b156d22ce263a45bc6bf17a6dbd6f2182f0ab"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "androidx.media3:media3-effect:1.11.1",
+      "sources": [
+        "maven:androidx.media3:media3-effect:1.11.1"
+      ]
+    },
+    {
+      "artifacts": [
+        {
           "filename": "media3-exoplayer-1.11.1.aar",
           "sha256": "588592baec110837c33ce0c82bb76464203e6b0621177bbe5d88779001a6f1ed"
         }
@@ -1270,6 +1283,19 @@
     {
       "artifacts": [
         {
+          "filename": "error_prone_annotations-2.52.0.jar",
+          "sha256": "24822b246a2da324006fc5a1c940b1d2cf9cd716e530155c39fea695d5ab01c4"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.google.errorprone:error_prone_annotations:2.52.0",
+      "sources": [
+        "maven:com.google.errorprone:error_prone_annotations:2.52.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
           "filename": "failureaccess-1.0.3.jar",
           "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb"
         }
@@ -1305,6 +1331,19 @@
       "note": "The resolved compatibility JAR contains no .class, .dex, or native .so entries. Its implementation is supplied by the separately listed Guava artifact. Maven publishes no sources JAR for this intentionally empty coordinate.",
       "sources": [],
       "verified_code_entries": 0
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "j2objc-annotations-3.1.jar",
+          "sha256": "84d3a150518485f8140ea99b8a985656749629f6433c92b80c75b36aba3b099b"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "com.google.j2objc:j2objc-annotations:3.1",
+      "sources": [
+        "maven:com.google.j2objc:j2objc-annotations:3.1"
+      ]
     },
     {
       "artifacts": [
@@ -1527,6 +1566,19 @@
       "id": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0",
       "sources": [
         "maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0"
+      ]
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlinx-coroutines-guava-1.11.0.jar",
+          "sha256": "82d3993130a494d6fab8b64705c8e10a61decd8af3d2e9274cfd8a3a5d80591f"
+        }
+      ],
+      "disposition": "source-provided",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.11.0",
+      "sources": [
+        "maven:org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.11.0"
       ]
     },
     {
@@ -2101,6 +2153,15 @@
       "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.11.1/media3-decoder-1.11.1-sources.jar"
     },
     {
+      "bytes": 255898,
+      "id": "maven:androidx.media3:media3-effect:1.11.1",
+      "kind": "maven-sources",
+      "path": "maven/androidx/media3/media3-effect/1.11.1/media3-effect-1.11.1-sources.jar",
+      "sha256": "a452414ffe8dbc89bf7958120694e061603babb919517b13b79849a01a91685d",
+      "source_files": 112,
+      "url": "https://dl.google.com/dl/android/maven2/androidx/media3/media3-effect/1.11.1/media3-effect-1.11.1-sources.jar"
+    },
+    {
       "bytes": 173444,
       "id": "maven:androidx.media3:media3-exoplayer-hls:1.11.1",
       "kind": "maven-sources",
@@ -2290,6 +2351,15 @@
       "url": "https://repo.maven.apache.org/maven2/com/google/accompanist/accompanist-drawablepainter/0.32.0/accompanist-drawablepainter-0.32.0-sources.jar"
     },
     {
+      "bytes": 40157,
+      "id": "maven:com.google.errorprone:error_prone_annotations:2.52.0",
+      "kind": "maven-sources",
+      "path": "maven/com/google/errorprone/error_prone_annotations/2.52.0/error_prone_annotations-2.52.0-sources.jar",
+      "sha256": "2d6b134d210323cd8ab391710d8c40d04794c272228efcb10d3b61e1be466717",
+      "source_files": 30,
+      "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.52.0/error_prone_annotations-2.52.0-sources.jar"
+    },
+    {
       "bytes": 10536,
       "id": "maven:com.google.guava:failureaccess:1.0.3",
       "kind": "maven-sources",
@@ -2306,6 +2376,15 @@
       "sha256": "3c6708083a4c1773655b991453d39e264d277b2f895de1b93965132c3b02999f",
       "source_files": 610,
       "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava/33.8.0-android/guava-33.8.0-android-sources.jar"
+    },
+    {
+      "bytes": 23580,
+      "id": "maven:com.google.j2objc:j2objc-annotations:3.1",
+      "kind": "maven-sources",
+      "path": "maven/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1-sources.jar",
+      "sha256": "295938307f4016b3f128f7347101b236ada1394808104519c9e93cd61b64602b",
+      "source_files": 21,
+      "url": "https://repo.maven.apache.org/maven2/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1-sources.jar"
     },
     {
       "bytes": 509348,
@@ -2423,6 +2502,15 @@
       "sha256": "3e0847c0b463965404d5b6fe5d6868000a220b050180dec68501801e9439976a",
       "source_files": 170,
       "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0-sources.jar"
+    },
+    {
+      "bytes": 7795,
+      "id": "maven:org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.11.0",
+      "kind": "maven-sources",
+      "path": "maven/org/jetbrains/kotlinx/kotlinx-coroutines-guava/1.11.0/kotlinx-coroutines-guava-1.11.0-sources.jar",
+      "sha256": "e97084015ee5c58e31b186a9f67ec2e9c8d6f9a7f859e4475cfe576a965e334b",
+      "source_files": 2,
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-guava/1.11.0/kotlinx-coroutines-guava-1.11.0-sources.jar"
     },
     {
       "bytes": 106717,

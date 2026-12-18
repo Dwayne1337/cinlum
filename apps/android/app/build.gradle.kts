@@ -75,7 +75,14 @@ android {
     }
 }
 
+// Finder-launched Android Studio does not inherit the login shell's rustup PATH.
+fun Exec.includeRustup() {
+    val home = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
+    environment("PATH", "${System.getenv("PATH")}${File.pathSeparator}$home/bin")
+}
+
 val buildCore = tasks.register<Exec>("buildCore") {
+    includeRustup()
     val script = repository.resolve("scripts/android-core.sh")
     inputs.files(script, repository.resolve("Cargo.lock"), repository.resolve("Cargo.toml"))
     inputs.file(repository.resolve("rust-toolchain.toml"))
@@ -93,6 +100,9 @@ tasks.named("preBuild") { dependsOn(buildCore) }
 val prepareNotices = tasks.register<Sync>("prepareNotices") {
     from(repository) {
         include("LICENSE", "COPYRIGHT", "CREDITS.md", "THIRD_PARTY_NOTICES.md", "TRADEMARKS.md", "licenses/**")
+    }
+    from(repository.resolve("assets")) {
+        include("shaders/anime4k/*.glsl", "shaders/artcnn/ArtCNN_C4F16.glsl", "shaders/nvscaler/NVScaler.glsl")
     }
     into(noticeOutput)
 }
@@ -119,6 +129,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
+    implementation("androidx.media3:media3-effect:1.11.1")
     constraints {
         implementation("com.google.guava:guava:33.8.0-android") {
             because("Fix GHSA-xxph-c9ww-hj94 in Media3's transitive Guava dependency")
@@ -134,6 +145,7 @@ dependencies {
 
 // Exercise the generated bindings and real SQLite/profile logic on the host JVM.
 val hostCore = tasks.register<Exec>("hostCore") {
+    includeRustup()
     workingDir(repository)
     commandLine("cargo", "build", "--locked", "--profile", "ci", "-p", "cinlum-core")
 }

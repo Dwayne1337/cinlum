@@ -44,6 +44,38 @@ class ExternalSubtitleTest {
             emptyList(), listOf(external), emptyList(), emptyList(), 0L, null, null, progressOwner = null)
     }
 
+    @Test fun decodedVideoRendersWithUpscalingEnabled() {
+        val session = subtitleSession()
+        val gestures = compose.runOnUiThread { VideoGestures(compose.activity) }
+        val player = compose.runOnUiThread { ExoPlayer.Builder(compose.activity).build() }
+        var rendered = false
+        try {
+            compose.runOnUiThread {
+                gestures.video.player = player
+                compose.activity.setContent {
+                    AndroidView({ gestures }, Modifier.requiredSize(256.dp, 144.dp))
+                }
+                player.addListener(object : Player.Listener {
+                    override fun onRenderedFirstFrame() { rendered = true }
+                })
+                player.setVideoEffects(listOf(VideoUpscaler("anime4k_fast")))
+                player.setMediaItem(session.playerItem(session.streamUrl))
+                player.prepare()
+                player.play()
+            }
+            compose.waitUntil(30000) { compose.runOnUiThread { rendered || player.playerError != null } }
+            compose.runOnUiThread {
+                assertNull(player.playerError)
+                assertTrue(rendered)
+            }
+        } finally {
+            compose.runOnUiThread {
+                gestures.video.player = null
+                player.release()
+            }
+        }
+    }
+
     @Test fun delayedExternalCueFollowsTheVideoClock() {
         val session = subtitleSession()
         val player = compose.runOnUiThread {

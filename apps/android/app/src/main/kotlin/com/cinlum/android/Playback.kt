@@ -305,7 +305,11 @@ private fun PlayerScreen(
                 ExoPlayer.Builder(context, timedRenderers(context, defaults)).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
                     .setLoadControl(control)
                     .setAudioAttributes(AudioAttributes.DEFAULT, true)
-                    .setHandleAudioBecomingNoisy(true).build()
+                    .setHandleAudioBecomingNoisy(true).build().apply {
+                        val preset = model.settings?.shaderPreset
+                        if (!isMusic && preset != null && preset != "none" && preset in videoPresets)
+                            setVideoEffects(listOf(VideoUpscaler(preset)))
+                    }
             }
             LaunchedEffect(player, tracks.isEmpty) {
                 if (!tracks.isEmpty && model.settings?.rememberTracksPerTitle == true) {

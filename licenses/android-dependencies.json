@@ -3596,6 +3596,43 @@
     {
       "artifacts": [
         {
+          "filename": "media3-effect-1.11.1.aar",
+          "sha256": "aacaf7d4cc410ee0e4fe731a1d1b156d22ce263a45bc6bf17a6dbd6f2182f0ab"
+        }
+      ],
+      "group": "androidx.media3",
+      "homepage": null,
+      "id": "androidx.media3:media3-effect:1.11.1",
+      "licenses": [
+        {
+          "name": "The Apache Software License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "media3-effect",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/4be0bfb33569c2ed7671ed1fdd45eff93cd0cd89454ca2b68bc1394544380cfe.txt",
+          "sha256": "4be0bfb33569c2ed7671ed1fdd45eff93cd0cd89454ca2b68bc1394544380cfe",
+          "source_filename": "media3-effect-1.11.1.pom"
+        }
+      ],
+      "version": "1.11.1"
+    },
+    {
+      "artifacts": [
+        {
           "filename": "media3-exoplayer-1.11.1.aar",
           "sha256": "588592baec110837c33ce0c82bb76464203e6b0621177bbe5d88779001a6f1ed"
         }
@@ -4860,13 +4897,13 @@
     {
       "artifacts": [
         {
-          "filename": "error_prone_annotations-2.30.0.jar",
-          "sha256": "144f3aefbd6e27daec55d3753b2c6b13c1afdaf0cf04816cdb564588ed92f1bd"
+          "filename": "error_prone_annotations-2.52.0.jar",
+          "sha256": "24822b246a2da324006fc5a1c940b1d2cf9cd716e530155c39fea695d5ab01c4"
         }
       ],
       "group": "com.google.errorprone",
       "homepage": "https://errorprone.info",
-      "id": "com.google.errorprone:error_prone_annotations:2.30.0",
+      "id": "com.google.errorprone:error_prone_annotations:2.52.0",
       "licenses": [
         {
           "name": "Apache 2.0",
@@ -4881,23 +4918,25 @@
         }
       ],
       "scopes": [
-        "debugAndroidTestRuntimeClasspath"
+        "debugAndroidTestRuntimeClasspath",
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
       ],
       "source_metadata": [
         {
           "parent_index": 0,
-          "path": "licenses/android/poms/f713849c23b34953e854565dce8aa795cae0c1416611b720c21461322c795f86.txt",
-          "sha256": "f713849c23b34953e854565dce8aa795cae0c1416611b720c21461322c795f86",
-          "source_filename": "error_prone_annotations-2.30.0.pom"
+          "path": "licenses/android/poms/a3c61a2dd5bc6052342ce3a61e5a6fc54539cc15e65db3acdc9de3171dd1e580.txt",
+          "sha256": "a3c61a2dd5bc6052342ce3a61e5a6fc54539cc15e65db3acdc9de3171dd1e580",
+          "source_filename": "error_prone_annotations-2.52.0.pom"
         },
         {
           "parent_index": 1,
-          "path": "licenses/android/poms/5e8834ccc0e5ed0c72f306c250b518e6ad10d075a9b7b910cf695cba1ee02a2d.txt",
-          "sha256": "5e8834ccc0e5ed0c72f306c250b518e6ad10d075a9b7b910cf695cba1ee02a2d",
-          "source_filename": "error_prone_parent-2.30.0.pom"
+          "path": "licenses/android/poms/67f0b8d1b2d06ff9e9abe4b747d5b49fe444555d24c9755c7d2f0c97407b25e3.txt",
+          "sha256": "67f0b8d1b2d06ff9e9abe4b747d5b49fe444555d24c9755c7d2f0c97407b25e3",
+          "source_filename": "error_prone_parent-2.52.0.pom"
         }
       ],
-      "version": "2.30.0"
+      "version": "2.52.0"
     },
     {
       "artifacts": [
@@ -5046,6 +5085,43 @@
         }
       ],
       "version": "9999.0-empty-to-avoid-conflict-with-guava"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "j2objc-annotations-3.1.jar",
+          "sha256": "84d3a150518485f8140ea99b8a985656749629f6433c92b80c75b36aba3b099b"
+        }
+      ],
+      "group": "com.google.j2objc",
+      "homepage": "https://github.com/google/j2objc/",
+      "id": "com.google.j2objc:j2objc-annotations:3.1",
+      "licenses": [
+        {
+          "name": "Apache License, Version 2.0",
+          "url": "http://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "j2objc-annotations",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/14570838500034fc1b47c8205ce1c9d6b255c1ccdd2d1afdcdcbf75e89b24a33.txt",
+          "sha256": "14570838500034fc1b47c8205ce1c9d6b255c1ccdd2d1afdcdcbf75e89b24a33",
+          "source_filename": "j2objc-annotations-3.1.pom"
+        }
+      ],
+      "version": "3.1"
     },
     {
       "artifacts": [
@@ -5980,6 +6056,43 @@
           "path": "licenses/android/poms/dd54b97aa3fab91fc24f5df2916c22be9429a339d2f45b7ff092332f6c19dc39.txt",
           "sha256": "dd54b97aa3fab91fc24f5df2916c22be9429a339d2f45b7ff092332f6c19dc39",
           "source_filename": "kotlinx-coroutines-core-jvm-1.11.0.pom"
+        }
+      ],
+      "version": "1.11.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "kotlinx-coroutines-guava-1.11.0.jar",
+          "sha256": "82d3993130a494d6fab8b64705c8e10a61decd8af3d2e9274cfd8a3a5d80591f"
+        }
+      ],
+      "group": "org.jetbrains.kotlinx",
+      "homepage": "https://github.com/Kotlin/kotlinx.coroutines",
+      "id": "org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.11.0",
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ],
+      "name": "kotlinx-coroutines-guava",
+      "notices": [
+        {
+          "path": "licenses/standard/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "scopes": [
+        "debugUnitTestRuntimeClasspath",
+        "releaseRuntimeClasspath"
+      ],
+      "source_metadata": [
+        {
+          "parent_index": 0,
+          "path": "licenses/android/poms/8c87fe6cc8b3278f2162ee0451dbda9835bedd7cfb8dae555dfe92f77debbeef.txt",
+          "sha256": "8c87fe6cc8b3278f2162ee0451dbda9835bedd7cfb8dae555dfe92f77debbeef",
+          "source_filename": "kotlinx-coroutines-guava-1.11.0.pom"
         }
       ],
       "version": "1.11.0"
