@@ -1258,6 +1258,10 @@ impl CinlumApp {
             return;
         };
         self.pip_closed_subscription = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.attached_video_player = None;
+        }
         if let Some(video) = &mut self.active_video {
             video.show_controls = true;
             video.last_interaction = Instant::now();

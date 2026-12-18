@@ -18,6 +18,7 @@ The complete gate adds desktop Linux ARM64, production packaging and archive che
 | --- | --- | --- |
 | Source quality | Ubuntu, pinned Rust, Python | Rustfmt, synchronized versions, dependency credits, packaging/release helper tests, workflow syntax |
 | Desktop | Linux x64/ARM64; Windows x64; macOS Apple silicon | Locked workspace tests, strict Clippy, production build, package resources/licenses, debug-bridge exclusion |
+| Windows playback | Windows x64, pinned installer libmpv DLL | Independent rewind and forward limits, live changes on active and queued players, and seeking with generated PCM audio |
 | Desktop media | macOS ARM and Linux x64, mpv/FFmpeg | Generated video/audio/subtitle fixtures, decode/resize, media transitions, resume state, and audio-stop lifetime without personal media |
 | iOS simulator | iPhone and iPad on ARM macOS | Native SwiftUI first-launch/provider-form tests with XCTest |
 | tvOS simulator | Apple TV on ARM macOS | Native navigation tests with XCTest |
@@ -49,7 +50,7 @@ iPhone and iPad run sequentially on one runner. The iPhone step builds the Relea
 
 Native Apple tests create a new simulator and remove only that simulator when finished. Result bundles, logs, JUnit reports, and desktop archives use unique job artifact names with seven-day retention.
 
-Tests use temporary databases, generated fixtures, and local mock services. They do not use a maintainer's personal media-server accounts. Five opt-in desktop media tests are explicitly executed on each media-capable desktop runner with a null audio sink. The real-server integration diagnostic stays separate; its ignored status is visible rather than represented as coverage.
+Tests use temporary databases, generated fixtures, and local mock services. They do not use a maintainer's personal media-server accounts. Windows runs three buffer tests with the installer DLL. Linux x64 and Apple silicon run the broader media suite. The real-server integration diagnostic stays separate; its ignored status is visible rather than represented as coverage.
 
 No hosted runner tests a physical iPhone, hardware HDR behavior, every codec/file combination, or an app store installation. Those require separate device/media validation.
 

@@ -1,11 +1,10 @@
 use gpui::{
-    AnyElement, Context, CursorStyle, ImageSource, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, SharedString, Window, canvas, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, Context, CursorStyle, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, Window, canvas, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
     app::CinlumApp,
-    state::VideoFit,
     theme::{format_duration_ms, palette_for_window},
     views::icon_svg,
 };
@@ -157,9 +156,26 @@ pub fn render_mini_player(
     } else {
         0.0
     };
+    #[cfg(target_os = "macos")]
+    let native_surface = this
+        .video_surface
+        .as_ref()
+        .filter(|_| {
+            video.has_frame()
+                && video
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.uses_native_surface())
+        })
+        .map(|surface| surface.native_view());
+    #[cfg(target_os = "macos")]
+    let has_native_surface = native_surface.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let native_surface: Option<gpui::NativeView> = None;
+    #[cfg(not(target_os = "macos"))]
+    let has_native_surface = false;
+
     div()
-        .id("in-app-mini-player")
-        .track_focus(&this.mini_player_focus)
         .absolute()
         .left(px(bounds.x))
         .top(px(bounds.y))
@@ -169,338 +185,364 @@ pub fn render_mini_player(
         .overflow_hidden()
         .bg(rgb(0))
         .shadow_lg()
-        .occlude()
-        .cursor(if mini.gesture.is_some() {
-            CursorStyle::ClosedHand
-        } else {
-            CursorStyle::OpenHand
-        })
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .on_hover(cx.listener(|app, hovered, _, cx| {
-            if let Some(mini) = &mut app.mini_player {
-                mini.hovered = *hovered;
-            }
-            cx.notify();
-        }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |app, event: &gpui::MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                window.focus(&app.mini_player_focus, cx);
-                if event.click_count >= 2 {
-                    app.video_toggle_mini_player(window, cx);
-                    return;
-                }
-                if let Some(mini) = &mut app.mini_player {
-                    mini.gesture = Some(MiniPlayerGesture {
-                        pointer: event.position,
-                        bounds,
-                        corner: None,
-                        resized: false,
-                    });
-                }
-                cx.notify();
-            }),
-        )
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    let owner_move = owner.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase.capture()
-                            && owner_move
-                                .update(cx, |app, cx| {
-                                    app.mini_player_pointer_move(event, window, cx)
-                                })
-                                .unwrap_or(false)
-                        {
-                            cx.stop_propagation();
-                        }
-                    });
-                    let owner_up = owner.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                        if phase.capture() && event.button == MouseButton::Left {
-                            let dragging = owner_up
-                                .update(cx, |app, cx| {
-                                    let gesture = app.mini_player.as_mut().and_then(|mini| {
-                                        mini.gesture
-                                            .take()
-                                            .map(|gesture| (gesture, mini.bounds.width))
-                                    });
-                                    let dragging = gesture.is_some();
-                                    if let Some((gesture, width)) = gesture
-                                        && gesture.resized
-                                    {
-                                        app.settings.playback_defaults.mini_player_width =
-                                            width as f64;
-                                        app.persist_settings(cx);
-                                    }
-                                    if dragging {
-                                        cx.notify();
-                                    }
-                                    dragging
-                                })
-                                .unwrap_or(false);
-                            if dragging {
-                                cx.stop_propagation();
-                            }
-                        }
-                    });
-                },
+        // Paint NativeView behind the interactive mini-player layer so hover,
+        // drag, double-click, and corner resize handles stay in front of BlockMouse.
+        .when_some(native_surface, |el, native_view| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(10.0))
+                    .overflow_hidden()
+                    .child(native_view),
             )
-            .absolute()
-            .inset_0(),
-        )
+        })
         .child(
             div()
+                .id("in-app-mini-player")
+                .track_focus(&this.mini_player_focus)
                 .absolute()
                 .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
+                .rounded(px(10.0))
                 .overflow_hidden()
-                .when_some(video.current_frame.clone(), |el, frame| {
+                .occlude()
+                .cursor(if mini.gesture.is_some() {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_hover(cx.listener(|app, hovered, _, cx| {
+                    if let Some(mini) = &mut app.mini_player {
+                        mini.hovered = *hovered;
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&app.mini_player_focus, cx);
+                        if event.click_count >= 2 {
+                            app.video_toggle_mini_player(window, cx);
+                            return;
+                        }
+                        if let Some(mini) = &mut app.mini_player {
+                            mini.gesture = Some(MiniPlayerGesture {
+                                pointer: event.position,
+                                bounds,
+                                corner: None,
+                                resized: false,
+                            });
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let owner_move = owner.clone();
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase.capture()
+                                        && owner_move
+                                            .update(cx, |app, cx| {
+                                                app.mini_player_pointer_move(event, window, cx)
+                                            })
+                                            .unwrap_or(false)
+                                    {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            );
+                            let owner_up = owner.clone();
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                                if phase.capture() && event.button == MouseButton::Left {
+                                    let dragging = owner_up
+                                        .update(cx, |app, cx| {
+                                            let gesture =
+                                                app.mini_player.as_mut().and_then(|mini| {
+                                                    mini.gesture
+                                                        .take()
+                                                        .map(|gesture| (gesture, mini.bounds.width))
+                                                });
+                                            let dragging = gesture.is_some();
+                                            if let Some((gesture, width)) = gesture
+                                                && gesture.resized
+                                            {
+                                                app.settings.playback_defaults.mini_player_width =
+                                                    width as f64;
+                                                app.persist_settings(cx);
+                                            }
+                                            if dragging {
+                                                cx.notify();
+                                            }
+                                            dragging
+                                        })
+                                        .unwrap_or(false);
+                                    if dragging {
+                                        cx.stop_propagation();
+                                    }
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .when(!has_native_surface, |el| {
                     el.child(
-                        img(ImageSource::Render(frame))
-                            .w(gpui::relative(video.zoom as f32))
-                            .h(gpui::relative(video.zoom as f32))
-                            .rounded(px(10.0))
-                            .flex_none()
-                            .object_fit(if video.fit_mode == VideoFit::Stretch {
-                                ObjectFit::Fill
-                            } else {
-                                ObjectFit::Contain
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .when_some(video.current_frame.clone(), |el, frame| {
+                                el.child(
+                                    super::player::video_image(
+                                        frame,
+                                        video.fit_mode,
+                                        video.zoom,
+                                        video.video_aspect,
+                                        bounds.width,
+                                        bounds.height(),
+                                    )
+                                    .rounded(px(10.0)),
+                                )
                             }),
                     )
-                }),
-        )
-        .when(
-            video.error.is_some() || video.current_frame.is_none(),
-            |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(rgb(0xFFFFFF))
-                        .child(if video.error.is_some() {
-                            "Playback unavailable"
-                        } else {
-                            "Loading…"
-                        }),
-                )
-            },
-        )
-        .when(controls_visible, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(48.0))
-                    .bg(gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(rgba(0x000000C0), 0.0),
-                        gpui::linear_color_stop(rgba(0x00000000), 1.0),
-                    ))
-                    .px(px(6.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
+                })
+                .when(video.error.is_some() || !video.has_frame(), |el| {
+                    el.child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .px(px(5.0))
-                            .text_size(px(11.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
                             .text_color(rgb(0xFFFFFF))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(video.item.title.clone())),
+                            .child(if video.error.is_some() {
+                                "Playback unavailable"
+                            } else {
+                                "Loading…"
+                            }),
                     )
-                    .child(mini_button(
-                        "mini-player-restore",
-                        "icons/maximize.svg",
-                        16.0,
-                        |app, window, cx| app.video_toggle_mini_player(window, cx),
-                        cx,
-                    ))
-                    .child(mini_button(
-                        "mini-player-close",
-                        "icons/x.svg",
-                        17.0,
-                        |app, window, cx| app.close_video_player(window, cx),
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px((bounds.width - 48.0) / 2.0))
-                    .top(px((bounds.height() - 48.0) / 2.0))
-                    .size(px(48.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(mini_button(
-                        "mini-player-play-pause",
-                        if video.is_playing {
-                            "icons/pause.svg"
-                        } else {
-                            "icons/play.svg"
-                        },
-                        28.0,
-                        |app, _, cx| app.video_toggle_play_pause(cx),
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(36.0))
-                    .px(px(10.0))
-                    .bg(gpui::linear_gradient(
-                        0.0,
-                        gpui::linear_color_stop(rgba(0x000000B0), 0.0),
-                        gpui::linear_color_stop(rgba(0x00000000), 1.0),
-                    ))
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.5))
-                    .text_color(rgb(0xFFFFFF))
-                    .child(SharedString::from(format!(
-                        "{} / {}",
-                        format_duration_ms(video.current_time_ms),
-                        format_duration_ms(video.duration_ms)
-                    ))),
-            )
-        })
-        .when_some(video.visible_skip(), |el, skip| {
-            let label = skip.auto_skip_countdown.map_or_else(
-                || skip.label.clone(),
-                |seconds| format!("{} ({seconds}s)", skip.label),
-            );
-            el.child(
-                div()
-                    .absolute()
-                    .right(px(30.0))
-                    .bottom(px(skip.mini_inset()))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(skip.auto_skip_countdown.is_some(), |el| {
-                        el.child(
-                            div()
-                                .id("mini-player-cancel-auto-skip")
-                                .px(px(8.0))
-                                .py(px(5.0))
-                                .rounded(px(6.0))
-                                .bg(rgba(0x000000C0))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(rgb(0xFFFFFF))
-                                .child("Cancel")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    cx.stop_propagation();
-                                    app.video_cancel_auto_skip(false, cx);
-                                })),
-                        )
-                    })
+                })
+                .when(controls_visible, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(48.0))
+                            .bg(gpui::linear_gradient(
+                                180.0,
+                                gpui::linear_color_stop(rgba(0x000000C0), 0.0),
+                                gpui::linear_color_stop(rgba(0x00000000), 1.0),
+                            ))
+                            .px(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .px(px(5.0))
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(video.item.title.clone())),
+                            )
+                            .child(mini_button(
+                                "mini-player-restore",
+                                "icons/maximize.svg",
+                                16.0,
+                                |app, window, cx| app.video_toggle_mini_player(window, cx),
+                                cx,
+                            ))
+                            .child(mini_button(
+                                "mini-player-close",
+                                "icons/x.svg",
+                                17.0,
+                                |app, window, cx| app.close_video_player(window, cx),
+                                cx,
+                            )),
+                    )
                     .child(
                         div()
-                            .id("mini-player-skip")
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(0x000000A0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
+                            .absolute()
+                            .left(px((bounds.width - 48.0) / 2.0))
+                            .top(px((bounds.height() - 48.0) / 2.0))
+                            .size(px(48.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mini_button(
+                                "mini-player-play-pause",
+                                if video.is_playing {
+                                    "icons/pause.svg"
+                                } else {
+                                    "icons/play.svg"
+                                },
+                                28.0,
+                                |app, _, cx| app.video_toggle_play_pause(cx),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(36.0))
+                            .px(px(10.0))
+                            .bg(gpui::linear_gradient(
+                                0.0,
+                                gpui::linear_color_stop(rgba(0x000000B0), 0.0),
+                                gpui::linear_color_stop(rgba(0x00000000), 1.0),
+                            ))
+                            .flex()
+                            .items_center()
+                            .text_size(px(10.5))
                             .text_color(rgb(0xFFFFFF))
-                            .child(SharedString::from(label))
+                            .child(SharedString::from(format!(
+                                "{} / {}",
+                                format_duration_ms(video.current_time_ms),
+                                format_duration_ms(video.duration_ms)
+                            ))),
+                    )
+                })
+                .when_some(video.visible_skip(), |el, skip| {
+                    let label = skip.auto_skip_countdown.map_or_else(
+                        || skip.label.clone(),
+                        |seconds| format!("{} ({seconds}s)", skip.label),
+                    );
+                    el.child(
+                        div()
+                            .absolute()
+                            .right(px(30.0))
+                            .bottom(px(skip.mini_inset()))
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                cx.stop_propagation();
-                                app.video_skip_active_marker(cx);
-                            })),
-                    ),
-            )
-        })
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(2.0))
-                .bg(rgba(0xFFFFFF24))
+                            .when(skip.auto_skip_countdown.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id("mini-player-cancel-auto-skip")
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgba(0x000000C0))
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(0xFFFFFF))
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|app, _, _, cx| {
+                                            cx.stop_propagation();
+                                            app.video_cancel_auto_skip(false, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("mini-player-skip")
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0x000000A0))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child(SharedString::from(label))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.video_skip_active_marker(cx);
+                                    })),
+                            ),
+                    )
+                })
                 .child(
                     div()
-                        .h_full()
-                        .w(gpui::relative(progress))
-                        .bg(palette.accent),
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.0))
+                        .bg(rgba(0xFFFFFF24))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(progress))
+                                .bg(palette.accent),
+                        ),
+                )
+                .children(
+                    [
+                        ResizeCorner::TopLeft,
+                        ResizeCorner::TopRight,
+                        ResizeCorner::BottomLeft,
+                        ResizeCorner::BottomRight,
+                    ]
+                    .into_iter()
+                    .map(|corner| {
+                        div()
+                            .id(SharedString::from(format!("mini-player-resize-{corner:?}")))
+                            .absolute()
+                            .when(corner.left(), |el| el.left_0())
+                            .when(!corner.left(), |el| el.right_0())
+                            .when(corner.top(), |el| el.top_0())
+                            .when(!corner.top(), |el| el.bottom_0())
+                            .size(px(if corner.top() { 18.0 } else { 26.0 }))
+                            .cursor(if corner.left() == corner.top() {
+                                CursorStyle::ResizeUpLeftDownRight
+                            } else {
+                                CursorStyle::ResizeUpRightDownLeft
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(controls_visible && corner.left() == corner.top(), |el| {
+                                el.child(icon_svg(
+                                    "icons/resize-diagonal.svg",
+                                    15.0,
+                                    rgba(0xFFFFFFB0),
+                                ))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(
+                                    move |app, event: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        window.focus(&app.mini_player_focus, cx);
+                                        if let Some(mini) = &mut app.mini_player {
+                                            mini.gesture = Some(MiniPlayerGesture {
+                                                pointer: event.position,
+                                                bounds,
+                                                corner: Some(corner),
+                                                resized: false,
+                                            });
+                                        }
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                    }),
                 ),
-        )
-        .children(
-            [
-                ResizeCorner::TopLeft,
-                ResizeCorner::TopRight,
-                ResizeCorner::BottomLeft,
-                ResizeCorner::BottomRight,
-            ]
-            .into_iter()
-            .map(|corner| {
-                div()
-                    .id(SharedString::from(format!("mini-player-resize-{corner:?}")))
-                    .absolute()
-                    .when(corner.left(), |el| el.left_0())
-                    .when(!corner.left(), |el| el.right_0())
-                    .when(corner.top(), |el| el.top_0())
-                    .when(!corner.top(), |el| el.bottom_0())
-                    .size(px(if corner.top() { 18.0 } else { 26.0 }))
-                    .cursor(if corner.left() == corner.top() {
-                        CursorStyle::ResizeUpLeftDownRight
-                    } else {
-                        CursorStyle::ResizeUpRightDownLeft
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(controls_visible && corner.left() == corner.top(), |el| {
-                        el.child(icon_svg(
-                            "icons/resize-diagonal.svg",
-                            15.0,
-                            rgba(0xFFFFFFB0),
-                        ))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, event: &gpui::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            window.focus(&app.mini_player_focus, cx);
-                            if let Some(mini) = &mut app.mini_player {
-                                mini.gesture = Some(MiniPlayerGesture {
-                                    pointer: event.position,
-                                    bounds,
-                                    corner: Some(corner),
-                                    resized: false,
-                                });
-                            }
-                            cx.notify();
-                        }),
-                    )
-            }),
         )
         .into_any_element()
 }

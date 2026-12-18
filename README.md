@@ -31,9 +31,11 @@ The desktop app is built in Rust with GPUI. iPhone, iPad, and Apple TV use Swift
 
 Features vary by platform. On Android, open **More** for downloads, playlists, live TV, discovery and Watch Together. Downloads support offline playback and watch history sync. Saved rules do not yet schedule downloads. DVR listings are read-only.
 
-### Buffer Ahead
+### Buffer Ahead and Buffer Behind
 
 Choose Automatic or a target from 30 seconds to 5 minutes in Settings → Playback or in the player (Version & quality on desktop). The target updates during playback. A paused player may wait until you resume to read more.
+
+On desktop, **Buffer Behind** sets a separate RAM limit for quick rewinds. Choose Off, 25 MiB, 50 MiB (default), 128 MiB, 256 MiB, or 512 MiB. Played media cannot use spare forward buffer space. Lowering the limit takes effect as the player reads new packets. The amount of time you can rewind depends on the bitrate.
 
 Desktop read-ahead uses RAM only. High-bitrate video may reach the memory limit before the selected duration.
 

@@ -91,6 +91,39 @@ mod tests {
     }
 
     #[test]
+    fn rewind_limit_preserves_forward_target_and_round_trips() {
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        legacy["cache_ahead"] = "FiveMinutes".into();
+        legacy.as_object_mut().unwrap().remove("cache_behind");
+        for value in [legacy.clone(), {
+            legacy["cache_behind"] = "FuturePreset".into();
+            legacy
+        }] {
+            let settings: AppSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.cache_behind.mib(), 50);
+            assert_eq!(settings.cache_ahead, CacheAhead::FiveMinutes);
+        }
+        let dir = tempdir().unwrap();
+        let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();
+        for limit in [
+            CacheBehind::Off,
+            CacheBehind::Mib25,
+            CacheBehind::Mib50,
+            CacheBehind::Mib128,
+            CacheBehind::Mib256,
+            CacheBehind::Mib512,
+        ] {
+            let mut settings = engine.get_settings().unwrap();
+            settings.cache_ahead = CacheAhead::FiveMinutes;
+            settings.cache_behind = limit;
+            engine.save_settings(settings).unwrap();
+            let saved = engine.get_settings().unwrap();
+            assert_eq!(saved.cache_behind, limit);
+            assert_eq!(saved.cache_ahead, CacheAhead::FiveMinutes);
+        }
+    }
+
+    #[test]
     fn new_profiles_follow_the_system_and_keep_explicit_theme_choices() {
         let dir = tempdir().unwrap();
         let engine = CinlumEngine::new(dir.path().to_string_lossy().into_owned()).unwrap();

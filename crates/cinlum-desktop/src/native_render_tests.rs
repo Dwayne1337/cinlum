@@ -75,6 +75,22 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(player.get_double("video-out-params/aspect"), Some(1.0));
+    // Genuine playback frames must still arrive at the old resolution during a drag.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut frames = 0;
+    let mut step = 0;
+    while frames < 2 {
+        step += 1;
+        player.set_render_size(1280 + step * 2, 720);
+        if let Some(frame) = player.render_next_frame() {
+            assert_eq!(frame.size(0).width.0, 1280);
+            frames += 1;
+        }
+        assert!(Instant::now() < deadline, "resize stalled video");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    player.set_render_size(1280, 720);
     player.set_flag("pause", true);
     // Drain genuine pause/renderer updates before delivering callbacks with no new pixels.
     for _ in 0..30 {
@@ -89,7 +105,7 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         // The native callback signals that update() must run, not that a new frame exists.
         unsafe {
             mpv_sw_update_cb(
-                (&*player.frame_dirty as *const AtomicBool)
+                (&*player.render.signal as *const RenderSignal)
                     .cast_mut()
                     .cast(),
             )
@@ -111,7 +127,16 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         player.render_next_frame().is_some(),
         "explicit invalidation must still redraw a paused frame"
     );
-    player.set_render_size(640, 360);
+    let mut now = Instant::now();
+    for step in 1..=40 {
+        now += Duration::from_millis(16);
+        player.set_render_size_at(1280 - 16 * step, 720 - 9 * step, now);
+        assert!(
+            player.render_next_frame().is_none(),
+            "drag forced a duplicate readback"
+        );
+    }
+    player.set_render_size_at(640, 360, now + RenderSize::SETTLE);
     let resized = player
         .render_next_frame()
         .expect("resizing a paused video must redraw");
@@ -145,6 +170,114 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires local ffmpeg and libmpv; validates macOS zero-copy IOSurface orientation and resize"]
+fn iosurface_playback_renders_right_side_up_and_settles_resize() {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    let fixture = tempfile::tempdir().unwrap();
+    let clip = fixture.path().join("split.mp4");
+    // Top half red, bottom half blue so any vertical flip is immediately caught.
+    assert!(
+        Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=128x64:r=15:d=3[top];color=c=blue:s=128x64:r=15:d=3[bot];[top][bot]vstack",
+                "-t",
+                "3",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-y",
+            ])
+            .arg(&clip)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let session = PlaybackSessionInfo {
+        progress_owner: None,
+        stream_url: clip.to_string_lossy().into_owned(),
+        hls_stream_url: None,
+        container: Some("mp4".into()),
+        is_direct_play: true,
+        is_offline: true,
+        headers: vec![],
+        version_id: "iosurface-test".into(),
+        audio_streams: vec![],
+        subtitle_streams: vec![],
+        chapters: vec![],
+        markers: vec![],
+        resume_position_ms: 0,
+        next_item: None,
+        scrub_bif_url: None,
+    };
+    let settings = AppSettings {
+        hardware_decoding: false,
+        audio_passthrough: false,
+        ambient_lighting: true,
+        ..Default::default()
+    };
+    let player = MpvPlayer::start_video(&session, &settings, None, None, None, false).unwrap();
+    assert!(player.uses_native_surface());
+    player.set_render_size(640, 360);
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let surface = loop {
+        let stats = player.poll_stats();
+        assert!(stats.error.is_none(), "{stats:?}");
+        if let Some(surface) = player.render_next_iosurface_for_test() {
+            break surface;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "IOSurface never produced a frame"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Wait briefly for the flushed GPU render to retire before reading IOSurface memory.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((surface.width(), surface.height()), (640, 360));
+    let top = surface.pixel_bgra(320, 90).unwrap();
+    let bot = surface.pixel_bgra(320, 270).unwrap();
+    // BGRA: red is high byte 2, blue is high byte 0.
+    assert!(
+        top[2].saturating_sub(top[0]) > 100,
+        "expected top half red in IOSurface, got BGRA {top:?} (bottom={bot:?})"
+    );
+    assert!(
+        bot[0].saturating_sub(bot[2]) > 100,
+        "expected bottom half blue in IOSurface, got BGRA {bot:?} (top={top:?})"
+    );
+
+    // Pause, drag resize across 20 steps ending at `now`, then verify commit_if_settled snaps to final size.
+    player.set_flag("pause", true);
+    let now = Instant::now();
+    for step in 1..=20 {
+        player.set_render_size_at(
+            640 + step * 16,
+            360 + step * 9,
+            now - Duration::from_millis((20 - step) as u64 * 10),
+        );
+    }
+    let final_w = 640 + 20 * 16;
+    let final_h = 360 + 20 * 9;
+    std::thread::sleep(RenderSize::SETTLE + Duration::from_millis(30));
+    let settled = player
+        .render_next_iosurface_for_test()
+        .expect("settled IOSurface resize must redraw paused frame");
+    assert_eq!((settled.width(), settled.height()), (final_w, final_h));
 }
 
 #[test]
