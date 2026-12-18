@@ -133,8 +133,16 @@ internal fun PlaybackEffects(model: LibraryModel, page: Page.Play, session: Play
     val mode = marker?.let { model.settings?.skipMode(it.kind) }
     LaunchedEffect(marker, mode, player, pip) {
         if (marker != null && mode == SkipMode.AUTO_SKIP && page.room == null) {
-            delay((model.settings?.autoSkipDelaySeconds?.toLong() ?: 0) * 1000)
-            if (player.isPlaying && player.currentPosition in marker.startMs until marker.endMs) player.seekTo(marker.endMs)
+            var remaining = (model.settings?.autoSkipDelaySeconds?.toLong() ?: 0) * 1000
+            while (player.currentPosition in marker.startMs until marker.endMs) {
+                val playing = player.isPlaying
+                if (playing && remaining <= 0) {
+                    player.seekTo(marker.endMs)
+                    break
+                }
+                delay(100)
+                if (playing && player.isPlaying) remaining -= 100
+            }
         }
     }
 }

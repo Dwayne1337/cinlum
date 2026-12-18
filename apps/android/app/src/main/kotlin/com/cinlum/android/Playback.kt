@@ -190,7 +190,13 @@ internal class PlaybackProgress(
 fun Playback(model: LibraryModel, item: MediaItem, back: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     key(attempt) {
-        PlayerScreen(model, item, back, retry = { attempt++ })
+        if (item.mediaType == MediaType.SHOW || item.mediaType == MediaType.SEASON) {
+            Load({
+                val resolved = model.engine.preparePlayback(item.serverId, item.id, null,
+                    model.settings?.transcodeQuality ?: TranscodeQuality.ORIGINAL)
+                requireNotNull(resolved.detail).item.also { check(it.mediaType == MediaType.EPISODE) }
+            }) { episode -> PlayerScreen(model, episode, back, retry = { attempt++ }) }
+        } else PlayerScreen(model, item, back, retry = { attempt++ })
     }
 }
 

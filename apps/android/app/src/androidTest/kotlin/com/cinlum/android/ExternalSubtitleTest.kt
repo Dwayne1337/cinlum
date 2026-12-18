@@ -44,6 +44,33 @@ class ExternalSubtitleTest {
             emptyList(), listOf(external), emptyList(), emptyList(), 0L, null, null, progressOwner = null)
     }
 
+    @Test fun delayedExternalCueFollowsTheVideoClock() {
+        val session = subtitleSession()
+        val player = compose.runOnUiThread {
+            val app = compose.activity.application as CinlumApplication
+            val defaults = app.engine.getSettings().playbackDefaults.copy(subtitleDelayMs = 600)
+            ExoPlayer.Builder(compose.activity, timedRenderers(compose.activity, defaults)).build()
+        }
+        var firstCue = -1L
+        try {
+            compose.runOnUiThread {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setPreferredTextLanguage("en").build()
+                player.addListener(object : Player.Listener {
+                    override fun onCues(cueGroup: CueGroup) {
+                        if (firstCue < 0 && cueGroup.cues.any { it.text.toString() == "External English" })
+                            firstCue = player.currentPosition
+                    }
+                })
+                player.setMediaItem(session.playerItem(session.streamUrl))
+                player.prepare()
+                player.play()
+            }
+            compose.waitUntil(15000) { compose.runOnUiThread { firstCue >= 0 } }
+            assertTrue("First cue at $firstCue ms", firstCue in 450L..1100L)
+        } finally { compose.runOnUiThread { player.release() } }
+    }
+
     @Test fun externalSrtStaysInsideWideViewportInFillAndFit() {
         val session = subtitleSession()
         val gestures = compose.runOnUiThread { VideoGestures(compose.activity) }

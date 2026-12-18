@@ -97,6 +97,8 @@ fun Downloads(model: LibraryModel, open: (Page) -> Unit) {
     var rows by remember { mutableStateOf<List<DownloadItem>?>(null) }
     var rules by remember { mutableStateOf(emptyList<SyncRule>()) }
     var remove by remember { mutableStateOf<DownloadItem?>(null) }
+    var restart by remember { mutableStateOf<DownloadItem?>(null) }
+    var synced by remember { mutableStateOf<Int?>(null) }
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(state.profile.id) {
         while (isActive) {
@@ -114,6 +116,12 @@ fun Downloads(model: LibraryModel, open: (Page) -> Unit) {
         if (error) Caption("Couldn’t refresh downloads.")
         if (rows == null && !error) CircularProgressIndicator()
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                TextButton({ run {
+                    synced = nativeCall { engine.syncOfflineWatchStatesForProfile(state.profile.id) }
+                } }) { Text("Sync watch history") }
+                synced?.let { Caption("Synced $it watch updates") }
+            }
             if (rows?.isEmpty() == true) item { Caption("No downloads yet. Download a movie, episode or track from its details.") }
             items(rows.orEmpty(), key = { it.id }) { row ->
                 Column {
@@ -132,7 +140,7 @@ fun Downloads(model: LibraryModel, open: (Page) -> Unit) {
                                 TextButton({ run { nativeCall { engine.pauseDownloadChecked(row.id) } } }) { Text("Pause") }
                             else -> {
                                 TextButton({ run { nativeCall { engine.resumeDownload(row.id) } } }) { Text("Resume") }
-                                TextButton({ run { nativeCall { engine.restartDownload(row.id) } } }) { Text("Restart") }
+                                TextButton({ restart = row }) { Text("Restart") }
                             }
                         }
                         TextButton({ remove = row }) { Text("Delete") }
@@ -145,6 +153,12 @@ fun Downloads(model: LibraryModel, open: (Page) -> Unit) {
                 Caption("Keep ${rule.keepUnwatchedCount} unwatched · Specials ${if (rule.includeSpecials) "included" else "excluded"}")
                 TextButton({ run { nativeCall { engine.removeSyncRule(rule.id) } } }) { Text("Remove rule") }
             }
+        }
+        restart?.let { row ->
+            AlertDialog(onDismissRequest = { restart = null }, title = { Text("Restart download?") },
+                text = { Text("Discard the partial download of ${row.title} and start again?") },
+                dismissButton = { TextButton({ restart = null }) { Text("Cancel") } },
+                confirmButton = { TextButton({ restart = null; run { nativeCall { engine.restartDownload(row.id) } } }) { Text("Restart") } })
         }
         remove?.let { row ->
             AlertDialog(onDismissRequest = { remove = null }, title = { Text("Delete download?") },

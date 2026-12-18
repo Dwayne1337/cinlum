@@ -43,7 +43,7 @@ fun ItemTools(model: LibraryModel, item: MediaItem, open: (Page) -> Unit) {
                         check(updated != null && updated.roomCode == room.roomCode && updated.selfPeerId == room.selfPeerId &&
                             updated.cinlumItemId == item.id && updated.cinlumServerId == item.serverId)
                         open(Page.Play(item, room = updated))
-                    } } else if (room.currentTitle != null) {
+                    } } else if (room.matchesCopy(item)) {
                         PrimaryAction("Use this copy for " + room.currentTitle) { open(Page.Play(item, room = room)) }
                     }
                 }

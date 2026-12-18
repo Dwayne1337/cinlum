@@ -70,7 +70,7 @@ fun Party(model: LibraryModel, open: (Page) -> Unit) {
                 if (current.currentTitle != null) item {
                     key(current.mediaEpoch) {
                         Load({ engine.searchRoomCopies(current.currentTitle.orEmpty(), "", "") }) { result ->
-                            val rows = result.movies + result.episodes
+                            val rows = (result.movies + result.episodes).filter { current.matchesCopy(it) }
                             if (rows.isEmpty()) Caption("No copies found. Select a matching copy from your library.")
                             rows.forEach { media ->
                                 Entry(media.title, media.serverName) { open(Page.Play(media, room = current)) }
@@ -98,4 +98,32 @@ fun Party(model: LibraryModel, open: (Page) -> Unit) {
             }
         }
     }
+}
+
+// A shared numeric catalog ID can refer to both a movie and an episode.
+internal fun WatchTogetherRoomState.matchesCopy(item: MediaItem): Boolean {
+    val exact = cinlumServerId == item.serverId && cinlumItemId == item.id
+    val episode = currentKind == "episode" || (currentKind == null &&
+        (currentSeriesTitle != null || currentSeason != null || currentEpisode != null))
+    if (currentKind == "video") return exact
+    if (item.mediaType != (if (episode) MediaType.EPISODE else MediaType.MOVIE)) return false
+    if (currentYear != null && item.year != null && currentYear != item.year) return false
+    val titled = !currentTitle.isNullOrBlank() && item.title.equals(currentTitle, true)
+    if (!exact && currentKind == null && (!titled || currentYear != null && currentYear != item.year)) return false
+    val numbered = !currentSeriesTitle.isNullOrBlank() && currentSeason != null && currentEpisode != null
+    if (episode) {
+        if (!exact && currentKind == null && !numbered) return false
+        if (currentSeriesTitle != null && (!exact || item.grandparentTitle != null) &&
+            !currentSeriesTitle.equals(item.grandparentTitle, true)) return false
+        if (currentSeason != null && (!exact || item.parentIndexNumber != null) && currentSeason != item.parentIndexNumber) return false
+        if (currentEpisode != null && (!exact || item.indexNumber != null) && currentEpisode != item.indexNumber) return false
+    }
+    val ids = item.externalIds
+    val shared = currentExternalIds?.let {
+        listOf(it.tmdb to ids.tmdb, it.tvdb to ids.tvdb, it.imdb to ids.imdb, it.plexGuid to ids.plexGuid)
+            .filter { (a, b) -> !a.isNullOrBlank() && !b.isNullOrBlank() }
+    }.orEmpty()
+    if (shared.any { (a, b) -> a != b }) return false
+    return exact || shared.isNotEmpty() || titled &&
+        (if (episode) numbered else (currentYear ?: 0) > 0 && currentYear == item.year)
 }

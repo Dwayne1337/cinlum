@@ -98,7 +98,7 @@ bash scripts/build-android.sh :app:testDebugUnitTest :app:lintDebug
 
 Set ANDROID_HOME for a nonstandard SDK path, or configure an ignored local.properties in Android Studio. Gradle builds the Rust library and generated Kotlin bindings before compiling the application. For an ARM-only development build, add -PcinlumAbis=arm64-v8a.
 
-The JVM tests exercise generated bindings against the native host library, temporary SQLite data, and local HTTP fixtures. Installed-app tests require a booted emulator:
+The JVM tests exercise generated bindings against the native host library, temporary SQLite data, and local HTTP fixtures. The app targets API 37 and requires Android 13 (API 33) or newer. For minimum-version tests, boot a Pixel 7 with the Android 13 Google APIs image in Android Studio Device Manager. Use the ABI of the emulator, for example arm64-v8a on Apple silicon or x86_64 on Intel.
 
 ~~~bash
 cd apps/android
