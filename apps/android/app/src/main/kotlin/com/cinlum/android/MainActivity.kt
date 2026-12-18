@@ -42,18 +42,33 @@ import uniffi.cinlum_core.*
 class MainActivity : ComponentActivity() {
     private val model by viewModels<LibraryModel>()
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        model.acceptLink(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) model.acceptLink(intent)
         enableEdgeToEdge()
         setContent {
             val mode = if (model.navigation.lastOrNull() is Page.Play) ThemeMode.DARK else model.theme
-            val colors = palette(mode, isSystemInDarkTheme())
+            val base = palette(mode, isSystemInDarkTheme())
+            val accent = model.settings?.accentHex
+            val colors = remember(base, accent) {
+                val custom = accent?.takeIf { it != "#E5A00D" && it.matches(Regex("#[0-9a-fA-F]{6}")) }
+                if (custom == null) base else {
+                    val tint = Color(android.graphics.Color.parseColor(custom))
+                    base.copy(primary = tint, onPrimary = if (tint.luminance() > 0.18f) Color.Black else Color.White)
+                }
+            }
             val light = colors.background.luminance() > 0.5f
             SideEffect {
                 val bars = WindowCompat.getInsetsController(window, window.decorView)
                 bars.isAppearanceLightStatusBars = light
                 bars.isAppearanceLightNavigationBars = light
-                if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
             }
             CinlumTheme(colors) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -73,16 +88,32 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val title: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Home), LIBRARIES("Library", LibrariesIcon),
-    SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
+    SEARCH("Search", Icons.Outlined.Search), MORE("More", Icons.Outlined.MoreVert), SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
 sealed class Page(val title: String) {
-    class Library(val section: LibrarySection) : Page(section.title) {
+    class Library(val section: LibrarySection, val folder: MediaItem? = null) : Page(folder?.title ?: section.title) {
+        var query by mutableStateOf(LibraryQuery(section.serverId, section.id, "title", false, false,
+            false, null, null, null, folder != null || section.kind == LibraryKind.HOME_VIDEOS, folder?.id, 0, 60))
         var media by mutableStateOf(emptyList<MediaItem>())
         var more by mutableStateOf(true)
     }
     class Details(val media: MediaItem, val explicit: Boolean = false) : Page(media.title)
-    class Play(val media: MediaItem) : Page(media.title)
+    class Play(val media: MediaItem, val version: String? = null, val download: DownloadItem? = null,
+        val channel: LiveTvChannel? = null, val queue: List<MediaItem> = emptyList(),
+        val room: WatchTogetherRoomState? = null) : Page(media.title) { var deadline = 0L }
+    class CollectionList(val section: LibrarySection) : Page("Collections")
+    class CatalogItemPage(val seed: CatalogItem) : Page(seed.title)
+    class Person(val person: PersonCredit, val server: String?) : Page(person.name)
+    class Tools(val item: MediaItem) : Page(item.title)
+    data object Customize : Page("Customize Home")
+    data object Music : Page("Now playing")
+    data object Downloads : Page("Downloads")
+    data object Live : Page("Live TV")
+    data object Explore : Page("Explore")
+    data object Party : Page("Watch Together")
+    data object Services : Page("Services")
+    data object Playlists : Page("Playlists")
     class Controls(val server: ServerConnection) : Page(server.name)
     class Connect(val account: LinkedPlexAccount? = null) : Page(account?.accountName ?: "Connect Media Server")
     data object Profiles : Page("Profiles")
@@ -91,6 +122,8 @@ sealed class Page(val title: String) {
 
 @Composable
 private fun Browse(model: LibraryModel, state: LibraryState) {
+    CompanionListener(model, state.profile.id)
+    PendingLink(model, state)
     val nav = model.navigation
     val current = nav.lastOrNull()
     val saved = rememberSaveableStateHolder()
@@ -125,7 +158,16 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         if (current != null) back() else select(Tab.HOME)
     }
     if (current is Page.Play) {
-        Playback(model, current.media, back)
+        if (current.media.mediaType == MediaType.TRACK) {
+            LaunchedEffect(current) {
+                model.music.start(current, state.profile.id)
+                pop()
+                if (nav.lastOrNull() != Page.Music) nav.add(Page.Music)
+            }
+        } else {
+            LaunchedEffect(current) { model.music.stop() }
+            key(current) { Playback(model, current.media, back) }
+        }
         return
     }
     var actions by remember { mutableStateOf<MediaItem?>(null) }
@@ -186,6 +228,25 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                     saved.SaveableStateProvider(if (current == null) model.tab.name else nav.size) {
                         CompositionLocalProvider(LocalMediaActions provides cardActions) {
                             when (current) {
+                                Page.Customize -> CustomizeHome(model, state)
+                                Page.Music -> {
+                                    if (model.music.current == null) LaunchedEffect(Unit) { pop() }
+                                    else NowPlaying(model.music)
+                                }
+                                Page.Downloads -> Downloads(model, open)
+                                Page.Live -> LiveTV(model, open)
+                                Page.Explore -> Explore(model, open)
+                                Page.Party -> Party(model, open)
+                                Page.Services -> Services(model)
+                                Page.Playlists -> Load({ model.engine.getPlaylists() }) { rows ->
+                                    MediaList(rows, open)
+                                }
+                                is Page.Tools -> ItemTools(model, current.item, open)
+                                is Page.Person -> PersonPage(model, current, open)
+                                is Page.CatalogItemPage -> CatalogPage(model, current.seed, open)
+                                is Page.CollectionList -> Load({
+                                    model.engine.getCollections(current.section.serverId, current.section.id)
+                                }) { MediaList(it, open) }
                                 is Page.Library -> Library(model.engine, current, open)
                                 is Page.Details -> Details(model.engine, current.media, open)
                                 is Page.Connect -> Connect(model, current)
@@ -193,7 +254,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Profiles -> Profiles(model, state)
                                 Page.Servers -> Servers(model, state, open)
                                 null -> when (model.tab) {
-                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state, model.tab, model.refreshing, compact, open)
+                                    Tab.HOME, Tab.LIBRARIES -> Catalog(state.copy(hubs = orderedHubs(state, model.settings).filterNot { it.hubKey in model.settings?.hiddenHomeSections.orEmpty() }), model.tab, model.refreshing, compact, open)
+                                    Tab.MORE -> More(open)
                                     Tab.SEARCH -> Search(model.engine, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
@@ -202,6 +264,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         }
                     }
                 }
+                MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
                 if (!wide && current == null) {
                     PhoneTabs(model.tab, compact, select, Modifier.align(Alignment.CenterHorizontally))
                 }

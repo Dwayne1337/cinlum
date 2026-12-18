@@ -41,6 +41,13 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         playbackPreferences.edit().putBoolean("automaticPiP", enabled).apply()
     }
 
+    var pendingLink by mutableStateOf<String?>(null)
+    fun acceptLink(intent: android.content.Intent) {
+        if (intent.action == android.content.Intent.ACTION_VIEW && intent.data?.scheme == "cinlum")
+            pendingLink = intent.dataString
+    }
+
+    var pairingCode by mutableStateOf<String?>(null)
     val navigation = mutableStateListOf<Page>()
     var tab by mutableStateOf(Tab.HOME)
     var settings by mutableStateOf<AppSettings?>(null)
@@ -49,6 +56,17 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     fun chooseTheme(mode: ThemeMode) {
         if (theme != mode) updateSettings { copy(themeMode = mode) }
+    }
+
+    fun importSettings(json: String) {
+        if (saving) return
+        saving = true
+        saveError = null
+        viewModelScope.launch {
+            try { settings = nativeCall { engine.importSettingsJson(json) } }
+            catch (e: CinlumException) { saveError = "Couldn’t import settings. Check the JSON." }
+            finally { saving = false }
+        }
     }
 
     fun updateSettings(edit: AppSettings.() -> AppSettings) {
@@ -79,6 +97,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         private set
     private var refresh: Job? = null
 
+    internal val music get() = getApplication<CinlumApplication>().music
     internal val progress get() = getApplication<CinlumApplication>().progress
 
     init {
@@ -153,6 +172,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         saveError = null
         viewModelScope.launch {
             try {
+                music.stop()
                 withContext(Dispatchers.IO) { engine.action() }
                 navigation.clear()
                 reload(reset = true)

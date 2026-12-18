@@ -39,12 +39,12 @@ private fun SetupForm(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Field(label: String, text: String, change: (String) -> Unit) {
+internal fun Field(label: String, text: String, change: (String) -> Unit) {
     OutlinedTextField(text, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, shape = cardShape)
 }
 
 @Composable
-private fun SecretField(label: String, state: TextFieldState) {
+internal fun SecretField(label: String, state: TextFieldState) {
     OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) }, shape = cardShape,
         textObfuscationMode = TextObfuscationMode.Hidden)
 }

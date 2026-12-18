@@ -104,6 +104,12 @@ fun LibraryPage.hasMore(offset: Int): Boolean =
 
 @Composable
 fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
+    val query = page.query
+    key(query) { LibraryGrid(engine, page, open) }
+}
+
+@Composable
+private fun LibraryGrid(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
     val section = page.section
     val media = page.media
     val more = page.more
@@ -115,8 +121,7 @@ fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
     }
     LaunchedEffect(nearEnd, media.size, retry) {
         if (!nearEnd || !more || error != null) return@LaunchedEffect
-        val query = LibraryQuery(section.serverId, section.id, "title", false, false, false,
-            null, null, null, false, null, media.size, PAGE_SIZE)
+        val query = page.query.copy(offset = media.size, limit = PAGE_SIZE)
         try {
             val response = nativeCall { engine.getLibraryPage(query) }
             ensureActive()
@@ -130,8 +135,12 @@ fun Library(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
     LazyVerticalGrid(GridCells.Adaptive(108.dp), state = grid,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item(span = { GridItemSpan(maxLineSpan) }) { Caption(section.serverName) }
-        items(media) { Poster(it, open) }
+        item(span = { GridItemSpan(maxLineSpan) }) { LibraryFilters(engine, page, open) }
+        items(media) { row ->
+            Poster(row, { destination ->
+                if (row.mediaType == MediaType.FOLDER) open(Page.Library(section, row)) else open(destination)
+            })
+        }
         item(span = { GridItemSpan(maxLineSpan) }) {
             when {
                 error != null -> Failure(error!!) { error = null; retry++ }
@@ -164,9 +173,10 @@ fun Search(engine: CinlumEngine, open: (Page) -> Unit) {
                 val sections = listOf("Movies" to result.movies, "Shows" to result.shows,
                     "Episodes" to result.episodes, "Music" to result.music).filter { it.second.isNotEmpty() }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    searchMessage(sections.isNotEmpty(), result.failedServers)?.let { message ->
+                    searchMessage(sections.isNotEmpty() || result.people.isNotEmpty(), result.failedServers)?.let { message ->
                         item { Caption(message) }
                     }
+                    items(result.people) { person -> Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, null)) } }
                     items(sections) { (title, items) -> Shelf(title, items, open) }
                 }
             }
@@ -198,11 +208,94 @@ fun Details(engine: CinlumEngine, media: MediaItem, open: (Page) -> Unit) {
                     }
                 }
             }
+            item {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (item.mediaType.canPlay && item.mediaType != MediaType.CLIP) {
+                        val run = rememberAction()
+                        OutlinedButton({ run {
+                            val profile = actions.model.library?.profile?.id ?: return@run
+                            nativeCall { engine.enqueueDownloadForProfile(profile, item, null) }
+                            open(Page.Downloads)
+                        } }) { Text("Download") }
+                    }
+                    OutlinedButton({ open(Page.Tools(item)) }) { Text("Options") }
+                }
+            }
+            if (detail.children.any { it.mediaType.canPlay }) item {
+                val playable = detail.children.filter { it.mediaType.canPlay }
+                Row {
+                    TextButton({ open(Page.Play(playable.first(), queue = playable.drop(1))) }) { Text("Play all") }
+                    TextButton({
+                        val queue = playable.shuffled()
+                        open(Page.Play(queue.first(), queue = queue.drop(1)))
+                    }) { Text("Shuffle") }
+                }
+            }
+            item { Shelf("Extras", detail.extras, open) }
+            items(detail.trackerScores) { Caption(it.source + " · " + it.value) }
             item.summary?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
             items(detail.children) { child ->
                 Entry(child.title, child.subtitle.orEmpty()) { open(Page.Details(child)) }
             }
+            items(detail.directors + detail.cast) { person ->
+                Entry(person.name, person.role ?: person.kind) { open(Page.Person(person, item.serverId)) }
+            }
             item { Shelf("More like this", detail.related.filterNot { it.id == item.id && it.serverId == item.serverId }, open) }
+        }
+    }
+}
+
+@Composable
+private fun LibraryFilters(engine: CinlumEngine, page: Page.Library, open: (Page) -> Unit) {
+    val q = page.query
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var genre by rememberSaveable { mutableStateOf(q.genre.orEmpty()) }
+    var year by rememberSaveable { mutableStateOf(q.year?.toString().orEmpty()) }
+    fun apply(query: LibraryQuery) {
+        if (query == q) return
+        page.media = emptyList()
+        page.more = true
+        page.query = query
+    }
+    Column {
+        val run = rememberAction()
+        Caption(page.section.serverName)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { FilterChip(expanded, { expanded = !expanded }, { Text("Filters") }) }
+            item { FilterChip(q.unwatchedOnly, { apply(q.copy(unwatchedOnly = !q.unwatchedOnly)) }, { Text("Unwatched") }) }
+            item { FilterChip(q.favoritesOnly, { apply(q.copy(favoritesOnly = !q.favoritesOnly)) }, { Text("Favorites") }) }
+            if (page.folder == null) item {
+                FilterChip(q.folderMode, { apply(q.copy(folderMode = !q.folderMode)) }, { Text("Folders") })
+            }
+            item { TextButton({ open(Page.CollectionList(page.section)) }) { Text("Collections") } }
+            item {
+                TextButton({ run {
+                    val queue = nativeCall {
+                        if (page.folder != null) engine.shuffleLibraryFolder(q.serverId, q.libraryId, page.folder.id)
+                        else engine.shuffleLibrary(q.serverId, q.libraryId)
+                    }
+                    open(Page.Play(queue.first(), queue = queue.drop(1)))
+                } }) { Text("Shuffle all") }
+            }
+        }
+        if (expanded) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("title", "year", "rating", "added", "duration").forEach { sort ->
+                    FilterChip(q.sortBy == sort, {
+                        apply(q.copy(sortBy = sort, sortDescending = if (q.sortBy == sort) !q.sortDescending else sort != "title"))
+                    }, { Text(sort.replaceFirstChar { it.uppercase() } + if (q.sortBy != sort) "" else if (q.sortDescending) " ↓" else " ↑") })
+                }
+            }
+            Field("Genre", genre) { genre = it }
+            Field("Year", year) { year = it }
+            TextButton({ apply(q.copy(genre = genre.trim().ifEmpty { null }, year = year.toIntOrNull())) },
+                enabled = year.isEmpty() || year.toIntOrNull() != null) { Text("Apply filters") }
+        }
+        LazyRow {
+            items(listOf("All") + ('A'..'Z').map { it.toString() }) { letter ->
+                val key = letter.takeUnless { it == "All" }
+                FilterChip(q.letter == key, { apply(q.copy(letter = key)) }, { Text(letter) }, Modifier.padding(end = 4.dp))
+            }
         }
     }
 }

@@ -256,6 +256,7 @@ private fun PlayerScreen(
     model: LibraryModel, item: MediaItem,
     back: () -> Unit, retry: () -> Unit
 ) {
+    val page = model.navigation.lastOrNull() as? Page.Play ?: return
     val activity = LocalActivity.current as? ComponentActivity
     var inPiP by remember(activity) { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     DisposableEffect(activity) {
@@ -270,7 +271,12 @@ private fun PlayerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         Load({
             model.progress.startSession(item.id) {
-                model.engine.startPlaybackSession(item.serverId, item.id, null, quality)
+                val source = when {
+                    page.download != null -> model.engine.offlineSession(page.download)
+                    page.channel != null && item.serverType == ServerType.PLEX -> model.engine.tunePlexChannel(page.channel).session
+                    else -> model.engine.startPlaybackSession(item.serverId, item.id, page.version, quality)
+                }
+                if (isMusic) source.musicQuality(item.serverType, model.settings?.audioQuality) else source
             }
         }) { session ->
             val context = LocalContext.current
@@ -282,6 +288,7 @@ private fun PlayerScreen(
             var fit by remember(defaults?.fit) { mutableStateOf(defaults?.fit ?: VideoFit.FIT) }
             var speed by remember { mutableDoubleStateOf(if (isMusic) 1.0 else defaults?.speed ?: 1.0) }
             var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+            val controls = remember { PlaybackControls(page) }
             var panel by remember { mutableStateOf(false) }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val buffer = model.settings?.cacheAhead
@@ -361,6 +368,7 @@ private fun PlayerScreen(
                     if (player.isPlaying) progress.tick()
                 }
             }
+            if (!failed) PlaybackEffects(model, page, session, player, controls, inPiP)
             if (failed) {
                 Box(Modifier.padding(24.dp)) {
                     Failure("Playback failed. Check the server and media format.", retry)
@@ -422,9 +430,10 @@ private fun PlayerScreen(
                         .background(Color(0xFF202020), cardShape).padding(horizontal = 16.dp, vertical = 8.dp),
                         color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
+                if (!inPiP) PlaybackOverlay(model, page, session, player, controls, showBack)
                 if (panel && !inPiP) {
                     PlayerOptions(player, tracks, session, isMusic, fit, zoom, speed, { fit = it },
-                        { zoom = it }, { panel = false }, model)
+                        { zoom = it }, { panel = false }, model, controls)
                 }
             }
         }
@@ -442,7 +451,7 @@ private fun PlayerScreen(
 internal fun PlayerOptions(
     player: ExoPlayer, tracks: Tracks, session: PlaybackSessionInfo, music: Boolean,
     fit: VideoFit, zoom: Float, speed: Double, onFit: (VideoFit) -> Unit, onZoom: (Float) -> Unit,
-    dismiss: () -> Unit, model: LibraryModel? = null
+    dismiss: () -> Unit, model: LibraryModel? = null, controls: PlaybackControls? = null
 ) {
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface,
         shape = cardShape, dragHandle = null) {
@@ -450,6 +459,9 @@ internal fun PlayerOptions(
             contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item { Section("Playback") }
             if (model != null) item { BufferChoice(model) }
+            if (controls != null && model != null) item {
+                controls.Options(model, player, dismiss)
+            }
             if (!music) {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
