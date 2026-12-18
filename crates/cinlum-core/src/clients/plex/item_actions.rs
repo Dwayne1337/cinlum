@@ -452,7 +452,11 @@ impl PlexClient {
             }
             action => {
                 let suffix = action.write_path(&server.machine_id, id)?;
-                let route = self.server_write_base(server).await?;
+                let route = if matches!(action, Action::Dismiss) {
+                    self.history_write_base(server).await?
+                } else {
+                    self.server_write_base(server).await?
+                };
                 if let Action::Optimize { playlist, .. } = &action {
                     let jobs = self
                         .request_json_at(server, &route.base, "/playlists?type=42")

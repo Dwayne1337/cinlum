@@ -15,10 +15,11 @@ class Proxy(BaseHTTPRequestHandler):
         pass
 
     def do_PUT(self):
-        target = (self.server.direct_updates if self.headers["Host"]
-                  == f"127-0-0-1.fixture.plex.direct:{self.server.server_port}"
-                  else self.server.proxy_writes)
-        target.append(urlsplit(self.path).path)
+        url = urlsplit(self.path)
+        if self.headers["Host"] == f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
+            self.server.direct_updates.append(url.path)
+        else:
+            self.server.proxy_writes.append((url.path, parse_qs(url.query)))
         self.send_response(204)
         self.end_headers()
 
@@ -34,7 +35,7 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_response(200)
         elif self.headers["Host"] != f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
             self.server.proxy_writes.append((url.path, parse_qs(url.query)))
-            self.send_response(204 if url.path == "/:/timeline" else 403)
+            self.send_response(204 if url.path in ("/:/timeline", "/:/scrobble", "/:/unscrobble") else 403)
             self.send_header("X-Plex-Machine-Identifier", "test")
         elif url.path == "/download/7":
             self.server.download_probes.append(self.headers.get("Range"))
@@ -89,10 +90,14 @@ def main():
                 thread.join()
             assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 3, server.metadata_reads
             assert not server.download_probes
-            assert [(path, query.get("ratingKey"), query.get("state"), query.get("offline"))
+            assert [(path, query.get("ratingKey", query.get("key")), query.get("state"), query.get("offline"))
                     for path, query in server.proxy_writes] == [
                 ("/:/timeline", ["live"], ["playing"], None),
                 ("/:/timeline", ["resume"], ["stopped"], ["1"]),
+                ("/:/scrobble", ["43"], None, None),
+                ("/:/unscrobble", ["43"], None, None),
+                ("/actions/removeFromContinueWatching", ["43"], None, None),
+                ("/:/unscrobble", ["44"], None, None),
             ], server.proxy_writes
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",

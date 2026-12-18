@@ -501,7 +501,7 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
             };
             let trusted = !this.settings.disabled_plex_timeline_proxies.contains(&key);
             let description = format!(
-                "If Plex Direct is unavailable, let {} confirm live playback and queued positions. Turn this off if you don’t trust this proxy.",
+                "If Plex Direct is unavailable, use {} for playback progress, watched and unwatched changes, and removal from Continue Watching. Turn this off if you don’t trust this proxy.",
                 srv.base_url
             );
             let toggle = toggle_switch(
@@ -517,7 +517,7 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                 .gap(px(12.0))
                 .child(server_row)
                 .child(setting_row(
-                    "Trust HTTPS proxy for playback progress",
+                    "Trust HTTPS proxy for watch history",
                     description,
                     toggle,
                     p,

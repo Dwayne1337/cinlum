@@ -5672,7 +5672,27 @@ mod home_tests {
             .stage_watch_timeline(&owner, "resume", 51, false, Some(100))
             .unwrap();
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
-        assert!(engine.plex.set_watched(&proxy, "live", true).await.is_err());
+        use crate::clients::plex::item_actions::{Action, Outcome};
+        engine
+            .set_watched_for_owner(owner.clone(), "43".into(), true)
+            .await
+            .unwrap();
+        engine
+            .set_watched_for_owner(owner.clone(), "43".into(), false)
+            .await
+            .unwrap();
+        assert!(matches!(
+            engine
+                .plex_item_action(owner.clone(), "43".into(), Action::Dismiss)
+                .await,
+            Ok(Outcome::Updated)
+        ));
+        assert!(
+            engine
+                .plex_item_action(owner.clone(), "43".into(), Action::Refresh)
+                .await
+                .is_err()
+        );
         let both = store_linked_server(&engine, &both);
         engine
             .plex_heartbeat(&owner, "prefer-direct", 25, 100, true)
@@ -5691,10 +5711,40 @@ mod home_tests {
         engine.save_settings(settings).unwrap();
         assert!(
             engine
+                .set_watched_for_owner(owner.clone(), "44".into(), false)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .pending_watched_request(&owner, "44")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            engine
+                .plex_item_action(owner.clone(), "44".into(), Action::Dismiss)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
                 .plex
                 .report_timeline(&proxy, "live", 26, 100, "paused", None)
                 .await
                 .is_err()
+        );
+
+        // A previously blocked edit can replay once the proxy is trusted again.
+        let mut settings = engine.get_settings().unwrap();
+        settings.disabled_plex_timeline_proxies.clear();
+        engine.save_settings(settings).unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert!(
+            engine
+                .pending_watched_request(&owner, "44")
+                .unwrap()
+                .is_none()
         );
     }
 
