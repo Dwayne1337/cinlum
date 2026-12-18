@@ -1086,6 +1086,16 @@ pub struct ActiveVideoState {
     pub auto_skip_started_epoch_ms: Option<i64>,
 }
 
+impl ActiveVideoState {
+    pub fn has_frame(&self) -> bool {
+        self.current_frame.is_some()
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.has_video_frame())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct PlaybackFeedback {
     pub playing: bool,

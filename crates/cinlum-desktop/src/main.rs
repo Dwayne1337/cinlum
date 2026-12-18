@@ -14,6 +14,8 @@ mod links;
 mod mpv;
 #[cfg(target_os = "macos")]
 mod mpv_gl;
+#[cfg(target_os = "macos")]
+mod mpv_surface;
 mod playback;
 mod player_actions;
 mod state;
@@ -264,7 +266,7 @@ fn attach_debug_bridge(cx: &mut App) {
                         "native_stream_matches": video.player.as_ref().is_some_and(|p|
                             p.get_string("path").as_deref() == Some(video.session.stream_url.as_str())),
                         "transitioning": video.transitioning,
-                        "has_frame": video.current_frame.is_some(),
+                        "has_frame": video.has_frame(),
                         "menu_trigger": video.menu_trigger,
                         "show_controls": video.show_controls,
                         "seek_preview_ms": video.seek_preview_ms,
