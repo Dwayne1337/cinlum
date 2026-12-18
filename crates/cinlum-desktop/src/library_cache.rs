@@ -145,6 +145,8 @@ impl Position {
     }
 }
 
+// Match the disk cache entry count so startup can retain every saved grid.
+const MAX_GRIDS: usize = 12;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 struct Entry {
@@ -181,7 +183,7 @@ impl LibraryCache {
                 used: self.clock,
             },
         );
-        while self.entries.len() > 3
+        while self.entries.len() > MAX_GRIDS
             || self
                 .entries
                 .values()
@@ -548,9 +550,13 @@ mod tests {
     #[test]
     fn memory_cache_is_bounded_lru_and_watched_changes_expire_server_entries() {
         let mut cache = LibraryCache::default();
-        for id in ["a", "b", "c"] {
-            cache.insert(&scope(id), snapshot(&[id]));
+        cache.insert(&scope("a"), snapshot(&["a"]));
+        cache.insert(&scope("b"), snapshot(&["b"]));
+        for n in 2..MAX_GRIDS {
+            let id = n.to_string();
+            cache.insert(&scope(&id), snapshot(&[&id]));
         }
+        assert_eq!(cache.entries.len(), MAX_GRIDS);
         cache.get(&scope("a"));
         cache.insert(&scope("d"), snapshot(&["d"]));
         assert!(cache.get(&scope("b")).is_none());
@@ -565,17 +571,39 @@ mod tests {
     }
 }
 
-/// Cached Home and live Home may discover the same library. Keep completed
-/// keys until profile teardown so each default grid is requested only once.
+// A subscriber can join before disk hydration, during the network fetch, or
+// after the final result. Dropping a view only drops its subscription.
+#[derive(Clone)]
+pub enum StartupPage {
+    Cached(Snapshot),
+    Fresh(Snapshot),
+}
+
+pub type StartupReader = tokio::sync::watch::Receiver<Option<StartupPage>>;
+
+struct StartupJob {
+    task: tokio::task::JoinHandle<()>,
+    promote: Arc<tokio::sync::Notify>,
+    reader: StartupReader,
+}
+
+impl Drop for StartupJob {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub struct StartupLibraries {
     slots: Arc<tokio::sync::Semaphore>,
-    jobs: HashMap<(String, String), Option<tokio::task::JoinHandle<()>>>,
+    disk: Arc<tokio::sync::Semaphore>,
+    jobs: HashMap<(String, String), Option<StartupJob>>,
 }
 
 impl Default for StartupLibraries {
     fn default() -> Self {
         Self {
             slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            disk: Arc::new(tokio::sync::Semaphore::new(2)),
             jobs: HashMap::new(),
         }
     }
@@ -586,101 +614,145 @@ impl StartupLibraries {
         &mut self,
         runtime: &tokio::runtime::Handle,
         engine: &Arc<cinlum_core::CinlumEngine>,
-        profile: &str,
-        server_id: &str,
+        server: &cinlum_core::ServerConnection,
         library_id: &str,
-    ) {
-        let std::collections::hash_map::Entry::Vacant(entry) =
-            self.jobs.entry((server_id.into(), library_id.into()))
-        else {
-            return;
-        };
-        let engine = engine.clone();
-        let slots = self.slots.clone();
-        let profile = profile.to_owned();
+    ) -> Option<(LibraryCacheScope, StartupReader)> {
         let query = crate::state::LibraryViewState {
-            server_id: server_id.into(),
+            server_id: server.id.clone(),
             library_id: library_id.into(),
             ..Default::default()
         }
         .query();
-        entry.insert(Some(runtime.spawn(async move {
-            let Ok(_permit) = slots.acquire().await else {
-                return;
-            };
-            let Some(server) = current_server(&engine, Some(&profile), &query.server_id) else {
-                return;
-            };
-            if engine.library_match_in_progress(&server) {
-                return;
-            }
-            let scope = LibraryCacheScope::new(&server, &query, false);
+        let scope = LibraryCacheScope::new(server, &query, false);
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            self.jobs.entry((server.id.clone(), scope.key.clone()))
+        else {
+            return None;
+        };
+        let engine = engine.clone();
+        let slots = self.slots.clone();
+        let disk = self.disk.clone();
+        let job_scope = scope.clone();
+        let (sender, reader) = tokio::sync::watch::channel(None);
+        let promote = Arc::new(tokio::sync::Notify::new());
+        let priority = promote.clone();
+        let task = runtime.spawn(async move {
+            let scope = job_scope;
             let revision = engine.library_cache_revision(&scope);
-            let Ok(Some(ticket)) = engine.reserve_library_refresh(&scope, revision) else {
-                return;
+            // Do not queue cached reads behind slow or unreachable servers.
+            {
+                let Ok(_permit) = disk.acquire().await else {
+                    return;
+                };
+                let worker = engine.clone();
+                let key = scope.clone();
+                if let Ok(Ok(Some(cached))) =
+                    tokio::task::spawn_blocking(move || worker.get_cached_library(&key)).await
+                {
+                    sender.send_replace(Some(StartupPage::Cached(Snapshot {
+                        revision,
+                        items: Arc::new(cached.page.items),
+                        total_count: cached.page.total_count,
+                        saved_at: cached.saved_at,
+                        bytes: cached.bytes,
+                    })));
+                }
+            }
+            let _permit = tokio::select! {
+                permit = slots.acquire() => permit.ok(),
+                _ = priority.notified() => None,
             };
-            let Ok((effective, page)) = engine
-                .get_library_snapshot_for_server(server, query, false, |_| {})
-                .await
+            let Some(server) = current_server(&engine, Some(&scope.profile_id), &scope.server_id)
             else {
                 return;
             };
-            // A route change gives the page a different cache identity.
+            if LibraryCacheScope::new(&server, &query, false) != scope
+                || engine.library_match_in_progress(&server)
+            {
+                return;
+            }
+            let Ok(Some(ticket)) = engine.reserve_library_refresh(&scope, revision) else {
+                return;
+            };
+            let fetch = || {
+                engine.get_library_snapshot_for_server(server.clone(), query.clone(), false, |_| {})
+            };
+            let result = match fetch().await {
+                Err(cinlum_core::CinlumError::Network { .. }) => {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if engine.library_cache_revision(&scope) != revision {
+                        return;
+                    }
+                    fetch().await
+                }
+                result => result,
+            };
+            let Ok((effective, page)) = result else {
+                return;
+            };
             if effective != scope {
                 return;
             }
+            let saved_at = cinlum_core::services::library_cache::now_seconds();
             let _ = tokio::task::spawn_blocking(move || {
-                engine.save_cached_library_if_current(
-                    &scope,
-                    &page,
-                    cinlum_core::services::library_cache::now_seconds(),
+                let bytes = engine
+                    .save_cached_library_if_current(&scope, &page, saved_at, revision, ticket)
+                    .unwrap_or_else(|_| Some(page.items.len().saturating_mul(2048)))?;
+                sender.send_replace(Some(StartupPage::Fresh(Snapshot {
                     revision,
-                    ticket,
-                )
+                    items: Arc::new(page.items),
+                    total_count: page.total_count,
+                    saved_at,
+                    bytes,
+                })));
+                Some(())
             })
             .await;
-        })));
+        });
+        entry.insert(Some(StartupJob {
+            task,
+            promote,
+            reader: reader.clone(),
+        }));
+        Some((scope, reader))
     }
 
-    // Foreground loads own preview artwork and must bypass a fresh disk
-    // entry if they interrupted the startup refresh.
-    pub fn take_over(&mut self, server: &str, library: &str) -> bool {
+    pub fn subscribe(&mut self, scope: &LibraryCacheScope, force: bool) -> Option<StartupReader> {
         let job = self
             .jobs
-            .entry((server.into(), library.into()))
+            .entry((scope.server_id.clone(), scope.key.clone()))
             .or_default();
-        if let Some(handle) = job.take()
-            && !handle.is_finished()
-        {
-            handle.abort();
-            return true;
+        if force {
+            *job = None;
+            return None;
         }
-        false
+        let job = job.as_ref()?;
+        job.promote.notify_one();
+        Some(job.reader.clone())
+    }
+
+    pub fn current(&self, scope: &LibraryCacheScope, reader: &StartupReader) -> bool {
+        self.jobs
+            .get(&(scope.server_id.clone(), scope.key.clone()))
+            .and_then(Option::as_ref)
+            .is_some_and(|job| job.reader.same_channel(reader))
+    }
+
+    pub fn finish(&mut self, scope: &LibraryCacheScope, reader: &StartupReader) {
+        if self.current(scope, reader) {
+            // Keep the key for deduplication, but release the large page.
+            self.jobs
+                .insert((scope.server_id.clone(), scope.key.clone()), None);
+        }
     }
 
     pub fn remove_server(&mut self, server: &str) {
-        self.jobs.retain(|(id, _), job| {
-            if id != server {
-                return true;
-            }
-            if let Some(handle) = job {
-                handle.abort();
-            }
-            false
-        });
-    }
-}
-
-impl Drop for StartupLibraries {
-    fn drop(&mut self) {
-        for handle in self.jobs.values().flatten() {
-            handle.abort();
-        }
+        self.jobs.retain(|(id, _), _| id != server);
     }
 }
 
 #[tokio::test]
-async fn startup_caches_default_grid_once_and_yields_to_foreground() {
+async fn startup_load_is_shared_with_foreground_and_warms_memory() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let dir = tempfile::tempdir().unwrap();
     let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
@@ -703,12 +775,12 @@ async fn startup_caches_default_grid_once_and_yields_to_foreground() {
     engine.add_manual_server(server.clone()).unwrap();
     let runtime = tokio::runtime::Handle::current();
     let mut startup = StartupLibraries::default();
-    startup.queue(&runtime, &engine, &profile, "s", "shows");
-    assert!(startup.take_over("s", "shows"));
-    assert!(!startup.take_over("s", "shows"));
-    for _ in 0..2 {
-        startup.queue(&runtime, &engine, &profile, "s", "movies");
-    }
+    let (scope, mut reader) = startup.queue(&runtime, &engine, &server, "movies").unwrap();
+    assert!(
+        startup
+            .queue(&runtime, &engine, &server, "movies")
+            .is_none()
+    );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let (mut client, _) = listener.accept().await.unwrap();
         let mut request = BufReader::new(&mut client).lines();
@@ -730,25 +802,41 @@ async fn startup_caches_default_grid_once_and_yields_to_foreground() {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
+        let mut foreground = startup.subscribe(&scope, false).unwrap();
+        assert!(reader.same_channel(&foreground));
         client.write_all(response.as_bytes()).await.unwrap();
-        startup
-            .jobs
-            .get_mut(&("s".into(), "movies".into()))
-            .unwrap()
-            .take()
-            .unwrap()
-            .await
-            .unwrap();
+        reader.changed().await.unwrap();
+        foreground.changed().await.unwrap();
+        let Some(StartupPage::Fresh(page)) = reader.borrow().clone() else {
+            panic!()
+        };
+        let Some(StartupPage::Fresh(visible)) = foreground.borrow().clone() else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&page.items, &visible.items));
+        startup.finish(&scope, &reader);
+        assert!(startup.subscribe(&scope, false).is_none());
     })
     .await
     .unwrap();
-    let query = crate::state::LibraryViewState {
-        server_id: "s".into(),
-        library_id: "movies".into(),
-        ..Default::default()
-    }
-    .query();
-    let scope = LibraryCacheScope::new(&server, &query, false);
     let cached = engine.get_cached_library(&scope).unwrap().unwrap();
     assert_eq!(cached.page.items[0].title, "Film");
+
+    // A second launch can render immediately even if the server never replies.
+    let mut startup = StartupLibraries::default();
+    let _hold = startup.slots.clone().acquire_many_owned(2).await.unwrap();
+    let (_, mut reader) = startup.queue(&runtime, &engine, &server, "movies").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        reader.changed().await.unwrap();
+        let Some(StartupPage::Cached(page)) = reader.borrow().clone() else {
+            panic!()
+        };
+        assert_eq!(page.items[0].title, "Film");
+        let _foreground = startup.subscribe(&scope, false).unwrap();
+        listener.accept().await.unwrap();
+        assert!(startup.subscribe(&scope, true).is_none());
+        assert!(!startup.current(&scope, &reader));
+    })
+    .await
+    .unwrap();
 }
