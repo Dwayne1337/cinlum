@@ -19,9 +19,11 @@ class Proxy(BaseHTTPRequestHandler):
         if self.headers["Host"] == f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
             self.server.direct_updates.append(url.path)
         else:
-            self.server.proxy_writes.append((url.path, parse_qs(url.query)))
+            self.server.proxy_writes.append((self.command, url.path, parse_qs(url.query)))
         self.send_response(204)
         self.end_headers()
+
+    do_POST = do_PUT
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -29,13 +31,16 @@ class Proxy(BaseHTTPRequestHandler):
         if url.path == "/identity":
             body = b'{"MediaContainer":{"machineIdentifier":"test"}}'
             self.send_response(200)
+        elif url.path == "/playlists" and url.query == "type=42":
+            body = b'{"MediaContainer":{"Metadata":[{"ratingKey":"7","playlistType":"backgroundProcessing"}]}}'
+            self.send_response(200)
         elif url.path == "/library/metadata/42":
             self.server.metadata_reads.append(self.headers["Host"])
             body = b'{"MediaContainer":{"Metadata":[{"ratingKey":"42","Genre":[]}]}}'
             self.send_response(200)
         elif self.headers["Host"] != f"127-0-0-1.fixture.plex.direct:{self.server.server_port}":
-            self.server.proxy_writes.append((url.path, parse_qs(url.query)))
-            self.send_response(204 if url.path in ("/:/timeline", "/:/scrobble", "/:/unscrobble") else 403)
+            self.server.proxy_writes.append((self.command, url.path, parse_qs(url.query)))
+            self.send_response(204)
             self.send_header("X-Plex-Machine-Identifier", "test")
         elif url.path == "/download/7":
             self.server.download_probes.append(self.headers.get("Range"))
@@ -90,15 +95,34 @@ def main():
                 thread.join()
             assert server.metadata_reads == [f"127.0.0.1:{server.server_port}"] * 3, server.metadata_reads
             assert not server.download_probes
-            assert [(path, query.get("ratingKey", query.get("key")), query.get("state"), query.get("offline"))
-                    for path, query in server.proxy_writes] == [
-                ("/:/timeline", ["live"], ["playing"], None),
-                ("/:/timeline", ["resume"], ["stopped"], ["1"]),
-                ("/:/scrobble", ["43"], None, None),
-                ("/:/unscrobble", ["43"], None, None),
-                ("/actions/removeFromContinueWatching", ["43"], None, None),
-                ("/:/unscrobble", ["44"], None, None),
+            assert [(method, path) for method, path, _ in server.proxy_writes] == [
+                ("GET", "/:/timeline"), ("GET", "/:/timeline"),
+                ("GET", "/:/scrobble"), ("GET", "/:/unscrobble"),
+                ("PUT", "/actions/removeFromContinueWatching"),
+                ("PUT", "/library/metadata/43/refresh"),
+                ("PUT", "/library/metadata/43/analyze"),
+                ("PUT", "/playlists/5/items"),
+                ("PUT", "/library/collections/6/items"),
+                ("PUT", "/playlists/7/items"),
+                ("PUT", "/library/metadata/43/match"),
+                ("PUT", "/library/metadata/43/unmatch"),
+                ("PUT", "/library/metadata/43"),
+                ("PUT", "/library/metadata/43/subtitles"),
+                ("GET", "/status/sessions/terminate"),
+                ("GET", "/library/sections/1/refresh"),
+                ("GET", "/library/sections/1/refresh"),
+                ("PUT", "/library/sections/1/emptyTrash"),
+                ("POST", "/butler/OptimizeDatabase"),
+                ("POST", "/butler/CleanOldBundles"),
+                ("GET", "/:/unscrobble"),
             ], server.proxy_writes
+            queries = [query for _, _, query in server.proxy_writes]
+            assert [(q["ratingKey"], q["state"], q.get("offline")) for q in queries[:2]] == [
+                (["live"], ["playing"], None), (["resume"], ["stopped"], ["1"]),
+            ]
+            assert queries[2]["key"] == queries[3]["key"] == queries[4]["ratingKey"] == ["43"]
+            assert queries[-1]["key"] == ["44"]
+            assert "force" not in queries[15] and queries[16]["force"] == ["1"]
             assert server.direct_updates == [
                 "/library/metadata/42/subtitles", "/library/sections/1/emptyTrash", "/library/metadata/42",
             ], server.direct_updates

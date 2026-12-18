@@ -169,7 +169,7 @@ pub(super) fn metadata_routes(server: &ServerConnection, linked: bool) -> Vec<St
 
 impl ServerConnection {
     /// Keep an opt-out across address changes for this profile, Plex member and machine.
-    pub fn plex_timeline_proxy_key(&self) -> Option<String> {
+    pub fn plex_write_proxy_key(&self) -> Option<String> {
         let url = server_url(&self.base_url)?;
         if !self.plex_linked
             || self.server_type != crate::models::ServerType::Plex

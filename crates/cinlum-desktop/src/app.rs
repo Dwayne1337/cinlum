@@ -8574,7 +8574,7 @@ impl CinlumApp {
         }
     }
 
-    pub fn set_plex_timeline_trust(&mut self, key: &str, trusted: bool, cx: &mut Context<Self>) {
+    pub fn set_plex_proxy_trust(&mut self, key: &str, trusted: bool, cx: &mut Context<Self>) {
         let routes = &mut self.settings.disabled_plex_timeline_proxies;
         if trusted {
             routes.retain(|route| route != key);
