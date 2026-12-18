@@ -83,6 +83,20 @@ fun ItemTools(model: LibraryModel, item: MediaItem, open: (Page) -> Unit) {
             if (item.serverType == ServerType.PLEX && item.mediaType in listOf(MediaType.MOVIE, MediaType.EPISODE)) {
                 item { OnlineSubtitles(engine, item) }
             }
+            if (item.mediaType == MediaType.MOVIE || item.mediaType == MediaType.EPISODE) item {
+                var copies by remember { mutableStateOf<MediaCopySearch?>(null) }
+                OutlinedButton({ run { copies = nativeCall { engine.lookupMediaCopies(item) } } }) {
+                    Text("Find copies on other servers")
+                }
+                copies?.let { result ->
+                    if (!result.complete) Caption("Some servers could not be searched.")
+                    val others = result.matches.filter { it.serverId != item.serverId || it.id != item.id }
+                    if (others.isEmpty()) Caption("No other copies found.")
+                    others.forEach { media ->
+                        Entry(media.title, media.serverName) { open(Page.Details(media, true)) }
+                    }
+                }
+            }
             items(item.alternateCopies) { copy ->
                 Entry(copy.serverName, listOfNotNull(copy.libraryTitle, copy.resolution).joinToString(" · ")) {
                     run {
@@ -100,6 +114,7 @@ fun ItemTools(model: LibraryModel, item: MediaItem, open: (Page) -> Unit) {
 
 @Composable
 private fun MetadataEditor(engine: CinlumEngine, item: MediaItem, open: (Page) -> Unit) {
+    var genres by remember { mutableStateOf(item.genres.joinToString(", ")) }
     var title by remember { mutableStateOf(item.title) }
     var summary by remember { mutableStateOf(item.summary.orEmpty()) }
     var year by remember { mutableStateOf(item.year?.toString().orEmpty()) }
@@ -112,11 +127,13 @@ private fun MetadataEditor(engine: CinlumEngine, item: MediaItem, open: (Page) -
     Field("Sort title", sort) { sort = it }
     Field("Tagline", tagline) { tagline = it }
     Field("Year", year) { year = it }
+    Field("Genres, separated by commas", genres) { genres = it }
     Field("Content rating", rating) { rating = it }
     OutlinedTextField(summary, { summary = it }, Modifier.fillMaxWidth(), label = { Text("Summary") })
     val fields = MetadataEditFields(title.takeIf { it != item.title }, sort.takeIf { it != item.sortTitle.orEmpty() },
         summary.takeIf { it != item.summary.orEmpty() }, tagline.takeIf { it != item.tagline.orEmpty() },
-        year.toIntOrNull()?.takeIf { it != item.year }, rating.takeIf { it != item.contentRating.orEmpty() }, null)
+        year.toIntOrNull()?.takeIf { it != item.year }, rating.takeIf { it != item.contentRating.orEmpty() },
+        genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().takeIf { it != item.genres })
     PrimaryAction("Save metadata", enabled = title.isNotBlank() && (year.isEmpty() || year.toIntOrNull() in 1..9999)) {
         run {
             nativeCall { engine.editMetadataFields(item.serverId, item.id, fields) }

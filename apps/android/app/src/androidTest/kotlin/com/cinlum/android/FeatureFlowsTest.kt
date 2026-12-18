@@ -1,5 +1,6 @@
 package com.cinlum.android
 
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,6 +34,24 @@ class FeatureFlowsTest {
 
     private fun click(label: String) {
         compose.onNode(hasText(label) and hasClickAction()).performClick()
+    }
+
+    @Test fun adminActionsRequireConfirmationAndLoadedSharingData() {
+        val library = LibrarySection("2", "local", "Test Plex", ServerType.PLEX, "Movies", LibraryKind.MOVIES, 5, null)
+        val data = AdminDashboardSnapshot("local", "Test Plex", emptyList(), emptyList(), true,
+            emptyList(), listOf(library), emptyList(), false, false, emptyList(), 0, true)
+        val requests = mutableListOf<AdminRequest>()
+        compose.runOnUiThread { compose.activity.setContent { AdminPanel(data, {}) { requests.add(it) } } }
+        click("Users")
+        compose.onNodeWithText("Create managed user").assertDoesNotExist()
+        click("Libraries")
+        click("Empty trash")
+        compose.onNodeWithText("Permanently empty trash in Movies?").assertIsDisplayed()
+        click("Cancel")
+        compose.runOnIdle { assertTrue(requests.isEmpty()) }
+        click("Optimize database")
+        click("Confirm")
+        compose.runOnIdle { assertEquals("Optimize database on Test Plex?", requests.single().question) }
     }
 
     @Test fun destinationsAndEmptyStates() {

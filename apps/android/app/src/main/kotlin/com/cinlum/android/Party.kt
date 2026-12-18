@@ -79,6 +79,9 @@ fun Party(model: LibraryModel, open: (Page) -> Unit) {
                     }
                 }
                 if (current.isHost) item {
+                    if (current.currentTitle != null) TextButton({
+                        if (current.sameMedia(engine.wtState())) engine.wtClearMedia()
+                    }) { Text("Clear shared media") }
                     FilterChip(current.isLocked, { engine.wtToggleLock(!current.isLocked) }, { Text("Lock room") })
                     FilterChip(current.sharedControl, { engine.wtSetSharedControl(!current.sharedControl) },
                         { Text("Shared control") })

@@ -318,30 +318,3 @@ internal fun PlexCode(code: PlexPinAuth) {
         }
     }
 }
-
-@Composable
-fun Controls(engine: CinlumEngine, server: ServerConnection) {
-    if (!server.hasControls) return
-    Load({ engine.adminGetDashboard(server.id) }) { dashboard ->
-        Form {
-            Section("Active sessions · " + dashboard.activeSessions.size)
-            dashboard.activeSessions.forEach {
-                Caption(listOfNotNull(it.userName, it.title, it.libraryTitle).joinToString(" · "))
-            }
-            Section("Libraries")
-            val scope = rememberCoroutineScope()
-            var status by remember { mutableStateOf<String?>(null) }
-            status?.let { Caption(it) }
-            dashboard.libraries.forEach { library ->
-                Entry(library.title, "Scan library") {
-                    scope.launch {
-                        try {
-                            nativeCall { engine.adminScanLibrary(server.id, library.id, false) }
-                            status = "Scan requested for " + library.title
-                        } catch (e: CinlumException) { status = e.userMessage() }
-                    }
-                }
-            }
-        }
-    }
-}
