@@ -1785,28 +1785,27 @@ mod transition_tests {
         player.stop_immediately();
     }
 
-    fn audio_fixture(seconds: &str, rate: u32) -> (tempfile::TempDir, PlaybackSessionInfo) {
-        use std::process::Command;
+    fn audio_fixture(seconds: u32, rate: u32) -> (tempfile::TempDir, PlaybackSessionInfo) {
+        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audio.wav");
-        assert!(
-            Command::new("ffmpeg")
-                .args([
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    &format!("anullsrc=r={rate}:cl=stereo"),
-                    "-t",
-                    seconds,
-                    "-y"
-                ])
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
+        // Silent stereo 16-bit PCM. Windows CI only needs the packaged libmpv DLL.
+        let bytes_per_second = rate * 4;
+        let size = seconds * bytes_per_second;
+        let mut wav = std::fs::File::create(&path).unwrap();
+        wav.write_all(b"RIFF").unwrap();
+        wav.write_all(&(36 + size).to_le_bytes()).unwrap();
+        wav.write_all(b"WAVEfmt ").unwrap();
+        wav.write_all(&16_u32.to_le_bytes()).unwrap();
+        wav.write_all(&1_u16.to_le_bytes()).unwrap(); // PCM
+        wav.write_all(&2_u16.to_le_bytes()).unwrap(); // channels
+        wav.write_all(&rate.to_le_bytes()).unwrap();
+        wav.write_all(&bytes_per_second.to_le_bytes()).unwrap();
+        wav.write_all(&4_u16.to_le_bytes()).unwrap(); // block alignment
+        wav.write_all(&16_u16.to_le_bytes()).unwrap(); // bits per sample
+        wav.write_all(b"data").unwrap();
+        wav.write_all(&size.to_le_bytes()).unwrap();
+        wav.set_len(44 + u64::from(size)).unwrap();
         let session = PlaybackSessionInfo {
             progress_owner: None,
             stream_url: path.to_string_lossy().into_owned(),
@@ -1828,10 +1827,10 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv"]
+    #[ignore = "requires local libmpv"]
     fn opening_players_receive_live_buffer_changes_with_or_without_active_video() {
         use cinlum_core::CacheAhead;
-        let (_dir, session) = audio_fixture("10", 48000);
+        let (_dir, session) = audio_fixture(10, 48000);
         let short = AppSettings {
             cache_ahead: CacheAhead::ThirtySeconds,
             ..Default::default()
@@ -1883,7 +1882,7 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv"]
+    #[ignore = "requires local libmpv"]
     fn cache_target_changes_on_an_open_stream() {
         use cinlum_core::CacheAhead;
         use std::time::{Duration, Instant};
@@ -1897,7 +1896,7 @@ mod transition_tests {
         } else {
             48000
         };
-        let (_dir, session) = audio_fixture("420", rate);
+        let (_dir, session) = audio_fixture(420, rate);
         let mut settings = AppSettings {
             cache_ahead: CacheAhead::ThirtySeconds,
             ..Default::default()
@@ -1949,12 +1948,12 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv; exercises real demuxer buffers"]
+    #[ignore = "requires local libmpv; exercises real demuxer buffers"]
     fn cache_ahead_bounds_read_ahead_and_releases_players_after_seeking() {
         use cinlum_core::{CacheAhead, cache_ahead_seconds};
         use std::time::{Duration, Instant};
 
-        let (_dir, session) = audio_fixture("420", 48000);
+        let (_dir, session) = audio_fixture(420, 48000);
         for target in [
             CacheAhead::FiveMinutes,
             CacheAhead::ThirtySeconds,
@@ -2028,10 +2027,10 @@ mod transition_tests {
     }
 
     #[test]
-    #[ignore = "requires local ffmpeg and libmpv; run explicitly for audio lifecycle changes"]
+    #[ignore = "requires local libmpv; run explicitly for audio lifecycle changes"]
     fn stop_silences_audio_even_while_another_owner_keeps_the_player_alive() {
         use std::time::{Duration, Instant};
-        let (_dir, session) = audio_fixture("8", 48000);
+        let (_dir, session) = audio_fixture(8, 48000);
         let player = MpvPlayer::start_audio(&session, &AppSettings::default()).unwrap();
         assert!(
             player

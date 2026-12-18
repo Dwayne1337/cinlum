@@ -62,21 +62,26 @@ def mac_runtime(folder):
     return folder / "libmpv.2.dylib"
 
 
-def windows_runtime(stage):
+def download_windows_mpv(directory):
     url = ("https://github.com/zhongfly/mpv-winbuild/releases/download/"
            "2026-12-16-9880c3f7a5/mpv-dev-x86_64-20261216-git-9880c3f7a5.7z")
-    archive = stage.parent / "mpv.7z"
+    archive = directory / "mpv.7z"
     urllib.request.urlretrieve(url, archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != "6bbd57c7b7d0a3ca2c19318e98fbbd2542e102e83fb2b332c3fd3843fc5dc284":
         raise ValueError("Unexpected mpv archive hash")
-    unpacked = stage.parent / "mpv"
+    unpacked = directory / "mpv"
     run("7z", "x", archive, f"-o{unpacked}")
     dll, = unpacked.rglob("libmpv-2.dll")
+    return url, dll
+
+
+def windows_runtime(stage):
+    url, dll = download_windows_mpv(stage.parent)
     for notice in ("Copyright", "LICENSE.GPL", "LICENSE.LGPL"):
         urllib.request.urlretrieve(
             "https://raw.githubusercontent.com/mpv-player/mpv/9880c3f7a5071cc4a7808b8f24e33cc14c63b93a/" + notice,
             stage / "licenses" / ("mpv-" + notice))
-    for item in unpacked.rglob("*"):
+    for item in (stage.parent / "mpv").rglob("*"):
         if item.is_file() and item.name.lower().startswith(("license", "copying", "copyright")):
             shutil.copy(item, stage / "licenses")
     (stage / "licenses/mpv-build.txt").write_text(

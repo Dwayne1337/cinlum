@@ -195,6 +195,32 @@ jobs:
       - name: Test Plex history replay through a local HTTPS proxy
         if: runner.os == 'Linux'
         run: python3 scripts/tests/plex_history_https.py
+      - name: Test independent playback buffers with the Windows installer DLL
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from desktop_installers import download_windows_mpv
+
+          with tempfile.TemporaryDirectory() as directory:
+              _, dll = download_windows_mpv(Path(directory))
+              os.environ["CINLUM_LIBMPV_PATH"] = str(dll)
+              tests = [
+                  "opening_players_receive_live_buffer_changes_with_or_without_active_video",
+                  "cache_target_changes_on_an_open_stream",
+                  "cache_ahead_bounds_read_ahead_and_releases_players_after_seeking",
+              ]
+              result = subprocess.run([
+                  "cargo", "test", "--locked", "--profile", "ci", "-p", "cinlum-desktop",
+                  "--bin", "cinlum", "--", "--ignored", "--exact", "--test-threads=1",
+                  "--color", "never", *("mpv::transition_tests::" + name for name in tests),
+              ], stdout=subprocess.PIPE, text=True)
+              print(result.stdout)
+              result.check_returncode()
+              if f"test result: ok. {len(tests)} passed;" not in result.stdout:
+                  raise SystemExit("Expected all Windows buffer tests to execute")
       - name: Install macOS media runtime
         if: matrix.media && runner.os == 'macOS'
         env:
