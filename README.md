@@ -71,7 +71,7 @@ Nightly builds preview changes on main. A manual nightly can target selected pla
 | iPhone / iPad | Build from source with Xcode for iOS / iPadOS 17+ |
 | Apple TV | Build from source with Xcode for tvOS 17+ |
 
-Desktop downloads include playback libraries. Use **Settings → General → Check for updates** to get new versions. Current macOS downloads are ad-hoc signed and lack notarization.
+Desktop downloads include playback libraries. Cinlum checks for updates at launch. When a new version is available, choose **Update and restart** above your profile in the sidebar. Current macOS downloads are ad-hoc signed and lack notarization.
 
 [Installation and first run](docs/INSTALLING.md) covers installation, signatures, checksums, and initial setup.
 

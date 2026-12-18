@@ -1,6 +1,6 @@
 //! Installed builds use the OS and architecture channel embedded by the packager.
 use crate::{app::CinlumApp, theme::Palette, views::secondary_button};
-use gpui::{AnyElement, Context, div, prelude::*};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 use std::path::Path;
 use velopack::{
     UpdateCheck, UpdateInfo, UpdateManager,
@@ -48,6 +48,7 @@ enum State {
     Downloading,
     Restart,
     Failed,
+    DownloadFailed,
 }
 
 fn stable_source(url: &str, timeout_ms: u64) -> HttpSource {
@@ -126,6 +127,53 @@ impl Updates {
         Ok(())
     }
 
+    fn should_check_on_startup(&self) -> bool {
+        !self.version.is_empty() && matches!(self.state, State::Idle)
+    }
+
+    fn sidebar_label(&self) -> Option<&'static str> {
+        match self.state {
+            State::Available(_) => Some("Update and restart"),
+            State::Downloading => Some("Downloading update…"),
+            State::Restart => Some("Restarting…"),
+            State::DownloadFailed => Some("Update failed · Check again"),
+            State::Idle | State::Checking | State::Current | State::Failed => None,
+        }
+    }
+
+    pub fn sidebar(&self, p: Palette, cx: &mut Context<CinlumApp>) -> Option<AnyElement> {
+        let label = self.sidebar_label()?;
+        let ink = crate::theme::accent_ink(p);
+        Some(
+            div()
+                .flex_none()
+                .px(px(12.0))
+                .pb(px(10.0))
+                .child(
+                    div()
+                        .id("sidebar-update")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(11.0))
+                        .py(px(9.0))
+                        .rounded(px(9.0))
+                        .bg(p.accent_soft())
+                        .text_color(ink)
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(crate::views::icon_svg("icons/download.svg", 16.0, ink))
+                        .child(label)
+                        .when(!self.busy(), |row| {
+                            row.cursor_pointer()
+                                .hover(|style| style.bg(p.surface_hover))
+                                .on_click(cx.listener(|app, _, _, cx| start(app, cx)))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub fn row(&self, p: Palette, cx: &mut Context<CinlumApp>) -> AnyElement {
         if self.version.is_empty() {
             return div().into_any_element();
@@ -146,7 +194,7 @@ impl Updates {
             ),
             State::Downloading => ("Downloading and verifying update…".into(), None),
             State::Restart => ("Restarting…".into(), None),
-            State::Failed => (
+            State::Failed | State::DownloadFailed => (
                 "Update failed. Check your connection and try again.".into(),
                 Some("Retry"),
             ),
@@ -196,6 +244,12 @@ impl Updates {
     }
 }
 
+pub fn check_on_startup(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
+    if app.updates.should_check_on_startup() {
+        start(app, cx);
+    }
+}
+
 fn start(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
     let busy = match app.updates.state {
         State::Checking | State::Downloading | State::Restart => return,
@@ -213,7 +267,11 @@ fn start(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
         let _ = weak.update(cx, |app, cx| {
             app.updates.state = result.unwrap_or_else(|error| {
                 tracing::warn!(%error, "Desktop update failed");
-                State::Failed
+                if matches!(app.updates.state, State::Downloading) {
+                    State::DownloadFailed
+                } else {
+                    State::Failed
+                }
             });
             if matches!(app.updates.state, State::Restart) {
                 cx.quit();
@@ -234,6 +292,31 @@ mod tests {
         time::Duration,
     };
     use velopack::{VelopackAsset, sources::UpdateSource};
+
+    #[test]
+    fn startup_only_checks_installed_idle_builds_and_keeps_background_checks_quiet() {
+        let mut updates = Updates {
+            version: String::new(),
+            channel: Channel::Stable,
+            state: State::Idle,
+        };
+        assert!(!updates.should_check_on_startup());
+        updates.version = "1.0.0".into();
+        assert!(updates.should_check_on_startup());
+        assert!(updates.sidebar_label().is_none());
+        for state in [State::Checking, State::Current, State::Failed] {
+            updates.state = state;
+            assert!(!updates.should_check_on_startup());
+            assert!(updates.sidebar_label().is_none());
+        }
+        updates.state = State::Available(Box::default());
+        assert!(!updates.should_check_on_startup());
+        assert_eq!(updates.sidebar_label(), Some("Update and restart"));
+        for state in [State::Downloading, State::Restart, State::DownloadFailed] {
+            updates.state = state;
+            assert!(updates.sidebar_label().is_some());
+        }
+    }
 
     #[test]
     fn channel_follows_build_until_saved_and_survives_build_changes() {

@@ -2009,6 +2009,7 @@ impl CinlumApp {
         app.restore_remote(cx);
         app.hydrate_cached_home();
         app.queue_startup_libraries();
+        crate::updates::check_on_startup(&mut app, cx);
         app.refresh_profile_avatars(cx);
         app.secondary.refresh_downloads(app.engine.list_downloads());
         app.secondary
@@ -9236,6 +9237,7 @@ impl CinlumApp {
                 p,
                 cx,
             ))
+            .children(self.updates.sidebar(p, cx))
             // Blended profile footer (exact same solid sidebar background, crisp SVG action buttons)
             .child(
                 div()
