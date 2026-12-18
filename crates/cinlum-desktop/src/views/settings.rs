@@ -496,19 +496,19 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                     move |app, _, cx| app.remove_server(sid.clone(), cx),
                     cx,
                 ));
-            let Some(key) = srv.plex_timeline_proxy_key() else {
+            let Some(key) = srv.plex_write_proxy_key() else {
                 return server_row.into_any_element();
             };
             let trusted = !this.settings.disabled_plex_timeline_proxies.contains(&key);
             let description = format!(
-                "If Plex Direct is unavailable, let {} confirm live playback and queued positions. Turn this off if you don’t trust this proxy.",
+                "If Plex Direct is unavailable, use {} for watch history, library changes and server administration. Turn this off if you don’t trust this proxy.",
                 srv.base_url
             );
             let toggle = toggle_switch(
-                format!("plex-progress-{}", srv.id),
+                format!("plex-actions-{}", srv.id),
                 trusted,
                 p,
-                move |app: &mut CinlumApp, _, cx| app.set_plex_timeline_trust(&key, !trusted, cx),
+                move |app: &mut CinlumApp, _, cx| app.set_plex_proxy_trust(&key, !trusted, cx),
                 cx,
             );
             div()
@@ -517,7 +517,7 @@ fn render_servers(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>) -> 
                 .gap(px(12.0))
                 .child(server_row)
                 .child(setting_row(
-                    "Trust HTTPS proxy for playback progress",
+                    "Trust HTTPS proxy for server actions",
                     description,
                     toggle,
                     p,

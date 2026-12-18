@@ -5672,29 +5672,140 @@ mod home_tests {
             .stage_watch_timeline(&owner, "resume", 51, false, Some(100))
             .unwrap();
         assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
-        assert!(engine.plex.set_watched(&proxy, "live", true).await.is_err());
+        use crate::clients::plex::item_actions::{Action, Outcome};
+        engine
+            .set_watched_for_owner(owner.clone(), "43".into(), true)
+            .await
+            .unwrap();
+        engine
+            .set_watched_for_owner(owner.clone(), "43".into(), false)
+            .await
+            .unwrap();
+        for action in [
+            Action::Dismiss,
+            Action::Refresh,
+            Action::Analyze,
+            Action::AddToPlaylist("5".into()),
+            Action::AddToCollection("6".into()),
+            Action::Optimize {
+                profile: "Mobile".into(),
+                title: "Film".into(),
+                playlist: "7".into(),
+                tag: "8".into(),
+                section: "section".into(),
+            },
+            Action::Match {
+                guid: "plex://movie/test".into(),
+                name: "Film".into(),
+            },
+            Action::Unmatch,
+        ] {
+            assert!(
+                matches!(
+                    engine
+                        .plex_item_action(owner.clone(), "43".into(), action.clone())
+                        .await
+                        .unwrap(),
+                    Outcome::Updated
+                ),
+                "{action:?}"
+            );
+        }
+        let id = &proxy.id;
+        engine
+            .edit_metadata_fields(
+                id.clone(),
+                "43".into(),
+                edit(serde_json::json!({"title":"Film"})),
+            )
+            .await
+            .unwrap();
+        engine
+            .download_online_subtitle(id.clone(), "43".into(), "fixture".into())
+            .await
+            .unwrap();
+        engine
+            .admin_terminate_session(id.clone(), "session".into(), "test".into())
+            .await
+            .unwrap();
+        for force in [false, true] {
+            engine
+                .admin_scan_library(id.clone(), "1".into(), force)
+                .await
+                .unwrap();
+        }
+        engine
+            .admin_empty_trash(id.clone(), "1".into())
+            .await
+            .unwrap();
+        for action in ["optimize", "clean_bundles"] {
+            engine
+                .admin_run_maintenance(id.clone(), action.into())
+                .await
+                .unwrap();
+        }
         let both = store_linked_server(&engine, &both);
         engine
             .plex_heartbeat(&owner, "prefer-direct", 25, 100, true)
             .await
             .unwrap();
-        assert_eq!(
-            both.plex_timeline_proxy_key(),
-            proxy.plex_timeline_proxy_key()
-        );
+        assert_eq!(both.plex_write_proxy_key(), proxy.plex_write_proxy_key());
         store_linked_server(&engine, &proxy);
         // An opt-out must also disable a cached proxy.
         let mut settings = engine.get_settings().unwrap();
         settings
             .disabled_plex_timeline_proxies
-            .push(proxy.plex_timeline_proxy_key().unwrap());
+            .push(proxy.plex_write_proxy_key().unwrap());
         engine.save_settings(settings).unwrap();
+        assert!(
+            engine
+                .set_watched_for_owner(owner.clone(), "44".into(), false)
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .pending_watched_request(&owner, "44")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            engine
+                .plex_item_action(owner.clone(), "44".into(), Action::Dismiss)
+                .await
+                .is_err()
+        );
         assert!(
             engine
                 .plex
                 .report_timeline(&proxy, "live", 26, 100, "paused", None)
                 .await
                 .is_err()
+        );
+
+        assert!(
+            engine
+                .admin_empty_trash(id.clone(), "1".into())
+                .await
+                .is_err()
+        );
+        assert!(
+            engine
+                .plex_item_action(owner.clone(), "44".into(), Action::Refresh)
+                .await
+                .is_err()
+        );
+
+        // A previously blocked edit can replay once the proxy is trusted again.
+        let mut settings = engine.get_settings().unwrap();
+        settings.disabled_plex_timeline_proxies.clear();
+        engine.save_settings(settings).unwrap();
+        assert_eq!(engine.sync_offline_watch_states().await.unwrap(), 1);
+        assert!(
+            engine
+                .pending_watched_request(&owner, "44")
+                .unwrap()
+                .is_none()
         );
     }
 
