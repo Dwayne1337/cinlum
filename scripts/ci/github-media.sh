@@ -12,6 +12,7 @@ mkdir -p "$out"
 
 # These tests synthesize clips/subtitles locally; server-dependent tests stay separate.
 tests=(
+  app::stall_test::stalled_open_can_be_replaced_before_the_first_request_finishes
   mpv::native_render_tests::idle_callbacks_skip_readback_but_resize_and_invalidation_redraw
   mpv::native_render_tests::external_subtitles_are_selected_after_initial_load_and_media_replacement
   mpv::transition_tests::replaces_media_without_recreating_renderer_or_retaining_previous_start_offset

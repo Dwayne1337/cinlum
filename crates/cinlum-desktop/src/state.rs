@@ -1012,6 +1012,7 @@ pub fn replacement_cancellations(
 pub struct ActiveVideoState {
     pub plex_part: Option<cinlum_core::clients::plex::PlexPlaybackPart>,
     pub reopening: bool,
+    pub stall: crate::app::VideoStall,
     pub pending_publication: Option<RoomPublication>,
     pub quality: cinlum_core::TranscodeQuality,
     pub room_media: Option<RoomMedia>,
