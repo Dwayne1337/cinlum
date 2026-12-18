@@ -75,6 +75,21 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Genuine playback frames must still arrive at the old resolution during a drag.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut frames = 0;
+    let mut step = 0;
+    while frames < 2 {
+        step += 1;
+        player.set_render_size(1280 + step * 2, 720);
+        if let Some(frame) = player.render_next_frame() {
+            assert_eq!(frame.size(0).width.0, 1280);
+            frames += 1;
+        }
+        assert!(Instant::now() < deadline, "resize stalled video");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    player.set_render_size(1280, 720);
     player.set_flag("pause", true);
     // Drain genuine pause/renderer updates before delivering callbacks with no new pixels.
     for _ in 0..30 {
@@ -111,7 +126,16 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         player.render_next_frame().is_some(),
         "explicit invalidation must still redraw a paused frame"
     );
-    player.set_render_size(640, 360);
+    let mut now = Instant::now();
+    for step in 1..=40 {
+        now += Duration::from_millis(16);
+        player.set_render_size_at(1280 - 16 * step, 720 - 9 * step, now);
+        assert!(
+            player.render_next_frame().is_none(),
+            "drag forced a duplicate readback"
+        );
+    }
+    player.set_render_size_at(640, 360, now + RenderSize::SETTLE);
     let resized = player
         .render_next_frame()
         .expect("resizing a paused video must redraw");

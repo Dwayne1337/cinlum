@@ -5,12 +5,76 @@ mod native_render_tests;
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use cinlum_core::{AppSettings, PlaybackSessionInfo};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use libloading::{Library, Symbol};
 use smallvec::smallvec;
+
+// The frame pump keeps running during a resize, including while paused. Only
+// change the native target once the viewport settles, leaving GPUI to scale
+// each arriving frame in the meantime.
+struct RenderSize {
+    active: (u32, u32),
+    pending: Option<((u32, u32), Instant)>,
+}
+
+impl RenderSize {
+    const SETTLE: Duration = Duration::from_millis(120);
+
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            active: (width, height),
+            pending: None,
+        }
+    }
+
+    fn update(&mut self, size: (u32, u32), has_frame: bool, now: Instant) -> bool {
+        if size == self.active {
+            self.pending = None;
+            return false;
+        }
+        if has_frame {
+            match self.pending {
+                Some((last, since)) if last == size => {
+                    if now.duration_since(since) < Self::SETTLE {
+                        return false;
+                    }
+                }
+                _ => {
+                    self.pending = Some((size, now));
+                    return false;
+                }
+            }
+        }
+        self.active = size;
+        self.pending = None;
+        true
+    }
+}
+
+#[test]
+fn continuous_resize_only_commits_the_final_size() {
+    let mut target = RenderSize::new(1280, 720);
+    let mut now = Instant::now();
+    assert!(target.update((640, 360), false, now));
+    for n in 1..=120 {
+        now += Duration::from_millis(16);
+        assert!(!target.update((640 + n * 2, 360 + n * 2), true, now));
+        assert_eq!(target.active, (640, 360));
+    }
+    let final_size = (880, 600);
+    assert!(!target.update(final_size, true, now + Duration::from_millis(119)));
+    now += RenderSize::SETTLE;
+    assert!(target.update(final_size, true, now));
+    assert!(!target.update(final_size, true, now));
+    assert!(!target.update((900, 600), true, now));
+    assert!(!target.update(final_size, true, now));
+    assert!(target.pending.is_none());
+    assert_eq!(target.active, final_size);
+}
 
 // ---- libmpv C ABI (client.h, render.h) ----
 
@@ -501,8 +565,7 @@ pub struct MpvPlayer {
     subtitles: Mutex<SubtitleCommands>,
     #[cfg(target_os = "macos")]
     gpu: Option<Mutex<crate::mpv_gl::GlTarget>>,
-    target_width: Mutex<u32>,
-    target_height: Mutex<u32>,
+    render_size: Mutex<RenderSize>,
     playback_error: Mutex<Option<String>>,
     normalization_enabled: AtomicBool,
     passthrough_enabled: AtomicBool,
@@ -742,8 +805,7 @@ impl MpvPlayer {
             subtitles: Mutex::default(),
             #[cfg(target_os = "macos")]
             gpu: gpu.map(Mutex::new),
-            target_width: Mutex::new(1280),
-            target_height: Mutex::new(720),
+            render_size: Mutex::new(RenderSize::new(1280, 720)),
             playback_error: Mutex::new(None),
             normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
@@ -977,8 +1039,7 @@ impl MpvPlayer {
             subtitles: Mutex::default(),
             #[cfg(target_os = "macos")]
             gpu: None,
-            target_width: Mutex::new(0),
-            target_height: Mutex::new(0),
+            render_size: Mutex::new(RenderSize::new(0, 0)),
             playback_error: Mutex::new(None),
             normalization_enabled: AtomicBool::new(settings.loudness_normalization),
             passthrough_enabled: AtomicBool::new(settings.audio_passthrough),
@@ -990,13 +1051,18 @@ impl MpvPlayer {
     }
 
     pub fn set_render_size(&self, w: u32, h: u32) {
+        self.set_render_size_at(w, h, Instant::now());
+    }
+
+    fn set_render_size_at(&self, w: u32, h: u32, now: Instant) {
         let clamped_w = w.clamp(320, if self.supports_shaders() { 3840 } else { 1920 }) & !1;
         let clamped_h = h.clamp(180, if self.supports_shaders() { 2160 } else { 1080 }) & !1;
-        let mut width = self.target_width.lock().unwrap();
-        let mut height = self.target_height.lock().unwrap();
-        if *width != clamped_w || *height != clamped_h {
-            *width = clamped_w;
-            *height = clamped_h;
+        let changed = self.render_size.lock().unwrap().update(
+            (clamped_w, clamped_h),
+            self.has_video_frame.load(Ordering::Acquire),
+            now,
+        );
+        if changed {
             if self.stretch.load(Ordering::Acquire) {
                 self.set_double("video-aspect-override", clamped_w as f64 / clamped_h as f64);
             }
@@ -1007,8 +1073,8 @@ impl MpvPlayer {
     pub fn set_stretch(&self, enabled: bool) {
         self.stretch.store(enabled, Ordering::Release);
         let aspect = if enabled {
-            *self.target_width.lock().unwrap() as f64
-                / (*self.target_height.lock().unwrap()).max(1) as f64
+            let (w, h) = self.render_size.lock().unwrap().active;
+            w as f64 / h.max(1) as f64
         } else {
             -1.0
         };
@@ -1044,8 +1110,7 @@ impl MpvPlayer {
             return None;
         }
 
-        let w = *self.target_width.lock().unwrap();
-        let h = *self.target_height.lock().unwrap();
+        let (w, h) = self.render_size.lock().unwrap().active;
         if w == 0 || h == 0 {
             return None;
         }
