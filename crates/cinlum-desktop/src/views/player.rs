@@ -152,40 +152,67 @@ pub fn render_video_player(
                         app.video_surface_click(ev.click_count, window, cx);
                     }),
                 )
-                .child(match &v.current_frame {
-                    Some(frame) => video_image(
-                        frame.clone(),
-                        v.fit_mode,
-                        v.zoom,
-                        v.video_aspect,
-                        viewport_width,
-                        window.viewport_size().height.into(),
-                    )
-                    .into_any_element(),
-                    None => div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .when(v.error.is_none(), |el| {
-                            el.child(
-                                div()
-                                    .w(px(44.0))
-                                    .h(px(44.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon_svg("icons/play.svg", 20.0, p.accent)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .text_color(rgb(0xA3A3A3))
-                                    .child("Starting stream..."),
-                            )
+                .child({
+                    #[cfg(target_os = "macos")]
+                    let native_surface = this
+                        .video_surface
+                        .as_ref()
+                        .filter(|_| {
+                            v.has_frame()
+                                && v.player
+                                    .as_ref()
+                                    .is_some_and(|player| player.uses_native_surface())
                         })
-                        .into_any_element(),
+                        .map(|surface| surface.native_view());
+                    #[cfg(not(target_os = "macos"))]
+                    let native_surface: Option<gpui::NativeView> = None;
+
+                    if let Some(native_view) = native_surface {
+                        // NativeView punches through Metal so Core Animation composites the
+                        // IOSurface directly; the transparent occluder keeps all input in GPUI.
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(native_view)
+                            .child(div().absolute().inset_0().occlude())
+                            .into_any_element()
+                    } else {
+                        match &v.current_frame {
+                            Some(frame) => video_image(
+                                frame.clone(),
+                                v.fit_mode,
+                                v.zoom,
+                                v.video_aspect,
+                                viewport_width,
+                                window.viewport_size().height.into(),
+                            )
+                            .into_any_element(),
+                            None => div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .when(v.error.is_none(), |el| {
+                                    el.child(
+                                        div()
+                                            .w(px(44.0))
+                                            .h(px(44.0))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon_svg("icons/play.svg", 20.0, p.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .text_color(rgb(0xA3A3A3))
+                                            .child("Starting stream..."),
+                                    )
+                                })
+                                .into_any_element(),
+                        }
+                    }
                 }),
         )
         .when(
@@ -201,7 +228,17 @@ pub fn render_video_player(
                     .unwrap_or(16.0 / 9.0) as f32;
                 let vertical = ((height - viewport_width / aspect.max(0.1)) / 2.0).max(0.0);
                 let horizontal = ((viewport_width - height * aspect) / 2.0).max(0.0);
-                let color = ambient_color(v.current_frame.as_ref());
+                let color = {
+                    #[cfg(target_os = "macos")]
+                    let native_color = v
+                        .player
+                        .as_ref()
+                        .and_then(|player| player.ambient_color_rgba())
+                        .map(rgba);
+                    #[cfg(not(target_os = "macos"))]
+                    let native_color: Option<gpui::Rgba> = None;
+                    native_color.unwrap_or_else(|| ambient_color(v.current_frame.as_ref()))
+                };
                 el.child(
                     div()
                         .absolute()
@@ -240,29 +277,26 @@ pub fn render_video_player(
                 )
             },
         )
-        .when(
-            v.is_buffering && v.current_frame.is_some() && v.error.is_none(),
-            |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px_4()
-                                .py_2()
-                                .rounded_full()
-                                .bg(rgba(0x000000AA))
-                                .text_size(px(13.0))
-                                .text_color(rgb(0xFFFFFF))
-                                .child("Buffering…"),
-                        ),
-                )
-            },
-        )
+        .when(v.is_buffering && v.has_frame() && v.error.is_none(), |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .rounded_full()
+                            .bg(rgba(0x000000AA))
+                            .text_size(px(13.0))
+                            .text_color(rgb(0xFFFFFF))
+                            .child("Buffering…"),
+                    ),
+            )
+        })
         .when(
             this.settings.auto_play_next
                 && !v.next_up_cancelled
@@ -504,6 +538,28 @@ pub fn render_video_player(
                     ),
             )
         })
+        // Invisible top drag strip when HUD is hidden in windowed mode so moving
+        // the player window works cleanly without toggling playback.
+        .when(!v.show_controls && !window.is_fullscreen(), |el| {
+            el.child(
+                div()
+                    .id("player-hidden-drag")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(28.0))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            window.toggle_fullscreen();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            )
+        })
         // 5. Top Gradient HUD Bar (occludes clicks so buttons NEVER trigger play/pause!)
         .when(v.show_controls, |el| {
             el.child(
@@ -514,7 +570,14 @@ pub fn render_video_player(
                     .left_0()
                     .right_0()
                     .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            window.toggle_fullscreen();
+                        } else if !window.is_fullscreen() {
+                            window.start_window_move();
+                        }
+                    })
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .pl(px(
                         if cfg!(target_os = "macos") && !window.is_fullscreen() {

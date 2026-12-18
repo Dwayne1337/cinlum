@@ -91,6 +91,8 @@ fn pip_prompt_requires_both_session_and_source_marker() {
 pub struct FloatingPlayer {
     app: Entity<CinlumApp>,
     frame: Option<Arc<RenderImage>>,
+    #[cfg(target_os = "macos")]
+    video_surface: Option<crate::mpv_surface::MacVideoSurface>,
     error: Option<String>,
     skip: Option<(SkipIdentity, crate::state::ActiveSkipPrompt)>,
     playing: bool,
@@ -114,13 +116,36 @@ impl FloatingPlayer {
         velorra::configure_floating_window(window);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        #[cfg(target_os = "macos")]
+        let video_surface = {
+            let player = app
+                .read(cx)
+                .active_video
+                .as_ref()
+                .and_then(|v| v.player.as_ref())
+                .filter(|p| p.uses_native_surface())
+                .cloned();
+            player.and_then(|player| {
+                let surface = crate::mpv_surface::MacVideoSurface::new(window, cx).ok()?;
+                surface.seed_surface(player.latest_surface());
+                player.set_surface_presenter(Some(surface.presenter()));
+                Some(surface)
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let uses_native_surface = video_surface.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let uses_native_surface = false;
         // The small window owns the frame pump. The hidden main window still polls
         // playback status, but never renders or uploads a second copy of the video.
         cx.spawn_in(window, async move |weak, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                let delay = if uses_native_surface {
+                    Duration::from_millis(160)
+                } else {
+                    Duration::from_millis(16)
+                };
+                cx.background_executor().timer(delay).await;
                 if weak
                     .update_in(cx, |this, window, cx| {
                         let snapshot = this.app.update(cx, |app, _| {
@@ -188,6 +213,8 @@ impl FloatingPlayer {
         Self {
             app,
             frame,
+            #[cfg(target_os = "macos")]
+            video_surface,
             error: None,
             skip: None,
             playing,
@@ -220,6 +247,45 @@ impl Focusable for FloatingPlayer {
 
 impl Render for FloatingPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let video_aspect = self
+            .app
+            .read(cx)
+            .active_video
+            .as_ref()
+            .and_then(|v| v.video_aspect);
+        #[cfg(target_os = "macos")]
+        let native_view = if let Some(surface) = &mut self.video_surface {
+            if let Some(player) = self
+                .app
+                .read(cx)
+                .active_video
+                .as_ref()
+                .and_then(|v| v.player.as_ref())
+            {
+                let vp = window.viewport_size();
+                let scale = window.scale_factor();
+                player.set_render_size(
+                    (f32::from(vp.width) * scale).max(320.0) as u32,
+                    (f32::from(vp.height) * scale).max(180.0) as u32,
+                );
+            }
+            surface.sync_layout(
+                crate::mpv_surface::VideoLayoutParams {
+                    fit: self.fit,
+                    zoom: self.zoom,
+                    video_aspect,
+                    corner_radius: 10.0,
+                },
+                rgb(0x000000),
+                cx,
+            );
+            Some(surface.native_view())
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let native_view: Option<gpui::NativeView> = None;
+
         velorra::window_drag_region_with_double_click(
             "pip-player",
             cx.listener(|this, _, window, cx| {
@@ -283,20 +349,39 @@ impl Render for FloatingPlayer {
             cx.stop_propagation();
             this.last_interaction = Instant::now();
         }))
-        .when_some(self.frame.clone(), |el, frame| {
-            el.child(super::player::video_image(
-                frame,
-                self.fit,
-                self.zoom,
-                self.app
-                    .read(cx)
-                    .active_video
-                    .as_ref()
-                    .and_then(|v| v.video_aspect),
-                window.viewport_size().width.into(),
-                window.viewport_size().height.into(),
-            ))
+        .when_some(native_view, |el, view| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(view)
+                    .child(div().absolute().inset_0().occlude()),
+            )
         })
+        .when(
+            {
+                #[cfg(target_os = "macos")]
+                {
+                    self.video_surface.is_none()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    true
+                }
+            },
+            |el| {
+                el.when_some(self.frame.clone(), |el, frame| {
+                    el.child(super::player::video_image(
+                        frame,
+                        self.fit,
+                        self.zoom,
+                        video_aspect,
+                        window.viewport_size().width.into(),
+                        window.viewport_size().height.into(),
+                    ))
+                })
+            },
+        )
         .when_some(self.error.clone(), |el, error| {
             el.child(
                 div()

@@ -252,48 +252,70 @@ pub fn render_mini_player(
             .absolute()
             .inset_0(),
         )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .when_some(video.current_frame.clone(), |el, frame| {
-                    el.child(
-                        super::player::video_image(
-                            frame,
-                            video.fit_mode,
-                            video.zoom,
-                            video.video_aspect,
-                            bounds.width,
-                            bounds.height(),
+        .child({
+            #[cfg(target_os = "macos")]
+            let native_surface = this
+                .video_surface
+                .as_ref()
+                .filter(|_| {
+                    video.has_frame()
+                        && video
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| player.uses_native_surface())
+                })
+                .map(|surface| surface.native_view());
+            #[cfg(not(target_os = "macos"))]
+            let native_surface: Option<gpui::NativeView> = None;
+
+            if let Some(native_view) = native_surface {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(10.0))
+                    .overflow_hidden()
+                    .child(native_view)
+                    .child(div().absolute().inset_0().occlude())
+            } else {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .when_some(video.current_frame.clone(), |el, frame| {
+                        el.child(
+                            super::player::video_image(
+                                frame,
+                                video.fit_mode,
+                                video.zoom,
+                                video.video_aspect,
+                                bounds.width,
+                                bounds.height(),
+                            )
+                            .rounded(px(10.0)),
                         )
-                        .rounded(px(10.0)),
-                    )
-                }),
-        )
-        .when(
-            video.error.is_some() || video.current_frame.is_none(),
-            |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(rgb(0xFFFFFF))
-                        .child(if video.error.is_some() {
-                            "Playback unavailable"
-                        } else {
-                            "Loading…"
-                        }),
-                )
-            },
-        )
+                    })
+            }
+        })
+        .when(video.error.is_some() || !video.has_frame(), |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xFFFFFF))
+                    .child(if video.error.is_some() {
+                        "Playback unavailable"
+                    } else {
+                        "Loading…"
+                    }),
+            )
+        })
         .when(controls_visible, |el| {
             el.child(
                 div()

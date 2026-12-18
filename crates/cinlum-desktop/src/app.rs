@@ -1615,6 +1615,16 @@ pub struct CinlumApp {
     pub pip_closed_subscription: Option<gpui::Subscription>,
     pub mini_player: Option<views::mini_player::MiniPlayerState>,
     pub mini_player_focus: FocusHandle,
+    #[cfg(target_os = "macos")]
+    pub(crate) video_surface: Option<crate::mpv_surface::MacVideoSurface>,
+    #[cfg(target_os = "macos")]
+    pub(crate) attached_video_player: Option<usize>,
+    #[cfg(target_os = "macos")]
+    last_window_controls: Option<(bool, bool, gpui::Size<gpui::Pixels>)>,
+    #[cfg(target_os = "macos")]
+    last_ambient_rgba: Option<u32>,
+    #[cfg(target_os = "macos")]
+    last_native_has_frame: bool,
     pub subtitle_query_input: Entity<TextInput>,
     pub subtitle_language_input: Entity<TextInput>,
     pub active_audio: Option<ActiveAudioState>,
@@ -1941,6 +1951,16 @@ impl CinlumApp {
             mini_player: None,
             mini_player_focus: cx.focus_handle(),
             pip_closed_subscription: None,
+            #[cfg(target_os = "macos")]
+            video_surface: None,
+            #[cfg(target_os = "macos")]
+            attached_video_player: None,
+            #[cfg(target_os = "macos")]
+            last_window_controls: None,
+            #[cfg(target_os = "macos")]
+            last_ambient_rgba: None,
+            #[cfg(target_os = "macos")]
+            last_native_has_frame: false,
             subtitle_query_input: cx.new(|cx| {
                 TextInput::new("Search subtitle title...", cx)
                     .with_icon("icons/search.svg")
@@ -2019,12 +2039,29 @@ impl CinlumApp {
     fn start_frame_and_event_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
             loop {
-                let pumps_video = weak
+                let fast_tick = weak
                     .read_with(cx, |app, _| {
-                        app.active_video.is_some() && app.pip_window.is_none()
+                        if app.pip_window.is_some() {
+                            return false;
+                        }
+                        let Some(v) = &app.active_video else {
+                            return false;
+                        };
+                        let native = v
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| player.uses_native_surface());
+                        if !native {
+                            return true;
+                        }
+                        // On macOS zero-copy Core Animation handles video frames off the main thread.
+                        // Only tick fast while waiting for startup or animating the play/pause pulse.
+                        v.playback_feedback.is_some()
+                            || !v.has_frame()
+                            || v.player.as_ref().is_some_and(|player| player.is_loading())
                     })
                     .unwrap_or(false);
-                let delay = if pumps_video {
+                let delay = if fast_tick {
                     Duration::from_millis(16)
                 } else {
                     Duration::from_millis(160)
@@ -2097,8 +2134,12 @@ impl CinlumApp {
         self.prefetch_library_artwork();
 
         // PiP owns rendering while it is open. Only the visible window uploads video frames.
-        if self.pip_window.is_none() && self.pump_video_frame(window) {
-            cx.notify();
+        if self.pip_window.is_none() {
+            #[cfg(target_os = "macos")]
+            self.sync_main_video_surface(window, cx);
+            if self.pump_video_frame(window) {
+                cx.notify();
+            }
         }
 
         // 3. Poll playback stats + skip markers + progress timeline every 250ms
@@ -2176,17 +2217,58 @@ impl CinlumApp {
     }
 
     #[cfg(target_os = "macos")]
-    fn sync_window_controls(&self, window: &Window) {
-        crate::lifecycle::set_window_controls_visible(
-            window,
-            self.modal.is_some()
-                || self.mini_player.is_some()
-                || self.pip_window.is_some()
-                || self
-                    .active_video
-                    .as_ref()
-                    .is_none_or(|video| video.show_controls),
-        );
+    fn sync_window_controls(&mut self, window: &Window) {
+        let visible = self.modal.is_some()
+            || self.mini_player.is_some()
+            || self.pip_window.is_some()
+            || self
+                .active_video
+                .as_ref()
+                .is_none_or(|video| video.show_controls);
+        let key = (visible, window.is_fullscreen(), window.viewport_size());
+        if self.last_window_controls == Some(key) {
+            return;
+        }
+        self.last_window_controls = Some(key);
+        crate::lifecycle::set_window_controls_visible(window, visible);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_main_video_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self
+            .active_video
+            .as_ref()
+            .and_then(|v| v.player.as_ref())
+            .filter(|p| p.uses_native_surface())
+            .cloned()
+        else {
+            self.attached_video_player = None;
+            return;
+        };
+        player.set_ambient_lighting(self.settings.ambient_lighting);
+        let player_ptr = Arc::as_ptr(&player) as usize;
+        if self.video_surface.is_some() && self.attached_video_player == Some(player_ptr) {
+            return;
+        }
+        if self.video_surface.is_none() {
+            match crate::mpv_surface::MacVideoSurface::new(window, cx) {
+                Ok(surface) => self.video_surface = Some(surface),
+                Err(error) => {
+                    tracing::warn!("Falling back to GPUI video frames: {error:#}");
+                    return;
+                }
+            }
+        }
+        if let Some(surface) = &self.video_surface {
+            if let Some(existing) = player.latest_surface() {
+                surface.seed_surface(Some(existing));
+            } else {
+                surface.clear();
+            }
+            player.set_surface_presenter(Some(surface.presenter()));
+            self.attached_video_player = Some(player_ptr);
+            self.last_native_has_frame = player.has_video_frame();
+        }
     }
 
     pub fn pump_video_frame(&mut self, window: &mut Window) -> bool {
@@ -2217,6 +2299,23 @@ impl CinlumApp {
             (f32::from(vp.width) * scale).max(320.0) as u32,
             (f32::from(vp.height) * scale).max(180.0) as u32,
         );
+        #[cfg(target_os = "macos")]
+        if player.uses_native_surface() && self.video_surface.is_some() {
+            let has_frame = player.has_video_frame();
+            let mut changed = false;
+            if has_frame != self.last_native_has_frame {
+                self.last_native_has_frame = has_frame;
+                changed = true;
+            }
+            if self.settings.ambient_lighting {
+                let next = player.ambient_color_rgba();
+                if next != self.last_ambient_rgba {
+                    self.last_ambient_rgba = next;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
         if let Some(new_frame) = player.render_next_frame() {
             if let Some(old_frame) = v.current_frame.replace(new_frame) {
                 let _ = window.drop_image(old_frame);
@@ -2261,9 +2360,11 @@ impl CinlumApp {
             && let Some(player) = v.player.clone()
         {
             let st = player.poll_stats();
+            let prev_aspect = v.video_aspect;
             v.video_aspect = player
                 .get_double("video-out-params/aspect")
                 .map(|a| a as f32);
+            let aspect_changed = v.video_aspect != prev_aspect;
             if let Some(success) = player.take_subtitle_result()
                 && let Some((id, remember)) = v.pending_subtitle.take()
             {
@@ -2347,10 +2448,18 @@ impl CinlumApp {
                 cx.notify();
                 return;
             }
-            let changed = v.current_time_ms != st.current_time_ms
-                || v.duration_ms != st.duration_ms
-                || v.is_playing != st.is_playing
-                || v.is_buffering != st.is_buffering;
+            let prev_up_next = self.settings.auto_play_next
+                && !v.next_up_cancelled
+                && !v.sleep_at_end
+                && v.duration_ms > 0
+                && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms));
+            let prev_skip = v
+                .active_skip
+                .as_ref()
+                .map(|s| (s.label.clone(), s.auto_skip_countdown));
+            let state_changed = v.is_playing != st.is_playing || v.is_buffering != st.is_buffering;
+            let timeline_changed =
+                v.current_time_ms != st.current_time_ms || v.duration_ms != st.duration_ms;
             if let Some(position) = st.timeline_ms {
                 v.current_time_ms = position;
             }
@@ -2411,7 +2520,7 @@ impl CinlumApp {
                 &self.settings,
                 &v.dismissed_skips,
             );
-            match resolved.filter(|_| can_control && v.current_frame.is_some()) {
+            match resolved.filter(|_| can_control && v.has_frame()) {
                 Some((key, mut prompt)) => {
                     if v.active_skip_key.as_deref() != Some(&key) {
                         v.auto_skip_started_epoch_ms = None;
@@ -2513,7 +2622,29 @@ impl CinlumApp {
                 hud_changed = true;
             }
 
-            if changed || hud_changed || v.active_skip.is_some() {
+            let next_up_next = self.settings.auto_play_next
+                && !v.next_up_cancelled
+                && !v.sleep_at_end
+                && v.duration_ms > 0
+                && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms));
+            let skip_changed = v
+                .active_skip
+                .as_ref()
+                .map(|s| (s.label.as_str(), s.auto_skip_countdown))
+                != prev_skip
+                    .as_ref()
+                    .map(|(label, countdown)| (label.as_str(), *countdown));
+            // When the HUD is hidden in full-window playback, skip GPUI redraws
+            // for routine 250ms clock ticks so Metal stays completely idle.
+            let visible_timeline =
+                v.show_controls || self.mini_player.is_some() || self.pip_window.is_some();
+            if state_changed
+                || hud_changed
+                || aspect_changed
+                || skip_changed
+                || prev_up_next != next_up_next
+                || (visible_timeline && timeline_changed)
+            {
                 cx.notify();
             }
         }
@@ -5682,6 +5813,15 @@ impl CinlumApp {
         }
         self.advance_playback();
         self.video_return_from_pip(cx);
+        #[cfg(target_os = "macos")]
+        {
+            self.attached_video_player = None;
+            self.last_ambient_rgba = None;
+            self.last_native_has_frame = false;
+            if let Some(surface) = &self.video_surface {
+                surface.clear();
+            }
+        }
         if let Some(mut v) = self.active_video.take() {
             if let Some(old_frame) = v.current_frame.take() {
                 let _ = window.drop_image(old_frame);
@@ -9302,6 +9442,38 @@ impl Render for CinlumApp {
         #[cfg(target_os = "macos")]
         self.sync_window_controls(window);
 
+        let full_window_video =
+            self.active_video.is_some() && self.pip_window.is_none() && self.mini_player.is_none();
+        let mini_video =
+            self.active_video.is_some() && self.pip_window.is_none() && self.mini_player.is_some();
+
+        #[cfg(target_os = "macos")]
+        if full_window_video || mini_video {
+            self.sync_main_video_surface(window, cx);
+            // Update mpv's render target immediately on window resize so the
+            // background render thread arms its 120ms settle timer even while paused.
+            let _ = self.pump_video_frame(window);
+            if let Some(v) = &self.active_video
+                && let Some(surface) = &mut self.video_surface
+            {
+                let (corner_radius, background) = if mini_video {
+                    (10.0, p.bg)
+                } else {
+                    (0.0, gpui::rgb(0x000000))
+                };
+                surface.sync_layout(
+                    crate::mpv_surface::VideoLayoutParams {
+                        fit: v.fit_mode,
+                        zoom: v.zoom,
+                        video_aspect: v.video_aspect,
+                        corner_radius,
+                    },
+                    background,
+                    cx,
+                );
+            }
+        }
+
         let drag_height = views::content_drag_height(window);
         let sidebar_inset = if drag_height > 0.0 {
             velorra::WINDOW_TOP_INSET
@@ -9312,26 +9484,6 @@ impl Render for CinlumApp {
             self.selection,
             Destination::MediaDetail { .. } | Destination::CatalogDetail { .. }
         );
-        let main_content = match &self.selection {
-            Destination::Home => views::home::render_home(self, p, cx),
-            Destination::Discover => views::search_explore::render_search(self, p, cx),
-            Destination::Explore => views::search_explore::render_explore(self, p, cx),
-            Destination::Search => views::search_explore::render_search(self, p, cx),
-            Destination::PersonDetail { key } => views::browse::render_person(self, key, p, cx),
-            Destination::CatalogDetail { key } => {
-                views::browse::render_catalog_detail(self, key, p, window, cx)
-            }
-            Destination::Library { .. } => views::library::render_library(self, p, cx),
-            Destination::Playlists => views::library::render_playlists(self, p, cx),
-            Destination::LiveTv => views::search_explore::render_live_tv(self, p, cx),
-            Destination::Downloads => views::search_explore::render_downloads(self, p, cx),
-            Destination::WatchTogether => views::watch_together::render_watch_together(self, p, cx),
-            Destination::ServerControls { server_id } => {
-                views::admin::render_admin(self, server_id, p, cx)
-            }
-            Destination::Settings => views::settings::render_settings(self, p, cx),
-            Destination::MediaDetail { .. } => views::detail::render_detail(self, p, window, cx),
-        };
 
         div()
             .id("cinlum-root")
@@ -9342,53 +9494,86 @@ impl Render for CinlumApp {
             .on_key_down(cx.listener(Self::handle_global_key_down))
             .relative()
             .size_full()
-            .bg(p.bg)
+            .bg(if full_window_video {
+                gpui::rgb(0x000000)
+            } else {
+                p.bg
+            })
             .text_color(p.text)
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .flex()
-                    .child(self.render_sidebar(p, sidebar_inset, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .bg(p.bg)
-                            .when(!has_banner, |el| el.pt(px(drag_height)))
-                            .child(main_content),
-                    ),
-            )
-            // Keep full-size window controls on the left without imposing their
-            // height on the content pane. The drag strip stays above scrolling art.
-            .when(drag_height > 0.0, |el| {
-                el.child(
+            // Skip building the occluded browse page while the full-window player covers 100% of it.
+            .when(!full_window_video, |root| {
+                let main_content = match &self.selection {
+                    Destination::Home => views::home::render_home(self, p, cx),
+                    Destination::Discover => views::search_explore::render_search(self, p, cx),
+                    Destination::Explore => views::search_explore::render_explore(self, p, cx),
+                    Destination::Search => views::search_explore::render_search(self, p, cx),
+                    Destination::PersonDetail { key } => {
+                        views::browse::render_person(self, key, p, cx)
+                    }
+                    Destination::CatalogDetail { key } => {
+                        views::browse::render_catalog_detail(self, key, p, window, cx)
+                    }
+                    Destination::Library { .. } => views::library::render_library(self, p, cx),
+                    Destination::Playlists => views::library::render_playlists(self, p, cx),
+                    Destination::LiveTv => views::search_explore::render_live_tv(self, p, cx),
+                    Destination::Downloads => views::search_explore::render_downloads(self, p, cx),
+                    Destination::WatchTogether => {
+                        views::watch_together::render_watch_together(self, p, cx)
+                    }
+                    Destination::ServerControls { server_id } => {
+                        views::admin::render_admin(self, server_id, p, cx)
+                    }
+                    Destination::Settings => views::settings::render_settings(self, p, cx),
+                    Destination::MediaDetail { .. } => {
+                        views::detail::render_detail(self, p, window, cx)
+                    }
+                };
+                root.child(
                     div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(px(crate::theme::SIDEBAR_WIDTH))
-                        .h(px(sidebar_inset))
-                        .child(velorra::window_titlebar(window, p, |_, cx| cx.quit())),
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .flex()
+                        .child(self.render_sidebar(p, sidebar_inset, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h_full()
+                                .bg(p.bg)
+                                .when(!has_banner, |el| el.pt(px(drag_height)))
+                                .child(main_content),
+                        ),
                 )
-                .child(
-                    velorra::window_drag_region("content-drag")
-                        .absolute()
-                        .top_0()
-                        .left(px(crate::theme::SIDEBAR_WIDTH))
-                        .right_0()
-                        .h(px(drag_height))
-                        .block_mouse_except_scroll(),
+                // Keep full-size window controls on the left without imposing their
+                // height on the content pane. The drag strip stays above scrolling art.
+                .when(drag_height > 0.0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(crate::theme::SIDEBAR_WIDTH))
+                            .h(px(sidebar_inset))
+                            .child(velorra::window_titlebar(window, p, |_, cx| cx.quit())),
+                    )
+                    .child(
+                        velorra::window_drag_region("content-drag")
+                            .absolute()
+                            .top_0()
+                            .left(px(crate::theme::SIDEBAR_WIDTH))
+                            .right_0()
+                            .h(px(drag_height))
+                            .block_mouse_except_scroll(),
+                    )
+                })
+                .when_some(
+                    views::player::render_music_mini_bar(self, p, cx),
+                    |el, bar| el.child(bar),
                 )
             })
-            .when_some(
-                views::player::render_music_mini_bar(self, p, cx),
-                |el, bar| el.child(bar),
-            )
             // Global toast notification
             .when_some(self.toast.clone(), |el, msg| {
                 el.child(toast_banner(
@@ -9403,25 +9588,17 @@ impl Render for CinlumApp {
                 ))
             })
             // Full-window GPU video player overlay
-            .when(
-                self.active_video.is_some()
-                    && self.pip_window.is_none()
-                    && self.mini_player.is_none(),
-                |el| el.child(views::player::render_video_player(self, p, window, cx)),
-            )
-            .when(
-                self.active_video.is_some()
-                    && self.pip_window.is_none()
-                    && self.mini_player.is_some(),
-                |el| {
-                    let mini = views::mini_player::render_mini_player(self, window, cx);
-                    if self.modal.is_some() {
-                        el.child(mini)
-                    } else {
-                        el.child(gpui::deferred(mini).with_priority(3))
-                    }
-                },
-            )
+            .when(full_window_video, |el| {
+                el.child(views::player::render_video_player(self, p, window, cx))
+            })
+            .when(mini_video, |el| {
+                let mini = views::mini_player::render_mini_player(self, window, cx);
+                if self.modal.is_some() {
+                    el.child(mini)
+                } else {
+                    el.child(gpui::deferred(mini).with_priority(3))
+                }
+            })
             // Global error toast
             .when_some(self.visible_error().map(str::to_owned), |el, err| {
                 el.child(error_toast_banner(
