@@ -349,6 +349,10 @@ pub struct Storage {
     download_lock_dir: Option<PathBuf>,
     download_claims: Mutex<HashMap<String, Weak<DownloadClaim>>>,
     conn: Mutex<Connection>,
+    /// Separate WAL connections keep large library_cache blob reads and writes
+    /// off the primary metadata mutex so UI-thread queries never stall.
+    library_reader: Option<Mutex<Connection>>,
+    library_writer: Option<Mutex<Connection>>,
 }
 
 impl Storage {
@@ -718,6 +722,16 @@ impl Storage {
         ))?;
         guard_plex_history(&conn)?;
         conn.commit()?;
+        let open_library_conn = |path: &Path| -> Result<Mutex<Connection>> {
+            let extra = Connection::open(path)?;
+            extra.busy_timeout(timeout)?;
+            // Cap SQLite's page cache on blob connections so large library rows
+            // do not keep tens of MB of raw pages resident in memory.
+            extra.execute_batch("PRAGMA foreign_keys = ON; PRAGMA cache_size = -8000;")?;
+            Ok(Mutex::new(extra))
+        };
+        let library_reader = database.as_deref().map(open_library_conn).transpose()?;
+        let library_writer = database.as_deref().map(open_library_conn).transpose()?;
         let storage = Self {
             plex_lock_dir: database
                 .as_ref()
@@ -725,6 +739,8 @@ impl Storage {
             download_lock_dir: database.map(|path| path.with_added_extension("download-locks")),
             download_claims: Mutex::default(),
             conn: Mutex::new(db),
+            library_reader,
+            library_writer,
         };
         {
             let registry = storage.download_registry()?;
@@ -1021,7 +1037,7 @@ impl Storage {
         profile_id: &str,
         paths: Vec<String>,
     ) -> Result<()> {
-        let conn = db.transaction()?;
+        let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for table in [
             "downloads",
             "servers",
@@ -1156,28 +1172,68 @@ impl Storage {
         Ok(())
     }
 
+    fn library_reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.library_reader
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap()
+    }
+
+    fn library_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.library_writer
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap()
+    }
+
+    /// Lightweight metadata lookup that avoids reading multi-megabyte JSON blobs.
+    pub fn cached_library_saved_at(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> Result<Option<i64>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT saved_at FROM library_cache
+                WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
+                params![scope.profile_id, scope.server_id, scope.key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn cached_library(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
     ) -> Result<Option<crate::services::library_cache::CachedLibraryPage>> {
-        let row: Option<(String, i64)> = {
-            let conn = self.conn.lock().unwrap();
-            let row = conn
-                .query_row(
-                    "SELECT json, saved_at FROM library_cache
+        let row: Option<(String, i64, i64)> = {
+            let conn = self.library_reader();
+            conn.query_row(
+                "SELECT json, saved_at, accessed_at FROM library_cache
                 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
-                    params![scope.profile_id, scope.server_id, scope.key],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            // A read-only disk still has useful offline data.
-            if row.is_some() {
-                let _ = conn.execute("UPDATE library_cache SET accessed_at=?4 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
-                    params![scope.profile_id, scope.server_id, scope.key, crate::services::library_cache::now_seconds()]);
-            }
-            row
+                params![scope.profile_id, scope.server_id, scope.key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
         };
-        Ok(row.and_then(|(json, saved_at)| {
+        if let Some((_, _, accessed_at)) = &row {
+            let now = crate::services::library_cache::now_seconds();
+            // Skip redundant WAL writes on rapid revisits, and never stall a
+            // read if a background save currently owns the writer connection.
+            if now.saturating_sub(*accessed_at) >= 60 {
+                let target = self.library_writer.as_ref().unwrap_or(&self.conn);
+                if let Ok(conn) = target.try_lock() {
+                    // A read-only disk still has useful offline data.
+                    let _ = conn.execute(
+                        "UPDATE library_cache SET accessed_at=?4 WHERE profile_id=?1 AND server_id=?2 AND cache_key=?3",
+                        params![scope.profile_id, scope.server_id, scope.key, now],
+                    );
+                }
+            }
+        }
+        Ok(row.and_then(|(json, saved_at, _)| {
             serde_json::from_str::<crate::LibraryPage>(&json)
                 .ok()
                 .filter(|page| page.total_count == Some(page.items.len() as i32))
@@ -1267,8 +1323,8 @@ impl Storage {
         }
         let json = serde_json::to_string(page)?;
         let bytes = json.len();
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let mut conn = self.library_writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Consume once in the same transaction as the upsert. If a replacement
         // completed first its ticket is already gone, even after cache eviction.
         if tx.execute("DELETE FROM library_refreshes WHERE id=?1 AND profile_id=?2 AND server_id=?3 AND cache_key=?4
@@ -1331,7 +1387,7 @@ impl Storage {
 
     pub fn expire_library_cache(&self, server_id: &str, profile_id: &str) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::expire_library_pages(&tx, profile_id, server_id)?;
         tx.commit()?;
         Ok(())
@@ -1376,7 +1432,7 @@ impl Storage {
 
     pub(crate) fn finish_plex_match(&self, attempt: i64, confirmed: bool) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // A successful retry says nothing about when Plex will apply an
         // earlier unanswered request. Only relax the check if the entire
         // history is confirmed. Otherwise the latest intent stays binding,
@@ -1609,7 +1665,7 @@ impl Storage {
         } = update;
         let _link = self.plex_link_lock(local, true)?;
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM profiles WHERE id=?1 AND is_active=1)",
             [local],
@@ -1809,7 +1865,7 @@ impl Storage {
 
     pub fn remove_server(&self, server_id: &str) -> Result<()> {
         let mut db = self.conn.lock().unwrap();
-        let conn = db.transaction()?;
+        let conn = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let profile_id: String =
             conn.query_row("SELECT id FROM profiles WHERE is_active=1", [], |row| {
                 row.get(0)
@@ -2285,7 +2341,7 @@ impl Storage {
         let mut db = self.conn.lock().unwrap();
         let paths = Self::journal_download_cleanup(&mut db, profile_id, Some(download_id))?;
         let result = (|| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute(
                 "DELETE FROM downloads WHERE id = ?1 AND profile_id = ?2",
                 params![download_id, profile_id],
@@ -2423,7 +2479,8 @@ impl Storage {
         before_commit: impl FnOnce(i64) -> Result<T>,
     ) -> Result<T> {
         let mut connection = self.conn.lock().unwrap();
-        let conn = connection.transaction()?;
+        let conn =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Queue before sending. A newer position replaces only the matching
         // account and item and gets a new ID, even if a send is cancelled.
         let written=conn.execute("INSERT OR REPLACE INTO offline_watch_queue(profile_id,server_id,item_id,position_ms,is_watched,updated_at,account,duration_ms)

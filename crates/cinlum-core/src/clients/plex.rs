@@ -703,12 +703,16 @@ impl PlexClient {
             });
         }
         let url = format!("{}{}", base.trim_end_matches('/'), path);
-        let response = self
+        let mut request = self
             .http
             .get(&url)
-            .headers(self.base_headers(Some(&server.access_token)))
-            .send()
-            .await?;
+            .headers(self.base_headers(Some(&server.access_token)));
+        // Plex computes episode counts for each show in a section. A full grid
+        // page can exceed the normal 12s even on a healthy local connection.
+        if path.starts_with("/library/sections/") && path.contains("X-Plex-Container-Start=") {
+            request = request.timeout(Duration::from_secs(60));
+        }
+        let response = request.send().await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             || response.status() == reqwest::StatusCode::FORBIDDEN
         {

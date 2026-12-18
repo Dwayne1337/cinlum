@@ -156,6 +156,8 @@ pub(crate) enum MissingTotal {
     SingleResponse,
 }
 
+pub(crate) const DEFAULT_PAGE_CONCURRENCY: usize = 6;
+
 pub(crate) async fn collect_declared_items<F, Fut>(
     missing: MissingTotal,
     fetch: F,
@@ -164,13 +166,31 @@ where
     F: FnMut(i32, i32) -> Fut,
     Fut: Future<Output = Result<ItemPage>>,
 {
-    Ok(collect_pages(0, missing, fetch, |_| {}).await?.items)
+    Ok(
+        collect_pages(0, missing, DEFAULT_PAGE_CONCURRENCY, fetch, |_| {})
+            .await?
+            .items,
+    )
 }
 
 /// Deliver only the first page to an artwork prefetcher; the caller still receives
 /// metadata as one complete snapshot, preserving the final scrollbar extent.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn collect_all_pages_with_preview<F, Fut>(
     page_size: i32,
+    fetch: F,
+    preview: impl FnOnce(&[crate::MediaItem]),
+) -> Result<LibraryPage>
+where
+    F: FnMut(i32, i32) -> Fut,
+    Fut: Future<Output = Result<LibraryPage>>,
+{
+    collect_all_pages_with_concurrency(page_size, DEFAULT_PAGE_CONCURRENCY, fetch, preview).await
+}
+
+pub(crate) async fn collect_all_pages_with_concurrency<F, Fut>(
+    page_size: i32,
+    concurrency: usize,
     mut fetch: F,
     preview: impl FnOnce(&[crate::MediaItem]),
 ) -> Result<LibraryPage>
@@ -182,6 +202,7 @@ where
     collect_pages(
         page_size,
         MissingTotal::ContinueUntilEmpty,
+        concurrency.max(1),
         |offset, limit| fetch(offset, limit).map_ok(|page| (page, None)),
         preview,
     )
@@ -194,6 +215,7 @@ where
 async fn collect_pages<F, Fut>(
     first_limit: i32,
     missing: MissingTotal,
+    concurrency: usize,
     mut fetch: F,
     preview: impl FnOnce(&[crate::MediaItem]),
 ) -> Result<LibraryPage>
@@ -217,8 +239,8 @@ where
             first_limit
         };
         let (page, boundaries) =
-            collect_remaining_pages((first, playlist), limit, &mut fetch).await?;
-        if boundaries_match(&page, boundaries, &mut fetch).await? {
+            collect_remaining_pages((first, playlist), limit, concurrency, &mut fetch).await?;
+        if boundaries_match(&page, boundaries, concurrency, &mut fetch).await? {
             return Ok(page);
         }
     }
@@ -235,6 +257,7 @@ struct PageBoundary {
 async fn boundaries_match<F, Fut>(
     snapshot: &LibraryPage,
     boundaries: Vec<PageBoundary>,
+    concurrency: usize,
     fetch: &mut F,
 ) -> Result<bool>
 where
@@ -271,7 +294,7 @@ where
         let request = fetch(start as i32, 2);
         async move { (start, boundary.entries, request.await) }
     });
-    let mut probes = stream::iter(probes).buffered(6);
+    let mut probes = stream::iter(probes).buffered(concurrency.max(1));
     while let Some((start, entries, result)) = probes.next().await {
         let probe = result?;
         if !matches(start, &entries, &probe) {
@@ -296,6 +319,7 @@ where
 async fn collect_remaining_pages<F, Fut>(
     (first, playlist): ItemPage,
     page_size: i32,
+    concurrency: usize,
     mut fetch: F,
 ) -> Result<(LibraryPage, Vec<PageBoundary>)>
 where
@@ -346,7 +370,7 @@ where
                 let request = fetch(offset as i32, page_size);
                 async move { (offset, request.await) }
             });
-            let mut requests = stream::iter(requests).buffered(6);
+            let mut requests = stream::iter(requests).buffered(concurrency.max(1));
             while let Some((offset, page)) = requests.next().await {
                 let (page, playlist) = page?;
                 if page

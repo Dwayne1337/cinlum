@@ -545,4 +545,23 @@ mod tests {
             "disk budget is enforced independently of the entry count"
         );
     }
+
+    #[test]
+    fn cached_library_saved_at_tracks_persistence_and_expiration_across_wal_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite3");
+        let storage = Storage::open(&path).unwrap();
+        let scope = LibraryCacheScope::new(&server(), &query(), false);
+        assert_eq!(storage.cached_library_saved_at(&scope).unwrap(), None);
+        storage.save_library(&scope, &empty(), 1234).unwrap();
+        assert_eq!(storage.cached_library_saved_at(&scope).unwrap(), Some(1234));
+        assert_eq!(
+            storage.cached_library(&scope).unwrap().unwrap().saved_at,
+            1234
+        );
+        storage
+            .expire_library_cache(&scope.server_id, &scope.profile_id)
+            .unwrap();
+        assert_eq!(storage.cached_library_saved_at(&scope).unwrap(), Some(0));
+    }
 }

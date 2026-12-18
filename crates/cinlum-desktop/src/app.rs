@@ -1556,6 +1556,7 @@ pub struct CinlumApp {
     pub library_generation: u64,
     shuffle_generation: u64,
     library_load_abort: Option<tokio::task::AbortHandle>,
+    startup_libraries: crate::library_cache::StartupLibraries,
     library_cache: crate::library_cache::LibraryCache,
     library_snapshot: Option<crate::library_cache::Snapshot>,
     library_artwork: crate::library_artwork::ArtworkPrefetcher,
@@ -1894,6 +1895,7 @@ impl CinlumApp {
             library_generation: 0,
             shuffle_generation: 0,
             library_load_abort: None,
+            startup_libraries: Default::default(),
             library_cache: Default::default(),
             library_cache_scope: None,
             library_snapshot: None,
@@ -2023,9 +2025,11 @@ impl CinlumApp {
         };
 
         // Load cached home immediately so startup feels instantaneous
-        app.refresh_all(cx);
+        app.refresh_home(true, cx);
         app.restore_remote(cx);
         app.hydrate_cached_home();
+        app.queue_startup_libraries();
+        crate::updates::check_on_startup(&mut app, cx);
         app.refresh_profile_avatars(cx);
         app.secondary.refresh_downloads(app.engine.list_downloads());
         app.secondary
@@ -2817,7 +2821,28 @@ impl CinlumApp {
         self.server_statuses = statuses;
     }
 
+    fn queue_startup_libraries(&mut self) {
+        let Some(profile) = &self.active_profile else {
+            return;
+        };
+        for library in ordered_libraries(&self.libraries, &self.settings) {
+            let Some(server) = self
+                .servers
+                .iter()
+                .find(|s| s.id == library.server_id && s.profile_id == profile.id)
+            else {
+                continue;
+            };
+            self.startup_libraries
+                .queue(&self.tokio, &self.engine, server, &library.id);
+        }
+    }
+
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.refresh_home(false, cx);
+    }
+
+    fn refresh_home(&mut self, startup: bool, cx: &mut Context<Self>) {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
         // Keep ownership of any playing timeline until the successful profile
         // switch callback has submitted its final progress.
@@ -2935,7 +2960,9 @@ impl CinlumApp {
                         }
                     }
                     app.rebuild_aggregated_home();
-
+                    if startup {
+                        app.queue_startup_libraries();
+                    }
                     cx.notify();
                 });
             })
@@ -3181,7 +3208,8 @@ impl CinlumApp {
                 self.library_view.letter.as_deref(),
             );
         if let Some(scope) = &self.library_cache_scope {
-            self.library_cache.insert(scope, snapshot.clone());
+            let evicted = self.library_cache.insert(scope, snapshot.clone());
+            crate::library_cache::drop_off_main_thread(&self.tokio, evicted);
         }
         if changes_order {
             self.pending_library_snapshot = Some(snapshot);
@@ -3273,6 +3301,7 @@ impl CinlumApp {
         self.library_view.refresh_error = None;
         let revision = self.engine.library_cache_revision(&scope);
         let matching = self.engine.library_match_in_progress(&server);
+        let startup = self.startup_libraries.subscribe(&scope, force || matching);
         let memory = self.library_cache.get(&scope);
         if let Some(snapshot) = &memory {
             if !same_view {
@@ -3280,6 +3309,7 @@ impl CinlumApp {
             }
             self.library_view.from_cache = true;
             if !force
+                && startup.is_none()
                 && !matching
                 && revision == snapshot.revision
                 && is_fresh(snapshot.saved_at, now_seconds())
@@ -3313,6 +3343,8 @@ impl CinlumApp {
         let load_disk = memory.is_none() && !same_view;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let request = self.tokio.spawn(async move {
+            use crate::library_cache::StartupPage;
+            let mut disk_fresh = false;
             if load_disk {
                 let worker = engine.clone();
                 let disk_scope = job_scope.clone();
@@ -3320,7 +3352,7 @@ impl CinlumApp {
                     tokio::task::spawn_blocking(move || worker.get_cached_library(&disk_scope))
                         .await
                 {
-                    let fresh = !matching && is_fresh(cached.saved_at, now_seconds());
+                    disk_fresh = !matching && is_fresh(cached.saved_at, now_seconds());
                     let _ = sender.send(LoadEvent::Cached(Snapshot {
                         revision,
                         items: Arc::new(cached.page.items),
@@ -3328,8 +3360,50 @@ impl CinlumApp {
                         saved_at: cached.saved_at,
                         bytes: cached.bytes,
                     }));
-                    if fresh && !force {
+                    if disk_fresh && !force && startup.is_none() {
                         let _ = sender.send(LoadEvent::Finished);
+                        return;
+                    }
+                }
+            }
+            if let Some(mut startup) = startup {
+                // The startup task outlives this view. Check for an already-published
+                // page first, then wait until it publishes or exits.
+                loop {
+                    if let Some(StartupPage::Fresh(page)) = startup.borrow_and_update().clone()
+                        && page.revision == revision
+                    {
+                        let _ = sender.send(LoadEvent::Fresh(job_scope, page));
+                        return;
+                    }
+                    if startup.changed().await.is_err() {
+                        break;
+                    }
+                }
+                if disk_fresh && !force && !matching {
+                    let _ = sender.send(LoadEvent::Finished);
+                    return;
+                }
+                // The startup task may have saved a fresh grid just before our
+                // subscription registered, or skipped because disk was fresh.
+                if !force && !matching {
+                    let worker = engine.clone();
+                    let disk_scope = job_scope.clone();
+                    if let Ok(Ok(Some(cached))) =
+                        tokio::task::spawn_blocking(move || worker.get_cached_library(&disk_scope))
+                            .await
+                        && is_fresh(cached.saved_at, now_seconds())
+                    {
+                        let _ = sender.send(LoadEvent::Fresh(
+                            job_scope,
+                            Snapshot {
+                                revision,
+                                items: Arc::new(cached.page.items),
+                                total_count: cached.page.total_count,
+                                saved_at: cached.saved_at,
+                                bytes: cached.bytes,
+                            },
+                        ));
                         return;
                     }
                 }
@@ -3412,7 +3486,8 @@ impl CinlumApp {
                                 return false;
                             }
                             LoadEvent::Cached(snapshot) => {
-                                app.library_cache.insert(&scope, snapshot.clone());
+                                let evicted = app.library_cache.insert(&scope, snapshot.clone());
+                                crate::library_cache::drop_off_main_thread(&app.tokio, evicted);
                                 app.show_library_snapshot(&snapshot, app.cached_library_position());
                                 app.library_view.from_cache = true;
                                 app.library_view.is_refreshing =
@@ -8376,14 +8451,16 @@ impl CinlumApp {
             self.party_selection = None;
         }
         self.server_home_snapshots.remove(&server_id);
-        self.library_cache.remove_server(&server_id);
+        self.startup_libraries.remove_server(&server_id);
+        let mut evicted = self.library_cache.remove_server(&server_id);
         if self.library_view.server_id == server_id {
             self.cancel_library_load();
             self.library_cache_scope = None;
-            self.pending_library_snapshot = None;
-            self.library_snapshot = None;
+            evicted.extend(self.pending_library_snapshot.take());
+            evicted.extend(self.library_snapshot.take());
             self.library_view = LibraryViewState::default();
         }
+        crate::library_cache::drop_off_main_thread(&self.tokio, evicted);
         self.refresh_all(cx);
         self.rebuild_aggregated_home();
     }
@@ -8423,10 +8500,13 @@ impl CinlumApp {
         self.search_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.cancel_library_load();
+        self.startup_libraries = Default::default();
+        let mut evicted = self.library_cache.clear_evicting();
         self.library_cache = Default::default();
         self.library_cache_scope = None;
-        self.pending_library_snapshot = None;
-        self.library_snapshot = None;
+        evicted.extend(self.pending_library_snapshot.take());
+        evicted.extend(self.library_snapshot.take());
+        crate::library_cache::drop_off_main_thread(&self.tokio, evicted);
         self.library_view = LibraryViewState::default();
         self.detail_view = DetailViewState::default();
         self.observed_media = None;
@@ -8462,7 +8542,7 @@ impl CinlumApp {
         self.seerr_requests.update_settings(&self.settings);
         self.settings_unsaved = false;
         self.failed_service_save = None;
-        self.refresh_all(cx);
+        self.refresh_home(true, cx);
         self.restore_remote(cx);
         self.settings_trakt_input.update(cx, |i, cx| {
             i.set_value(
@@ -8486,6 +8566,7 @@ impl CinlumApp {
         self.secondary
             .refresh_rooms(self.engine.wt_list_recent_rooms());
         self.hydrate_cached_home();
+        self.queue_startup_libraries();
     }
 
     pub fn open_profile_chooser(&mut self, cx: &mut Context<Self>) {
@@ -9350,6 +9431,7 @@ impl CinlumApp {
                 p,
                 cx,
             ))
+            .children(self.updates.sidebar(p, cx))
             // Blended profile footer (exact same solid sidebar background, crisp SVG action buttons)
             .child(
                 div()

@@ -3315,6 +3315,13 @@ impl CinlumEngine {
         )
     }
 
+    pub fn get_cached_library_saved_at(
+        &self,
+        scope: &crate::services::library_cache::LibraryCacheScope,
+    ) -> Result<Option<i64>> {
+        self.storage.cached_library_saved_at(scope)
+    }
+
     pub fn get_cached_library(
         &self,
         scope: &crate::services::library_cache::LibraryCacheScope,
@@ -3354,6 +3361,29 @@ impl CinlumEngine {
         crate::services::library_cache::LibraryCacheScope,
         LibraryPage,
     )> {
+        self.get_library_snapshot_for_server_with_concurrency(
+            server,
+            query,
+            collections,
+            crate::services::library::DEFAULT_PAGE_CONCURRENCY,
+            preview,
+        )
+        .await
+    }
+
+    /// Allow background startup refreshes to use lower page concurrency so they
+    /// do not saturate the server or spike peak parsing memory.
+    pub async fn get_library_snapshot_for_server_with_concurrency(
+        &self,
+        server: ServerConnection,
+        query: LibraryQuery,
+        collections: bool,
+        page_concurrency: usize,
+        preview: impl FnOnce(&[MediaItem]) + Send,
+    ) -> Result<(
+        crate::services::library_cache::LibraryCacheScope,
+        LibraryPage,
+    )> {
         let server = self.ensure_reachable_server(server).await;
         if server.server_type == ServerType::Plex && !server.is_online {
             return Err(CinlumError::Network {
@@ -3387,8 +3417,9 @@ impl CinlumEngine {
                 },
             ));
         }
-        let page = crate::services::library::collect_all_pages_with_preview(
+        let page = crate::services::library::collect_all_pages_with_concurrency(
             2000,
+            page_concurrency,
             |offset, limit| {
                 let mut query = query.clone();
                 query.offset = offset;
