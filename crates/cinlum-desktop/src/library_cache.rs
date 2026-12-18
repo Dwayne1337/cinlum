@@ -564,3 +564,191 @@ mod tests {
         assert!(cache.get(&scope("a")).is_some());
     }
 }
+
+/// Cached Home and live Home may discover the same library. Keep completed
+/// keys until profile teardown so each default grid is requested only once.
+pub struct StartupLibraries {
+    slots: Arc<tokio::sync::Semaphore>,
+    jobs: HashMap<(String, String), Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Default for StartupLibraries {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            jobs: HashMap::new(),
+        }
+    }
+}
+
+impl StartupLibraries {
+    pub fn queue(
+        &mut self,
+        runtime: &tokio::runtime::Handle,
+        engine: &Arc<cinlum_core::CinlumEngine>,
+        profile: &str,
+        server_id: &str,
+        library_id: &str,
+    ) {
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            self.jobs.entry((server_id.into(), library_id.into()))
+        else {
+            return;
+        };
+        let engine = engine.clone();
+        let slots = self.slots.clone();
+        let profile = profile.to_owned();
+        let query = crate::state::LibraryViewState {
+            server_id: server_id.into(),
+            library_id: library_id.into(),
+            ..Default::default()
+        }
+        .query();
+        entry.insert(Some(runtime.spawn(async move {
+            let Ok(_permit) = slots.acquire().await else {
+                return;
+            };
+            let Some(server) = current_server(&engine, Some(&profile), &query.server_id) else {
+                return;
+            };
+            if engine.library_match_in_progress(&server) {
+                return;
+            }
+            let scope = LibraryCacheScope::new(&server, &query, false);
+            let revision = engine.library_cache_revision(&scope);
+            let Ok(Some(ticket)) = engine.reserve_library_refresh(&scope, revision) else {
+                return;
+            };
+            let Ok((effective, page)) = engine
+                .get_library_snapshot_for_server(server, query, false, |_| {})
+                .await
+            else {
+                return;
+            };
+            // A route change gives the page a different cache identity.
+            if effective != scope {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                engine.save_cached_library_if_current(
+                    &scope,
+                    &page,
+                    cinlum_core::services::library_cache::now_seconds(),
+                    revision,
+                    ticket,
+                )
+            })
+            .await;
+        })));
+    }
+
+    // Foreground loads own preview artwork and must bypass a fresh disk
+    // entry if they interrupted the startup refresh.
+    pub fn take_over(&mut self, server: &str, library: &str) -> bool {
+        let job = self
+            .jobs
+            .entry((server.into(), library.into()))
+            .or_default();
+        if let Some(handle) = job.take()
+            && !handle.is_finished()
+        {
+            handle.abort();
+            return true;
+        }
+        false
+    }
+
+    pub fn remove_server(&mut self, server: &str) {
+        self.jobs.retain(|(id, _), job| {
+            if id != server {
+                return true;
+            }
+            if let Some(handle) = job {
+                handle.abort();
+            }
+            false
+        });
+    }
+}
+
+impl Drop for StartupLibraries {
+    fn drop(&mut self) {
+        for handle in self.jobs.values().flatten() {
+            handle.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn startup_caches_default_grid_once_and_yields_to_foreground() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let engine = cinlum_core::CinlumEngine::new(dir.path().to_string_lossy().into()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let profile = engine.active_profile().unwrap().id;
+    let server = cinlum_core::ServerConnection {
+        plex_linked: false,
+        server_type: cinlum_core::ServerType::Jellyfin,
+        id: "s".into(),
+        name: "Library".into(),
+        profile_id: profile.clone(),
+        machine_id: "fixture".into(),
+        user_id: Some("user".into()),
+        access_token: "fixture".into(),
+        alternate_urls: vec![],
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        is_owned: false,
+        is_online: true,
+    };
+    engine.add_manual_server(server.clone()).unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let mut startup = StartupLibraries::default();
+    startup.queue(&runtime, &engine, &profile, "s", "shows");
+    assert!(startup.take_over("s", "shows"));
+    assert!(!startup.take_over("s", "shows"));
+    for _ in 0..2 {
+        startup.queue(&runtime, &engine, &profile, "s", "movies");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(&mut client).lines();
+        assert!(
+            request
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("ParentId=movies")
+        );
+        while let Some(line) = request.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+        }
+        let body = r#"{"Items":[{"Id":"1","Type":"Movie","Name":"Film"}],"TotalRecordCount":1}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        client.write_all(response.as_bytes()).await.unwrap();
+        startup
+            .jobs
+            .get_mut(&("s".into(), "movies".into()))
+            .unwrap()
+            .take()
+            .unwrap()
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let query = crate::state::LibraryViewState {
+        server_id: "s".into(),
+        library_id: "movies".into(),
+        ..Default::default()
+    }
+    .query();
+    let scope = LibraryCacheScope::new(&server, &query, false);
+    let cached = engine.get_cached_library(&scope).unwrap().unwrap();
+    assert_eq!(cached.page.items[0].title, "Film");
+}

@@ -1556,6 +1556,7 @@ pub struct CinlumApp {
     pub library_generation: u64,
     shuffle_generation: u64,
     library_load_abort: Option<tokio::task::AbortHandle>,
+    startup_libraries: crate::library_cache::StartupLibraries,
     library_cache: crate::library_cache::LibraryCache,
     library_snapshot: Option<crate::library_cache::Snapshot>,
     library_artwork: crate::library_artwork::ArtworkPrefetcher,
@@ -1884,6 +1885,7 @@ impl CinlumApp {
             library_generation: 0,
             shuffle_generation: 0,
             library_load_abort: None,
+            startup_libraries: Default::default(),
             library_cache: Default::default(),
             library_cache_scope: None,
             library_snapshot: None,
@@ -2003,9 +2005,10 @@ impl CinlumApp {
         };
 
         // Load cached home immediately so startup feels instantaneous
-        app.refresh_all(cx);
+        app.refresh_home(true, cx);
         app.restore_remote(cx);
         app.hydrate_cached_home();
+        app.queue_startup_libraries();
         app.refresh_profile_avatars(cx);
         app.secondary.refresh_downloads(app.engine.list_downloads());
         app.secondary
@@ -2683,7 +2686,26 @@ impl CinlumApp {
         self.server_statuses = statuses;
     }
 
+    fn queue_startup_libraries(&mut self) {
+        let Some(profile) = &self.active_profile else {
+            return;
+        };
+        for library in &self.libraries {
+            self.startup_libraries.queue(
+                &self.tokio,
+                &self.engine,
+                &profile.id,
+                &library.server_id,
+                &library.id,
+            );
+        }
+    }
+
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.refresh_home(false, cx);
+    }
+
+    fn refresh_home(&mut self, startup: bool, cx: &mut Context<Self>) {
         self.plex_accounts = self.engine.linked_plex_accounts().unwrap_or_default();
         // Keep ownership of any playing timeline until the successful profile
         // switch callback has submitted its final progress.
@@ -2801,7 +2823,9 @@ impl CinlumApp {
                         }
                     }
                     app.rebuild_aggregated_home();
-
+                    if startup {
+                        app.queue_startup_libraries();
+                    }
                     cx.notify();
                 });
             })
@@ -3130,6 +3154,10 @@ impl CinlumApp {
             cx.notify();
             return;
         };
+        let pending = self
+            .startup_libraries
+            .take_over(&query.server_id, &query.library_id);
+        let force = force || pending;
         let scope = LibraryCacheScope::new(&server, &query, collections_mode);
         let same_view =
             self.library_cache_scope.as_ref() == Some(&scope) && self.library_view.has_snapshot;
@@ -8232,6 +8260,7 @@ impl CinlumApp {
             self.party_selection = None;
         }
         self.server_home_snapshots.remove(&server_id);
+        self.startup_libraries.remove_server(&server_id);
         self.library_cache.remove_server(&server_id);
         if self.library_view.server_id == server_id {
             self.cancel_library_load();
@@ -8279,6 +8308,7 @@ impl CinlumApp {
         self.search_task = None;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.cancel_library_load();
+        self.startup_libraries = Default::default();
         self.library_cache = Default::default();
         self.library_cache_scope = None;
         self.pending_library_snapshot = None;
