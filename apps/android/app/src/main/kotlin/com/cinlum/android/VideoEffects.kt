@@ -35,7 +35,7 @@ void main() {
 // Intermediate feature maps must preserve negative values, hence RGBA16F.
 private data class Hook(val names: List<String>, val save: String, val scale: Int, val body: String) {
     fun fragment() = buildString {
-        appendLine(if (body.contains("GetEdgeMap")) "#version 310 es" else "#version 300 es")
+        appendLine("#version 300 es")
         appendLine("precision highp float; in highp vec2 uv; out vec4 color;")
         appendLine("float luma(vec4 c) { return dot(c.rgb, vec3(0.2126,0.7152,0.0722)); }")
         names.forEachIndexed { index, name ->
@@ -89,9 +89,7 @@ private class UpscaleProgram(private val context: Context, private val preset: S
     private data class Pass(val program: GlProgram, val inputs: List<Int>, val output: Target?)
     private val targets = mutableListOf<Target>()
     private val passes = mutableListOf<Pass>()
-    private fun program(fragment: String) = GlProgram(
-        if (fragment.startsWith("#version 310")) vertex.replace("300 es", "310 es") else vertex, fragment
-    ).apply {
+    private fun program(fragment: String) = GlProgram(vertex, fragment).apply {
         setBufferAttribute("point", floatArrayOf(0f, 0f, 2f, 0f, 0f, 2f), 2)
     }
     private val copy = program(Hook(listOf("MAIN"), "MAIN", 1, "vec4 hook(){return MAIN_tex(uv);}").fragment())

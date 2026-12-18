@@ -16,8 +16,17 @@ internal fun nvFragment(source: String): String {
     }
     val constants = source.substringAfter("//!HEIGHT OUTPUT.h").substringBefore("// CS Shared variables")
         .replace("2 * 1127.", "2.0 * 1127.").replace("clamp(x, 0, 1)", "clamp(x, 0.0, 1.0)")
-    val filters = (source.substringAfter("// Shader code").substringBefore("void LoadFilterBanksSh") +
+    // GLSL ES 3.00 supports one-dimensional arrays only. The edge detector
+    // and directional filters both call their input p, with different strides.
+    fun String.flattenGrid(name: String, stride: Int) =
+        replace("$name[$stride][$stride]", "$name[${stride * stride}]")
+            .replace(Regex("""\b$name\[([^]]+)]\[([^]]+)]"""), "$name[($1) * $stride + ($2)]")
+
+    val edges = source.substringAfter("// Shader code").substringBefore("void LoadFilterBanksSh")
+        .flattenGrid("p", 4)
+    val filters = (edges +
         "float CalcLTI" + source.substringAfter("float CalcLTI").substringBefore("void hook()"))
+        .flattenGrid("p", 6).flattenGrid("edge", 2)
         .replace("const ", "").replace(" = 0;", " = 0.0;").replace("int i = 0.0;", "int i = 0;")
         .replace("int j = 0.0;", "int j = 0;").replace("== 0)", "== 0.0)")
         .replace("phase * kPhaseCount", "phase * float(kPhaseCount)")
@@ -31,15 +40,15 @@ internal fun nvFragment(source: String): String {
         vec4 hook() {
             vec2 src = uv * MAIN_size - 0.5;
             vec2 f = fract(src);
-            float p[6][6];
-            float center[4][4];
+            float p[36];
+            float center[16];
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j)
-                p[i][j] = luma(MAIN_tex((floor(src) + vec2(j,i) - 1.5) * MAIN_pt));
+                p[i * 6 + j] = luma(MAIN_tex((floor(src) + vec2(j,i) - 1.5) * MAIN_pt));
             for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
-                center[i][j] = p[i+1][j+1];
-            vec4 edge[2][2];
+                center[i * 4 + j] = p[(i + 1) * 6 + j + 1];
+            vec4 edge[4];
             for (int i = 0; i < 2; ++i) for (int j = 0; j < 2; ++j)
-                edge[i][j] = GetEdgeMap(center,i,j);
+                edge[i * 2 + j] = GetEdgeMap(center,i,j);
             vec4 w = GetInterpEdgeMap(edge, f.x, f.y);
             int x = PhaseIndex(f.x), y = PhaseIndex(f.y);
             float result = FilterNormal(p, x, y) * (1.0 - dot(w,vec4(1.0))) +
