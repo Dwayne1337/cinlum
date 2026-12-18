@@ -204,6 +204,122 @@ impl ActiveVideoState {
     }
 }
 
+#[cfg(test)]
+#[path = "stall_test.rs"]
+mod stall_test;
+
+#[derive(Default)]
+pub(crate) struct VideoStall {
+    waiting: Option<(Instant, i64)>,
+    retried: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum StallAction {
+    Wait,
+    Reconnect,
+    Fail,
+}
+
+impl VideoStall {
+    fn observe(
+        &mut self,
+        now: Instant,
+        loading: bool,
+        stats: &crate::mpv::MpvPlaybackStats,
+        position: i64,
+    ) -> StallAction {
+        // Loading stats have no playback clock or pause flag.
+        let waiting = loading || (stats.is_buffering && stats.is_playing && !stats.eof_reached);
+        let clock = stats.timeline_ms.unwrap_or(position);
+        if !self.timed_out(now, (waiting && stats.error.is_none()).then_some(clock)) {
+            return StallAction::Wait;
+        }
+        self.waiting = None;
+        if std::mem::replace(&mut self.retried, true) {
+            StallAction::Fail
+        } else {
+            StallAction::Reconnect
+        }
+    }
+
+    fn timed_out(&mut self, now: Instant, waiting_at: Option<i64>) -> bool {
+        let Some(position) = waiting_at else {
+            self.waiting = None;
+            return false;
+        };
+        if let Some((since, previous)) = self.waiting
+            && previous == position
+        {
+            return now.duration_since(since) >= Duration::from_secs(25);
+        }
+        self.waiting = Some((now, position));
+        false
+    }
+}
+
+#[test]
+fn buffering_reconnects_once_then_bounds_a_stuck_reload() {
+    use StallAction::*;
+    let mut stall = VideoStall::default();
+    let start = Instant::now();
+    let mut stats = crate::mpv::MpvPlaybackStats {
+        is_playing: true,
+        is_buffering: true,
+        timeline_ms: Some(12_000),
+        ..Default::default()
+    };
+    let mut poll = |seconds, loading, stats: &_| {
+        stall.observe(start + Duration::from_secs(seconds), loading, stats, 12_000)
+    };
+    assert_eq!(poll(0, false, &stats), Wait);
+    stats.timeline_ms = Some(13_000);
+    assert_eq!(poll(24, false, &stats), Wait);
+    assert_eq!(poll(48, false, &stats), Wait);
+    assert_eq!(poll(49, false, &stats), Reconnect);
+    let loading = Default::default();
+    assert_eq!(poll(50, true, &loading), Wait);
+    assert_eq!(poll(74, true, &loading), Wait);
+    assert_eq!(poll(75, true, &loading), Fail);
+}
+
+#[test]
+fn pause_eof_progress_and_errors_cancel_buffering_timeout() {
+    use crate::mpv::MpvPlaybackStats;
+    let buffering = MpvPlaybackStats {
+        is_playing: true,
+        is_buffering: true,
+        ..Default::default()
+    };
+    for reset in [
+        MpvPlaybackStats {
+            is_playing: false,
+            ..buffering.clone()
+        },
+        MpvPlaybackStats {
+            eof_reached: true,
+            ..buffering.clone()
+        },
+        MpvPlaybackStats {
+            is_buffering: false,
+            ..buffering.clone()
+        },
+        MpvPlaybackStats {
+            error: Some("failed".into()),
+            ..buffering.clone()
+        },
+    ] {
+        let mut stall = VideoStall::default();
+        let start = Instant::now();
+        for (seconds, stats) in [(0, &buffering), (25, &reset), (60, &buffering)] {
+            assert_eq!(
+                stall.observe(start + Duration::from_secs(seconds), false, stats, 0),
+                StallAction::Wait
+            );
+        }
+    }
+}
+
 struct OpeningVideo {
     launch: VideoLaunch,
     video: ActiveVideoState,
@@ -2179,6 +2295,37 @@ impl CinlumApp {
             let loading = player.is_loading();
             if settle_reopen(&mut v.reopening, &mut v.error, loading, st.error.is_some()) {
                 cx.notify();
+            }
+            let action = v
+                .stall
+                .observe(Instant::now(), loading, &st, v.current_time_ms);
+            if action != StallAction::Wait {
+                if action == StallAction::Reconnect
+                    && v.error.is_none()
+                    && Self::reopen_video(v, &self.settings, true).is_ok()
+                {
+                    if v.room_media.is_none()
+                        && let Some(replacement) = &v.player
+                    {
+                        replacement.set_flag("pause", !v.is_playing);
+                    }
+                    Self::set_video_toast(v, "Reconnecting…");
+                    cx.notify();
+                    return;
+                }
+                player.stop_immediately();
+                v.player = None;
+                v.reopening = false;
+                v.is_buffering = false;
+                v.is_playing = false;
+                v.error =
+                    Some("The stream stopped responding. Close the player and try again.".into());
+                self.engine.clear_discord_presence();
+                if let Some(media) = &v.room_media {
+                    media.report(&self.engine, "idle", Some("unmatched"));
+                }
+                cx.notify();
+                return;
             }
             if loading {
                 return;
@@ -4861,6 +5008,7 @@ impl CinlumApp {
                 });
         if let Some(v) = &mut self.active_video {
             v.transitioning = true;
+            v.stall.waiting = None;
             v.transition_transport = Default::default();
             v.is_buffering = true;
             if let Some(player) = &v.player {
@@ -5077,6 +5225,7 @@ impl CinlumApp {
                         let video = ActiveVideoState {
                             plex_part,
                             reopening: false,
+                            stall: Default::default(),
                             pending_publication: None,
                             room_media,
                             quality,
@@ -5198,7 +5347,7 @@ impl CinlumApp {
             cx.notify();
             return;
         }
-        let Some(opening) = &self.opening_video else {
+        let Some(opening) = &mut self.opening_video else {
             return;
         };
         if opening.launch.was_removed(&self.video_queue) {
@@ -5225,10 +5374,18 @@ impl CinlumApp {
             return;
         };
         let stats = player.poll_stats();
-        if player.is_loading() {
+        let loading = player.is_loading();
+        let timed_out = opening
+            .video
+            .stall
+            .timed_out(Instant::now(), loading.then_some(0));
+        if loading && !timed_out {
             return;
         }
-        if let Some(error) = stats.error {
+        if let Some(error) = stats
+            .error
+            .or_else(|| timed_out.then(|| "Stream opening timed out.".into()))
+        {
             if let Some(media) = &opening.video.room_media {
                 media.report(&self.engine, "idle", Some("unmatched"));
             }
@@ -5237,6 +5394,63 @@ impl CinlumApp {
         } else if let Some(opening) = self.opening_video.take() {
             self.activate_video(opening, window, cx);
         }
+    }
+
+    fn reopen_video(
+        v: &mut ActiveVideoState,
+        settings: &AppSettings,
+        fresh: bool,
+    ) -> anyhow::Result<()> {
+        let old = v.player.as_ref().expect("reopening an active player");
+        let mut session = v.session.clone();
+        session.resume_position_ms = v.confirmed_ms.unwrap_or(session.resume_position_ms);
+        let audio = session
+            .audio_streams
+            .iter()
+            .position(|s| Some(&s.id) == v.selected_audio_id.as_ref());
+        let subtitle = session
+            .subtitle_streams
+            .iter()
+            .filter(|s| !s.is_external)
+            .position(|s| Some(&s.id) == v.selected_subtitle_id.as_ref());
+        let sidecar = session
+            .subtitle_streams
+            .iter()
+            .find(|s| s.is_external && Some(&s.id) == v.selected_subtitle_id.as_ref())
+            .and_then(|s| s.external_url.as_deref());
+        let player = if fresh || old.is_loading() {
+            old.stop_immediately();
+            MpvPlayer::start_video(&session, settings, audio, subtitle, sidecar, true)
+        } else {
+            old.load_video(&session, settings, audio, subtitle, sidecar, true)
+                .map(|_| old.clone())
+        }?;
+        player.set_double("volume", v.volume * 100.0);
+        player.set_flag("mute", v.is_muted);
+        player.set_double("speed", v.speed);
+        player.set_double("audio-delay", v.audio_delay_ms as f64 / 1000.0);
+        player.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
+        v.pending_subtitle = if sidecar.is_some() {
+            v.selected_subtitle_id.take().map(|id| (id, false))
+        } else {
+            None
+        };
+
+        player.set_double("sub-pos", v.subtitle_position as f64);
+        player.set_string("audio-device", &v.audio_device);
+        player.set_stretch(v.fit_mode == crate::state::VideoFit::Stretch);
+        player.set_double(
+            "panscan",
+            if v.fit_mode == crate::state::VideoFit::Fill {
+                1.0
+            } else {
+                0.0
+            },
+        );
+        v.player = Some(player);
+        v.reopening = true;
+        v.stall.waiting = None;
+        Ok(())
     }
 
     fn cancel_opening_video(&mut self) {
@@ -5251,54 +5465,15 @@ impl CinlumApp {
         {
             // The handle was reused. Reopen the previous session at its last
             // confirmed position without changing the displayed item or quality.
-            let mut session = v.session.clone();
-            session.resume_position_ms = v.confirmed_ms.unwrap_or(session.resume_position_ms);
-            let audio = session
-                .audio_streams
-                .iter()
-                .position(|s| Some(&s.id) == v.selected_audio_id.as_ref());
-            let subtitle = session
-                .subtitle_streams
-                .iter()
-                .filter(|s| !s.is_external)
-                .position(|s| Some(&s.id) == v.selected_subtitle_id.as_ref());
-            let sidecar = session
-                .subtitle_streams
-                .iter()
-                .find(|s| s.is_external && Some(&s.id) == v.selected_subtitle_id.as_ref())
-                .and_then(|s| s.external_url.as_deref());
-            let recovered = if old.is_loading() {
-                old.stop_immediately();
-                MpvPlayer::start_video(&session, &self.settings, audio, subtitle, sidecar, true)
-            } else {
-                old.load_video(&session, &self.settings, audio, subtitle, sidecar, true)
-                    .map(|_| old.clone())
-            };
-            match recovered {
-                Ok(player) => {
-                    player.set_double("volume", v.volume * 100.0);
-                    player.set_flag("mute", v.is_muted);
-                    player.set_double("speed", v.speed);
-                    player.set_double("audio-delay", v.audio_delay_ms as f64 / 1000.0);
-                    player.set_double("sub-delay", v.subtitle_delay_ms as f64 / 1000.0);
-                    v.pending_subtitle = if sidecar.is_some() {
-                        v.selected_subtitle_id.take().map(|id| (id, false))
-                    } else {
-                        None
-                    };
-                    v.player = Some(player);
-                    v.reopening = true;
-                }
-                Err(error) => {
-                    v.player = None;
-                    v.reopening = false;
-                    self.engine.clear_discord_presence();
-                    v.error
-                        .get_or_insert_with(|| format!("Could not resume previous video: {error}"));
-                    v.transitioning = false;
-                    v.is_buffering = false;
-                    return;
-                }
+            if let Err(error) = Self::reopen_video(v, &self.settings, false) {
+                v.player = None;
+                v.reopening = false;
+                self.engine.clear_discord_presence();
+                v.error
+                    .get_or_insert_with(|| format!("Could not resume previous video: {error}"));
+                v.transitioning = false;
+                v.is_buffering = false;
+                return;
             }
         }
         // Removing a queue entry is intentional. Use the same native rollback
