@@ -2261,6 +2261,9 @@ impl CinlumApp {
             && let Some(player) = v.player.clone()
         {
             let st = player.poll_stats();
+            v.video_aspect = player
+                .get_double("video-out-params/aspect")
+                .map(|a| a as f32);
             if let Some(success) = player.take_subtitle_result()
                 && let Some((id, remember)) = v.pending_subtitle.take()
             {
@@ -5240,6 +5243,7 @@ impl CinlumApp {
                             session,
                             player,
                             current_frame: None,
+                            video_aspect: None,
                             is_playing: error.is_none(),
                             is_buffering: error.is_none(),
                             volume: 1.0,

@@ -1025,6 +1025,7 @@ pub struct ActiveVideoState {
     pub session: PlaybackSessionInfo,
     pub player: Option<Arc<MpvPlayer>>,
     pub current_frame: Option<Arc<RenderImage>>,
+    pub video_aspect: Option<f32>,
     pub current_time_ms: i64,
     pub duration_ms: i64,
     pub is_playing: bool,

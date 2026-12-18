@@ -1,7 +1,7 @@
 use crate::{app::CinlumApp, state::VideoFit};
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, ImageSource, MouseButton, ObjectFit, Render,
-    RenderImage, Window, div, img, prelude::*, px, rgb,
+    Context, Entity, FocusHandle, Focusable, MouseButton, Render, RenderImage, Window, div,
+    prelude::*, px, rgb,
 };
 use std::{
     sync::Arc,
@@ -284,17 +284,18 @@ impl Render for FloatingPlayer {
             this.last_interaction = Instant::now();
         }))
         .when_some(self.frame.clone(), |el, frame| {
-            el.child(
-                img(ImageSource::Render(frame))
-                    .w(gpui::relative(self.zoom as f32))
-                    .h(gpui::relative(self.zoom as f32))
-                    .flex_none()
-                    .object_fit(if self.fit == VideoFit::Stretch {
-                        ObjectFit::Fill
-                    } else {
-                        ObjectFit::Contain
-                    }),
-            )
+            el.child(super::player::video_image(
+                frame,
+                self.fit,
+                self.zoom,
+                self.app
+                    .read(cx)
+                    .active_video
+                    .as_ref()
+                    .and_then(|v| v.video_aspect),
+                window.viewport_size().width.into(),
+                window.viewport_size().height.into(),
+            ))
         })
         .when_some(self.error.clone(), |el, error| {
             el.child(

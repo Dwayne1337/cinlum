@@ -1,11 +1,10 @@
 use gpui::{
-    AnyElement, Context, CursorStyle, ImageSource, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, SharedString, Window, canvas, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, Context, CursorStyle, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, Window, canvas, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
     app::CinlumApp,
-    state::VideoFit,
     theme::{format_duration_ms, palette_for_window},
     views::icon_svg,
 };
@@ -263,16 +262,15 @@ pub fn render_mini_player(
                 .overflow_hidden()
                 .when_some(video.current_frame.clone(), |el, frame| {
                     el.child(
-                        img(ImageSource::Render(frame))
-                            .w(gpui::relative(video.zoom as f32))
-                            .h(gpui::relative(video.zoom as f32))
-                            .rounded(px(10.0))
-                            .flex_none()
-                            .object_fit(if video.fit_mode == VideoFit::Stretch {
-                                ObjectFit::Fill
-                            } else {
-                                ObjectFit::Contain
-                            }),
+                        super::player::video_image(
+                            frame,
+                            video.fit_mode,
+                            video.zoom,
+                            video.video_aspect,
+                            bounds.width,
+                            bounds.height(),
+                        )
+                        .rounded(px(10.0)),
                     )
                 }),
         )

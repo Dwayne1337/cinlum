@@ -75,6 +75,7 @@ fn idle_callbacks_skip_readback_but_resize_and_invalidation_redraw() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(player.get_double("video-out-params/aspect"), Some(1.0));
     // Genuine playback frames must still arrive at the old resolution during a drag.
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut frames = 0;

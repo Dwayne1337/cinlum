@@ -9,6 +9,60 @@ use crate::state::{PlayerPanel, VideoFit};
 use crate::theme::{Palette, format_duration_ms, media_subtitle_line};
 use crate::views::icon_svg;
 
+// mpv already letterboxes Fit frames. Fit the picture inside those bars
+// to the new viewport, otherwise an aspect change can add bars on all sides.
+fn fit_frame_scale(frame_aspect: f32, video_aspect: f32, viewport_aspect: f32) -> f32 {
+    let picture_width = frame_aspect.min(video_aspect);
+    let picture_height = picture_width / video_aspect;
+    let fit_picture = (viewport_aspect / picture_width).min(1.0 / picture_height);
+    let fit_frame = (viewport_aspect / frame_aspect).min(1.0);
+    fit_picture / fit_frame
+}
+
+pub(super) fn video_image(
+    frame: std::sync::Arc<gpui::RenderImage>,
+    fit: VideoFit,
+    zoom: f64,
+    aspect: Option<f32>,
+    width: f32,
+    height: f32,
+) -> gpui::Img {
+    let mut scale = zoom as f32;
+    let mode = match fit {
+        VideoFit::Stretch => ObjectFit::Fill,
+        VideoFit::Fill => ObjectFit::Cover,
+        VideoFit::Fit => {
+            if let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0)
+                && width > 0.0
+                && height > 0.0
+            {
+                let size = frame.size(0);
+                scale *= fit_frame_scale(
+                    size.width.0 as f32 / size.height.0 as f32,
+                    aspect,
+                    width / height,
+                );
+            }
+            ObjectFit::Contain
+        }
+    };
+    img(ImageSource::Render(frame))
+        .w(gpui::relative(scale))
+        .h(gpui::relative(scale))
+        .flex_none()
+        .object_fit(mode)
+}
+
+#[test]
+fn resizing_fits_picture_without_double_letterboxing() {
+    // A square picture within a wide or tall frame should fill a square viewport.
+    assert_eq!(fit_frame_scale(2.0, 1.0, 1.0), 2.0);
+    assert_eq!(fit_frame_scale(0.5, 1.0, 1.0), 2.0);
+    assert_eq!(fit_frame_scale(2.0, 1.0, 1.5), 2.0 / 1.5);
+    assert_eq!(fit_frame_scale(2.0, 1.0, 2.0), 1.0);
+    assert_eq!(fit_frame_scale(2.0, 2.0, 0.5), 1.0);
+}
+
 /// Full-window cinematic GPUI video player overlay powered by cross-platform libmpv BGRA frames.
 pub fn render_video_player(
     this: &CinlumApp,
@@ -99,16 +153,15 @@ pub fn render_video_player(
                     }),
                 )
                 .child(match &v.current_frame {
-                    Some(frame) => img(ImageSource::Render(frame.clone()))
-                        .w(gpui::relative(v.zoom as f32))
-                        .h(gpui::relative(v.zoom as f32))
-                        .flex_none()
-                        .object_fit(if v.fit_mode == VideoFit::Stretch {
-                            ObjectFit::Fill
-                        } else {
-                            ObjectFit::Contain
-                        })
-                        .into_any_element(),
+                    Some(frame) => video_image(
+                        frame.clone(),
+                        v.fit_mode,
+                        v.zoom,
+                        v.video_aspect,
+                        viewport_width,
+                        window.viewport_size().height.into(),
+                    )
+                    .into_any_element(),
                     None => div()
                         .flex()
                         .flex_col()
