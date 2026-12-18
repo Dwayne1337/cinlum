@@ -286,212 +286,216 @@ impl Render for FloatingPlayer {
         #[cfg(not(target_os = "macos"))]
         let native_view: Option<gpui::NativeView> = None;
 
-        velorra::window_drag_region_with_double_click(
-            "pip-player",
-            cx.listener(|this, _, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                this.app
-                    .update(cx, |app, cx| app.video_toggle_play_pause(cx));
-            }),
-        )
-        .track_focus(&self.focus_handle)
-        .size_full()
-        .relative()
-        .bg(rgb(0))
-        .rounded(px(10.0))
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_move(cx.listener(|this, _, _, cx| {
-            this.last_interaction = Instant::now();
-            if !this.show_controls {
-                this.show_controls = true;
-                cx.notify();
-            }
-        }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
-                window.focus(&this.focus_handle, cx);
-            }),
-        )
-        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-            if !event.keystroke.modifiers.modified()
-                && this.error.is_none()
-                && let Some((identity, prompt)) = &this.skip
-                && let Some(action) = PromptAction::shortcut(
-                    &event.keystroke.key,
-                    prompt.auto_skip_countdown.is_some(),
-                )
-            {
-                cx.stop_propagation();
-                if !event.is_held {
-                    this.app
-                        .update(cx, |app, cx| identity.perform(action, app, cx));
-                }
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "space" => this
-                    .app
-                    .update(cx, |app, cx| app.video_toggle_play_pause(cx)),
-                "left" => this
-                    .app
-                    .update(cx, |app, cx| app.video_seek_relative(-10.0, cx)),
-                "right" => this
-                    .app
-                    .update(cx, |app, cx| app.video_seek_relative(10.0, cx)),
-                "m" => this.app.update(cx, |app, cx| app.video_toggle_mute(cx)),
-                "escape" | "p" => this.return_to_main(cx),
-                _ => return,
-            }
-            cx.stop_propagation();
-            this.last_interaction = Instant::now();
-        }))
-        .when_some(native_view, |el, view| {
-            el.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(view)
-                    .child(div().absolute().inset_0().occlude()),
-            )
-        })
-        .when(
-            {
-                #[cfg(target_os = "macos")]
-                {
-                    self.video_surface.is_none()
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    true
-                }
-            },
-            |el| {
-                el.when_some(self.frame.clone(), |el, frame| {
-                    el.child(super::player::video_image(
-                        frame,
-                        self.fit,
-                        self.zoom,
-                        video_aspect,
-                        window.viewport_size().width.into(),
-                        window.viewport_size().height.into(),
-                    ))
-                })
-            },
-        )
-        .when_some(self.error.clone(), |el, error| {
-            el.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(0))
-                    .px(px(40.))
-                    .text_color(rgb(0xffffff))
-                    .child(error),
-            )
-        })
-        // X11 drag uses bubbling; keep the parent hover live over controls.
-        .when(self.show_controls, |el| {
-            el.when(self.error.is_none(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            PressIconButton::new(
-                                "pip-play-pause",
-                                if self.playing {
-                                    "icons/pause.svg"
-                                } else {
-                                    "icons/play.svg"
-                                },
-                            )
-                            .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                            .size(56.0)
-                            .icon_size(30.0)
-                            .on_press(cx.listener(
-                                |this, _, window, cx| {
-                                    window.focus(&this.focus_handle, cx);
-                                    this.last_interaction = Instant::now();
-                                    this.app
-                                        .update(cx, |app, cx| app.video_toggle_play_pause(cx));
-                                },
-                            )),
-                        ),
-                )
+        div()
+            .size_full()
+            .relative()
+            .bg(rgb(0))
+            .rounded(px(10.0))
+            .overflow_hidden()
+            // Paint NativeView behind the interactive PiP drag/hover layer.
+            .when_some(native_view, |el, view| {
+                el.child(div().absolute().inset_0().child(view))
             })
             .child(
-                div().absolute().top(px(6.0)).right(px(6.0)).child(
-                    PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
-                        .when(!cfg!(target_os = "linux"), |button| button.occlude())
-                        .size(40.0)
-                        .icon_size(20.0)
-                        .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
-                ),
-            )
-        })
-        .when_some(
-            self.skip.as_ref().filter(|_| self.error.is_none()),
-            |el, (identity, skip)| {
-                let cancel = identity.clone();
-                let seek = identity.clone();
-                let label = skip.auto_skip_countdown.map_or_else(
-                    || skip.label.clone(),
-                    |seconds| format!("{} ({seconds}s)", skip.label),
-                );
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(px(10.))
-                        .right(px(10.))
-                        .flex()
-                        .gap_1()
-                        .text_color(rgb(0xffffff))
-                        .text_size(px(12.))
-                        .rounded(px(6.))
-                        .bg(gpui::rgba(0x000000cc))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when(skip.auto_skip_countdown.is_some(), |el| {
-                            el.child(
-                                div()
-                                    .id("pip-cancel-skip")
-                                    .p(px(8.))
-                                    .cursor_pointer()
-                                    .child("Cancel (C)")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.app.update(cx, |app, cx| {
-                                            cancel.perform(PromptAction::Cancel, app, cx);
-                                        });
-                                    })),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("pip-skip")
-                                .p(px(8.))
-                                .cursor_pointer()
-                                .child(format!("{label} (S)"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.app.update(cx, |app, cx| {
-                                        seek.perform(PromptAction::Skip, app, cx);
-                                    });
-                                })),
-                        ),
+                velorra::window_drag_region_with_double_click(
+                    "pip-player",
+                    cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.app
+                            .update(cx, |app, cx| app.video_toggle_play_pause(cx));
+                    }),
                 )
-            },
-        )
-        .child(velorra::window_resize_handles(window))
+                .track_focus(&self.focus_handle)
+                .absolute()
+                .inset_0()
+                .occlude()
+                .rounded(px(10.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                    this.last_interaction = Instant::now();
+                    if !this.show_controls {
+                        this.show_controls = true;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus_handle, cx);
+                    }),
+                )
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if !event.keystroke.modifiers.modified()
+                        && this.error.is_none()
+                        && let Some((identity, prompt)) = &this.skip
+                        && let Some(action) = PromptAction::shortcut(
+                            &event.keystroke.key,
+                            prompt.auto_skip_countdown.is_some(),
+                        )
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.app
+                                .update(cx, |app, cx| identity.perform(action, app, cx));
+                        }
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "space" => this
+                            .app
+                            .update(cx, |app, cx| app.video_toggle_play_pause(cx)),
+                        "left" => this
+                            .app
+                            .update(cx, |app, cx| app.video_seek_relative(-10.0, cx)),
+                        "right" => this
+                            .app
+                            .update(cx, |app, cx| app.video_seek_relative(10.0, cx)),
+                        "m" => this.app.update(cx, |app, cx| app.video_toggle_mute(cx)),
+                        "escape" | "p" => this.return_to_main(cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    this.last_interaction = Instant::now();
+                }))
+                .when(
+                    {
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.video_surface.is_none()
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            true
+                        }
+                    },
+                    |el| {
+                        el.when_some(self.frame.clone(), |el, frame| {
+                            el.child(super::player::video_image(
+                                frame,
+                                self.fit,
+                                self.zoom,
+                                video_aspect,
+                                window.viewport_size().width.into(),
+                                window.viewport_size().height.into(),
+                            ))
+                        })
+                    },
+                )
+                .when_some(self.error.clone(), |el, error| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(0))
+                            .px(px(40.))
+                            .text_color(rgb(0xffffff))
+                            .child(error),
+                    )
+                })
+                // X11 drag uses bubbling; keep the parent hover live over controls.
+                .when(self.show_controls, |el| {
+                    el.when(self.error.is_none(), |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    PressIconButton::new(
+                                        "pip-play-pause",
+                                        if self.playing {
+                                            "icons/pause.svg"
+                                        } else {
+                                            "icons/play.svg"
+                                        },
+                                    )
+                                    .when(!cfg!(target_os = "linux"), |button| button.occlude())
+                                    .size(56.0)
+                                    .icon_size(30.0)
+                                    .on_press(cx.listener(
+                                        |this, _, window, cx| {
+                                            window.focus(&this.focus_handle, cx);
+                                            this.last_interaction = Instant::now();
+                                            this.app.update(cx, |app, cx| {
+                                                app.video_toggle_play_pause(cx)
+                                            });
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
+                    .child(
+                        div().absolute().top(px(6.0)).right(px(6.0)).child(
+                            PressIconButton::new("pip-return", "icons/picture-in-picture.svg")
+                                .when(!cfg!(target_os = "linux"), |button| button.occlude())
+                                .size(40.0)
+                                .icon_size(20.0)
+                                .on_press(cx.listener(|this, _, _, cx| this.return_to_main(cx))),
+                        ),
+                    )
+                })
+                .when_some(
+                    self.skip.as_ref().filter(|_| self.error.is_none()),
+                    |el, (identity, skip)| {
+                        let cancel = identity.clone();
+                        let seek = identity.clone();
+                        let label = skip.auto_skip_countdown.map_or_else(
+                            || skip.label.clone(),
+                            |seconds| format!("{} ({seconds}s)", skip.label),
+                        );
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(10.))
+                                .right(px(10.))
+                                .flex()
+                                .gap_1()
+                                .text_color(rgb(0xffffff))
+                                .text_size(px(12.))
+                                .rounded(px(6.))
+                                .bg(gpui::rgba(0x000000cc))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .when(skip.auto_skip_countdown.is_some(), |el| {
+                                    el.child(
+                                        div()
+                                            .id("pip-cancel-skip")
+                                            .p(px(8.))
+                                            .cursor_pointer()
+                                            .child("Cancel (C)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.app.update(cx, |app, cx| {
+                                                    cancel.perform(PromptAction::Cancel, app, cx);
+                                                });
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("pip-skip")
+                                        .p(px(8.))
+                                        .cursor_pointer()
+                                        .child(format!("{label} (S)"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.app.update(cx, |app, cx| {
+                                                seek.perform(PromptAction::Skip, app, cx);
+                                            });
+                                        })),
+                                ),
+                        )
+                    },
+                )
+                .child(velorra::window_resize_handles(window)),
+            )
     }
 }
 
