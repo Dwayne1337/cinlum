@@ -129,7 +129,7 @@ The Rust 1.100.1 standard-library attribution inventory is retained in
 
 ## Complete Rust dependency inventory
 
-This build resolves **786 third-party Rust packages**. The list includes
+This build resolves **788 third-party Rust packages**. The list includes
 platform-specific, build, and test dependencies; an individual binary uses a subset.
 Versions and declared license expressions come from the locked source manifests.
 Multiple license choices remain choices; this list does not relicense dependencies.
@@ -516,6 +516,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [objc2-encode](https://github.com/madsmtm/objc2) | 4.1.0 | MIT | [Texts](licenses/upstream/objc2-encode-4.1.0/LICENSE.md) |
 | [objc2-foundation](https://github.com/madsmtm/objc2) | 0.2.2 | MIT | [Texts](licenses/rust/objc2-foundation-0.2.2/src/copying.rs) |
 | [objc2-foundation](https://github.com/madsmtm/objc2) | 0.3.2 | MIT | [Texts](licenses/rust/objc2-foundation-0.3.2/src/copying.rs) |
+| [objc2-io-kit](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-io-kit-0.3.2/LICENSE.md) |
 | [objc2-io-surface](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-io-surface-0.3.2/LICENSE.md) |
 | [objc2-metal](https://github.com/madsmtm/objc2) | 0.2.2 | MIT | [Texts](licenses/upstream/objc2-metal-0.2.2/LICENSE.txt) |
 | [objc2-metal](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-metal-0.3.2/LICENSE.md) |
@@ -693,6 +694,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [synstructure](https://github.com/mystor/synstructure) | 0.14.0 | MIT | [Texts](licenses/rust/synstructure-0.14.0/LICENSE) |
 | [sys-locale](https://github.com/1Password/sys-locale) | 0.3.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/sys-locale-0.3.2/LICENSE-APACHE) |
 | [sysinfo](https://github.com/GuillaumeGomez/sysinfo) | 0.31.4 | MIT | [Texts](licenses/rust/sysinfo-0.31.4/LICENSE) |
+| [sysinfo](https://github.com/GuillaumeGomez/sysinfo) | 0.40.5 | MIT | [Texts](licenses/rust/sysinfo-0.40.5/LICENSE) |
 | [taffy](https://github.com/DioxusLabs/taffy) | 0.16.1 | MIT | [Texts](licenses/upstream/taffy-0.16.1/LICENSE) |
 | [tagptr](https://github.com/oliver-giersch/tagptr.git) | 0.2.0 | MIT/Apache-2.0 | [Texts](licenses/rust/tagptr-0.2.0/LICENSE-APACHE) |
 | [tao-core-video-sys](https://crates.io/crates/tao-core-video-sys/0.2.0) | 0.2.0 | MIT | [Texts](licenses/rust/tao-core-video-sys-0.2.0/LICENSE) |

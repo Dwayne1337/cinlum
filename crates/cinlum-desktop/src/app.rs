@@ -5474,6 +5474,7 @@ impl CinlumApp {
                             dismissed_skips: HashSet::new(),
                             seek_dragging: false,
                             volume_dragging: false,
+                            volume_frame_pending: false,
                             seek_preview_ms: None,
                             seek_preview_x: 0.0,
                             bif: None,
@@ -6045,17 +6046,68 @@ impl CinlumApp {
         }
     }
 
+    fn send_video_volume(v: &mut ActiveVideoState) {
+        v.volume_frame_pending = false;
+        if let Some(p) = &v.player {
+            p.set_double("volume", v.volume * 100.0);
+            p.set_flag("mute", v.is_muted);
+        }
+    }
+
     pub fn video_set_volume(&mut self, vol: f64, cx: &mut Context<Self>) {
         if let Some(v) = &mut self.active_video {
             v.volume = vol.clamp(0.0, 1.0);
             v.is_muted = v.volume <= 0.005;
-            if let Some(p) = &v.player {
-                p.set_flag("mute", v.is_muted);
-                p.set_double("volume", v.volume * 100.0);
-            }
+            Self::send_video_volume(v);
             Self::set_video_toast(v, format!("Volume {}%", (v.volume * 100.0) as i32));
             cx.notify();
         }
+    }
+
+    pub fn video_drag_volume(
+        &mut self,
+        x: gpui::Pixels,
+        finish: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(v) = self.active_video.as_mut().filter(|v| v.volume_dragging) else {
+            return false;
+        };
+        v.last_interaction = Instant::now();
+        let bounds = *v.volume_bounds.lock().unwrap();
+        let mut volume = v.volume;
+        if let Some(b) = bounds.filter(|b| b.size.width > px(0.0)) {
+            let ratio = f32::from(x - b.origin.x) / f32::from(b.size.width);
+            volume = f64::from(ratio.clamp(0.0, 1.0));
+        }
+        if finish {
+            v.volume_dragging = false;
+            self.video_set_volume(volume, cx);
+            return true;
+        }
+        if v.volume == volume && v.is_muted == (volume <= 0.005) {
+            return true;
+        }
+        v.volume = volume;
+        v.is_muted = volume <= 0.005;
+        cx.notify();
+        // Coalesce pointer samples into one mpv update per frame. Release flushes
+        // synchronously, so a queued callback cannot overwrite the final value.
+        if !v.volume_frame_pending {
+            v.volume_frame_pending = true;
+            let owner = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, _| {
+                    if let Some(v) = &mut app.active_video
+                        && v.volume_frame_pending
+                    {
+                        Self::send_video_volume(v);
+                    }
+                });
+            });
+        }
+        true
     }
 
     pub fn video_adjust_volume(&mut self, delta: f64, cx: &mut Context<Self>) {

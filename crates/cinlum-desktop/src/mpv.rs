@@ -2046,14 +2046,18 @@ fn cache_budget_mib(target: cinlum_core::CacheAhead, total: u64, available: u64)
         .clamp(150, ceiling)
 }
 
+fn system_memory() -> (u64, u64) {
+    let Ok(mut system) = sysinfo::System::new() else {
+        // Unknown memory headroom keeps playback at the minimum cache budget.
+        return (0, 0);
+    };
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    (system.total_memory(), system.available_memory())
+}
+
 fn apply_cache_target(mut set: impl FnMut(&str, &str), settings: &AppSettings) {
-    let mut system = sysinfo::System::new();
-    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
-    let budget = cache_budget_mib(
-        settings.cache_ahead,
-        system.total_memory(),
-        system.available_memory(),
-    );
+    let (total, available) = system_memory();
+    let budget = cache_budget_mib(settings.cache_ahead, total, available);
     set("demuxer-max-bytes", &format!("{budget}MiB"));
     set("cache-secs", &cache_seconds(settings).to_string());
 }
@@ -2337,10 +2341,8 @@ mod transition_tests {
         use std::time::{Duration, Instant};
         // Five minutes of 192 kHz stereo PCM needs ~220 MiB. Exercise a
         // buffer larger than the old fixed cap when the host can afford it.
-        let mut system = sysinfo::System::new();
-        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
-        let rate = if system.available_memory() >= 2048 * MIB && system.total_memory() >= 4096 * MIB
-        {
+        let (total, available) = system_memory();
+        let rate = if available >= 2048 * MIB && total >= 4096 * MIB {
             192000
         } else {
             48000
