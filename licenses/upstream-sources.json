@@ -241,33 +241,33 @@
     ]
   },
   {
-    "package": "jni-0.22.4",
-    "revision": "5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7",
+    "package": "jni-0.22.5",
+    "revision": "f396f5a9d21583e62df38d78bb66b705167bdde3",
     "files": [
       {
-        "path": "licenses/upstream/jni-0.22.4/LICENSE-APACHE",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE",
+        "path": "licenses/upstream/jni-0.22.5/LICENSE-APACHE",
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "licenses/upstream/jni-0.22.4/LICENSE-MIT",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT",
+        "path": "licenses/upstream/jni-0.22.5/LICENSE-MIT",
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT",
         "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960"
       }
     ]
   },
   {
-    "package": "jni-macros-0.22.4",
-    "revision": "33045a124105c939d1e2cbdcb5a39e5d868ffa03",
+    "package": "jni-macros-0.22.5",
+    "revision": "f396f5a9d21583e62df38d78bb66b705167bdde3",
     "files": [
       {
-        "path": "licenses/upstream/jni-macros-0.22.4/LICENSE-APACHE",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-APACHE",
+        "path": "licenses/upstream/jni-macros-0.22.5/LICENSE-APACHE",
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "path": "licenses/upstream/jni-macros-0.22.4/LICENSE-MIT",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-MIT",
+        "path": "licenses/upstream/jni-macros-0.22.5/LICENSE-MIT",
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT",
         "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960"
       }
     ]
