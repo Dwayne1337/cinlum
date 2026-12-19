@@ -22,7 +22,7 @@ gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 png = "0.18.1"
-sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 smallvec = "1.16.6"
 tokio = { workspace = true }
 reqwest = { workspace = true }
