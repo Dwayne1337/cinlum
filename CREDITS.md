@@ -129,7 +129,7 @@ The Rust 1.100.1 standard-library attribution inventory is retained in
 
 ## Complete Rust dependency inventory
 
-This build resolves **786 third-party Rust packages**. The list includes
+This build resolves **788 third-party Rust packages**. The list includes
 platform-specific, build, and test dependencies; an individual binary uses a subset.
 Versions and declared license expressions come from the locked source manifests.
 Multiple license choices remain choices; this list does not relicense dependencies.
@@ -236,7 +236,6 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [cocoa-foundation](https://github.com/servo/core-foundation-rs) | 0.1.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/cocoa-foundation-0.1.2/LICENSE-APACHE) |
 | [codespan-reporting](https://github.com/brendanzab/codespan) | 0.13.1 | Apache-2.0 | [Texts](licenses/rust/codespan-reporting-0.13.1/LICENSE) |
 | [color_quant](https://github.com/image-rs/color_quant.git) | 1.1.0 | MIT | [Texts](licenses/rust/color_quant-1.1.0/LICENSE) |
-| [combine](https://github.com/Marwes/combine) | 4.6.10 | MIT | [Texts](licenses/rust/combine-4.6.10/LICENSE) |
 | [compression-codecs](https://github.com/Nullus157/async-compression) | 0.4.49 | MIT OR Apache-2.0 | [Texts](licenses/rust/compression-codecs-0.4.49/LICENSE-APACHE) |
 | [compression-core](https://github.com/Nullus157/async-compression) | 0.4.34 | MIT OR Apache-2.0 | [Texts](licenses/rust/compression-core-0.4.34/LICENSE-APACHE) |
 | [concurrent-queue](https://github.com/smol-rs/concurrent-queue) | 2.5.0 | Apache-2.0 OR MIT | [Texts](licenses/rust/concurrent-queue-2.5.0/LICENSE-APACHE) |
@@ -429,8 +428,8 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | [Texts](licenses/rust/jiff-tzdb-1.0.0/COPYING) |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 0.1.3 | Unlicense OR MIT | [Texts](licenses/rust/jiff-tzdb-platform-0.1.3/COPYING) |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | [Texts](licenses/rust/jiff-tzdb-platform-1.0.0/COPYING) |
-| [jni](https://github.com/jni-rs/jni-rs) | 0.22.4 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-0.22.4/LICENSE-APACHE) |
-| [jni-macros](https://github.com/jni-rs/jni-rs) | 0.22.4 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-macros-0.22.4/LICENSE-APACHE) |
+| [jni](https://github.com/jni-rs/jni-rs) | 0.22.5 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-0.22.5/LICENSE-APACHE) |
+| [jni-macros](https://github.com/jni-rs/jni-rs) | 0.22.5 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-macros-0.22.5/LICENSE-APACHE) |
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.3.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/jni-sys-0.3.1/LICENSE-APACHE) |
 | [jni-sys](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/jni-sys-0.4.1/LICENSE-APACHE) |
 | [jni-sys-macros](https://github.com/jni-rs/jni-sys) | 0.4.1 | MIT OR Apache-2.0 | [Texts](licenses/upstream/jni-sys-macros-0.4.1/LICENSE-APACHE) |
@@ -516,6 +515,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [objc2-encode](https://github.com/madsmtm/objc2) | 4.1.0 | MIT | [Texts](licenses/upstream/objc2-encode-4.1.0/LICENSE.md) |
 | [objc2-foundation](https://github.com/madsmtm/objc2) | 0.2.2 | MIT | [Texts](licenses/rust/objc2-foundation-0.2.2/src/copying.rs) |
 | [objc2-foundation](https://github.com/madsmtm/objc2) | 0.3.2 | MIT | [Texts](licenses/rust/objc2-foundation-0.3.2/src/copying.rs) |
+| [objc2-io-kit](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-io-kit-0.3.2/LICENSE.md) |
 | [objc2-io-surface](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-io-surface-0.3.2/LICENSE.md) |
 | [objc2-metal](https://github.com/madsmtm/objc2) | 0.2.2 | MIT | [Texts](licenses/upstream/objc2-metal-0.2.2/LICENSE.txt) |
 | [objc2-metal](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [Texts](licenses/upstream/objc2-metal-0.3.2/LICENSE.md) |
@@ -693,6 +693,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [synstructure](https://github.com/mystor/synstructure) | 0.14.0 | MIT | [Texts](licenses/rust/synstructure-0.14.0/LICENSE) |
 | [sys-locale](https://github.com/1Password/sys-locale) | 0.3.2 | MIT OR Apache-2.0 | [Texts](licenses/rust/sys-locale-0.3.2/LICENSE-APACHE) |
 | [sysinfo](https://github.com/GuillaumeGomez/sysinfo) | 0.31.4 | MIT | [Texts](licenses/rust/sysinfo-0.31.4/LICENSE) |
+| [sysinfo](https://github.com/GuillaumeGomez/sysinfo) | 0.40.5 | MIT | [Texts](licenses/rust/sysinfo-0.40.5/LICENSE) |
 | [taffy](https://github.com/DioxusLabs/taffy) | 0.16.1 | MIT | [Texts](licenses/upstream/taffy-0.16.1/LICENSE) |
 | [tagptr](https://github.com/oliver-giersch/tagptr.git) | 0.2.0 | MIT/Apache-2.0 | [Texts](licenses/rust/tagptr-0.2.0/LICENSE-APACHE) |
 | [tao-core-video-sys](https://crates.io/crates/tao-core-video-sys/0.2.0) | 0.2.0 | MIT | [Texts](licenses/rust/tao-core-video-sys-0.2.0/LICENSE) |
@@ -732,8 +733,8 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [tower-http](https://github.com/tower-rs/tower-http) | 0.6.11 | MIT | [Texts](licenses/rust/tower-http-0.6.11/LICENSE) |
 | [tower-layer](https://github.com/tower-rs/tower) | 0.3.3 | MIT | [Texts](licenses/rust/tower-layer-0.3.3/LICENSE) |
 | [tower-service](https://github.com/tower-rs/tower) | 0.3.3 | MIT | [Texts](licenses/rust/tower-service-0.3.3/LICENSE) |
-| [tracing](https://github.com/tokio-rs/tracing) | 0.1.44 | MIT | [Texts](licenses/rust/tracing-0.1.44/LICENSE) |
-| [tracing-attributes](https://github.com/tokio-rs/tracing) | 0.1.31 | MIT | [Texts](licenses/rust/tracing-attributes-0.1.31/LICENSE) |
+| [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT | [Texts](licenses/rust/tracing-0.1.45/LICENSE) |
+| [tracing-attributes](https://github.com/tokio-rs/tracing) | 0.1.32 | MIT | [Texts](licenses/rust/tracing-attributes-0.1.32/LICENSE) |
 | [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.36 | MIT | [Texts](licenses/rust/tracing-core-0.1.36/LICENSE) |
 | [try-lock](https://github.com/seanmonstar/try-lock) | 0.2.5 | MIT | [Texts](licenses/rust/try-lock-0.2.5/LICENSE) |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/ttf-parser-0.25.1/LICENSE-APACHE) |
@@ -833,6 +834,7 @@ Multiple license choices remain choices; this list does not relicense dependenci
 | [windows-interface](https://github.com/microsoft/windows-rs) | 0.57.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-interface-0.57.0/license-apache-2.0) |
 | [windows-interface](https://github.com/microsoft/windows-rs) | 0.59.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-interface-0.59.3/license-apache-2.0) |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.1.3 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-link-0.1.3/license-apache-2.0) |
+| [windows-link](https://github.com/microsoft/windows-rs) | 0.100.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-link-0.100.0/license-apache-2.0) |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.101.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-link-0.101.0/license-apache-2.0) |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.2.1 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-link-0.2.1/license-apache-2.0) |
 | [windows-numerics](https://github.com/microsoft/windows-rs) | 0.2.0 | MIT OR Apache-2.0 | [Texts](licenses/rust/windows-numerics-0.2.0/license-apache-2.0) |
@@ -948,7 +950,7 @@ Their original repositories provide their source, license, and attribution.
 | `actions/checkout` | [3d3c42e5aac5](https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1) |
 | `actions/dependency-review-action` | [bbc44d14a204](https://github.com/actions/dependency-review-action/tree/bbc44d14a204704ccc493733616cd1e93a0321ec) |
 | `actions/download-artifact` | [9000827ccba6](https://github.com/actions/download-artifact/tree/9000827ccba6bdab643e8b6fd33ac0654aef8333) |
-| `actions/setup-dotnet` | [26b0ec14cb23](https://github.com/actions/setup-dotnet/tree/26b0ec14cb23fa6904739307f278c14f94c95bf1) |
+| `actions/setup-dotnet` | [0f4a354dd554](https://github.com/actions/setup-dotnet/tree/0f4a354dd5547a28c70b7853dbd95d5b67886e73) |
 | `actions/setup-java` | [d1374f8ac744](https://github.com/actions/setup-java/tree/d1374f8ac74474200d16ef8ecee22c7ae7a51880) |
 | `actions/setup-python` | [6d4fd22b2046](https://github.com/actions/setup-python/tree/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0) |
 | `actions/upload-artifact` | [cf430e030ddb](https://github.com/actions/upload-artifact/tree/cf430e030ddbb5b0abf93d22962f4752f3646cd9) |

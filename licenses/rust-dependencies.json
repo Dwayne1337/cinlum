@@ -2120,24 +2120,6 @@
     },
     {
       "authors": [
-        "Markus Westerlind <marwes91@gmail.com>"
-      ],
-      "homepage": null,
-      "license": "MIT",
-      "name": "combine",
-      "notices": [
-        {
-          "path": "licenses/rust/combine-4.6.10/LICENSE",
-          "sha256": "9bbc1b3dc4674a9ebb12c2a62f54fe3c08672539717f8d05828f684b6cc419a3"
-        }
-      ],
-      "repository": "https://github.com/Marwes/combine",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "4975c25ba6a0c525b83d1595ce81a38c8fdfe494c9d54a16d4b5509c57f8dc22",
-      "version": "4.6.10"
-    },
-    {
-      "authors": [
         "Wim Looman <wim@nemo157.com>",
         "Allen Bui <fairingrey@gmail.com>"
       ],
@@ -6138,20 +6120,20 @@
       "name": "jni",
       "notices": [
         {
-          "path": "licenses/upstream/jni-0.22.4/LICENSE-APACHE",
+          "path": "licenses/upstream/jni-0.22.5/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE"
+          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE"
         },
         {
-          "path": "licenses/upstream/jni-0.22.4/LICENSE-MIT",
+          "path": "licenses/upstream/jni-0.22.5/LICENSE-MIT",
           "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
-          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT"
+          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT"
         }
       ],
       "repository": "https://github.com/jni-rs/jni-rs",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498",
-      "version": "0.22.4"
+      "source_checksum": "4248e6ad2d64f22d2571c2797765524dd5b54edb4fa77179bdee2130d85baf34",
+      "version": "0.22.5"
     },
     {
       "authors": [],
@@ -6160,20 +6142,20 @@
       "name": "jni-macros",
       "notices": [
         {
-          "path": "licenses/upstream/jni-macros-0.22.4/LICENSE-APACHE",
+          "path": "licenses/upstream/jni-macros-0.22.5/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-APACHE"
+          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE"
         },
         {
-          "path": "licenses/upstream/jni-macros-0.22.4/LICENSE-MIT",
+          "path": "licenses/upstream/jni-macros-0.22.5/LICENSE-MIT",
           "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
-          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-MIT"
+          "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT"
         }
       ],
       "repository": "https://github.com/jni-rs/jni-rs",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3",
-      "version": "0.22.4"
+      "source_checksum": "672258ce91341391d5c8d2cea722d54890592df5f63c388d8316d01814fb38f9",
+      "version": "0.22.5"
     },
     {
       "authors": [
@@ -8001,6 +7983,23 @@
       "repository": "https://github.com/madsmtm/objc2",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272",
+      "version": "0.3.2"
+    },
+    {
+      "authors": [],
+      "homepage": null,
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "name": "objc2-io-kit",
+      "notices": [
+        {
+          "path": "licenses/upstream/objc2-io-kit-0.3.2/LICENSE.md",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+        }
+      ],
+      "repository": "https://github.com/madsmtm/objc2",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15",
       "version": "0.3.2"
     },
     {
@@ -11789,6 +11788,24 @@
     },
     {
       "authors": [
+        "Guillaume Gomez <guillaume1.gomez@gmail.com>"
+      ],
+      "homepage": null,
+      "license": "MIT",
+      "name": "sysinfo",
+      "notices": [
+        {
+          "path": "licenses/rust/sysinfo-0.40.5/LICENSE",
+          "sha256": "1f14f9ce70a5fdedab449bb32cd7d3f20e6e9d18c2a2b74221fc203db8684d43"
+        }
+      ],
+      "repository": "https://github.com/GuillaumeGomez/sysinfo",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad",
+      "version": "0.40.5"
+    },
+    {
+      "authors": [
         "Alice Cecile <alice.i.cecile@gmail.com>",
         "Johnathan Kelley <jkelleyrtp@gmail.com>",
         "Nico Burns <nico@nicoburns.com>"
@@ -12588,14 +12605,14 @@
       "name": "tracing",
       "notices": [
         {
-          "path": "licenses/rust/tracing-0.1.44/LICENSE",
+          "path": "licenses/rust/tracing-0.1.45/LICENSE",
           "sha256": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
         }
       ],
       "repository": "https://github.com/tokio-rs/tracing",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100",
-      "version": "0.1.44"
+      "source_checksum": "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77",
+      "version": "0.1.45"
     },
     {
       "authors": [
@@ -12608,14 +12625,14 @@
       "name": "tracing-attributes",
       "notices": [
         {
-          "path": "licenses/rust/tracing-attributes-0.1.31/LICENSE",
+          "path": "licenses/rust/tracing-attributes-0.1.32/LICENSE",
           "sha256": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
         }
       ],
       "repository": "https://github.com/tokio-rs/tracing",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da",
-      "version": "0.1.31"
+      "source_checksum": "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64",
+      "version": "0.1.32"
     },
     {
       "authors": [
@@ -14726,6 +14743,26 @@
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "source_checksum": "5e6ad25900d524eaabdbbb96d20b4311e1e7ae1699af4fb28c17ae66c80d798a",
       "version": "0.1.3"
+    },
+    {
+      "authors": [],
+      "homepage": null,
+      "license": "MIT OR Apache-2.0",
+      "name": "windows-link",
+      "notices": [
+        {
+          "path": "licenses/rust/windows-link-0.100.0/license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "path": "licenses/rust/windows-link-0.100.0/license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "repository": "https://github.com/microsoft/windows-rs",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415",
+      "version": "0.100.0"
     },
     {
       "authors": [],

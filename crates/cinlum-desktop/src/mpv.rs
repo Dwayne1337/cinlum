@@ -2048,7 +2048,7 @@ fn cache_budget_mib(target: cinlum_core::CacheAhead, total: u64, available: u64)
 
 fn apply_cache_target(mut set: impl FnMut(&str, &str), settings: &AppSettings) {
     let mut system = sysinfo::System::new();
-    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
     let budget = cache_budget_mib(
         settings.cache_ahead,
         system.total_memory(),
@@ -2338,7 +2338,7 @@ mod transition_tests {
         // Five minutes of 192 kHz stereo PCM needs ~220 MiB. Exercise a
         // buffer larger than the old fixed cap when the host can afford it.
         let mut system = sysinfo::System::new();
-        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
         let rate = if system.available_memory() >= 2048 * MIB && system.total_memory() >= 4096 * MIB
         {
             192000
