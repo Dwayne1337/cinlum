@@ -63,6 +63,41 @@ fn resizing_fits_picture_without_double_letterboxing() {
     assert_eq!(fit_frame_scale(2.0, 2.0, 0.5), 1.0);
 }
 
+// The HUD occludes the player root. Capture the full gesture even when the
+// pointer crosses another control or leaves the narrow volume track.
+fn capture_volume_drag(window: &mut gpui::Window, owner: gpui::WeakEntity<CinlumApp>) {
+    let moves = owner.clone();
+    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+        if phase.capture()
+            && moves
+                .update(cx, |app, cx| {
+                    if !event.dragging() {
+                        if let Some(v) = &mut app.active_video {
+                            v.volume_dragging = false;
+                        }
+                        return false;
+                    }
+                    app.video_drag_volume(event.position.x, false, window, cx)
+                })
+                .unwrap_or(false)
+        {
+            cx.stop_propagation();
+        }
+    });
+    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+        if phase.capture()
+            && event.button == MouseButton::Left
+            && owner
+                .update(cx, |app, cx| {
+                    app.video_drag_volume(event.position.x, true, window, cx)
+                })
+                .unwrap_or(false)
+        {
+            cx.stop_propagation();
+        }
+    });
+}
+
 /// Full-window cinematic GPUI video player overlay powered by cross-platform libmpv BGRA frames.
 pub fn render_video_player(
     this: &CinlumApp,
@@ -90,7 +125,7 @@ pub fn render_video_player(
     let subtitle_line = media_subtitle_line(&v.item);
     let scrub_bounds_paint = v.scrub_bounds.clone();
     let vol_bounds_paint = v.volume_bounds.clone();
-    let vol_bounds_click = v.volume_bounds.clone();
+    let volume_owner = cx.entity().downgrade();
 
     #[cfg(target_os = "macos")]
     let native_surface = this
@@ -139,33 +174,12 @@ pub fn render_video_player(
                     };
                     if ev.pressed_button != Some(MouseButton::Left) {
                         v.seek_dragging = false;
-                        v.volume_dragging = false;
                         return;
                     }
-                    let (seek, volume) = (v.seek_dragging, v.volume_dragging);
-                    if seek {
+                    if v.seek_dragging {
                         app.video_hover_seek(ev.position.x, window, cx);
                     }
-                    if volume {
-                        let bounds = app
-                            .active_video
-                            .as_ref()
-                            .and_then(|v| *v.volume_bounds.lock().unwrap());
-                        if let Some(b) = bounds {
-                            let x: f32 = (ev.position.x - b.origin.x).into();
-                            let w: f32 = b.size.width.into();
-                            app.video_set_volume((x / w.max(1.0)).clamp(0.0, 1.0) as f64, cx);
-                        }
-                    }
                 }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|app, _, _, _| {
-                        if let Some(v) = &mut app.active_video {
-                            v.volume_dragging = false;
-                        }
-                    }),
-                )
                 // 1. Live GPU video surface (clicks here either close open popovers or toggle play/pause; double-click = fullscreen)
                 .child(
                     div()
@@ -1036,21 +1050,12 @@ pub fn render_video_player(
                                 .cursor_pointer()
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |app, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(v) = &mut app.active_video {
                                             v.volume_dragging = true;
                                         }
-                                        if let Some(bounds) = *vol_bounds_click.lock().unwrap() {
-                                            let width: f32 = bounds.size.width.into();
-                                            let x: f32 = (ev.position.x - bounds.origin.x).into();
-                                            if width > 1.0 {
-                                                app.video_set_volume(
-                                                    (x / width).clamp(0.0, 1.0) as f64,
-                                                    cx,
-                                                );
-                                            }
-                                        }
+                                        app.video_drag_volume(ev.position.x, false, window, cx);
                                     }),
                                 )
                                 .child(
@@ -1058,7 +1063,9 @@ pub fn render_video_player(
                                         move |bounds, _, _| {
                                             *vol_bounds_paint.lock().unwrap() = Some(bounds);
                                         },
-                                        |_, _, _, _| {},
+                                        move |_, _, window, _| {
+                                            capture_volume_drag(window, volume_owner.clone());
+                                        },
                                     )
                                     .absolute()
                                     .inset_0(),
