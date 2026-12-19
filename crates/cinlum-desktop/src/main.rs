@@ -271,6 +271,13 @@ fn attach_debug_bridge(cx: &mut App) {
                         "show_controls": video.show_controls,
                         "seek_preview_ms": video.seek_preview_ms,
                         "menu_open": video.panel.is_some() || video.show_audio_menu || video.show_sub_menu || video.show_chapters_menu,
+                        "volume_bounds": video.volume_bounds.lock().unwrap().map(|b| [
+                            f32::from(b.origin.x), f32::from(b.origin.y),
+                            f32::from(b.size.width), f32::from(b.size.height),
+                        ]),
+                        "volume_dragging": video.volume_dragging,
+                        "mpv_volume": video.player.as_ref().and_then(|p| p.get_double("volume")),
+                        "mpv_muted": video.player.as_ref().and_then(|p| p.get_flag("mute")),
                         "timeline_bounds": video.scrub_bounds.lock().unwrap().map(|b| [
                             f32::from(b.origin.x), f32::from(b.origin.y),
                             f32::from(b.size.width), f32::from(b.size.height),
