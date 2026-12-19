@@ -1183,7 +1183,7 @@ pub fn render_video_player(
                                                 ))
                                                 .top_0()
                                                 .h_full()
-                                                .w(px(3.0))
+                                                .w(px(1.0))
                                                 .bg(rgba(0x000000E0))
                                         }),
                                 ),
