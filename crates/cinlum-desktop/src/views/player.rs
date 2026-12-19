@@ -573,6 +573,7 @@ pub fn render_video_player(
                     el.child(
                         div()
                             .id("player-top-hud")
+                            .text_size(px(13.0))
                             .absolute()
                             .top_0()
                             .left_0()
@@ -624,7 +625,6 @@ pub fn render_video_player(
                                             .items_center()
                                             .gap(px(5.0))
                                             .text_color(rgb(0xFFFFFF))
-                                            .text_size(px(13.0))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .cursor_pointer()
                                             .child(icon_svg(
@@ -654,7 +654,6 @@ pub fn render_video_player(
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .text_ellipsis()
-                                                    .text_size(px(16.0))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(rgb(0xFFFFFF))
                                                     .child(SharedString::from(
@@ -666,7 +665,6 @@ pub fn render_video_player(
                                                     div()
                                                         .flex_none()
                                                         .whitespace_nowrap()
-                                                        .text_size(px(12.0))
                                                         .text_color(rgb(0xC2C9D6))
                                                         .child(SharedString::from(subtitle_line)),
                                                 )
@@ -928,6 +926,24 @@ pub fn render_video_player(
                         .flex_none()
                         .flex()
                         .items_center()
+                        .when(
+                            v.queue
+                                .iter()
+                                .position(|i| i.id == v.item.id)
+                                .is_some_and(|i| i > 0),
+                            |el| {
+                                el.child(hud_icon_button(
+                                    this,
+                                    "hud-previous-episode",
+                                    "icons/skip-back.svg",
+                                    None,
+                                    false,
+                                    p,
+                                    |app, window, cx| app.video_step_episode(-1, window, cx),
+                                    cx,
+                                ))
+                            },
+                        )
                         .child(hud_icon_button(
                             this,
                             "hud-back-10",
@@ -973,7 +989,22 @@ pub fn render_video_player(
                             p,
                             |app, _, cx| app.video_seek_relative(10.0, cx),
                             cx,
-                        ));
+                        ))
+                        .when(
+                            this.video_queue.next().is_some() || v.session.next_item.is_some(),
+                            |el| {
+                                el.child(hud_icon_button(
+                                    this,
+                                    "hud-next-episode",
+                                    "icons/skip-forward.svg",
+                                    None,
+                                    false,
+                                    p,
+                                    |app, window, cx| app.video_step_episode(1, window, cx),
+                                    cx,
+                                ))
+                            },
+                        );
                     let volume = div()
                         .flex_none()
                         .flex()
@@ -1180,55 +1211,18 @@ pub fn render_video_player(
                             .child(
                                 div()
                                     .id("player-transport-row")
+                                    .text_size(px(12.0))
+                                    .whitespace_nowrap()
                                     .w_full()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(transport_and_volume)
-                                    .when(
-                                        v.queue
-                                            .iter()
-                                            .position(|i| i.id == v.item.id)
-                                            .is_some_and(|i| i > 0),
-                                        |el| {
-                                            el.child(hud_icon_button(
-                                                this,
-                                                "hud-previous-episode",
-                                                "icons/skip-back.svg",
-                                                None,
-                                                false,
-                                                p,
-                                                |app, window, cx| {
-                                                    app.video_step_episode(-1, window, cx)
-                                                },
-                                                cx,
-                                            ))
-                                        },
-                                    )
-                                    .when(
-                                        this.video_queue.next().is_some()
-                                            || v.session.next_item.is_some(),
-                                        |el| {
-                                            el.child(hud_icon_button(
-                                                this,
-                                                "hud-next-episode",
-                                                "icons/skip-forward.svg",
-                                                None,
-                                                false,
-                                                p,
-                                                |app, window, cx| {
-                                                    app.video_step_episode(1, window, cx)
-                                                },
-                                                cx,
-                                            ))
-                                        },
-                                    )
                                     .child(
                                         div()
                                             .flex_none()
                                             .w(px(48.0))
                                             .text_right()
-                                            .text_size(px(12.0))
                                             .text_color(rgb(0xECEFF6))
                                             .child(SharedString::from(format_duration_ms(
                                                 v.current_time_ms,
@@ -1239,7 +1233,6 @@ pub fn render_video_player(
                                         div()
                                             .flex_none()
                                             .w(px(48.0))
-                                            .text_size(px(12.0))
                                             .text_color(rgb(0xA3A3A3))
                                             .child(SharedString::from(format_duration_ms(
                                                 v.duration_ms,
@@ -1250,14 +1243,13 @@ pub fn render_video_player(
                                             v.duration_ms,
                                             v.current_time_ms,
                                             v.speed,
-                                            v.is_playing,
                                         ),
                                         |el, label| {
                                             el.child(
                                                 div()
                                                     .id("player-finish-time")
+                                                    .w(px(84.0))
                                                     .flex_none()
-                                                    .text_size(px(11.0))
                                                     .text_color(rgb(0xA3A3A3))
                                                     .child(SharedString::from(label)),
                                             )
@@ -1702,7 +1694,6 @@ fn hud_icon_button(
         .items_center()
         .gap(px(6.0))
         .text_color(fg)
-        .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(svg().path(icon_path).size(px(15.0)).text_color(fg))
         .when_some(label, |el, txt| {
