@@ -1052,6 +1052,7 @@ pub struct ActiveVideoState {
     pub dismissed_skips: HashSet<String>,
     pub seek_dragging: bool,
     pub volume_dragging: bool,
+    pub volume_frame_pending: bool,
     pub seek_preview_ms: Option<i64>,
     pub seek_preview_x: f32,
     pub bif: Option<std::sync::Arc<crate::playback::BifIndex>>,

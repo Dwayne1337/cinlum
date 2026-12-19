@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "project": "cinlum",
+  "platforms": [
+    "android",
+    "ios",
+    "linux",
+    "macos",
+    "tvos",
+    "windows"
+  ],
+  "groups": [],
+  "signing": "Unsigned Apple checks, debug Android key only. Release signing is separate.",
+  "checks": [
+    {
+      "name": "compile-linux",
+      "platform": "linux",
+      "level": "compile",
+      "toolchains": {
+        "rust": "1.100.1"
+      },
+      "setup": "bash scripts/ci/github-linux-deps.sh",
+      "command": "cargo build --locked --workspace --profile ci"
+    },
+    {
+      "name": "compile-macos",
+      "platform": "macos",
+      "level": "compile",
+      "toolchains": {
+        "rust": "1.100.1"
+      },
+      "setup": "cargo -V",
+      "command": "cargo build --locked --workspace --profile ci"
+    },
+    {
+      "name": "compile-windows",
+      "platform": "windows",
+      "level": "compile",
+      "toolchains": {
+        "rust": "1.100.1"
+      },
+      "setup": "cargo -V",
+      "command": "cargo build --locked --workspace --profile ci"
+    },
+    {
+      "name": "compile-ios",
+      "platform": "ios",
+      "level": "compile",
+      "toolchains": {
+        "xcode": "26",
+        "rust": "1.100.1",
+        "targets": "aarch64-apple-ios",
+        "xcodegen": "2.49.0"
+      },
+      "setup": "git init -q && git -c user.name=Fleet -c user.email=runner@example.invalid commit --allow-empty -qm build",
+      "command": "bash scripts/ci/github-apple.sh iOS device"
+    },
+    {
+      "name": "compile-tvos",
+      "platform": "tvos",
+      "level": "compile",
+      "toolchains": {
+        "xcode": "26",
+        "rust": "1.100.1",
+        "targets": "aarch64-apple-tvos",
+        "xcodegen": "2.49.0"
+      },
+      "setup": "git init -q && git -c user.name=Fleet -c user.email=runner@example.invalid commit --allow-empty -qm build",
+      "command": "bash scripts/ci/github-apple.sh tvOS device"
+    },
+    {
+      "name": "package-android",
+      "platform": "android",
+      "level": "package",
+      "toolchains": {
+        "rust": "1.100.1",
+        "jdk": "17",
+        "gradle": "9.9.4",
+        "targets": "aarch64-linux-android,x86_64-linux-android",
+        "android": "platforms;android-37.1,build-tools;36.0.0,ndk;28.2.13676358"
+      },
+      "cwd": "apps/android",
+      "command": "bash gradlew --no-daemon -PcinlumAbis=x86_64 :app:assembleDebug"
+    },
+    {
+      "name": "site",
+      "platform": "linux",
+      "level": "package",
+      "toolchains": {
+        "node": "24",
+        "npm": "11"
+      },
+      "command": "VERCEL_ENV=production node site/build.cjs"
+    }
+  ]
+}
