@@ -757,6 +757,10 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
             .iter()
             .map(|d| {
                 let did = d.id.clone();
+                let artwork = d.thumb_url.as_deref().map(|url| {
+                    this.images
+                        .visible_image(url, 256, this.tokio.clone(), 10.0)
+                });
                 let pct = (d.progress * 100.0).clamp(0.0, 100.0);
                 div()
                     .p(px(14.0))
@@ -768,6 +772,25 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                     .items_center()
                     .justify_between()
                     .gap_4()
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .h(px(108.0))
+                            .flex_none()
+                            .rounded(px(8.0))
+                            .overflow_hidden()
+                            .bg(p.bg)
+                            .child(match artwork {
+                                Some(image) => image,
+                                None => div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(super::icon_svg("icons/film.svg", 20.0, p.text_subtle))
+                                    .into_any_element(),
+                            }),
+                    )
                     .child(
                         div()
                             .flex_1()

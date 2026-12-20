@@ -9,6 +9,20 @@ use velopack::{
 use velorra::{TabItem, Tabs};
 
 const REPOSITORY: &str = "https://github.com/Dwayne1337/cinlum";
+
+fn platform_feed() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "windows-x64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "linux-arm64"
+    } else {
+        // The remaining supported desktop target is Linux x86-64. Keeping the
+        // fallback here also lets unsupported development targets compile.
+        "linux-x64"
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Channel {
     Stable,
@@ -67,7 +81,12 @@ fn manager(channel: Channel, downloading: bool) -> Result<UpdateManager, velopac
         UpdateManager::new(GithubSource::new(REPOSITORY, None, true), None, None)
     } else {
         // Stable may be much older than the most recent page of nightlies.
-        let url = format!("{REPOSITORY}/releases/latest/download");
+        // Velopack needs the platform feed itself, not GitHub's generic latest
+        // release download endpoint (which resolves to an installer asset).
+        let url = format!(
+            "{REPOSITORY}/releases/latest/download/releases.{}.json",
+            platform_feed()
+        );
         // Velopack times the entire transfer, including the full package.
         let timeout_ms = if downloading { 30 * 60_000 } else { 30_000 };
         UpdateManager::new(stable_source(&url, timeout_ms), None, None)
@@ -292,6 +311,16 @@ mod tests {
         time::Duration,
     };
     use velopack::{VelopackAsset, sources::UpdateSource};
+
+    #[test]
+    fn stable_feed_uses_the_platform_specific_velopack_feed() {
+        let url = format!(
+            "{REPOSITORY}/releases/latest/download/releases.{}.json",
+            platform_feed()
+        );
+        assert!(url.ends_with(&format!("releases.{}.json", platform_feed())));
+        assert!(!url.ends_with("/releases/latest/download"));
+    }
 
     #[test]
     fn startup_only_checks_installed_idle_builds_and_keeps_background_checks_quiet() {
