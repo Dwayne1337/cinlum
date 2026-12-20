@@ -10,19 +10,6 @@ use velorra::{TabItem, Tabs};
 
 const REPOSITORY: &str = "https://github.com/Dwayne1337/cinlum";
 
-fn platform_feed() -> &'static str {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "macos-arm64"
-    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "windows-x64"
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        "linux-arm64"
-    } else {
-        // The remaining supported desktop target is Linux x86-64. Keeping the
-        // fallback here also lets unsupported development targets compile.
-        "linux-x64"
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Channel {
     Stable,
@@ -65,9 +52,11 @@ enum State {
     DownloadFailed,
 }
 
-fn stable_source(url: &str, timeout_ms: u64) -> HttpSource {
+fn stable_source(repository: &str, timeout_ms: u64) -> HttpSource {
+    // Velopack appends releases.<channel>.json or the package filename to this directory.
+    let url = format!("{repository}/releases/latest/download");
     HttpSource::new_with_options(
-        url,
+        &url,
         velopack::HttpOptions {
             TimeoutMilliseconds: timeout_ms,
             ..Default::default()
@@ -81,15 +70,9 @@ fn manager(channel: Channel, downloading: bool) -> Result<UpdateManager, velopac
         UpdateManager::new(GithubSource::new(REPOSITORY, None, true), None, None)
     } else {
         // Stable may be much older than the most recent page of nightlies.
-        // Velopack needs the platform feed itself, not GitHub's generic latest
-        // release download endpoint (which resolves to an installer asset).
-        let url = format!(
-            "{REPOSITORY}/releases/latest/download/releases.{}.json",
-            platform_feed()
-        );
         // Velopack times the entire transfer, including the full package.
         let timeout_ms = if downloading { 30 * 60_000 } else { 30_000 };
-        UpdateManager::new(stable_source(&url, timeout_ms), None, None)
+        UpdateManager::new(stable_source(REPOSITORY, timeout_ms), None, None)
     }
 }
 
@@ -305,22 +288,12 @@ fn start(app: &mut CinlumApp, cx: &mut Context<CinlumApp>) {
 mod tests {
     use super::*;
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Write},
         net::TcpListener,
         thread,
         time::Duration,
     };
     use velopack::{VelopackAsset, sources::UpdateSource};
-
-    #[test]
-    fn stable_feed_uses_the_platform_specific_velopack_feed() {
-        let url = format!(
-            "{REPOSITORY}/releases/latest/download/releases.{}.json",
-            platform_feed()
-        );
-        assert!(url.ends_with(&format!("releases.{}.json", platform_feed())));
-        assert!(!url.ends_with("/releases/latest/download"));
-    }
 
     #[test]
     fn startup_only_checks_installed_idle_builds_and_keeps_background_checks_quiet() {
@@ -396,8 +369,9 @@ mod tests {
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
-                let mut request = [0; 4096];
-                assert!(socket.read(&mut request).unwrap() > 0);
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                assert!(request.starts_with("GET /releases/latest/download/update.nupkg "));
                 if stall {
                     thread::sleep(Duration::from_millis(750));
                 }
