@@ -1643,6 +1643,8 @@ pub struct CinlumApp {
     observed_media: Option<RoomMedia>,
     pub toast: Option<String>,
     watchlist_toast_deadline: Option<Instant>,
+    toast_deadline: Option<Instant>,
+    toast_deadline_message: Option<String>,
     pub error_banner: Option<String>,
 
     // Reusable GPUI text inputs
@@ -1987,6 +1989,8 @@ impl CinlumApp {
             observed_media: None,
             toast: None,
             watchlist_toast_deadline: None,
+            toast_deadline: None,
+            toast_deadline_message: None,
             error_banner: None,
             search_input,
             search_scroll: gpui::ScrollHandle::new(),
@@ -2086,13 +2090,36 @@ impl CinlumApp {
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
         if expire_watchlist_toast(
             &mut self.toast,
             &mut self.watchlist_toast_deadline,
-            Instant::now(),
+            now,
         ) {
             self.watch_notices.show_deferred(&mut self.toast);
             cx.notify();
+        }
+        // Ordinary confirmations are transient. Watch-status notices have a
+        // separate lifecycle because they remain visible until acknowledged.
+        if self.toast.is_none() {
+            self.toast_deadline = None;
+            self.toast_deadline_message = None;
+        } else if !is_watch_notice(self.toast.as_deref())
+            && self.watchlist_toast_deadline.is_none()
+        {
+            let message_changed = self.toast_deadline_message.as_deref() != self.toast.as_deref();
+            if message_changed || self.toast_deadline.is_none() {
+                self.toast_deadline_message = self.toast.clone();
+                self.toast_deadline = Some(now + Duration::from_secs(3));
+            } else if self.toast_deadline.is_some_and(|deadline| now >= deadline) {
+                self.toast = None;
+                self.toast_deadline = None;
+                self.toast_deadline_message = None;
+                cx.notify();
+            }
+        } else {
+            self.toast_deadline = None;
+            self.toast_deadline_message = None;
         }
         // 1. Drain any pending cinlum:// deep links
         if self
