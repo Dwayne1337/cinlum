@@ -109,6 +109,21 @@ pub fn render_video_player(
         return div().into_any_element();
     };
 
+    let remaining_ms = v.duration_ms - v.current_time_ms;
+    let queued = this.video_queue.next();
+    let queued_id = queued.map(|entry| entry.id);
+    let next_up = queued
+        .map(|entry| &entry.item)
+        .or(v.session.next_item.as_ref())
+        .filter(|_| {
+            this.settings.auto_play_next
+                && !v.next_up_cancelled
+                && !v.sleep_at_end
+                && v.error.is_none()
+                && v.duration_ms > 0
+                && (1..=30_000).contains(&remaining_ms)
+                && this.can_advance_video()
+        });
     let viewport_width: f32 = window.viewport_size().width.into();
     let show_labels = viewport_width >= 1440.0;
     let speed_label = format!("{}x", v.speed);
@@ -314,90 +329,6 @@ pub fn render_video_player(
                             ),
                     )
                 })
-                .when(
-                    this.settings.auto_play_next
-                        && !v.next_up_cancelled
-                        && !v.sleep_at_end
-                        && v.duration_ms > 0
-                        && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms))
-                        && (this.video_queue.next().is_some() || v.session.next_item.is_some())
-                        && this.can_advance_video(),
-                    |el| {
-                        let queued = this.video_queue.next();
-                        let queued_id = queued.map(|entry| entry.id);
-                        let next = queued
-                            .map(|entry| &entry.item)
-                            .or(v.session.next_item.as_ref())
-                            .unwrap()
-                            .clone();
-                        el.child(
-                            div()
-                                .absolute()
-                                .right(px(24.0))
-                                .bottom(px(160.0))
-                                .w(px(320.0))
-                                .p_4()
-                                .rounded(px(12.0))
-                                .bg(rgba(0x111111EE))
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(div().text_size(px(11.0)).text_color(rgb(0xA3A3A3)).child(
-                                    SharedString::from(format!(
-                                        "UP NEXT · {}s",
-                                        ((v.duration_ms - v.current_time_ms) / 1000).max(0)
-                                    )),
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .text_color(rgb(0xFFFFFF))
-                                        .child(SharedString::from(next.title.clone())),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .child(super::player_settings::small_button(
-                                            "play-up-next".into(),
-                                            "Play now".into(),
-                                            true,
-                                            p,
-                                            move |app, window, cx| {
-                                                if app.can_advance_video() {
-                                                    if let Some(id) = queued_id {
-                                                        app.play_queued(id, true, window, cx)
-                                                    } else {
-                                                        app.play_item(
-                                                            next.clone(),
-                                                            None,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            cx,
-                                        ))
-                                        .child(super::player_settings::small_button(
-                                            "cancel-up-next".into(),
-                                            "Cancel".into(),
-                                            false,
-                                            p,
-                                            |app, _, cx| {
-                                                if let Some(v) = &mut app.active_video {
-                                                    v.next_up_cancelled = true;
-                                                }
-                                                cx.notify();
-                                            },
-                                            cx,
-                                        )),
-                                ),
-                        )
-                    },
-                )
                 // 2. Error card (occludes clicks so it never toggles play/pause)
                 .when_some(v.error.clone(), |el, err| {
                     el.child(
@@ -509,56 +440,104 @@ pub fn render_video_player(
                             .child(SharedString::from(message)),
                     )
                 })
-                // 4. Cinematic Skip Intro / Recap / Opening / Credits pill
-                .when_some(v.visible_skip(), |el, prompt| {
-                    let label = match prompt.auto_skip_countdown {
-                        Some(sec) if sec > 0 => format!("{} ({sec}s)", prompt.label),
-                        _ => prompt.label.clone(),
-                    };
+                // 4. Stack playback prompts when credits and autoplay overlap.
+                .when(next_up.is_some() || v.visible_skip().is_some(), |el| {
                     el.child(
                         div()
                             .absolute()
                             .bottom(if v.show_controls { px(82.0) } else { px(38.0) })
                             .right(px(28.0))
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .flex()
-                            .items_center()
+                            .flex_col()
+                            .items_end()
                             .gap_2()
-                            .when(prompt.auto_skip_countdown.is_some(), |el| {
-                                el.child(hud_icon_button(
-                                    this,
-                                    "cancel-auto-skip",
-                                    "icons/x.svg",
-                                    Some("Cancel"),
-                                    false,
-                                    p,
-                                    |app, _, cx| app.video_cancel_auto_skip(false, cx),
-                                    cx,
-                                ))
+                            .when_some(next_up, |el, next| {
+                                let next = next.clone();
+                                let action = if next.media_type == cinlum_core::MediaType::Episode {
+                                    "Next Episode"
+                                } else {
+                                    "Play Next"
+                                };
+                                let seconds = (remaining_ms + 999) / 1000;
+                                el.child(
+                                    prompt_row()
+                                        .child(hud_icon_button(
+                                            this,
+                                            "cancel-up-next",
+                                            "icons/x.svg",
+                                            Some("Cancel"),
+                                            false,
+                                            p,
+                                            |app, _, cx| {
+                                                if let Some(v) = &mut app.active_video {
+                                                    v.next_up_cancelled = true;
+                                                }
+                                                cx.notify();
+                                            },
+                                            cx,
+                                        ))
+                                        .child(
+                                            prompt_pill(
+                                                "play-up-next",
+                                                "icons/skip-forward.svg",
+                                                format!("{action} ({seconds}s)"),
+                                                p,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |app, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if app.can_advance_video() {
+                                                        if let Some(id) = queued_id {
+                                                            app.play_queued(id, true, window, cx)
+                                                        } else {
+                                                            app.play_item(
+                                                                next.clone(),
+                                                                None,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        }
+                                                    }
+                                                }),
+                                            ),
+                                        ),
+                                )
                             })
-                            .child(
-                                div()
-                                    .id("skip-marker-pill")
-                                    .px(px(18.0))
-                                    .py(px(10.0))
-                                    .rounded_full()
-                                    .bg(p.accent)
-                                    .hover(|s| s.opacity(0.92))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_color(p.accent_text)
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .cursor_pointer()
-                                    .child(icon_svg("icons/fast-forward.svg", 15.0, p.accent_text))
-                                    .child(SharedString::from(label))
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        cx.stop_propagation();
-                                        app.video_skip_active_marker(cx);
-                                    })),
-                            ),
+                            .when_some(v.visible_skip(), |el, prompt| {
+                                let label = match prompt.auto_skip_countdown {
+                                    Some(sec) if sec > 0 => format!("{} ({sec}s)", prompt.label),
+                                    _ => prompt.label.clone(),
+                                };
+                                el.child(
+                                    prompt_row()
+                                        .when(prompt.auto_skip_countdown.is_some(), |el| {
+                                            el.child(hud_icon_button(
+                                                this,
+                                                "cancel-auto-skip",
+                                                "icons/x.svg",
+                                                Some("Cancel"),
+                                                false,
+                                                p,
+                                                |app, _, cx| app.video_cancel_auto_skip(false, cx),
+                                                cx,
+                                            ))
+                                        })
+                                        .child(
+                                            prompt_pill(
+                                                "skip-marker-pill",
+                                                "icons/fast-forward.svg",
+                                                label,
+                                                p,
+                                            )
+                                            .on_click(
+                                                cx.listener(|app, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    app.video_skip_active_marker(cx);
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }),
                     )
                 })
                 // Invisible top drag strip when HUD is hidden in windowed mode so moving
@@ -1649,6 +1628,39 @@ pub(crate) fn popover_row(
                 }),
         )
         .into_any_element()
+}
+
+fn prompt_row() -> gpui::Div {
+    div()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex()
+        .items_center()
+        .gap_2()
+}
+
+fn prompt_pill(
+    id: &'static str,
+    icon: &'static str,
+    label: String,
+    p: Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(18.0))
+        .py(px(10.0))
+        .rounded_full()
+        .bg(p.accent)
+        .hover(|s| s.opacity(0.92))
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_color(p.accent_text)
+        .text_size(px(13.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .cursor_pointer()
+        .child(icon_svg(icon, 15.0, p.accent_text))
+        .child(SharedString::from(label))
 }
 
 // Keep identity, appearance, action and GPUI context explicit at each UI call site.
