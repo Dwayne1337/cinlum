@@ -787,7 +787,8 @@ pub fn render_downloads(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(super::icon_svg("icons/film.svg", 20.0, p.text_subtle)),
+                                    .child(super::icon_svg("icons/film.svg", 20.0, p.text_subtle))
+                                    .into_any_element(),
                             }),
                     )
                     .child(
