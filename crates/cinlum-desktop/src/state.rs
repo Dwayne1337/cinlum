@@ -998,11 +998,10 @@ pub fn same_video_item(previous: &MediaItem, next: &MediaItem) -> bool {
 pub fn replacement_cancellations(
     previous: &MediaItem,
     next: &MediaItem,
-    next_up: bool,
     auto_skip: &HashSet<String>,
-) -> (bool, HashSet<String>) {
+) -> HashSet<String> {
     if same_video_item(previous, next) {
-        (next_up, auto_skip.clone())
+        auto_skip.clone()
     } else {
         Default::default()
     }
@@ -1045,7 +1044,6 @@ pub struct ActiveVideoState {
     pub sleep_deadline: Option<Instant>,
     pub sleep_at_end: bool,
     pub pending_surface_click: Option<Instant>,
-    pub next_up_cancelled: bool,
     pub buffered_until_ms: i64,
     pub active_skip_key: Option<String>,
     pub cancelled_auto_skip: HashSet<String>,
@@ -4949,12 +4947,12 @@ mod tests {
     fn replacement_keeps_cancelled_countdowns_only_for_the_same_title() {
         let original = search_item("episode");
         let cancelled = HashSet::from(["Intro:0:10000".into()]);
-        let carry = |next: &MediaItem| replacement_cancellations(&original, next, true, &cancelled);
-        assert_eq!(carry(&original), (true, cancelled.clone()));
-        assert_eq!(carry(&search_item("another")), Default::default());
+        let carry = |next: &MediaItem| replacement_cancellations(&original, next, &cancelled);
+        assert_eq!(carry(&original), cancelled.clone());
+        assert!(carry(&search_item("another")).is_empty());
         let mut other = original.clone();
         other.server_id = "another".into();
-        assert_eq!(carry(&other), Default::default());
+        assert!(carry(&other).is_empty());
         assert!(same_video_item(&original, &original));
         assert!(!same_video_item(&original, &other));
         assert!(!same_video_item(&original, &search_item("another")));
