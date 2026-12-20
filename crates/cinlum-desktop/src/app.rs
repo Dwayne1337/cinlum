@@ -2091,11 +2091,7 @@ impl CinlumApp {
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if expire_watchlist_toast(
-            &mut self.toast,
-            &mut self.watchlist_toast_deadline,
-            now,
-        ) {
+        if expire_watchlist_toast(&mut self.toast, &mut self.watchlist_toast_deadline, now) {
             self.watch_notices.show_deferred(&mut self.toast);
             cx.notify();
         }
@@ -2104,8 +2100,7 @@ impl CinlumApp {
         if self.toast.is_none() {
             self.toast_deadline = None;
             self.toast_deadline_message = None;
-        } else if !is_watch_notice(self.toast.as_deref())
-            && self.watchlist_toast_deadline.is_none()
+        } else if !is_watch_notice(self.toast.as_deref()) && self.watchlist_toast_deadline.is_none()
         {
             let message_changed = self.toast_deadline_message.as_deref() != self.toast.as_deref();
             if message_changed || self.toast_deadline.is_none() {
