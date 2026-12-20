@@ -117,7 +117,6 @@ pub fn render_video_player(
         .or(v.session.next_item.as_ref())
         .filter(|_| {
             this.settings.auto_play_next
-                && !v.next_up_cancelled
                 && !v.sleep_at_end
                 && v.error.is_none()
                 && v.duration_ms > 0
@@ -440,106 +439,76 @@ pub fn render_video_player(
                             .child(SharedString::from(message)),
                     )
                 })
-                // 4. Stack playback prompts when credits and autoplay overlap.
-                .when(next_up.is_some() || v.visible_skip().is_some(), |el| {
+                // 4. Give autoplay priority over overlapping skip markers.
+                .when_some(next_up, |el, next| {
+                    let next = next.clone();
+                    let action = if next.media_type == cinlum_core::MediaType::Episode {
+                        "Next Episode"
+                    } else {
+                        "Play Next"
+                    };
+                    let seconds = (remaining_ms + 999) / 1000;
                     el.child(
-                        div()
-                            .absolute()
-                            .bottom(if v.show_controls { px(82.0) } else { px(38.0) })
-                            .right(px(28.0))
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap_2()
-                            .when_some(next_up, |el, next| {
-                                let next = next.clone();
-                                let action = if next.media_type == cinlum_core::MediaType::Episode {
-                                    "Next Episode"
-                                } else {
-                                    "Play Next"
-                                };
-                                let seconds = (remaining_ms + 999) / 1000;
-                                el.child(
-                                    prompt_row()
-                                        .child(hud_icon_button(
-                                            this,
-                                            "cancel-up-next",
-                                            "icons/x.svg",
-                                            Some("Cancel"),
-                                            false,
-                                            p,
-                                            |app, _, cx| {
-                                                if let Some(v) = &mut app.active_video {
-                                                    v.next_up_cancelled = true;
-                                                }
-                                                cx.notify();
-                                            },
-                                            cx,
-                                        ))
-                                        .child(
-                                            prompt_pill(
-                                                "play-up-next",
-                                                "icons/skip-forward.svg",
-                                                format!("{action} ({seconds}s)"),
-                                                p,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |app, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    if app.can_advance_video() {
-                                                        if let Some(id) = queued_id {
-                                                            app.play_queued(id, true, window, cx)
-                                                        } else {
-                                                            app.play_item(
-                                                                next.clone(),
-                                                                None,
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        }
-                                                    }
-                                                }),
-                                            ),
-                                        ),
-                                )
-                            })
-                            .when_some(v.visible_skip(), |el, prompt| {
-                                let label = match prompt.auto_skip_countdown {
-                                    Some(sec) if sec > 0 => format!("{} ({sec}s)", prompt.label),
-                                    _ => prompt.label.clone(),
-                                };
-                                el.child(
-                                    prompt_row()
-                                        .when(prompt.auto_skip_countdown.is_some(), |el| {
-                                            el.child(hud_icon_button(
-                                                this,
-                                                "cancel-auto-skip",
-                                                "icons/x.svg",
-                                                Some("Cancel"),
-                                                false,
-                                                p,
-                                                |app, _, cx| app.video_cancel_auto_skip(false, cx),
-                                                cx,
-                                            ))
-                                        })
-                                        .child(
-                                            prompt_pill(
-                                                "skip-marker-pill",
-                                                "icons/fast-forward.svg",
-                                                label,
-                                                p,
-                                            )
-                                            .on_click(
-                                                cx.listener(|app, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    app.video_skip_active_marker(cx);
-                                                }),
-                                            ),
-                                        ),
-                                )
-                            }),
+                        prompt_row(v.show_controls).child(
+                            prompt_pill(
+                                "play-up-next",
+                                "icons/skip-forward.svg",
+                                format!("{action} ({seconds}s)"),
+                                p,
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if app.can_advance_video() {
+                                        if let Some(id) = queued_id {
+                                            app.play_queued(id, true, window, cx)
+                                        } else {
+                                            app.play_item(next.clone(), None, window, cx)
+                                        }
+                                    }
+                                },
+                            )),
+                        ),
                     )
                 })
+                .when_some(
+                    v.visible_skip().filter(|_| next_up.is_none()),
+                    |el, prompt| {
+                        let label = match prompt.auto_skip_countdown {
+                            Some(sec) if sec > 0 => format!("{} ({sec}s)", prompt.label),
+                            _ => prompt.label.clone(),
+                        };
+                        el.child(
+                            prompt_row(v.show_controls)
+                                .when(prompt.auto_skip_countdown.is_some(), |el| {
+                                    el.child(hud_icon_button(
+                                        this,
+                                        "cancel-auto-skip",
+                                        "icons/x.svg",
+                                        Some("Cancel"),
+                                        false,
+                                        p,
+                                        |app, _, cx| app.video_cancel_auto_skip(false, cx),
+                                        cx,
+                                    ))
+                                })
+                                .child(
+                                    prompt_pill(
+                                        "skip-marker-pill",
+                                        "icons/fast-forward.svg",
+                                        label,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |app, _, _, cx| {
+                                            cx.stop_propagation();
+                                            app.video_skip_active_marker(cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                    },
+                )
                 // Invisible top drag strip when HUD is hidden in windowed mode so moving
                 // the player window works cleanly without toggling playback.
                 .when(!v.show_controls && !window.is_fullscreen(), |el| {
@@ -1630,8 +1599,11 @@ pub(crate) fn popover_row(
         .into_any_element()
 }
 
-fn prompt_row() -> gpui::Div {
+fn prompt_row(show_controls: bool) -> gpui::Div {
     div()
+        .absolute()
+        .bottom(if show_controls { px(82.0) } else { px(38.0) })
+        .right(px(28.0))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .flex()

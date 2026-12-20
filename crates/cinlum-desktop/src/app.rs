@@ -2453,7 +2453,6 @@ impl CinlumApp {
                 return;
             }
             let prev_up_next = self.settings.auto_play_next
-                && !v.next_up_cancelled
                 && !v.sleep_at_end
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms));
@@ -2583,11 +2582,7 @@ impl CinlumApp {
             {
                 self.engine.clear_discord_presence();
                 report_payload = Progress::video_at(v, "stopped", position);
-                if can_advance
-                    && self.settings.auto_play_next
-                    && !v.sleep_at_end
-                    && !v.next_up_cancelled
-                {
+                if can_advance && self.settings.auto_play_next && !v.sleep_at_end {
                     play_next = true;
                 }
             }
@@ -2627,7 +2622,6 @@ impl CinlumApp {
             }
 
             let next_up_next = self.settings.auto_play_next
-                && !v.next_up_cancelled
                 && !v.sleep_at_end
                 && v.duration_ms > 0
                 && (1..=30_000).contains(&(v.duration_ms - v.current_time_ms));
@@ -5467,7 +5461,6 @@ impl CinlumApp {
                             sleep_deadline: None,
                             sleep_at_end: false,
                             pending_surface_click: None,
-                            next_up_cancelled: false,
                             buffered_until_ms: 0,
                             active_skip_key: None,
                             cancelled_auto_skip: HashSet::new(),
@@ -5734,13 +5727,11 @@ impl CinlumApp {
         // Sleep may have been changed or cancelled while the stream was loading.
         if let Some(previous) = &self.active_video {
             if activated_quality.is_some() {
-                (video.next_up_cancelled, video.cancelled_auto_skip) =
-                    crate::state::replacement_cancellations(
-                        &previous.item,
-                        &video.item,
-                        previous.next_up_cancelled,
-                        &previous.cancelled_auto_skip,
-                    );
+                video.cancelled_auto_skip = crate::state::replacement_cancellations(
+                    &previous.item,
+                    &video.item,
+                    &previous.cancelled_auto_skip,
+                );
             }
             video.sleep_deadline = previous.sleep_deadline;
             video.sleep_at_end =
