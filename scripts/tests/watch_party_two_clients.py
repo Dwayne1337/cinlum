@@ -22,14 +22,17 @@ from urllib.parse import urlparse
 
 
 class Client:
-    def __init__(self, binary, root, name, *, data_dir=None):
+    def __init__(self, binary, root, name, *, data_dir=None, cli_binary=None):
+        self.cli_binary = cli_binary or Path(binary).with_name("cinlumctl" + Path(binary).suffix)
+        if not self.cli_binary.is_file():
+            raise FileNotFoundError(f"Build both desktop binaries with --features debug-bridge: {self.cli_binary}")
         self.root = root / name
         self.debug = self.root / 'debug'
         self.debug.mkdir(parents=True)
         self.log = (self.root / 'app.log').open('w')
         env = os.environ.copy()
         env.update(CINLUM_DATA_DIR=str(data_dir or self.root / 'data'),
-                   VELORRA_DEBUG_DIR=str(self.debug), GPUI_DEBUG_DIR=str(self.debug))
+                   VELORRA_DEBUG_DIR=str(self.debug))
         try:
             self.process = subprocess.Popen([str(binary), '--background'], env=env,
                                             stdout=self.log, stderr=subprocess.STDOUT)
@@ -38,23 +41,21 @@ class Client:
             raise
 
     def command(self, action, *, timeout=15, **args):
-        deadline = time.monotonic() + timeout
-        ident = time.time_ns()
-        tmp = self.debug / 'command.tmp'
-        tmp.write_text(json.dumps(dict(id=ident, action=action, **args)))
-        tmp.replace(self.debug / 'command.json')
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise RuntimeError(f'{self.root.name} exited: {self.process.returncode}')
-            try:
-                response = json.loads((self.debug / 'response.json').read_text())
-                if response.get('id') == ident and time.monotonic() < deadline:
-                    assert response['ok'], response
-                    return response.get('result')
-            except (FileNotFoundError, json.JSONDecodeError):
-                pass
-            time.sleep(max(0, min(.05, deadline - time.monotonic())))
-        raise TimeoutError(f'{self.root.name}: {action}')
+        if self.process.poll() is not None:
+            raise RuntimeError(f'{self.root.name} exited: {self.process.returncode}')
+        if action == 'player_action' and args.keys() == {'name'}:
+            command = ['player', args['name']]
+            payload = None
+        else:
+            command = [action, '-'] if args else [action]
+            payload = json.dumps(args) if args else None
+        result = subprocess.run(
+            [str(self.cli_binary), '--dir', str(self.debug), '--compact',
+             '--timeout', str(max(1, int(timeout * 1000))), *command],
+            input=payload, text=True, capture_output=True, timeout=timeout + 1)
+        if result.returncode:
+            raise RuntimeError(f'{self.root.name}: {action}: {result.stderr.strip()}')
+        return json.loads(result.stdout)
 
     def state(self, timeout=15):
         return self.command('state', timeout=timeout)['app']

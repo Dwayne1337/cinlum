@@ -16,8 +16,104 @@ use serde_json::{Map, Value, json};
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+const ACTIONS: &[&str] = &[
+    "activate",
+    "admin",
+    "apply_library_update",
+    "audio_fixture",
+    "back",
+    "clear_queue",
+    "click",
+    "close_modal",
+    "close_video",
+    "deep_link",
+    "detail",
+    "discover",
+    "downloads",
+    "drag",
+    "explore",
+    "fixture_disconnect",
+    "fixture_hold_profile_switch",
+    "fixture_queue_next",
+    "fixture_reject_profile_switch",
+    "fixture_server",
+    "fixture_switch_profile",
+    "fixture_watchlist",
+    "flush",
+    "fullscreen",
+    "hide",
+    "home",
+    "key",
+    "library",
+    "library_letter",
+    "library_test_refresh_failure",
+    "library_test_update",
+    "live_tv",
+    "mini_player",
+    "move",
+    "open_modal",
+    "ping",
+    "play",
+    "play_queued",
+    "player_action",
+    "player_controls",
+    "playlists",
+    "quit",
+    "refresh_library",
+    "remove_queued",
+    "resize",
+    "scroll",
+    "scroll_library",
+    "scroll_settings",
+    "search",
+    "secondary_click",
+    "seek",
+    "settings",
+    "show",
+    "state",
+    "switch_media",
+    "theme",
+    "type",
+    "watch_together",
+    "watchlist",
+    "wt_configure",
+    "wt_create",
+    "wt_end",
+    "wt_join",
+    "wt_leave",
+];
+const PLAYER_ACTIONS: &[&str] = &[
+    "cycle_audio",
+    "cycle_subtitles",
+    "fullscreen",
+    "mute",
+    "next_chapter",
+    "next_episode",
+    "pip",
+    "play_pause",
+    "previous_chapter",
+    "previous_episode",
+    "screenshot",
+    "seek_backward",
+    "seek_forward",
+    "skip_marker",
+    "speed_down",
+    "speed_up",
+    "volume_down",
+    "volume_up",
+    "zoom_in",
+    "zoom_out",
+    "zoom_reset",
+];
+
 fn usage() -> &'static str {
-    "Usage:\n  cinlumctl [--dir PATH] [--timeout MS] ping\n  cinlumctl [--dir PATH] [--timeout MS] state\n  cinlumctl [--dir PATH] [--timeout MS] action NAME [JSON]\n  cinlumctl [--dir PATH] [--timeout MS] player NAME\n  cinlumctl [--dir PATH] [--timeout MS] quit\n\nJSON for action must be an object. Examples:\n  cinlumctl ping\n  cinlumctl state\n  cinlumctl action home\n  cinlumctl player pip\n  cinlumctl player seek_forward"
+    r#"Usage: cinlumctl [--dir PATH] [--timeout MS] [--compact] COMMAND
+  commands              List bridge and player commands as JSON (offline)
+  NAME [JSON|-]         Send a bridge command, e.g. state or resize '{"width":960,"height":540}'
+  action NAME [JSON|-]  Send a raw bridge action, including extensions
+  player NAME           Run a player action, e.g. player pip or player seek_forward
+
+JSON must be an object. Use - to read it from stdin. --dir defaults to VELORRA_DEBUG_DIR."#
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -103,11 +199,36 @@ fn print_value(value: &Value, pretty: bool) {
     println!("{output}");
 }
 
-fn parse_action_payload(raw: Option<String>) -> Value {
-    let Some(raw) = raw else {
-        return Value::Object(Map::new());
+fn request(command: &str, args: &[String]) -> Result<Value, String> {
+    let (name, args) = match command {
+        "player" => {
+            let [name] = args else {
+                return Err("player requires exactly one NAME".into());
+            };
+            if !PLAYER_ACTIONS.contains(&name.as_str()) {
+                return Err(format!("unknown player action {name}"));
+            }
+            return Ok(json!({"action":"player_action", "name":name}));
+        }
+        "action" => {
+            let (name, args) = args.split_first().ok_or("action requires a NAME")?;
+            (name.as_str(), args)
+        }
+        name if ACTIONS.contains(&name) => (name, args),
+        _ => return Err(format!("unknown command {command}")),
     };
-    serde_json::from_str(&raw).unwrap_or_else(|error| fail(format!("invalid action JSON: {error}")))
+    let mut object: Map<String, Value> = match args {
+        [] => Map::new(),
+        [raw] if raw == "-" => serde_json::from_reader(io::stdin().lock())
+            .map_err(|e| format!("invalid JSON object on stdin: {e}"))?,
+        [raw] => serde_json::from_str(raw).map_err(|e| format!("invalid JSON object: {e}"))?,
+        _ => return Err("expected at most one JSON object".into()),
+    };
+    if object.contains_key("action") || object.contains_key("id") {
+        return Err("action and id are reserved bridge fields".into());
+    }
+    object.insert("action".into(), Value::String(name.into()));
+    Ok(Value::Object(object))
 }
 
 fn main() {
@@ -136,36 +257,58 @@ fn main() {
         }
     }
     let command = command.unwrap_or_else(|| fail("missing command"));
+    if command == "commands" && positional.is_empty() {
+        print_value(&json!({"actions":ACTIONS, "player":PLAYER_ACTIONS}), pretty);
+        return;
+    }
+    let request = request(&command, &positional).unwrap_or_else(|e| fail(e));
     let dir = debug_dir(dir);
-    let request = match command.as_str() {
-        "ping" => json!({"action":"ping"}),
-        "state" => json!({"action":"state"}),
-        "quit" => json!({"action":"quit"}),
-        "player" => {
-            let name = positional
-                .first()
-                .unwrap_or_else(|| fail("player requires a NAME"));
-            json!({"action":"player_action", "name": name})
-        }
-        "action" => {
-            let name = positional
-                .first()
-                .unwrap_or_else(|| fail("action requires a NAME"));
-            let payload = parse_action_payload(positional.get(1).cloned());
-            let mut object = payload
-                .as_object()
-                .cloned()
-                .unwrap_or_else(|| fail("action JSON must be an object"));
-            object.insert("action".into(), Value::String(name.clone()));
-            Value::Object(object)
-        }
-        other => fail(format!("unknown command {other}")),
-    };
     match send_command(&dir, request, timeout) {
         Ok(result) => print_value(&result, pretty),
         Err(error) => {
             eprintln!("cinlumctl: {error}");
             process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_commands_map_to_bridge_requests() {
+        for &name in ACTIONS {
+            assert_eq!(
+                request(name, &[]).unwrap(),
+                request("action", &[name.into()]).unwrap()
+            );
+        }
+        for &name in PLAYER_ACTIONS {
+            assert_eq!(
+                request("player", &[name.into()]).unwrap(),
+                json!({"action":"player_action","name":name})
+            );
+        }
+        for binding in cinlum_core::default_hotkeys() {
+            assert!(PLAYER_ACTIONS.contains(&binding.action.as_str()));
+        }
+    }
+
+    #[test]
+    fn payloads_preserve_types_and_reject_invalid_requests() {
+        let data = json!({"server":{"is_owned":true,"urls":[]}, "count":2});
+        let mut expected = data.clone();
+        expected["action"] = json!("fixture_server");
+        assert_eq!(
+            request("fixture_server", &[data.to_string()]).unwrap(),
+            expected
+        );
+        for bad in ["[]", "false", "{", r#"{"id":1}"#, r#"{"action":"quit"}"#] {
+            assert!(request("home", &[bad.into()]).is_err());
+        }
+        assert!(request("player", &["typo".into()]).is_err());
+        assert!(request("player", &["pip".into(), "extra".into()]).is_err());
+        assert!(request("action", &[]).is_err());
     }
 }

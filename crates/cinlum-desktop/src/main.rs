@@ -624,7 +624,9 @@ fn attach_debug_bridge(cx: &mut App) {
                     }
                     "player_action" => {
                         let action = cmd.get("name").and_then(Value::as_str).ok_or("Missing name")?;
-                        app.run_player_action(action, window, cx);
+                        if !app.run_player_action(action, window, cx) {
+                            return Err(format!("Unknown player action: `{action}`"));
+                        }
                     }
                     "audio_fixture" => {
                         let path = cmd.get("path").and_then(Value::as_str).ok_or("Missing path")?;

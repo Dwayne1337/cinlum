@@ -49,24 +49,32 @@ The desktop executable is target/release/cinlum (cinlum.exe on Windows). macOS a
 The debug bridge is opt-in:
 
 ~~~bash
-cargo build --workspace --bin cinlum --features cinlum-desktop/debug-bridge --locked
+cargo build --locked -p cinlum-desktop --features debug-bridge --bins
 ~~~
 
-The same feature builds `cinlumctl`, a JSON command-line client for agent control. Launch the
-debug build with a private bridge directory, then use the CLI from another process:
+This builds both Cinlum and `cinlumctl`. Keep them together for the desktop test drivers.
+List supported commands offline, then launch Cinlum with a private bridge directory.
 
 ~~~bash
-export VELORRA_DEBUG_DIR="$PWD/.cinlum-agent"
-target/debug/cinlum --background
+target/debug/cinlumctl commands
+export VELORRA_DEBUG_DIR="$(mktemp -d)"
+target/debug/cinlum --background &
 target/debug/cinlumctl ping
 target/debug/cinlumctl state
-target/debug/cinlumctl action home
-target/debug/cinlumctl player pip
-target/debug/cinlumctl player seek_forward
+target/debug/cinlumctl home
+target/debug/cinlumctl resize '{"width":960,"height":540}'
+target/debug/cinlumctl quit
 ~~~
 
+Send any listed bridge command as `cinlumctl NAME [JSON]`. The original `action NAME [JSON]`
+form also accepts extension commands. Use `-` for a JSON object on stdin. The CLI supplies
+`action` and `id`. During video playback, use `cinlumctl player pip` to enter or leave
+picture-in-picture and `cinlumctl player seek_forward` to seek. Run
+`python3 scripts/tests/desktop_pip.py target/debug/cinlum target/debug/cinlumctl`
+with FFmpeg and libmpv to check playback through both transitions using generated media.
+
 Pass `--dir PATH` when the bridge directory is not in `VELORRA_DEBUG_DIR`. The client correlates
-responses by request ID, writes commands atomically, supports `--timeout MS` and emits JSON on
+responses by request ID, writes commands atomically, supports `--timeout MS` and `--compact`, and emits JSON on
 stdout. The bridge remains disabled in production packages.
 
 Production packaging rejects debug-bridge markers. Velorra's VELORRA_DEBUG_DIR, VELORRA_BACKGROUND, and VELORRA_WINDOW_SIZE are developer controls, not user-facing settings. Use a disposable profile for UI automation.
