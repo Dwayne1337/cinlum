@@ -254,8 +254,12 @@ struct VideoPlayerOverlayView: View {
         .cinlumPopoverOrSheet(isPresented: $showTracksPopover) { nativeTracks }
         .cinlumPopoverOrSheet(isPresented: $showSettingsPopover) { playbackSettingsPopover }
         .cinlumPopoverOrSheet(isPresented: $showChaptersPopover) { chaptersPopover }
+        // Pausing, seeking and buffering all leave the foreground player visible.
+        .onChange(of: scenePhase == .active && !pip.presenting, initial: true) { _, visible in
+            guard appState.videoID == videoID else { return }
+            UIApplication.shared.isIdleTimerDisabled = visible
+        }
         .onChange(of: player.isPlaying) { _, playing in
-            UIApplication.shared.isIdleTimerDisabled = playing
             if !playing { showControls = true }
             scheduleControlsHide()
         }
@@ -269,7 +273,6 @@ struct VideoPlayerOverlayView: View {
             var settings = appState.settings
             #if os(iOS)
             player.automaticPiP = allowsPiP
-            UIApplication.shared.isIdleTimerDisabled = true
             #endif
             let preference = settings.rememberTracksPerTitle
                 ? try? appState.engine.getScopedTrackPref(itemKey: trackKey) : nil

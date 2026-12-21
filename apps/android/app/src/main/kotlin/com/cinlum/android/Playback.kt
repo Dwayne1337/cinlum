@@ -133,15 +133,8 @@ internal class PlaybackSources(
     }
 }
 
-// Screen wakefulness applies to live channels and local items too, even
-// when there is no provider progress owner.
-internal class PlaybackScreenAwake(private val update: (Boolean) -> Unit) : Player.Listener {
-    override fun onIsPlayingChanged(isPlaying: Boolean) = update(isPlaying)
-
-    override fun onPlaybackStateChanged(playbackState: Int) {
-        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) update(false)
-    }
-}
+// Keep the full video player awake through pauses, buffering and seeks.
+internal fun keepPlayerScreenOn(isMusic: Boolean, inPiP: Boolean) = !isMusic && !inPiP
 
 internal class PlaybackProgress(
     private val owner: ProgressOwner?,
@@ -351,7 +344,6 @@ private fun PlayerScreen(
             LaunchedEffect(defaults?.speed) {
                 if (!isMusic) defaults?.let { player.setPlaybackSpeed(it.speed.toFloat().coerceIn(0.25f, 3f)) }
             }
-            var screenAwake by remember(player) { mutableStateOf(player.isPlaying) }
             AutomaticPictureInPicture(activity, player, enabled = model.automaticPiP && !isMusic)
             val progress = remember(player) {
                 PlaybackProgress(session.progressOwner.takeUnless { item.mediaType == MediaType.CHANNEL }, item.id,
@@ -394,8 +386,6 @@ private fun PlayerScreen(
                         recover()
                     }
                 }
-                val screen = PlaybackScreenAwake { screenAwake = it }
-                player.addListener(screen)
                 player.addListener(listener)
                 player.addListener(progress)
                 player.setPlaybackSpeed(speed.toFloat().coerceIn(0.25f, 3f))
@@ -405,7 +395,6 @@ private fun PlayerScreen(
                     progress.stop()
                     player.removeListener(progress)
                     player.removeListener(listener)
-                    player.removeListener(screen)
                     player.release()
                 }
             }
@@ -456,7 +445,7 @@ private fun PlayerScreen(
                     }
                 }, update = {
                     it.video.useController = !inPiP
-                    it.video.keepScreenOn = screenAwake
+                    it.video.keepScreenOn = keepPlayerScreenOn(isMusic, inPiP)
                     it.render(fit, zoom)
                 }, modifier = Modifier.fillMaxSize())
                 if (!inPiP && (showBack || panel)) {
