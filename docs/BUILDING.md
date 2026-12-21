@@ -61,8 +61,8 @@ target/debug/cinlum --background
 target/debug/cinlumctl ping
 target/debug/cinlumctl state
 target/debug/cinlumctl action home
-target/debug/cinlumctl action pip
-target/debug/cinlumctl action seek_relative '{"seconds":30}'
+target/debug/cinlumctl player pip
+target/debug/cinlumctl player seek_forward
 ~~~
 
 Pass `--dir PATH` when the bridge directory is not in `VELORRA_DEBUG_DIR`. The client correlates

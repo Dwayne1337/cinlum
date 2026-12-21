@@ -17,7 +17,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 fn usage() -> &'static str {
-    "Usage:\n  cinlumctl [--dir PATH] [--timeout MS] ping\n  cinlumctl [--dir PATH] [--timeout MS] state\n  cinlumctl [--dir PATH] [--timeout MS] action NAME [JSON]\n  cinlumctl [--dir PATH] [--timeout MS] quit\n\nJSON for action must be an object. Examples:\n  cinlumctl ping\n  cinlumctl state\n  cinlumctl action home\n  cinlumctl action pip\n  cinlumctl action seek_relative '{\"seconds\":30}'"
+    "Usage:\n  cinlumctl [--dir PATH] [--timeout MS] ping\n  cinlumctl [--dir PATH] [--timeout MS] state\n  cinlumctl [--dir PATH] [--timeout MS] action NAME [JSON]\n  cinlumctl [--dir PATH] [--timeout MS] player NAME\n  cinlumctl [--dir PATH] [--timeout MS] quit\n\nJSON for action must be an object. Examples:\n  cinlumctl ping\n  cinlumctl state\n  cinlumctl action home\n  cinlumctl player pip\n  cinlumctl player seek_forward"
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -142,6 +142,10 @@ fn main() {
         "ping" => json!({"action":"ping"}),
         "state" => json!({"action":"state"}),
         "quit" => json!({"action":"quit"}),
+        "player" => {
+            let name = positional.first().unwrap_or_else(|| fail("player requires a NAME"));
+            json!({"action":"player_action", "name": name})
+        }
         "action" => {
             let name = positional.first().unwrap_or_else(|| fail("action requires a NAME"));
             let payload = parse_action_payload(positional.get(1).cloned());
