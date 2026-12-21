@@ -1437,7 +1437,12 @@ impl CinlumApp {
     pub fn can_advance_video(&self) -> bool {
         self.video_permissions().1
     }
-    pub fn run_player_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run_player_action(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match action {
             "play_pause" => self.video_toggle_play_pause(cx),
             "seek_forward" => self.video_seek_relative(10.0, cx),
@@ -1499,9 +1504,10 @@ impl CinlumApp {
             "previous_episode" => self.video_step_episode(-1, window, cx),
             "next_chapter" => self.video_step_chapter(1, cx),
             "previous_chapter" => self.video_step_chapter(-1, cx),
-            _ => {}
+            _ => return false,
         }
         self.video_touch_hud(cx);
+        true
     }
 }
 

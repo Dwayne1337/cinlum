@@ -12,6 +12,7 @@ path = "src/main.rs"
 [[bin]]
 name = "cinlumctl"
 path = "src/bin/cinlumctl.rs"
+required-features = ["debug-bridge"]
 
 [features]
 default = []
