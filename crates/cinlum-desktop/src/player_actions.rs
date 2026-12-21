@@ -1328,9 +1328,16 @@ impl CinlumApp {
                 )
             })
         });
-        cx.spawn_in(window, async move |weak, cx| {
+        // The floating view also reads CinlumApp. After its first render, update_in
+        // can resolve to PiP itself, making the handle below appear to be closed.
+        let main = self
+            .main_window
+            .downcast::<Self>()
+            .expect("Cinlum main window");
+        cx.spawn(async move |_, cx| {
             let result = opening.await;
-            let _ = weak.update_in(cx, |app, window, cx| {
+            let opened = result.as_ref().ok().copied();
+            let updated = main.update(cx, |app, window, cx| {
                 let current = generation == app.pip_generation;
                 if current {
                     app.pip_opening = false;
@@ -1395,6 +1402,14 @@ impl CinlumApp {
                 }
                 cx.notify();
             });
+            if updated.is_err()
+                && let Some(handle) = opened
+            {
+                let _ = handle.update(cx, |view, window, _| {
+                    view.release_frame(window);
+                    window.remove_window();
+                });
+            }
         })
         .detach();
         cx.notify();

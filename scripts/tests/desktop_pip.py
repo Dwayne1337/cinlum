@@ -38,17 +38,27 @@ def main(binary, cli_binary):
             profile_id="default"))
         client.wait(lambda state: state["server_count"] == 1, "fixture server")
         client.command("play", server_id="party-fixture", item_id="one")
-        client.wait(ready, "decoded video")
 
-        before = client.state()
+        def check_playback(pip, previous):
+            def advanced(state):
+                if state["has_pip"] != pip or not ready(state):
+                    return False
+                video = state["playback"]
+                position = video["confirmed_position_ms"]
+                return (video["renderer"] == previous["renderer"]
+                        and position is not None
+                        and position >= previous["confirmed_position_ms"] + 500)
+
+            return client.wait(advanced, f"playback advancing with PiP={pip}")["playback"]
+
+        before = client.wait(lambda s: ready(s) and s["playback"]["confirmed_position_ms"] is not None,
+                             "initial playback position")
         assert not before["has_pip"], before
         cli(cli_binary, client.debug, "player", "pip")
-        opened = client.wait(lambda state: state["has_pip"], "PiP window opened")
-        assert opened["playback"]["item_id"] == "one", opened
+        opened = check_playback(True, before["playback"])
 
         cli(cli_binary, client.debug, "player", "pip")
-        restored = client.wait(lambda state: not state["has_pip"], "PiP window restored")
-        assert restored["playback"]["item_id"] == "one", restored
+        check_playback(False, opened)
         print("PASS PiP opened and restored through cinlumctl")
 
 
