@@ -9,6 +9,10 @@ description = "Cross-platform native Rust + GPUI desktop app for Cinlum (macOS, 
 name = "cinlum"
 path = "src/main.rs"
 
+[[bin]]
+name = "cinlumctl"
+path = "src/bin/cinlumctl.rs"
+
 [features]
 default = []
 debug-bridge = ["velorra/debug-bridge"]
