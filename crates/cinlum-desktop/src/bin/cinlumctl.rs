@@ -107,8 +107,7 @@ fn parse_action_payload(raw: Option<String>) -> Value {
     let Some(raw) = raw else {
         return Value::Object(Map::new());
     };
-    serde_json::from_str(&raw)
-        .unwrap_or_else(|error| fail(format!("invalid action JSON: {error}")))
+    serde_json::from_str(&raw).unwrap_or_else(|error| fail(format!("invalid action JSON: {error}")))
 }
 
 fn main() {
@@ -143,11 +142,15 @@ fn main() {
         "state" => json!({"action":"state"}),
         "quit" => json!({"action":"quit"}),
         "player" => {
-            let name = positional.first().unwrap_or_else(|| fail("player requires a NAME"));
+            let name = positional
+                .first()
+                .unwrap_or_else(|| fail("player requires a NAME"));
             json!({"action":"player_action", "name": name})
         }
         "action" => {
-            let name = positional.first().unwrap_or_else(|| fail("action requires a NAME"));
+            let name = positional
+                .first()
+                .unwrap_or_else(|| fail("action requires a NAME"));
             let payload = parse_action_payload(positional.get(1).cloned());
             let mut object = payload
                 .as_object()
