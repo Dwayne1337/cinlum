@@ -26,23 +26,10 @@ class PlaybackLifecycleTest {
         assertFalse(canEnterPictureInPicture(playing = true, videoSelected = true, finishing = true))
     }
 
-    @Test fun screenSleepsOnPauseAndEndAndWakesOnReplay() {
-        var awake = false
-        val screen = PlaybackScreenAwake { awake = it }
-        screen.onPlaybackStateChanged(Player.STATE_READY)
-        assertFalse(awake)
-        screen.onIsPlayingChanged(true)
-        assertTrue(awake)
-        screen.onIsPlayingChanged(false)
-        assertFalse(awake)
-        screen.onIsPlayingChanged(true)
-        assertTrue(awake)
-        screen.onPlaybackStateChanged(Player.STATE_ENDED)
-        assertFalse(awake)
-        screen.onIsPlayingChanged(true)
-        assertTrue(awake)
-        screen.onPlaybackStateChanged(Player.STATE_IDLE)
-        assertFalse(awake)
+    @Test fun onlyFullScreenVideoKeepsTheDisplayAwake() {
+        assertTrue(keepPlayerScreenOn(isMusic = false, inPiP = false))
+        assertFalse(keepPlayerScreenOn(isMusic = false, inPiP = true))
+        assertFalse(keepPlayerScreenOn(isMusic = true, inPiP = false))
     }
 
     private class Fixture : LifecycleOwner {
