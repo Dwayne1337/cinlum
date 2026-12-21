@@ -52,6 +52,23 @@ The debug bridge is opt-in:
 cargo build --workspace --bin cinlum --features cinlum-desktop/debug-bridge --locked
 ~~~
 
+The same feature builds `cinlumctl`, a JSON command-line client for agent control. Launch the
+debug build with a private bridge directory, then use the CLI from another process:
+
+~~~bash
+export VELORRA_DEBUG_DIR="$PWD/.cinlum-agent"
+target/debug/cinlum --background
+target/debug/cinlumctl ping
+target/debug/cinlumctl state
+target/debug/cinlumctl action home
+target/debug/cinlumctl player pip
+target/debug/cinlumctl player seek_forward
+~~~
+
+Pass `--dir PATH` when the bridge directory is not in `VELORRA_DEBUG_DIR`. The client correlates
+responses by request ID, writes commands atomically, supports `--timeout MS` and emits JSON on
+stdout. The bridge remains disabled in production packages.
+
 Production packaging rejects debug-bridge markers. Velorra's VELORRA_DEBUG_DIR, VELORRA_BACKGROUND, and VELORRA_WINDOW_SIZE are developer controls, not user-facing settings. Use a disposable profile for UI automation.
 
 On macOS, run `python3 scripts/tests/desktop_media_menu.py` after the debug build to check card actions, keyboard navigation, queueing, compact windows and Watchlist filters. The test uses a disposable profile and a local Plex fixture. It checks that a rejected match or unmatch preserves Watchlist actions and that a restart during a delayed rematch keeps the old title unavailable until Plex returns the selected match. It also simulates Plex applying an HTTP 202 request after a successful retry and checks that the menu and detail page still require the latest match after restart. Pass a binary path as the first argument for a different build profile. With ffmpeg and libmpv installed, append `--native` after the binary path to check that a failed stream remains queued until a successful retry.
