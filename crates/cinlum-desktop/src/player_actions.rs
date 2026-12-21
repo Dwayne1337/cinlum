@@ -1380,6 +1380,13 @@ impl CinlumApp {
                             let _ = window.drop_image(frame);
                         }
                         crate::views::floating_player::hide_main_window(window);
+                        // The PiP window is created without focus so opening it does not
+                        // interrupt playback. Once the main window is hidden, explicitly
+                        // activate the floating window so macOS cannot leave it behind the
+                        // window that was previously active.
+                        let _ = handle.update(cx, |_, pip_window, _| {
+                            pip_window.activate_window();
+                        });
                     }
                     Err(_) if !current => return,
                     Err(error) => {
