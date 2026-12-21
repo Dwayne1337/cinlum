@@ -33,6 +33,16 @@
       "command": "cargo build --locked --workspace --profile ci"
     },
     {
+      "name": "pip-macos",
+      "platform": "macos",
+      "level": "runtime",
+      "toolchains": {
+        "rust": "1.100.1"
+      },
+      "setup": "test \"$(uname -m)\" = arm64 && xcrun --show-sdk-version && python3 -V && HOMEBREW_NO_AUTO_UPDATE=1 brew install mpv ffmpeg && brew list --versions mpv ffmpeg && test -f \"$(brew --prefix mpv)/lib/libmpv.dylib\"",
+      "command": "cargo build --locked --profile ci -p cinlum-desktop --features debug-bridge --bins && CINLUM_LIBMPV_PATH=\"$(brew --prefix mpv)/lib/libmpv.dylib\" python3 scripts/tests/desktop_pip.py target/ci/cinlum target/ci/cinlumctl"
+    },
+    {
       "name": "compile-windows",
       "platform": "windows",
       "level": "compile",
