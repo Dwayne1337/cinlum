@@ -381,7 +381,10 @@ struct VideoPlayerOverlayView: View {
         #endif
         .onDisappear {
             #if os(iOS)
-            UIApplication.shared.isIdleTimerDisabled = false
+            // The next episode may already own the app-wide idle timer.
+            if appState.activeVideoSession == nil || appState.videoID == videoID {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
             #endif
             hideTask?.cancel()
             player.stop()
