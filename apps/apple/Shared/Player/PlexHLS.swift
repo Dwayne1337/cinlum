@@ -64,9 +64,18 @@ struct AVPlaybackRoute {
         self.hls = hls
     }
 
-    // A direct file requiring conversion still needs libmpv offline.
-    func prefersPictureInPicture(enabled: Bool, audioOnly: Bool, shader: String, needsConversion: Bool) -> Bool {
-        enabled && !audioOnly && shader == "none" && (!needsConversion || hls != nil)
+    func prefersPictureInPicture(enabled: Bool, audioOnly: Bool, shader: String,
+                                 needsConversion: Bool, session: PlaybackSessionInfo) -> Bool {
+        guard enabled, !audioOnly, shader == "none" else { return false }
+        guard needsConversion else { return true }
+        guard let hls else { return false }
+        // Plex conversion can collapse multiple audio tracks and omit embedded
+        // subtitles. Preserve the original file's choices ahead of automatic PiP.
+        if PlexHLS(hls) != nil {
+            if session.subtitleStreams.contains(where: { !$0.isExternal }) { return false }
+            if session.audioStreams.filter({ !$0.isExternal }).count > 1 { return false }
+        }
+        return true
     }
 
     var hasFallback: Bool { hls != nil && preferred != hls }

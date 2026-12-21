@@ -1548,12 +1548,33 @@ extension PlaybackFixtures {
         let direct = URL(string: "https://fixture.invalid/movie.mp4")!
         var route = AVPlaybackRoute(preferred: direct, hls: url)
         let local = AVPlaybackRoute(preferred: direct)
-        precondition(local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: false))
-        precondition(!local.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
-        precondition(route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none", needsConversion: true))
-        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none", needsConversion: false))
-        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none", needsConversion: false))
-        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime", needsConversion: false))
+        var pipSession = session
+        pipSession.isOffline = false
+        pipSession.audioStreams = [stream]
+        pipSession.subtitleStreams = [subtitle] // external sidecar
+        func preferPiP(_ target: AVPlaybackRoute, conversion: Bool) -> Bool {
+            target.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "none",
+                                           needsConversion: conversion, session: pipSession)
+        }
+        precondition(preferPiP(local, conversion: false))
+        precondition(!preferPiP(local, conversion: true))
+        precondition(preferPiP(route, conversion: true))
+        precondition(!route.prefersPictureInPicture(enabled: false, audioOnly: false, shader: "none",
+                                                   needsConversion: false, session: pipSession))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: true, shader: "none",
+                                                   needsConversion: false, session: pipSession))
+        precondition(!route.prefersPictureInPicture(enabled: true, audioOnly: false, shader: "anime",
+                                                   needsConversion: false, session: pipSession))
+        pipSession.subtitleStreams[0].isExternal = false
+        precondition(!preferPiP(route, conversion: true))
+        precondition(preferPiP(route, conversion: false))
+        pipSession.subtitleStreams = []
+        var alternate = stream
+        alternate.id = "alternate"
+        pipSession.audioStreams.append(alternate)
+        precondition(!preferPiP(route, conversion: true))
+        let other = AVPlaybackRoute(hls: URL(string: "https://fixture.invalid/other.m3u8"))
+        precondition(preferPiP(other, conversion: true))
         var edition = session
         edition.versionId = "second"
         edition.isOffline = false

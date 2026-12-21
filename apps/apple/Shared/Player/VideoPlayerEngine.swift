@@ -277,7 +277,7 @@ final class VideoPlayerEngine: ObservableObject {
         protectedStream = video == "encv" || audio == "enca" || version?.audioCodec?.lowercased() == "enca"
         let directFile = plexSubtitleID == nil && session.isDirectPlay && !["m3u8", "hls"].contains(container)
         let preferNative = avRoute.prefersPictureInPicture(enabled: automaticPiP, audioOnly: self.audioOnly,
-            shader: settings.shaderPreset, needsConversion: needsConversion)
+            shader: settings.shaderPreset, needsConversion: needsConversion, session: session)
         canRetryWithMpv = directFile && preferNative
         if directFile && !preferNative && startMobileMpv(session, settings: settings) { return }
         #endif
