@@ -58,7 +58,8 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                 .id(SharedString::from(format!("az-{ch}")))
                 .w(px(24.0))
                 .h(px(20.0))
-                .flex_none()
+                .min_h(px(16.0))
+                .flex_initial()
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -328,6 +329,7 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                     |el| {
                         el.child(
                             div()
+                                .id("library-letter-rail")
                                 .w(px(40.0))
                                 .min_w(px(40.0))
                                 .max_w(px(40.0))
@@ -340,9 +342,13 @@ pub fn render_library(this: &CinlumApp, p: Palette, cx: &mut Context<CinlumApp>)
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .justify_center()
                                 .gap(px(1.5))
-                                .children(letter_pills),
+                                .overflow_y_scroll()
+                                // Center short lists without pushing the first letter
+                                // above the scroll origin when the header wraps.
+                                .child(div().flex_1())
+                                .children(letter_pills)
+                                .child(div().flex_1()),
                         )
                     },
                 ),
