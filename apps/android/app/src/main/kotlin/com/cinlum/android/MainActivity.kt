@@ -1,14 +1,15 @@
 package com.cinlum.android
 
 import android.os.Bundle
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
@@ -46,6 +47,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import uniffi.cinlum_core.*
 
 class MainActivity : ComponentActivity() {
@@ -104,7 +106,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val title: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Home), LIBRARIES("Library", LibrariesIcon),
-    SEARCH("Search", Icons.Outlined.Search), MORE("More", Icons.Outlined.MoreVert), SETTINGS("Settings", Icons.Outlined.Settings)
+    WATCHLIST("Watchlist", WatchlistIcon), SEARCH("Search", Icons.Outlined.Search), SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
 sealed class Page(val title: String) {
@@ -134,7 +136,6 @@ sealed class Page(val title: String) {
     data object Music : Page("Now playing")
     data object Downloads : Page("Downloads")
     data object Live : Page("Live TV")
-    data object Watchlist : Page("Watchlist")
     data object Explore : Page("Catalogs & requests")
     data object Party : Page("Watch Together")
     data object Services : Page("Services")
@@ -204,14 +205,23 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
         var collapsed by remember(model.tab, current, wide, compact) { mutableStateOf(false) }
         val density = LocalDensity.current
         val threshold = with(density) { 28.dp.toPx() }
-        val thumbnailWidth = if (compact) 176.dp else 224.dp
+        val showTabs = !wide && current !is Page.Connect && current !is Page.Play && current != Page.Music
+        val accessibility = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        val thumbnailWidth = minOf(if (compact) 176.dp else 224.dp, (maxWidth - 92.dp).coerceAtLeast(0.dp))
         val thumbnailHeight = thumbnailWidth * (9f / 16f)
-        var tabHeight by remember(wide, current, density) { mutableStateOf(0.dp) }
-        val scroll = remember(model.tab, current, wide, compact, threshold) {
+        val tabHeight = if (!showTabs) 0.dp else if (compact) 64.dp else 68.dp
+        val expansion by animateFloatAsState(if (collapsed) 0f else 1f, tween(240), label = "Navigation")
+        // Lift the video before extending the bar into its space. Reversing the
+        // animation retracts the bar before lowering the same player beside it.
+        val shareRow = mini && showTabs
+        val barFraction = if (shareRow) (2 * expansion - 1).coerceAtLeast(0f) else expansion
+        val miniBottom = 8.dp + tabHeight * (2 * expansion).coerceAtMost(1f)
+        val scroll = remember(model.tab, current, wide, compact, threshold, accessibility) {
             object : NestedScrollConnection {
                 private var travel = 0f
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    if (showTabs && source == NestedScrollSource.UserInput && consumed.y != 0f &&
+                        accessibility?.isTouchExplorationEnabled != true) {
                         if (travel * consumed.y < 0f) travel = 0f
                         travel += consumed.y
                         if (kotlin.math.abs(travel) >= threshold) {
@@ -255,11 +265,6 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                         Text(current?.title ?: model.tab.title, Modifier.weight(1f),
                             style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (current == null && model.tab == Tab.HOME) {
-                        IconButton({ open(Page.Watchlist) }) {
-                            Icon(Icons.Default.FavoriteBorder, "Watchlist")
-                        }
-                    }
                     if (current == null && model.tab in listOf(Tab.HOME, Tab.LIBRARIES)) {
                         if (state.servers.isNotEmpty()) {
                             IconButton({ model.reload() }, enabled = !model.refreshing) {
@@ -294,7 +299,6 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Downloads -> Downloads(model, open)
                                 Page.Live -> LiveTV(model, open)
                                 Page.Explore -> Explore(model, open)
-                                Page.Watchlist -> Watchlist(model, open)
                                 Page.Party -> Party(model, open)
                                 Page.Services -> Services(model)
                                 Page.Playlists -> Load({ model.engine.getPlaylists() }) { rows ->
@@ -318,8 +322,8 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                                 Page.Servers -> Servers(model, state, open)
                                 null -> when (model.tab) {
                                     Tab.HOME, Tab.LIBRARIES -> Catalog(
-                                        state.visibleCatalog(model.settings), model.tab, model.refreshing, compact, open)
-                                    Tab.MORE -> More(model.settings, open)
+                                        state.visibleCatalog(model.settings), model.settings, model.tab, model.refreshing, compact, open)
+                                    Tab.WATCHLIST -> Watchlist(model, open)
                                     Tab.SEARCH -> Search(model, state, open)
                                     Tab.SETTINGS -> Settings(model, state, open)
                                 }
@@ -334,15 +338,16 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
                             )) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     }
                 }
-                if (mini && !inPiP) Spacer(Modifier.height(thumbnailHeight + 20.dp))
+                if (mini && !inPiP) {
+                    Spacer(Modifier.height((thumbnailHeight + miniBottom + 8.dp - tabHeight).coerceAtLeast(0.dp)))
+                }
                 MiniPlayer(model.music) { if (current != Page.Music) open(Page.Music) }
-                if (!wide && current == null) {
-                    PhoneTabs(model.tab, compact, collapsed, { tab ->
-                        collapsed = false
-                        select(tab)
-                    }, Modifier.align(Alignment.CenterHorizontally).onSizeChanged {
-                        tabHeight = with(density) { it.height.toDp() }
-                    })
+                if (showTabs) {
+                    val fullWidth = minOf(maxWidth - 24.dp, if (compact) 480.dp else 400.dp)
+                    val start = lerp(12.dp, (maxWidth - fullWidth) / 2, barFraction)
+                    val width = lerp(56.dp, fullWidth, barFraction)
+                    PhoneTabs(model.tab, compact, barFraction < 1f, { collapsed = false }, select,
+                        Modifier.padding(start = start).width(width).height(tabHeight))
                 }
             }
         }
@@ -355,7 +360,7 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
             }
             // The system PiP window already provides the thumbnail bounds.
             val bounds = if (mini && !inPiP) Modifier.align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = tabHeight + 10.dp)
+                .padding(end = 12.dp, bottom = miniBottom)
                 .width(thumbnailWidth).height(thumbnailHeight).clip(cardShape) else Modifier.fillMaxSize()
             Box(bounds.background(Color.Black)) {
                 Playback(model, video, mini, inPiP, back = {
@@ -378,18 +383,23 @@ private fun Browse(model: LibraryModel, state: LibraryState) {
 }
 
 @Composable
-private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, select: (Tab) -> Unit, modifier: Modifier) {
+private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, expand: () -> Unit,
+                      select: (Tab) -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val glass = Brush.verticalGradient(listOf(
         colors.surfaceContainerHigh.copy(alpha = 0.96f),
         colors.surface.copy(alpha = 0.86f)
     ))
-    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        .animateContentSize()
-        .widthIn(max = if (collapsed) 272.dp else if (compact) 480.dp else 400.dp).fillMaxWidth()
+    Row(modifier.padding(vertical = 4.dp)
         .shadow(8.dp, CircleShape).background(glass, CircleShape)
         .border(1.dp, colors.onSurface.copy(alpha = 0.11f), CircleShape)
-        .padding(4.dp).selectableGroup()) {
+        .padding(4.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+        if (collapsed) {
+            IconButton(expand, Modifier.fillMaxSize()) {
+                Icon(selected.icon, "Expand tabs, ${selected.title} selected", tint = colors.primary)
+            }
+            return@Row
+        }
         Tab.entries.forEach { tab ->
             val active = selected == tab
             val tint = if (active) colors.primary else colors.onSurfaceVariant
@@ -401,11 +411,7 @@ private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, selec
                 Text(tab.title, style = MaterialTheme.typography.labelMedium, color = tint,
                     textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (collapsed) {
-                Box(cell.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                    Icon(tab.icon, tab.title, Modifier.size(21.dp), tint = tint)
-                }
-            } else if (compact) {
+            if (compact) {
                 Row(cell.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) { label() }
             } else {
@@ -417,17 +423,9 @@ private fun PhoneTabs(selected: Tab, compact: Boolean, collapsed: Boolean, selec
 }
 
 @Composable
-private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact: Boolean, open: (Page) -> Unit) {
-    if (state.servers.isEmpty()) {
-        if (tab == Tab.LIBRARIES) {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(ServersIcon, null, Modifier.size(44.dp))
-                Section("No Libraries")
-                Caption("Connect a Plex, Jellyfin, or Emby server to browse your libraries.")
-            }
-            return
-        }
+private fun Catalog(state: LibraryState, settings: AppSettings?, tab: Tab, refreshing: Boolean,
+                    compact: Boolean, open: (Page) -> Unit) {
+    if (tab == Tab.HOME && state.servers.isEmpty()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
@@ -451,7 +449,12 @@ private fun Catalog(state: LibraryState, tab: Tab, refreshing: Boolean, compact:
                 Entry(lib.title, listOfNotNull(lib.serverName, lib.itemCount?.let { "$it items" }).joinToString(" · "),
                     libraryIcon(lib.kind)) { open(Page.Library(lib)) }
             }
-            if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
+            if (state.servers.isEmpty()) item {
+                Entry("Add server", "Connect Plex, Jellyfin, or Emby to browse your libraries.", ServersIcon) {
+                    open(Page.Connect())
+                }
+            } else if (!refreshing && state.libraries.isEmpty()) item { Caption("No libraries available.") }
+            if (tab == Tab.LIBRARIES) libraryShortcuts(settings, open)
         } else {
             items(state.hubs, key = { it.id }) { hub ->
                 val library = state.libraries.find { "recent_library:" + it.serverId + ":" + it.id == hub.hubKey }

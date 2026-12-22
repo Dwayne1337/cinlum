@@ -18,15 +18,15 @@ class FirstLaunchTest {
             compose.onAllNodesWithText("Welcome to Cinlum").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Welcome to Cinlum").assertIsDisplayed()
-        for (tab in listOf("Home", "Library", "Search", "Settings")) {
+        for (tab in listOf("Home", "Library", "Watchlist", "Search", "Settings")) {
             compose.onNode(hasText(tab) and hasClickAction()).assertIsDisplayed()
         }
-        compose.onNodeWithContentDescription("Watchlist").assertIsDisplayed().performClick()
+        compose.onNode(hasText("Watchlist") and hasClickAction()).performClick()
         compose.onNodeWithText("Sign in to see your watchlist").assertIsDisplayed()
         compose.onNodeWithText("Connect Plex").performClick()
         compose.onNodeWithText("Sign In with Plex").assertIsDisplayed()
         compose.onNodeWithText("Close").performClick()
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNode(hasText("Home") and hasClickAction()).performClick()
         compose.onNodeWithText("Profiles").assertDoesNotExist()
         compose.onNodeWithText("Add server", useUnmergedTree = false).performClick()
         compose.onNodeWithText("Sign In with Plex").assertIsDisplayed()

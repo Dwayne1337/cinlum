@@ -2,6 +2,7 @@ package com.cinlum.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -20,7 +21,6 @@ import java.time.format.DateTimeFormatter
 internal data class Shortcut(val id: String, val page: Page, val caption: String)
 internal val shortcuts = listOf(
     Shortcut("discover", Page.Discover, "Recommendations from your servers"),
-    Shortcut("watchlist", Page.Watchlist, "Movies and shows saved on Plex"),
     Shortcut("explore", Page.Explore, "Discover titles and request media"),
     Shortcut("liveTV", Page.Live, "Channels and DVR schedule"),
     Shortcut("downloads", Page.Downloads, "Offline media and sync rules"),
@@ -28,14 +28,12 @@ internal val shortcuts = listOf(
     Shortcut("watchTogether", Page.Party, "Create or join a room")
 )
 
-@Composable
-fun More(settings: AppSettings?, open: (Page) -> Unit) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(shortcuts.filterNot { it.id in settings?.hiddenSidebarItems.orEmpty() }) { shortcut ->
-            Entry(shortcut.page.title, shortcut.caption) { open(shortcut.page) }
-        }
-        item { Entry("Services", "Catalogs, remote and playback preferences") { open(Page.Services) } }
+internal fun LazyListScope.libraryShortcuts(settings: AppSettings?, open: (Page) -> Unit) {
+    item { Section("Media & Social") }
+    items(shortcuts.filterNot { it.id in settings?.hiddenSidebarItems.orEmpty() }) { shortcut ->
+        Entry(shortcut.page.title, shortcut.caption) { open(shortcut.page) }
     }
+    item { Entry("Services", "Catalogs, remote and playback preferences") { open(Page.Services) } }
 }
 
 @Composable
