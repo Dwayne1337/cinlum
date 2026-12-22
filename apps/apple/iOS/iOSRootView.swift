@@ -235,8 +235,9 @@ struct iOSRootView: View {
                         if !appState.libraries.isEmpty {
                             Section("Libraries") {
                                 ForEach(appState.visibleLibraries, id: \.scopedID) { lib in
-                                    LibraryLabel(library: lib)
-                                        .tag(SidebarDestination.library("\(lib.serverId)::\(lib.id)"))
+                                    let destination = SidebarDestination.library(lib.scopedID)
+                                    LibraryLabel(library: lib, selected: appState.selection == destination)
+                                        .tag(destination)
                                 }
                             }
                         }
