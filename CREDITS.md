@@ -961,7 +961,7 @@ Their original repositories provide their source, license, and attribution.
 
 ## Complete Android dependency inventory
 
-The locked runtime and test graphs resolve **161 Android components**.
+The locked runtime and test graphs resolve **196 Android components**.
 A `runtime` row is part of the release classpath; `tests` marks a test-only component.
 POM license declarations and embedded JAR/AAR notices are preserved under `licenses/android/`.
 
@@ -970,13 +970,13 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 
 | Package | Version | Declared licenses | Scope |
 | --- | --- | --- | --- |
-| `androidx.activity:activity` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.activity:activity-compose` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.activity:activity-ktx` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity-compose` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.activity:activity-ktx` | 1.13.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.annotation:annotation-experimental` | 1.4.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.annotation:annotation-jvm` | 1.10.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.appcompat:appcompat-resources` | 1.6.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.annotation:annotation-jvm` | 1.11.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.appcompat:appcompat-resources` | 1.7.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-common` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.arch.core:core-runtime` | 2.2.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.autofill:autofill` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1032,10 +1032,10 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.customview:customview` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.customview:customview-poolingcontainer` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.emoji2:emoji2` | 1.7.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.exifinterface:exifinterface` | 1.3.7 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.exifinterface:exifinterface` | 1.4.2 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.graphics:graphics-path` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.graphics:graphics-shapes` | 1.0.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.graphics:graphics-shapes-android` | 1.0.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.graphics:graphics-shapes` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.graphics:graphics-shapes-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.interpolator:interpolator` | 1.0.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-common` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-common-java8` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
@@ -1055,23 +1055,23 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.lifecycle:lifecycle-viewmodel-savedstate-android` | 2.11.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.media:media` | 1.7.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-common` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-container` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-database` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-datasource` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-datasource-okhttp` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-decoder` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-effect` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-exoplayer` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-exoplayer-hls` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-extractor` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-session` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.media3:media3-ui` | 1.11.1 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-common` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-container` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-database` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-datasource` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-datasource-okhttp` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-decoder` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-effect` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-exoplayer` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-exoplayer-hls` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-extractor` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-session` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.media3:media3-ui` | 1.11.2 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-compose` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.navigationevent:navigationevent-compose-android` | 1.1.0 | The Apache Software License, Version 2.0 | runtime |
-| `androidx.profileinstaller:profileinstaller` | 1.4.0 | The Apache Software License, Version 2.0 | runtime |
+| `androidx.profileinstaller:profileinstaller` | 1.4.1 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.recyclerview:recyclerview` | 1.3.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.savedstate:savedstate-android` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
@@ -1093,32 +1093,67 @@ POM license declarations and embedded JAR/AAR notices are preserved under `licen
 | `androidx.window:window` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.window:window-core` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
 | `androidx.window:window-core-android` | 1.5.0 | The Apache Software License, Version 2.0 | runtime |
-| `com.google.accompanist:accompanist-drawablepainter` | 0.32.0 | The Apache Software License, Version 2.0 | runtime |
+| `com.google.accompanist:accompanist-drawablepainter` | 0.37.3 | The Apache Software License, Version 2.0 | runtime |
 | `com.google.code.findbugs:jsr305` | 3.0.2 | The Apache Software License, Version 2.0 | tests |
 | `com.google.errorprone:error_prone_annotations` | 2.52.0 | Apache 2.0 | runtime |
 | `com.google.guava:failureaccess` | 1.0.3 | Apache License, Version 2.0 | runtime |
 | `com.google.guava:guava` | 33.8.0-android | Apache License, Version 2.0 | runtime |
 | `com.google.guava:listenablefuture` | 9999.0-empty-to-avoid-conflict-with-guava | The Apache Software License, Version 2.0 | runtime |
 | `com.google.j2objc:j2objc-annotations` | 3.1 | Apache License, Version 2.0 | runtime |
-| `com.google.zxing:core` | 3.5.4 | The Apache Software License, Version 2.0 | runtime |
+| `com.google.zxing:core` | 3.6.0 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
 | `com.squareup.okhttp3:okhttp-android` | 5.5.1 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
-| `com.squareup.okio:okio-jvm` | 3.18.1 | The Apache Software License, Version 2.0 | runtime |
-| `io.coil-kt:coil` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-compose` | 2.7.0 | The Apache License, Version 2.0 | runtime |
-| `io.coil-kt:coil-compose-base` | 2.7.0 | The Apache License, Version 2.0 | runtime |
+| `com.squareup.okio:okio` | 3.18.2 | The Apache Software License, Version 2.0 | runtime |
+| `com.squareup.okio:okio-jvm` | 3.18.2 | The Apache Software License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-compose-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-core` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-core-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-okhttp` | 3.7.0 | The Apache License, Version 2.0 | runtime |
+| `io.coil-kt.coil3:coil-network-okhttp-android` | 3.7.0 | The Apache License, Version 2.0 | runtime |
 | `javax.inject:javax.inject` | 1 | Apache-2.0 | tests |
 | `junit:junit` | 4.13.2 | Eclipse Public License 1.0 | tests |
 | `net.java.dev.jna:jna` | 5.19.1 | LGPL-2.1-or-later; Apache-2.0 | runtime |
 | `org.hamcrest:hamcrest-core` | 1.3 | New BSD License | tests |
 | `org.hamcrest:hamcrest-library` | 1.3 | New BSD License | tests |
 | `org.jetbrains:annotations` | 23.0.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-common` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-runtime` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose` | 2.9.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.savedstate:savedstate` | 1.3.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.androidx.savedstate:savedstate-compose` | 1.3.6 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-core` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.animation:animation-core-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-layout` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.foundation:foundation-layout-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-saveable` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.runtime:runtime-saveable-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-geometry` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-geometry-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-graphics` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-graphics-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-text` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-text-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-unit` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-unit-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-util` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
+| `org.jetbrains.compose.ui:ui-util-android` | 1.13.0 | The Apache Software License, Version 2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.5.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlin:kotlin-stdlib-common` | 2.5.0 | Apache-2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-jdk7` | 1.9.0 | The Apache License, Version 2.0 | runtime |
-| `org.jetbrains.kotlin:kotlin-stdlib-jdk8` | 1.9.0 | The Apache License, Version 2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.11.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-bom` | 1.11.0 | Apache-2.0 | runtime |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core` | 1.11.0 | Apache-2.0 | runtime |

@@ -16,7 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 
 @Composable
 private fun CatalogShelf(title: String, rows: List<CatalogItem>, open: (Page) -> Unit) {
