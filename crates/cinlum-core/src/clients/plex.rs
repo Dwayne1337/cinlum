@@ -2907,6 +2907,12 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
         }
     }
 
+    let artwork = |role: &str| {
+        v["Image"].as_array()?.iter().find_map(|image| {
+            let path = image["url"].as_str()?;
+            (image["type"] == role && path.starts_with("/library/metadata/")).then_some(path)
+        })
+    };
     let first_media = v["Media"].as_array().and_then(|a| a.first());
     let badges = MediaBadges {
         resolution: first_media
@@ -3025,7 +3031,13 @@ pub(crate) fn parse_plex_item(server: &ServerConnection, v: &Value) -> MediaItem
                 .or_else(|| v["parentArt"].as_str())
                 .or_else(|| v["grandparentArt"].as_str()),
         ),
-        clear_logo_url: None,
+        square_art_url: PlexClient::image_url_sized(
+            server,
+            artwork("backgroundSquare"),
+            1280,
+            1280,
+        ),
+        clear_logo_url: PlexClient::image_url_sized(server, artwork("clearLogo"), 800, 320),
         parent_id: v["parentRatingKey"].as_str().map(|s| s.to_string()),
         parent_title: v["parentTitle"].as_str().map(|s| s.to_string()),
         grandparent_id: v["grandparentRatingKey"].as_str().map(|s| s.to_string()),
@@ -3701,6 +3713,34 @@ mod detail_loading_tests {
             is_online: true,
             profile_id: "p".into(),
         }
+    }
+
+    #[test]
+    fn mobile_artwork_preserves_the_original_banner_and_optional_server_images() {
+        let server = fixture_server("https://media.example/plex".into());
+        let mut metadata = serde_json::json!({
+            "ratingKey":"7", "type":"show", "art":"/library/metadata/7/art/4",
+            "Image":[
+                {"type":"backgroundSquare", "url":""},
+                {"type":"backgroundSquare", "url":"/library/metadata/7/squareArt/9"},
+                {"type":"clearLogo", "url":"/library/metadata/7/clearLogo/3"}
+            ]
+        });
+        let item = parse_plex_item(&server, &metadata);
+        let banner = item.art_url.clone();
+        let square = item.square_art_url.unwrap();
+        assert!(square.contains("width=1280&height=1280"));
+        assert!(square.contains("url=%2Flibrary%2Fmetadata%2F7%2FsquareArt%2F9"));
+        assert!(item.clear_logo_url.unwrap().contains("clearLogo%2F3"));
+        metadata["Image"] = serde_json::json!(null);
+        let fallback = parse_plex_item(&server, &metadata);
+        assert!(fallback.square_art_url.is_none() && fallback.clear_logo_url.is_none());
+        assert_eq!(fallback.art_url, banner);
+        assert!(banner.unwrap().contains("width=1600&height=900"));
+        let mut old = serde_json::to_value(&fallback).unwrap();
+        old.as_object_mut().unwrap().remove("square_art_url");
+        let restored: MediaItem = serde_json::from_value(old).unwrap();
+        assert!(restored.square_art_url.is_none());
     }
 
     async fn plex_responses(

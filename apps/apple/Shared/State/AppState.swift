@@ -1145,7 +1145,7 @@ final class AppState: ObservableObject {
             sortTitle: nil, subtitle: download.subtitle, summary: nil, tagline: nil, year: nil,
             contentRating: nil, rating: nil, audienceRating: nil, durationMs: download.durationMs, viewOffsetMs: 0,
             isWatched: false, isFavorite: false, thumbUrl: download.thumbUrl, artUrl: nil,
-            clearLogoUrl: nil, parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil,
+            squareArtUrl: nil, clearLogoUrl: nil, parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil,
             indexNumber: nil, parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil,
             studio: nil, genres: [], badges: .init(resolution: nil, isHdr: false, isDolbyVision: false,
                 audioCodec: nil, audioChannels: nil, isAtmos: false),

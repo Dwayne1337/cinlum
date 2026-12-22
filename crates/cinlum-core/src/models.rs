@@ -251,6 +251,9 @@ pub struct MediaItem {
     pub is_favorite: bool,
     pub thumb_url: Option<String>,
     pub art_url: Option<String>,
+    /// Separate artwork supplied by the server for square or portrait layouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub square_art_url: Option<String>,
     pub clear_logo_url: Option<String>,
     pub parent_id: Option<String>,
     pub parent_title: Option<String>,

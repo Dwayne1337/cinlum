@@ -72,7 +72,7 @@ internal fun LibraryState.playable(serverId: String, id: String, title: String, 
     val server = servers.find { it.id == serverId }
     return MediaItem(null, id, serverId, server?.name ?: "Offline", server?.serverType ?: ServerType.PLEX,
         type, title, null, null, null, null, null, null, null, null, duration, 0, false, false,
-        null, null, null, null, null, null, null, null, null, null, null, null, null, emptyList(),
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null, emptyList(),
         MediaBadges(null, false, false, null, null, false), ExternalIds(null, null, null, null), null, emptyList())
 }
 

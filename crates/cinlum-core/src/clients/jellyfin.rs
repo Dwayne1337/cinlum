@@ -1581,6 +1581,7 @@ fn parse_jf_item(server: &ServerConnection, v: &Value) -> MediaItem {
             .as_array()
             .filter(|tags| !tags.is_empty())
             .map(|_| JellyfinClient::image_url(server, &id, "Backdrop")),
+        square_art_url: None,
         clear_logo_url: Some(JellyfinClient::image_url(server, &id, "Logo")),
         parent_id: v["SeasonId"]
             .as_str()

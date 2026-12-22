@@ -1019,6 +1019,7 @@ pub fn render_catalog_detail(
         is_favorite: false,
         thumb_url: catalog.poster_url.clone(),
         art_url: catalog.backdrop_url.clone(),
+        square_art_url: None,
         clear_logo_url: None,
         parent_id: None,
         parent_title: None,

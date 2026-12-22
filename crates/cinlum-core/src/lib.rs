@@ -224,6 +224,7 @@ mod tests {
             is_favorite: false,
             thumb_url: None,
             art_url: None,
+            square_art_url: None,
             clear_logo_url: None,
             parent_id: None,
             parent_title: None,

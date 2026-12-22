@@ -79,6 +79,7 @@ pub fn download_session(
         rating: None,
         audience_rating: None,
         art_url: None,
+        square_art_url: None,
         clear_logo_url: None,
         parent_id: None,
         parent_title: None,

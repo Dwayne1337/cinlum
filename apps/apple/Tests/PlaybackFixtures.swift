@@ -557,7 +557,7 @@ enum PlaybackFixtures {
         var movie = MediaItem(libraryTitle: nil, id: "local", serverId: "A", serverName: "Local",
             serverType: .plex, mediaType: .movie, title: "Movie", sortTitle: nil, subtitle: nil, summary: nil,
             tagline: nil, year: 2020, contentRating: nil, rating: nil, audienceRating: nil, durationMs: 100_000,
-            viewOffsetMs: 0, isWatched: false, isFavorite: false, thumbUrl: nil, artUrl: nil, clearLogoUrl: nil,
+            viewOffsetMs: 0, isWatched: false, isFavorite: false, thumbUrl: nil, artUrl: nil, squareArtUrl: nil, clearLogoUrl: nil,
             parentId: nil, parentTitle: nil, grandparentId: nil, grandparentTitle: nil, indexNumber: nil,
             parentIndexNumber: nil, childCount: nil, leafCount: nil, viewedLeafCount: nil, studio: nil, genres: [],
             badges: .init(resolution: nil, isHdr: false, isDolbyVision: false, audioCodec: nil,
