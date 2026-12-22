@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import uniffi.cinlum_core.*
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketException
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -143,6 +144,27 @@ class PlexBrowsingTest {
     }
 }
 
+@RunWith(AndroidJUnit4::class)
+class PlexFixtureTest {
+    @Test fun cancelledArtworkRequestDoesNotInterruptTheNextRequest() {
+        PlexFixture("after-cancel").use { server ->
+            val port = Uri.parse(server.url).port
+            Socket("127.0.0.1", port).use { client ->
+                // Reset the connection without reading the artwork response.
+                client.setSoLinger(true, 0)
+                client.getOutputStream().write("GET /photo/:/transcode HTTP/1.1\r\n\r\n".toByteArray())
+            }
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 5000
+                client.getOutputStream().write("GET /identity HTTP/1.1\r\n\r\n".toByteArray())
+                val response = client.getInputStream().bufferedReader().readText()
+                assertEquals("""{"MediaContainer":{"machineIdentifier":"after-cancel"}}""",
+                    response.substringAfter("\r\n\r\n"))
+            }
+        }
+    }
+}
+
 // Use the real Rust client, including Plex identity checks and pagination.
 private class PlexFixture(private val id: String) : AutoCloseable {
     private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -195,26 +217,32 @@ private class PlexFixture(private val id: String) : AutoCloseable {
     private val worker = thread(isDaemon = true) {
         while (!listener.isClosed) {
             val socket = try { listener.accept() } catch (_: SocketException) { break }
-            socket.use {
-                it.soTimeout = 5000
-                val input = it.getInputStream().bufferedReader()
-                val target = input.readLine()?.split(" ")?.getOrNull(1) ?: return@use
-                while (!input.readLine().isNullOrEmpty()) Unit
-                // Relative request targets can include ':' in a Plex sort or transcode path.
-                val uri = Uri.parse(url + target)
-                val image = uri.path == "/photo/:/transcode"
-                val mime = if (image) "image/png" else "application/json"
-                val body = if (image) {
-                    val square = uri.getQueryParameter("url")?.contains("/squareArt/") == true
-                    val bitmap = Bitmap.createBitmap(320, if (square) 320 else 180, Bitmap.Config.ARGB_8888)
-                    bitmap.eraseColor(android.graphics.Color.WHITE)
-                    ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
-                } else response(uri).toByteArray()
-                val output = it.getOutputStream()
-                output.write("HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                output.write(body)
+            try {
+                socket.use(::serve)
+            } catch (_: SocketException) {
+                // Navigation can cancel an artwork request. Keep serving other clients.
             }
         }
+    }
+
+    private fun serve(socket: Socket) {
+        socket.soTimeout = 5000
+        val input = socket.getInputStream().bufferedReader()
+        val target = input.readLine()?.split(" ")?.getOrNull(1) ?: return
+        while (!input.readLine().isNullOrEmpty()) Unit
+        // Relative request targets can include ':' in a Plex sort or transcode path.
+        val uri = Uri.parse(url + target)
+        val image = uri.path == "/photo/:/transcode"
+        val mime = if (image) "image/png" else "application/json"
+        val body = if (image) {
+            val square = uri.getQueryParameter("url")?.contains("/squareArt/") == true
+            val bitmap = Bitmap.createBitmap(320, if (square) 320 else 180, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+        } else response(uri).toByteArray()
+        val output = socket.getOutputStream()
+        output.write("HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+        output.write(body)
     }
 
     override fun close() {
