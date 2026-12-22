@@ -233,22 +233,19 @@ pub fn windows_titlebar(window: &gpui::Window, p: Palette, show_sidebar: bool) -
         .text_color(rgb(foreground))
         .font_family("Segoe MDL2 Assets")
         .text_size(px(10.0))
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .window_control_area(Drag)
-                .when(show_sidebar && !light, |drag| {
-                    drag.child(
-                        div()
-                            .w(px(crate::theme::SIDEBAR_WIDTH))
-                            .h_full()
-                            .bg(p.sidebar)
-                            .border_r_1()
-                            .border_color(p.border),
-                    )
-                }),
-        )
+        .child(div().flex_1().h_full().window_control_area(Drag).when(
+            show_sidebar && !light,
+            |drag| {
+                drag.child(
+                    div()
+                        .w(px(crate::theme::SIDEBAR_WIDTH))
+                        .h_full()
+                        .bg(p.sidebar)
+                        .border_r_1()
+                        .border_color(p.border),
+                )
+            },
+        ))
         .children(
             [
                 ("window-minimize", Min, "\u{e921}", hover, foreground),
