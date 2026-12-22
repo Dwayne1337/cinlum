@@ -160,10 +160,13 @@ class ExternalSubtitleTest {
         }
     }
 
-    @Test fun optionsOfferTheExternalSrtAlongsideTheEmbeddedMp4Track() {
-        val session = subtitleSession()
+    @Test fun optionsSwitchBetweenEmbeddedExternalAndForcedTracksAndOff() {
+        val base = subtitleSession()
+        val german = base.subtitleStreams.single().copy(id = "3", index = 3, displayTitle = "German",
+            language = "German", languageCode = "de", isForced = true)
+        val session = base.copy(subtitleStreams = base.subtitleStreams + german)
         val source = session.playerItem(session.streamUrl)
-        val config = requireNotNull(source.localConfiguration).subtitleConfigurations.single()
+        val config = requireNotNull(source.localConfiguration).subtitleConfigurations.first()
         assertEquals(MimeTypes.APPLICATION_SUBRIP, config.mimeType)
         assertEquals("en", config.language)
         val player = compose.runOnUiThread { ExoPlayer.Builder(compose.activity).build() }
@@ -173,7 +176,7 @@ class ExternalSubtitleTest {
                 player.prepare()
             }
             compose.waitUntil(20_000) {
-                compose.runOnUiThread { player.currentTracks.groups.count { it.type == C.TRACK_TYPE_TEXT } == 2 }
+                compose.runOnUiThread { player.currentTracks.groups.count { it.type == C.TRACK_TYPE_TEXT } == 3 }
             }
             compose.runOnUiThread {
                 val tracks = player.currentTracks
@@ -184,15 +187,22 @@ class ExternalSubtitleTest {
             val list = compose.onNode(hasScrollToIndexAction())
             list.performScrollToNode(hasText("fr", substring = true))
             compose.onNodeWithText("fr", substring = true).assertExists()
-            list.performScrollToNode(hasText("External English", substring = true))
-            compose.onNodeWithText("External English", substring = true).assertIsEnabled().performClick()
-            compose.waitUntil(10_000) {
-                compose.runOnUiThread {
-                    player.currentTracks.groups.any { group ->
-                        group.type == C.TRACK_TYPE_TEXT && group.isSelected &&
-                            group.getTrackFormat(0).label == "External English"
+            for ((label, language) in listOf("External English" to "en", "German · de · Forced" to "de", "fr" to "fr")) {
+                list.performScrollToNode(hasText(label, substring = true))
+                compose.onNodeWithText(label, substring = true).assertIsEnabled().performClick()
+                compose.waitUntil(10_000) {
+                    compose.runOnUiThread {
+                        player.currentTracks.groups.any { group ->
+                            group.type == C.TRACK_TYPE_TEXT && group.isSelected &&
+                                group.getTrackFormat(0).language == language
+                        }
                     }
                 }
+            }
+            list.performScrollToNode(hasText("Off"))
+            compose.onNodeWithText("Off").performClick()
+            compose.waitUntil(10_000) {
+                compose.runOnUiThread { !player.currentTracks.isTypeSelected(C.TRACK_TYPE_TEXT) }
             }
         } finally {
             compose.runOnUiThread { player.release() }

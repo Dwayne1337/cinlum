@@ -574,7 +574,10 @@ internal fun PlayerOptions(
                 var number = 0
                 for (group in groups) for (index in 0 until group.length) {
                     val format = group.getTrackFormat(index)
-                    val label = listOfNotNull(format.label, format.language, format.sampleMimeType?.substringAfter('/'))
+                    val forced = type == C.TRACK_TYPE_TEXT && format.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+                    val label = listOfNotNull(format.label, format.language,
+                        "Forced".takeIf { forced && format.label?.contains("forced", ignoreCase = true) != true },
+                        format.sampleMimeType?.substringAfter('/'))
                         .distinct().joinToString(" · ")
                     val title = "${++number}. $label"
                     item {
