@@ -321,7 +321,7 @@ struct MediaCardView: View {
             cardAction("Add to Queue", systemImage: "text.append") { appState.musicPlayer.addToQueue(item) }
         }
         Divider()
-        if [.movie, .show, .season, .episode, .clip].contains(item.mediaType) {
+        if item.canMarkWatched {
             cardAction("Mark as Watched", systemImage: "checkmark.circle") { markWatched(true) }
             cardAction("Mark as Unwatched", systemImage: "eye.slash") { markWatched(false) }
         }
@@ -333,7 +333,7 @@ struct MediaCardView: View {
         if let key = item.plexDiscoverKey, appState.servers.contains(where: { $0.serverType == .plex }) {
             cardAction("Add to Watchlist", systemImage: "bookmark") { appState.addToWatchlist(key) }
         }
-        if [.movie, .episode, .track, .album, .clip].contains(item.mediaType) {
+        if item.canDownload {
             cardAction("Download for Offline", systemImage: "arrow.down.circle") {
                 guard let action = appState.mediaAction(for: item) else { return }
                 Task { await appState.enqueue(item, action: action) }

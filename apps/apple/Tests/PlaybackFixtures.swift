@@ -705,6 +705,7 @@ enum PlaybackFixtures {
             }
         }
         checkWatchedResults(movie)
+        try await checkDetailActions(movie, session: offline!.1)
         checkIncludedWatchChanges(movie)
         try await checkSubtitleRefresh(movie, stream: streamEN, session: offline!.1)
         try await checkDeferredRoomOffset(room: room, movie: movie, session: offline!.1)
@@ -1240,11 +1241,11 @@ private final class FeedFixtureEngine: CinlumEngine, @unchecked Sendable {
     }
     var queuedItems = [String]()
     override func enqueueDownloadForProfile(profileId: String, item: MediaItem, versionId: String?) async throws -> DownloadItem {
-        precondition(profileId == "A" && item.mediaType == .track && versionId == nil)
+        precondition(profileId == "A" && [.track, .episode].contains(item.mediaType) && versionId == nil)
         queuedItems.append(item.id)
         if queuedItems.count == 1 { throw CinlumError.Network(message: "Queue fixture") }
         let row = DownloadItem(id: item.id, serverId: item.serverId, itemId: item.id, title: item.title,
-            subtitle: nil, mediaType: .track, thumbUrl: nil, status: .queued, progress: 0, downloadedBytes: 0,
+            subtitle: nil, mediaType: item.mediaType, thumbUrl: nil, status: .queued, progress: 0, downloadedBytes: 0,
             totalBytes: 0, localPath: nil, errorMessage: nil, profileId: profileId, versionId: nil,
             durationMs: item.durationMs, progressOwner: nil)
         queuedRows.append(row)
@@ -1674,6 +1675,48 @@ extension PlaybackFixtures {
         for (name, value) in [("subtitleStreamID", "42"), ("mediaIndex", "2"), ("directStream", "0"), ("subtitles", "burn")] {
             precondition(query.contains(URLQueryItem(name: name, value: value)))
         }
+    }
+
+    @MainActor
+    private static func checkDetailActions(_ movie: MediaItem, session: PlaybackSessionInfo) async throws {
+        let engine = FeedFixtureEngine(noHandle: .init())
+        let state = AppState(engine: engine, settings: AppState.defaultSettings())
+        state.activeProfile = try engine.activeProfile()
+        var playback = session
+        playback.resumePositionMs = 42_000
+        await engine.responses.setPlayback(PreparedPlayback(detail: nil, session: playback))
+        await state.launchPlayback(serverId: movie.serverId, itemId: movie.id, item: movie, fromBeginning: true)
+        precondition(state.activeVideoSession?.resumePositionMs == 0)
+        await state.launchPlayback(serverId: movie.serverId, itemId: movie.id, item: movie)
+        precondition(state.activeVideoSession?.resumePositionMs == 42_000)
+
+        var season = movie
+        season.mediaType = .season
+        season.viewOffsetMs = 0
+        season.isWatched = false
+        season.viewedLeafCount = 0
+        precondition(season.canMarkWatched && !season.canMarkUnwatched && !season.canDownload)
+        season.viewedLeafCount = 1
+        precondition(season.canMarkUnwatched)
+        var first = movie
+        first.mediaType = .episode
+        first.parentId = season.id
+        first.id = "episode-1"
+        var second = first
+        second.id = "episode-2"
+        var other = first
+        other.serverId = "another-server"
+        var foreign = second
+        foreign.parentId = "another-season"
+        let items = [movie, other, first, foreign, second, first]
+        precondition(season.seasonEpisodes(in: items) == [first, second])
+        precondition(movie.seasonEpisodes(in: items).isEmpty)
+        let owner = ProgressOwner(profileId: "A", serverId: movie.serverId, account: "fixture")
+        await state.enqueueSeason(season, episodes: items, action: .init(revision: UUID(), owner: owner))
+        precondition(engine.queuedItems.isEmpty)
+        await state.enqueueSeason(season, episodes: items, action: .init(revision: state.profileRevision, owner: owner))
+        precondition(engine.queuedItems == [first.id, second.id])
+        precondition(state.errorBanner?.contains("1 of 2 episodes") == true && state.downloads.map(\.itemId) == [second.id])
     }
 
     @MainActor

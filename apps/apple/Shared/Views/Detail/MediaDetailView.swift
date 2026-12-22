@@ -38,6 +38,7 @@ struct MediaDetailView: View {
     @State private var seasonPage: MediaDetail?
     @State private var seasonFailure: (id: String, message: String)?
     @State private var seasonRetry = UUID()
+    @State private var changingWatched = false
 
     private var seasons: [MediaItem] {
         guard let detail, detail.item.mediaType == .show else { return [] }
@@ -271,6 +272,27 @@ struct MediaDetailView: View {
         }
     }
 
+    #if os(iOS)
+    private func markWatched(_ watched: Bool, for item: MediaItem) {
+        guard !changingWatched, let action = appState.mediaAction(for: item) else { return }
+        changingWatched = true
+        let page = loadedID
+        let change = appState.setWatched(watched, for: item, action: action)
+        Task {
+            let success = await change.value
+            changingWatched = false
+            guard success, action.revision == appState.profileRevision else { return }
+            if loadedID == page {
+                details.acknowledgeWatched(watched, for: item)
+                if item.mediaType == .show { seasonRetry = UUID() }
+                await refreshSource(item)
+            }
+            guard action.revision == appState.profileRevision else { return }
+            await appState.refreshAll(afterWrite: true)
+        }
+    }
+    #endif
+
     private var versionPicker: some View {
         let options = versions
         let currentID = selected?.id
@@ -469,8 +491,22 @@ struct MediaDetailView: View {
                         Label("Instant Mix", systemImage: "sparkles")
                     }
                     .buttonStyle(.bordered)
+                    #if os(iOS)
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.circle)
+                    #endif
                 }
 
+                #if os(iOS)
+                MobileDetailActions(
+                    item: item, preview: previewItem, versionID: choice?.version.id,
+                    season: item.mediaType == .season ? item : season, episodes: episodes ?? [],
+                    metadataTarget: metadataTarget, changingWatched: changingWatched,
+                    markWatched: { markWatched($0, for: item) },
+                    edit: { editingItem = $0 }, showQR: { showQRLinkSheet = true },
+                    saveRule: { showSyncRuleSheet = true }
+                )
+                #else
                 Button {
                     guard let action = appState.mediaAction(for: item) else { return }
                     let page = loadedID
@@ -484,9 +520,6 @@ struct MediaDetailView: View {
                     Label(item.isWatched ? "Watched" : "Mark Watched", systemImage: item.isWatched ? "checkmark.circle.fill" : "checkmark.circle")
                 }
                 .buttonStyle(.bordered)
-                #if os(iOS)
-                .buttonBorderShape(.circle)
-                #endif
 
                 Button {
                     guard let action = appState.mediaAction(for: item) else { return }
@@ -497,9 +530,6 @@ struct MediaDetailView: View {
                     Label("Download", systemImage: "arrow.down.circle")
                 }
                 .buttonStyle(.bordered)
-                #if os(iOS)
-                .buttonBorderShape(.circle)
-                #endif
 
                 Menu {
                     Button("Show cinlum:// Link & QR", systemImage: "qrcode") { showQRLinkSheet = true }
@@ -520,9 +550,9 @@ struct MediaDetailView: View {
                 }
                 .accessibilityLabel("More actions")
                 .frame(width: 44, height: 44)
+                #endif
             }
             #if os(iOS)
-            .labelStyle(.iconOnly)
             .controlSize(.regular)
             .tint(.white)
             #endif
@@ -948,6 +978,9 @@ struct EditMetadataSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Edit Metadata").font(.title3.bold())
+            #if os(iOS)
+            Text(item.serverName).font(.subheadline).foregroundStyle(.secondary)
+            #endif
             Form {
                 TextField("Title", text: $title)
                 TextField("Tagline", text: $tagline)

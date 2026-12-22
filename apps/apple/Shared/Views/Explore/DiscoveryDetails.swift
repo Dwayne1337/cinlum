@@ -227,18 +227,12 @@ private struct CatalogTitlePage: View {
     }
 
     private func changeWatchlist(_ key: String, add: Bool) {
-        guard !changing, let profile = appState.activeProfile?.id else { return }
+        guard !changing else { return }
         changing = true
         let revision = appState.profileRevision
         Task {
-            defer { changing = false }
-            do {
-                try await appState.engine.toggleWatchlistForProfile(profileId: profile, ratingKey: key, add: add)
-                guard revision == appState.profileRevision else { return }
-                await appState.refreshExplore()
-            } catch {
-                if revision == appState.profileRevision { appState.errorBanner = error.userFacingMessage }
-            }
+            await appState.setWatchlist(key, add: add, revision: revision)
+            changing = false
         }
     }
 }
