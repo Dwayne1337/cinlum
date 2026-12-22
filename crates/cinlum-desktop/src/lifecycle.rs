@@ -73,6 +73,31 @@ pub struct DesktopWindows {
     opening: Rc<RefCell<OpeningWindow>>,
 }
 
+fn main_window_min_size(initial: gpui::Size<gpui::Pixels>) -> gpui::Size<gpui::Pixels> {
+    let minimum = size(px(1080.), px(760.));
+    if cfg!(target_os = "windows") {
+        // Bounds::centered already fits the work area. A larger minimum pushes
+        // the right-hand caption buttons off screen on small or scaled displays.
+        minimum.min(&initial)
+    } else {
+        minimum
+    }
+}
+
+#[test]
+fn window_minimum_respects_the_windows_work_area() {
+    let normal = size(px(1080.), px(760.));
+    assert_eq!(main_window_min_size(size(px(1360.), px(860.))), normal);
+    let compact = size(px(1024.), px(720.));
+    let scaled = size(px(1280.), px(688.));
+    if cfg!(target_os = "windows") {
+        assert_eq!(main_window_min_size(compact), compact);
+        assert_eq!(main_window_min_size(scaled), size(px(1080.), px(688.)));
+    } else {
+        assert_eq!(main_window_min_size(compact), normal);
+    }
+}
+
 impl DesktopWindows {
     pub fn new(
         engine: Arc<CinlumEngine>,
@@ -137,15 +162,12 @@ impl DesktopWindows {
         let engine = Arc::clone(&self.engine);
         let images = Arc::clone(&self.images);
         let runtime = self.runtime.clone();
+        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
         let task = cx.open_window(
             WindowOptions {
                 focus: activate,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1360.0), px(860.0)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(1080.0), px(760.0))),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(main_window_min_size(bounds.size)),
                 app_id: Some("com.cinlum.desktop".into()),
                 ..velorra::window_options("Cinlum")
             },
